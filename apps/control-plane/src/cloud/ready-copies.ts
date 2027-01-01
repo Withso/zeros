@@ -65,6 +65,11 @@ const ARCHIVE_READS = 24, ARCHIVE_WAIT_MS = 5_000;
 /** How much longer one build's save may wait, over all its waits, while Boat still works on the machine's disk. The
  * job's heartbeat goes on meanwhile, and the machine's lease (24 hours from its start) is far longer. */
 const SAVE_PATIENCE_MS = 30 * 60_000;
+/** What is left of it for the second start at least, however long the first stop took. */
+const RESTART_PATIENCE_MS = 5 * 60_000;
+/** A build whose setup passed and whose save failed keeps its machine this long at most, for the next try to take over:
+ * longer than the longest wait between two automatic tries, with some hours for a free start. */
+export const READY_COPY_KEEP_MS = 12 * 60 * 60_000;
 const READY_ATTEMPTS = 36, READY_WAIT_MS = 5_000;
 
 /** What a submodule's visibility read keeps: GitHub's repository id, name and whether it is private. */
@@ -111,7 +116,7 @@ type Row = {
   idempotency_key: string; machine_id: string | null; machine_pending: boolean; built_from_base: string | null;
   computer_build_id: string | null; created_by: string | null; result: ReadyCopyRepositoryResult[] | null;
   failure_reason: string | null; failure_repository: string | null; failure_step: ReadyCopyStep | null; failure_detail: string | null;
-  archive_snapshot: { attemptAt: string | null; status: string | null } | null;
+  archive_snapshot: { attemptAt: string | null; status: string | null; disk?: string[] } | null;
   stale: boolean; refresh: boolean; machine_deleted_at: Date | null;
   inputs: string | null; manual_retry: boolean; trigger: ReadyCopyTrigger | null; triggered_by: string | null; trigger_detail: "submodules_changed" | null;
   setup_output: string | null; detail_pruned_at: Date | null;
@@ -142,6 +147,9 @@ export type ReadyCopyProject = {
   buildable: boolean;
   repositories: { repository: string; repositoryId: string; connectionId: string | null; defaultBranch: string | null; setup: string | null; fetchSubmodules: boolean }[];
 };
+
+/** A failed build's machine with everything its setup left, its checkouts and what its disk must read (readyCopyDiskLines). */
+export type KeptReadyCopyMachine = { copyId: string; machineId: string; repositories: ReadyCopyRepositoryResult[]; disk: string[] };
 
 export type ReadyCopyFork = { copyId: string; key: string; machineId: string; sandboxId: string | null; requestedAt: Date };
 
@@ -215,8 +223,18 @@ const queuedCopies = (now: SqlFragment) => sql`FROM cloud_v2_ready_copies c
   WHERE c.state='building' AND c.started_at IS NULL AND (NOT c.refresh OR (
     (SELECT count(*) FROM cloud_v2_ready_copies s WHERE s.refresh AND s.started_at > ${now} - interval '1 minute') < ${nonNegative(READY_COPY_REFRESH_STARTS.perMinute)}
     AND (SELECT count(*) FROM cloud_v2_ready_copies s WHERE s.refresh AND s.started_at > ${now} - interval '1 hour') < ${nonNegative(READY_COPY_REFRESH_STARTS.perHour)}))`;
+/** A failed build's machine that waits for the next try (KeptReadyCopyMachine). Over once its time is, its project,
+ * organization, member or GitHub App is gone, or a later generation is built from anything else or has ended. */
+const keptMachine = (now: SqlFragment) => sql`(c.state='failed' AND c.archive_snapshot->'disk' IS NOT NULL
+  AND c.finished_at > ${now} - make_interval(secs => ${nonNegative(READY_COPY_KEEP_MS)}::double precision / 1000)
+  AND EXISTS (SELECT 1 FROM cloud_projects p JOIN organizations o ON o.id=p.org_id AND ${ORGANIZATION_AVAILABLE_SQL}
+    WHERE p.id=c.project_id AND p.org_id=c.org_id AND (p.level='organization' OR ${PERSONAL_BUILDABLE_SQL}))
+  AND NOT EXISTS (SELECT 1 FROM cloud_project_repositories r JOIN cloud_github_installations i ON i.id=r.connection
+    WHERE r.project_id=c.project_id AND i.state='uninstalled')
+  AND NOT EXISTS (SELECT 1 FROM cloud_v2_ready_copies n WHERE n.project_id=c.project_id AND n.generation>c.generation
+    AND (n.state<>'building' OR n.inputs IS DISTINCT FROM c.inputs)))`;
 const cleanableCopies = (now: SqlFragment) => sql`FROM cloud_v2_ready_copies c WHERE c.state IN ('failed','retired') AND c.machine_deleted_at IS NULL
-  AND (c.machine_id IS NOT NULL OR c.machine_pending)
+  AND (c.machine_id IS NOT NULL OR c.machine_pending) AND NOT coalesce(${keptMachine(now)}, false)
   AND NOT EXISTS (SELECT 1 FROM cloud_v2_ready_copy_forks f WHERE f.copy_id=c.id AND f.completed_at IS NULL
     AND f.requested_at > ${now} - make_interval(secs => ${nonNegative(KEY_WINDOW_MS)}::double precision / 1000))`;
 
@@ -471,17 +489,45 @@ export class CloudV2ReadyCopies {
       "UPDATE cloud_v2_ready_copies SET machine_id=$2, machine_pending=false, updated_at=clock_timestamp() WHERE id=$1", [id, machineId]));
   }
 
-  /** The previous ready generation stays the one workspaces fork. */
+  /** The machine the generation before `job` kept, when this one is built from the same and its folders are `layout`: its
+   * row names it from here on, the older one no longer, so one row at a time answers for it. */
+  async takeKept(job: Pick<CloudV2ReadyCopy, "id" | "projectId" | "generation" | "inputs">, layout: readonly string[], now: Date): Promise<KeptReadyCopyMachine | null> {
+    return this.tx(async tx => {
+      const rows = (await tx.query<Row & { kept: boolean }>(`SELECT c.*, coalesce(${keptMachine(BOUND_NOW).text}, false) AS kept FROM cloud_v2_ready_copies c
+        WHERE c.project_id=$2 AND c.generation IN ($3::integer-1,$3::integer) ORDER BY c.id FOR UPDATE OF c`, [now, job.projectId, job.generation])).rows;
+      const own = rows.find(row => row.id === job.id), from = rows.find(row => row.id !== job.id);
+      if (own?.state !== "building" || own.machine_id || own.machine_pending || !from?.kept || !from.machine_id || from.machine_deleted_at
+        || from.inputs === null || from.inputs !== own.inputs || !from.result || !from.archive_snapshot?.disk) return null;
+      if (JSON.stringify(from.result.map(entry => entry.checkoutFolder)) !== JSON.stringify(layout)) return null;
+      await tx.query("UPDATE cloud_v2_ready_copies SET machine_id=NULL, result=NULL, archive_snapshot=NULL, updated_at=clock_timestamp() WHERE id=$1", [from.id]);
+      await tx.query("UPDATE cloud_v2_ready_copies SET machine_id=$2, updated_at=clock_timestamp() WHERE id=$1", [own.id, from.machine_id]);
+      return { copyId: from.id, machineId: from.machine_id, repositories: from.result, disk: from.archive_snapshot.disk };
+    });
+  }
+
+  /** A taken machine that is of no use: back to the failed build it came from, which keeps it no longer, so cleanup
+   * deletes it. This generation is queued again and builds in full. */
+  async giveBack(id: string, kept: KeptReadyCopyMachine): Promise<void> {
+    await this.tx(async tx => {
+      await tx.query("SELECT id FROM cloud_v2_ready_copies WHERE id=ANY($1) ORDER BY id FOR UPDATE", [[id, kept.copyId]]);
+      const freed = await tx.query(`UPDATE cloud_v2_ready_copies SET machine_id=NULL, started_at=NULL, heartbeat_at=NULL, updated_at=clock_timestamp()
+        WHERE id=$1 AND state='building' AND machine_id=$2`, [id, kept.machineId]);
+      if (freed.rowCount) await tx.query("UPDATE cloud_v2_ready_copies SET machine_id=$2, updated_at=clock_timestamp() WHERE id=$1", [kept.copyId, kept.machineId]);
+    });
+  }
+
+  /** The previous ready generation stays the one workspaces fork. `kept`: its machine waits for the next try. */
   async fail(id: string, reason: string, now = new Date(), where: { repository?: string | null; step?: ReadyCopyStep | null;
-    detail?: string | null; output?: string | null } = {}): Promise<void> {
+    detail?: string | null; output?: string | null; kept?: Pick<KeptReadyCopyMachine, "repositories" | "disk"> | null } = {}): Promise<void> {
     const code = /^[a-z0-9_]{1,64}$/.test(reason) ? reason : "ready_copy_failed";
     const repository = where.repository && /^[a-z0-9_.-]{1,100}\/[a-z0-9_.-]{1,100}$/.test(where.repository) ? where.repository : null;
     await this.tx(async tx => {
       await tx.query(
         `UPDATE cloud_v2_ready_copies SET state='failed', failure_reason=$2, failure_detail=$4, setup_output=$5, failure_repository=$6, failure_step=$7,
-           finished_at=$3, updated_at=$3 WHERE id=$1 AND state='building'`,
+           finished_at=$3, updated_at=$3, result=coalesce($8::jsonb, result), archive_snapshot=coalesce($9::jsonb, archive_snapshot) WHERE id=$1 AND state='building'`,
         [id, code, now, where.detail?.slice(0, 1100) || null, where.output ? tailBytes(where.output, READY_COPY_OUTPUT_BYTES) : null,
-          repository, where.step ?? null]);
+          repository, where.step ?? null, where.kept ? JSON.stringify(where.kept.repositories) : null,
+          where.kept ? JSON.stringify({ attemptAt: null, status: null, disk: where.kept.disk }) : null]);
       await this.pruneDetail(tx, id);
     });
   }
@@ -639,7 +685,7 @@ export class CloudV2ReadyCopies {
       secrets?.updated_at.toISOString() ?? null])).digest("hex");
   }
 
-  /** Failed or retired generations whose machine can go: no fork that began
+  /** Failed or retired generations whose machine can go: not kept for the next try, and no fork that began
    * from it is still waiting for its machine within Boat's key window. */
   async cleanupCandidates(now: Date, limit = 50): Promise<CloudV2ReadyCopy[]> {
     const { rows } = await this.tx(tx => tx.query<Row>(
@@ -651,8 +697,9 @@ export class CloudV2ReadyCopies {
    * a fork that began first is visible here. */
   async deletable(id: string, now: Date): Promise<boolean> {
     return this.tx(async tx => {
-      const row = (await tx.query<{ state: ReadyCopyState }>("SELECT state FROM cloud_v2_ready_copies WHERE id=$1 FOR UPDATE", [id])).rows[0];
-      if (!row || !["failed", "retired"].includes(row.state)) return false;
+      const row = (await tx.query<{ state: ReadyCopyState; kept: boolean }>(
+        `SELECT c.state, coalesce(${keptMachine(BOUND_NOW).text}, false) AS kept FROM cloud_v2_ready_copies c WHERE c.id=$2 FOR UPDATE OF c`, [now, id])).rows[0];
+      if (!row || !["failed", "retired"].includes(row.state) || row.kept) return false;
       const forks = await tx.query(`SELECT 1 FROM cloud_v2_ready_copy_forks WHERE copy_id=$1 AND completed_at IS NULL
         AND requested_at > $2::timestamptz - make_interval(secs => $3::double precision / 1000)`, [id, now, KEY_WINDOW_MS]);
       return !forks.rowCount;
@@ -1157,7 +1204,7 @@ export class CloudV2ReadyCopyBuilder {
       const reason = code(error, "ready_copy_failed");
       const detail = (error as { detail?: unknown } | null)?.detail, output = (error as { output?: unknown } | null)?.output;
       this.deps.logger?.warn(`[cloud-v2] ready copy of project ${job.projectId} generation ${job.generation} failed (${reason}, ${at.step})`);
-      await copies.fail(job.id, reason, this.now(), { repository: at.repository, step: at.step,
+      await copies.fail(job.id, reason, this.now(), { repository: at.repository, step: at.step, kept: (error as { kept?: Pick<KeptReadyCopyMachine, "repositories" | "disk"> | null } | null)?.kept ?? null,
         detail: typeof detail === "string" ? detail : null, output: typeof output === "string" ? output : null });
     } finally { clearInterval(beat); }
   }
@@ -1173,6 +1220,7 @@ export class CloudV2ReadyCopyBuilder {
         throw failure("ready_copy_superseded");
       return;
     }
+    if (await this.fromKept(job, project, at)) return;
     if (!await copies.machinePending(job.id)) return;
     const startedAt = this.now(), machineId = await this.machine(job);
     await copies.machineCreated(job.id, machineId);
@@ -1192,9 +1240,7 @@ export class CloudV2ReadyCopyBuilder {
       at.repository = entry.repository;
       const target = { repository: entry.repository, repositoryId: entry.repositoryId };
       // An organization project clones through the organization's GitHub connection; a personal one as its member.
-      const token = project.level === "personal" ? await this.deps.cloneToken(job.organizationId, project.ownerUserId!, target)
-        : this.deps.sharedCloneToken ? await this.deps.sharedCloneToken(job.organizationId, target)
-        : await this.deps.cloneToken(job.organizationId, job.createdBy ?? copyCreator(project)!, target);
+      const token = await this.token(job, project, target);
       tokens.push(token);
       const header = `Authorization: Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}\n`;
       const clone = await compute.execLong(machineId, asZeros(checkoutScript({ repository: entry.repository, ...(entry.defaultBranch ? { ref: entry.defaultBranch } : {}) },
@@ -1250,7 +1296,42 @@ export class CloudV2ReadyCopyBuilder {
       if (searched.exitCode !== 0 || searched.timedOut || !found.complete) throw failure("ready_copy_secret_search_incomplete");
     }
     at.step = "stop";
-    const saved = { repositories: result, ...await this.save(machineId, job, result, startedAt) };
+    await this.finish(machineId, job, result, await this.save(machineId, job, result, startedAt));
+  }
+
+  /** An organization project clones through the organization's GitHub connection; a personal one as its member. */
+  private token(job: CloudV2ReadyCopy, project: ReadyCopyProject, target: { repository: string; repositoryId: string }): Promise<string> {
+    return project.level === "personal" ? this.deps.cloneToken(job.organizationId, project.ownerUserId!, target)
+      : this.deps.sharedCloneToken ? this.deps.sharedCloneToken(job.organizationId, target)
+      : this.deps.cloneToken(job.organizationId, job.createdBy ?? copyCreator(project)!, target);
+  }
+
+  /** The try after a build whose setup passed and whose save failed: its machine is started, read and saved, and nothing
+   * runs twice. True when that settled this generation or queued it again as a complete build. */
+  private async fromKept(job: CloudV2ReadyCopy, project: ReadyCopyProject, at: { step: ReadyCopyStep; repository: string | null }): Promise<boolean> {
+    const { copies } = this.deps;
+    const kept = await copies.takeKept(job, readyCopyLayout(project), this.now());
+    if (!kept) return false;
+    // It clones nothing, so it asks what a clone would: whether each repository can still be read.
+    at.step = "clone";
+    for (const entry of project.repositories) {
+      at.repository = entry.repository;
+      await this.token(job, project, { repository: entry.repository, repositoryId: entry.repositoryId });
+    }
+    at.step = "stop"; at.repository = null;
+    let saved: Awaited<ReturnType<CloudV2ReadyCopyBuilder["save"]>>;
+    try { saved = await this.save(kept.machineId, job, kept.repositories, this.now(), kept.disk); }
+    catch (error) {
+      if (!(error as { useless?: boolean } | null)?.useless) throw error;
+      await copies.giveBack(job.id, kept);
+      return true;
+    }
+    await this.finish(kept.machineId, job, kept.repositories, saved);
+    return true;
+  }
+
+  private async finish(machineId: string, job: CloudV2ReadyCopy, result: ReadyCopyRepositoryResult[], stopped: Awaited<ReturnType<CloudV2ReadyCopyBuilder["save"]>>): Promise<void> {
+    const { copies } = this.deps, saved = { repositories: result, ...stopped };
     // A verification fork consumes a separate start.
     if (this.deps.verifyArchiveByFork) {
       if (!await this.mayStart(job)) return copies.deferVerification(job.id, saved);
@@ -1269,8 +1350,10 @@ export class CloudV2ReadyCopyBuilder {
    * machine hydrated with no snapshot attempt in progress, every checkout read back at its recorded commit, then a stop
    * whose own attempt completed with none reported failed during it. A stop that does not show that is not the end of a
    * long build: the same machine is started once more, and only when it has every file it had before that stop is it
-   * stopped again and judged the same way. */
-  private async save(machineId: string, job: CloudV2ReadyCopy, result: readonly ReadyCopyRepositoryResult[], startedAt: Date):
+   * stopped again and judged the same way. With `kept`, what the disk of a kept machine must read, it begins at that start.
+   *
+   * What it throws says what the machine is still good for: `kept` for the next try, or, of a kept one, `useless`. */
+  private async save(machineId: string, job: CloudV2ReadyCopy, result: ReadyCopyRepositoryResult[], startedAt: Date, kept?: string[]):
     Promise<{ stoppedAt: Date; archive: { attemptAt: string | null; status: string | null } }> {
     const { compute, logger } = this.deps, patience = { leftMs: SAVE_PATIENCE_MS };
     let since = this.now(), last: BoatInspection | null = null, attempts = new Set<number>(), stopAt: Date | null = null;
@@ -1316,27 +1399,53 @@ export class CloudV2ReadyCopyBuilder {
       tell(stopped.holds ? "saved" : stopped.failed ? "failed_attempt" : stopped.holds === null ? "unknown" : "no_completed_attempt");
       return stopped.holds ? stopped : null;
     };
-    await settle();
-    const before = await this.checkoutsRead(machineId, result, readyCopyDiskLines(randomUUID()));
-    if (before === null) { tell("checkout_missing"); throw failure("ready_copy_checkout_missing"); }
-    let stopped = await stop();
-    if (!stopped) {
-      const disk = diskRead(before);
-      if (!disk) throw failed("files_unread");
-      if (!await this.mayStart(job)) throw failed("no_free_start");
+    /** What the disk must read after a stop, once read; `useless`: this machine can't be saved, now or later. */
+    let disk = kept ?? null, useless = false;
+    const readDisk = async (mark?: string) => {
+      const read = await this.checkoutsRead(machineId, result, readyCopyDiskLines(mark));
+      return { checkouts: read !== null, disk: read === null ? null : diskRead(read) };
+    };
+    const proven = async (): Promise<BoatStop> => {
+      if (!kept) {
+        await settle();
+        const before = await readDisk(randomUUID());
+        if (!before.checkouts) { useless = true; tell("checkout_missing"); throw failure("ready_copy_checkout_missing"); }
+        disk = before.disk;
+        const stopped = await stop();
+        if (stopped) return stopped;
+        if (!disk) { useless = true; throw failed("files_unread"); }
+        if (!await this.mayStart(job)) throw failed("no_free_start");
+      }
+      patience.leftMs = Math.max(patience.leftMs, RESTART_PATIENCE_MS);
       // Within minutes of a stop Boat usually gives the same machine back; from a stop it still works on, always.
       startedAt = this.now(); restored = "";
       try { await compute.resume(machineId); await this.ready(machineId); }
-      catch (error) { throw failed("restart_failed", ` code=${code(error, "failed")}`); }
+      catch (error) { useless = !!kept; throw failed("restart_failed", ` code=${code(error, "failed")}`); }
       tell("restarted");
       await settle();
-      const read = await this.checkoutsRead(machineId, result, readyCopyDiskLines()), after = read === null ? null : diskRead(read);
-      const differs = ["mark", "home", "system"].filter((_place, index) => after?.[index] !== disk[index]);
-      if (differs.length) throw failed("files_differ", ` places=${after ? differs.join(",") : "unread"}`);
-      stopped = await stop();
+      const after = (await readDisk()).disk, differs = ["mark", "home", "system"].filter((_place, index) => after?.[index] !== disk![index]);
+      if (differs.length) { useless = true; throw failed("files_differ", ` places=${after ? differs.join(",") : "unread"}`); }
+      const stopped = await stop();
       if (!stopped) throw failure(reason);
+      return stopped;
+    };
+    try {
+      const stopped = await proven();
+      return { stoppedAt: stopped.stoppedAt ?? this.now(), archive: { attemptAt: stopped.attemptAt?.toISOString() ?? null, status: stopped.status } };
+    } catch (error) {
+      if (kept) throw Object.assign(error as Error, { useless });
+      // The setup passed: its machine waits, stopped, for the next try. That stop proves nothing, so the next try reads
+      // its files before it uses them. One that can't be read or stopped now is not kept.
+      try {
+        if (!useless && (disk ??= (await readDisk(randomUUID())).disk)) {
+          const state = (last as BoatInspection | null)?.state;
+          if (!state || state === "running" || state === "idle") await compute.stop(machineId);
+          tell("kept");
+          Object.assign(error as Error, { kept: { repositories: result, disk } });
+        }
+      } catch (reading) { tell("not_kept", ` code=${code(reading, "failed")}`); }
+      throw error;
     }
-    return { stoppedAt: stopped.stoppedAt ?? this.now(), archive: { attemptAt: stopped.attemptAt?.toISOString() ?? null, status: stopped.status } };
   }
 
   /** A read during a wait of minutes: one that Boat could not answer now is asked again. */

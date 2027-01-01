@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readyCopyStatus } from "./ready-copy-status.js";
+import { readyCopyHistory, readyCopyStatus } from "./ready-copy-status.js";
 import type { CloudV2ReadyCopy } from "./ready-copies.js";
 
 const now = new Date("2026-11-21T12:00:00Z"), day = 86_400_000;
@@ -19,12 +19,17 @@ describe("ready copy status", () => {
     expect(readyCopyStatus(history as unknown as CloudV2ReadyCopy[], retry, now, true).state).toBe(state);
   });
 
-  it("tells admins the cause and next retry, and members never a failure", () => {
+  it("names what a build cloned only once it is good, also when a failed one keeps it for its next try", () => {
+    const result = [{ repository: "withso/zeros", repositoryId: "42", branch: "main", commit: "c".repeat(40) }], dated = { startedAt: null, finishedAt: null, triggeredBy: null, setupOutput: null };
+    expect(readyCopyHistory([row(2, "failed", { ...dated, result }), row(1, "ready", { ...dated, result })], new Map()).map(entry => entry.repositories)).toEqual([null, result]);
+  });
+
+  it("tells editors the cause and next retry, and members only that an older build is still in use", () => {
     const history = [row(2, "failed", { failureReason: "ready_copy_setup_failed", failureDetail: null }), ready];
     expect(readyCopyStatus(history, retry, now, true)).toMatchObject({ state: "update_failed",
       failure: { reason: "ready_copy_setup_failed", failures: 2, nextRetryAt: retry.nextAt.toISOString() } });
-    expect(readyCopyStatus(history, retry, now, false)).toEqual({ state: "ready", updatedAt: ready.stoppedAt!.toISOString(),
-      nextUpdateAt: new Date(ready.stoppedAt!.getTime() + 7 * day).toISOString() });
+    expect(readyCopyStatus(history, retry, now, false)).toEqual({ state: "update_failed", updatedAt: ready.stoppedAt!.toISOString(), nextUpdateAt: null });
+    // A first build that failed stays out of their sight.
     expect(readyCopyStatus([history[0]!], { ...retry, nextAt: null }, now, false)).toEqual({ state: "none", updatedAt: null, nextUpdateAt: null });
     expect(readyCopyStatus([history[0]!], { ...retry, nextAt: null }, now, true).failure?.nextRetryAt).toBeNull();
   });

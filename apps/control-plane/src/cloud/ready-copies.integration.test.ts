@@ -14,7 +14,7 @@ import { FakeBoat } from "./__fixtures__/boat-fake.js";
 import { checkoutScript, CloudV2ComputerBuilder, CloudV2Computers, type CloudV2ComputerOptions } from "./computer.js";
 import type { CloudV2ComputerSourceResolver } from "./computer-provenance.js";
 import { CLOUD_V2_WORKER_TOKEN_PATH, CloudV2Lifecycle } from "./lifecycle.js";
-import { CloudV2ReadyCopies, CloudV2ReadyCopyBuilder, CloudV2ReadyCopyForks, readyCopyBaselineCommand, readyCopyLayout, READY_COPY_HISTORY_LIMIT, READY_COPY_REFRESH_STARTS, READY_COPY_RETRY_LIMIT,
+import { CloudV2ReadyCopies, CloudV2ReadyCopyBuilder, CloudV2ReadyCopyForks, readyCopyBaselineCommand, readyCopyLayout, READY_COPY_HISTORY_LIMIT, READY_COPY_KEEP_MS, READY_COPY_REFRESH_STARTS, READY_COPY_RETRY_LIMIT,
   type ReadyCopyWorkspace } from "./ready-copies.js";
 import { CloudV2ReadyCopySecrets } from "./ready-copy-secrets.js";
 import { readyCopyRestoreSource } from "./retention-restore-source.js";
@@ -325,7 +325,7 @@ d("cloud v2 ready copies", () => {
         expect(await row(1)).toMatchObject({ state: "failed", failureReason: "ready_copy_stop_incomplete" });
       });
 
-      it("gives up after its limit on an attempt that never ends, says so, and never stops or starts the machine for it", async () => {
+      it("gives up after its limit on an attempt that never ends, says so, and stops the machine only to keep it: it is never started or taken for good", async () => {
         await liveBase();
         let machine = "";
         heavySetup(id => { machine = id; boat.beginSnapshotAttempt(id); });
@@ -334,9 +334,11 @@ d("cloud v2 ready copies", () => {
         expect(await row(1)).toMatchObject({ state: "failed", failureReason: "ready_copy_archive_incomplete", failureStep: "stop" });
         expect(clock - began).toBeGreaterThanOrEqual(30 * MINUTE);
         expect(clock - began).toBeLessThan(35 * MINUTE);
-        expect(boat.calls.filter(call => call.op === "stop" && call.args[0] === machine)).toHaveLength(0);
+        expect(boat.calls.filter(call => call.op === "stop" && call.args[0] === machine)).toHaveLength(1);
         expect(resumes()).toBe(0);
-        expect(lines()).toEqual([expect.stringMatching(/ready copy save settle_timeout copy=[0-9a-f]{8} waited=\d+s hydrated=true status=in_progress attempts=1 hydrated_within=0s$/)]);
+        expect(await copies.forkable(org, zeros, new Date(clock))).toBeNull();
+        expect(lines().map(line => line.split(" ")[4])).toEqual(["settle_timeout", "kept"]);
+        expect(lines()[0]).toEqual(expect.stringMatching(/ready copy save settle_timeout copy=[0-9a-f]{8} waited=\d+s hydrated=true status=in_progress attempts=1 hydrated_within=0s$/));
       });
 
       it.each([["lands on an attempt that is then reported failed", { inProgressReads: 1, failedReads: 1 }, "failed_attempt"],
@@ -399,7 +401,7 @@ d("cloud v2 ready copies", () => {
         expect(await row(2)).toMatchObject({ state: "failed", failureReason: "ready_copy_archive_incomplete" });
         expect(await row(1)).toMatchObject({ state: "ready" });
         expect(resumes()).toBe(0);
-        expect(lines().at(-1)).toContain("ready copy save no_free_start ");
+        expect(lines().map(line => line.split(" ")[4]).slice(-2)).toEqual(["no_free_start", "kept"]);
       });
 
       it("asks Boat again when it can't answer a read during the wait, but never after the stop: that stop is not proven", async () => {
@@ -427,7 +429,200 @@ d("cloud v2 ready copies", () => {
         boat.resume = async () => { throw new HttpError(503, "provider_request_failed", "no place"); };
         await slowBuilder().tick();
         expect(await row(1)).toMatchObject({ state: "failed", failureReason: "ready_copy_archive_incomplete" });
-        expect(lines().at(-1)).toMatch(/ready copy save restart_failed .* code=provider_request_failed$/);
+        expect(lines().some(line => / save restart_failed .* code=provider_request_failed$/.test(line))).toBe(true);
+      });
+
+      it("leaves the second wait its own part when the first stop used up all of it", async () => {
+        await liveBase();
+        // The first stop's archive takes longer than every wait of it.
+        heavySetup(() => { boat.refuseNextStop = { reads: 5_000, then: "failed" }; });
+        boat.hydrationReads = 60;
+        const resume = boat.resume.bind(boat);
+        boat.resume = async (id, ttl) => { await resume(id, ttl); boat.machine(id)!.hydrateReads = 60; };
+        await slowBuilder().tick();
+        expect(lines().map(line => line.split(" ")[4])).toEqual(["settled", "stop_incomplete", "restarted", "settled", "saved"]);
+        expect(await row(1)).toMatchObject({ state: "ready" });
+      });
+
+      describe("when the save failed, its machine is kept for the next try", () => {
+        const HOUR = 60 * MINUTE;
+        const setups = () => boat.commands.filter(command => command.command.includes("pnpm install")).length;
+        const made = () => boat.calls.filter(call => ["create", "fork"].includes(call.op) && (call.args as { kind?: string }[]).some(arg => arg?.kind === "ready-copy")).length;
+        const deletions = (machine: string) => boat.calls.filter(call => call.op === "delete" && call.args[0] === machine).length;
+        /** A build whose setup passed and whose disk never came to rest; its machine. */
+        const keptBuild = async (extra: Parameters<typeof copyBuilder>[0] = {}, projectId = zeros) => {
+          heavySetup(id => { boat.machine(id)!.hydrateReads = Number.POSITIVE_INFINITY; });
+          await slowBuilder(extra).tick();
+          const failed = (await copies.list(org, projectId)).at(-1)!;
+          expect(failed).toMatchObject({ state: "failed", failureReason: "ready_copy_archive_incomplete", failureStep: "stop" });
+          expect(boat.machine(failed.machineId!)!.state).not.toMatch(/running|deleted/);
+          expect(lines().at(-1)).toMatch(/ready copy save kept /);
+          heavySetup();
+          return failed.machineId!;
+        };
+
+        it("starts it instead of running the setup again, and every fork has what the setup left", async () => {
+          await liveBase();
+          const machine = await keptBuild(), starts = resumes();
+          clock += 61 * MINUTE;
+          await slowBuilder().tick({ ifDue: true });
+          const copy = await row(2);
+          expect(copy).toMatchObject({ state: "ready", trigger: "retry", machineId: machine, result: [{ repository: "withso/zeros", checkoutFolder: "zeros/zeros", commit: "c".repeat(40) }] });
+          expect([setups(), made(), resumes() - starts]).toEqual([1, 1, 1]);
+          expect(lines().slice(-3).map(line => line.split(" ")[4])).toEqual(["restarted", "settled", "saved"]);
+          const fork = await boat.fork(machine, { kind: "ready-copy-test", organizationId: org, key: "probe", ttlSeconds: 60 });
+          expect(boat.machine(fork.sandboxId)!.files.get(chromium)).toBe("browser");
+          // One row names the machine, so it is deleted once, with the build that holds it.
+          expect(await row(1)).toMatchObject({ state: "failed", machineId: null, result: null });
+          expect(deletions(machine)).toBe(0);
+        });
+
+        it("keeps it after a stop that was not proven too, and for Retry now", async () => {
+          await liveBase();
+          const unproven = () => { boat.attemptAtStop = { inProgressReads: 0, failedReads: 1 }; };
+          heavySetup(unproven);
+          const resume = boat.resume.bind(boat);
+          boat.resume = async (...args) => { await resume(...args); unproven(); };
+          await slowBuilder().tick();
+          const { machineId } = await row(1);
+          boat.resume = resume;
+          await slowBuilder().retryNow(org, zeros, admin);
+          await slowBuilder().tick();
+          expect(await row(2)).toMatchObject({ state: "ready", trigger: "manual", machineId });
+          expect(setups()).toBe(1);
+        });
+
+        it.each<[string, () => Promise<unknown>]>([
+          ["the project is removed", () => new CloudProjects(pool).remove(org, admin, zeros)],
+          ["the setup changes again", async () => {
+            await pool.query("UPDATE cloud_project_repositories SET setup='pnpm install --prod' WHERE project_id=$1", [zeros]);
+            boat.freeStarts = { allow: async () => false };
+            await copyBuilder().reconcile(org, zeros, "setup_changed");
+          }],
+          ["a newer build is good", async () => {
+            // Renamed: its folders are others now, so the machine can't be taken over and the build runs in full.
+            await pool.query("UPDATE cloud_projects SET name='renamed' WHERE id=$1", [zeros]);
+            await copyBuilder().retryNow(org, zeros, admin);
+          }],
+          ["its time is over", async () => { boat.freeStarts = { allow: async () => false }; clock += READY_COPY_KEEP_MS + MINUTE; }],
+          ["the organization loses cloud access", () => pool.query("UPDATE organizations SET cloud_workspaces_allowed=false WHERE id=$1", [org])],
+          ["the repository's GitHub App is uninstalled", async () => {
+            await pool.query("UPDATE cloud_project_repositories SET connection=(SELECT id FROM cloud_github_installations WHERE org_id=$1 LIMIT 1) WHERE project_id=$2", [org, zeros]);
+            await pool.query("UPDATE cloud_github_installations SET state='uninstalled' WHERE org_id=$1", [org]);
+          }],
+        ])("deletes it when %s", async (_name, change) => {
+          await liveBase();
+          const machine = await keptBuild();
+          // Nothing changed yet: it stays, and no sweep has anything to do for it.
+          clock += 30 * MINUTE;
+          await copyBuilder().tick();
+          expect(deletions(machine)).toBe(0);
+          await change();
+          await copyBuilder().tick({ ifDue: true });
+          expect(boat.machine(machine)!.state).toBe("deleted");
+          expect(deletions(machine)).toBe(1);
+          await copyBuilder().tick();
+          expect(deletions(machine)).toBe(1);
+          expect([...boat.machines.values()].filter(entry => entry.labels["zeros-kind"] === "ready-copy" && entry.state !== "deleted").length)
+            .toBe((await copies.list(org)).filter(copy => copy.state === "ready").length);
+        });
+
+        it("deletes it when a personal project's member leaves", async () => {
+          await liveBase();
+          await pool.query("DELETE FROM cloud_v2_ready_copies WHERE project_id=$1", [zeros]);
+          const mine = await project([{ repository: "withso/notes", setup: "pnpm install" }], { level: "personal", owner: member });
+          await copyBuilder().queueFirst(org, mine);
+          const machine = await keptBuild({}, mine);
+          await pool.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [org, member]);
+          await copyBuilder().tick({ ifDue: true });
+          expect(boat.machine(machine)!.state).toBe("deleted");
+        });
+
+        it.each<[string, (machine: string) => void]>([
+          ["lacks a file it had", machine => { const kept = boat.machine(machine)!; (kept.archive ?? kept.files).delete(chromium); kept.files.delete(chromium); }],
+          ["can't be started", () => { const resume = boat.resume.bind(boat); boat.resume = async () => { boat.resume = resume; throw new CloudProviderError("provider_not_found", "gone", false, { httpStatus: 404 }); }; }],
+        ])("never uses it when it %s: it is deleted, and the same try becomes a complete build", async (_name, spoil) => {
+          await liveBase();
+          const machine = await keptBuild();
+          spoil(machine);
+          clock += 61 * MINUTE;
+          await slowBuilder().tick();
+          expect(await row(2)).toMatchObject({ state: "building", startedAt: null, machineId: null });
+          expect(boat.machine(machine)!.state).toBe("deleted");
+          expect(deletions(machine)).toBe(1);
+          await slowBuilder().tick();
+          const copy = await row(2);
+          expect(copy).toMatchObject({ state: "ready" });
+          expect(copy.machineId).not.toBe(machine);
+          expect([setups(), made()]).toEqual([2, 2]);
+          expect(boat.machine(copy.machineId!)!.files.get(chromium)).toBe("browser");
+        });
+
+        it("keeps it for one try only: when that one isn't saved either, it is deleted and the next one is complete", async () => {
+          await liveBase();
+          const machine = await keptBuild();
+          clock += 61 * MINUTE;
+          boat.hydrationReads = Number.POSITIVE_INFINITY;
+          await slowBuilder().tick();
+          expect(await row(2)).toMatchObject({ state: "failed", failureReason: "ready_copy_archive_incomplete", failureStep: "stop" });
+          expect(boat.machine(machine)!.state).toBe("deleted");
+          boat.hydrationReads = 0;
+          clock += 2 * HOUR + MINUTE;
+          await slowBuilder().tick();
+          expect(await row(3)).toMatchObject({ state: "ready" });
+          expect(setups()).toBe(2);
+        });
+
+        it("takes it over only while the project's repositories can still be read", async () => {
+          await liveBase();
+          const machine = await keptBuild(), starts = resumes();
+          clock += 61 * MINUTE;
+          await slowBuilder({ cloneToken: async () => { throw new HttpError(403, "github_access_lost", "no access"); } }).tick();
+          expect(await row(2)).toMatchObject({ state: "failed", failureReason: "github_access_lost", failureRepository: "withso/zeros", failureStep: "clone" });
+          expect(resumes()).toBe(starts);
+          expect(boat.machine(machine)!.state).toBe("deleted");
+        });
+
+        it("leaves no machine behind when the server stops in the middle of that try", async () => {
+          await liveBase();
+          const machine = await keptBuild();
+          clock += 61 * MINUTE;
+          // The server is gone once the machine is started: nothing of that try is written any more.
+          const gone = new CloudV2ReadyCopies(pool);
+          gone.fail = async () => {}; gone.giveBack = async () => {};
+          const resume = boat.resume.bind(boat), stop = boat.delete.bind(boat);
+          boat.resume = async () => { throw new Error("stopped"); };
+          boat.delete = async () => { throw new Error("stopped"); };
+          await slowBuilder({ copies: gone }).tick();
+          boat.resume = resume; boat.delete = stop;
+          expect(await row(2)).toMatchObject({ state: "building", machineId: machine });
+          clock += 6 * MINUTE;
+          await pool.query("UPDATE cloud_v2_ready_copies SET heartbeat_at=started_at WHERE state='building'");
+          await slowBuilder().tick();
+          expect(await row(2)).toMatchObject({ state: "failed", failureReason: "ready_copy_interrupted" });
+          expect(boat.machine(machine)!.state).toBe("deleted");
+        });
+
+        it.each<[string, () => void]>([
+          ["the setup failed", () => { boat.script = (_machine, command) => command.includes("pnpm install") ? { exitCode: 1, stdout: "", timedOut: false } : undefined; }],
+          ["a checkout reads another commit", () => { boat.script = (machine, command) => { if (command.includes("rm -rf /tmp/zeros-command-input-*")) machine.files.set(checkout, "d".repeat(40)); return undefined; }; }],
+          ["the second start lost a file", () => {
+            heavySetup(() => { boat.attemptAtStop = { inProgressReads: 0, failedReads: 1 }; });
+            const resume = boat.resume.bind(boat);
+            boat.resume = async (id, ttl) => { await resume(id, ttl); boat.machine(id)!.files.delete(chromium); };
+          }],
+          ["Boat doesn't take its stop", () => {
+            heavySetup(id => { boat.machine(id)!.hydrateReads = Number.POSITIVE_INFINITY; });
+            boat.stop = async () => { throw new CloudProviderError("provider_request_failed", "no", true, { httpStatus: 503 }); };
+          }],
+        ])("doesn't keep a machine when %s", async (_name, arrange) => {
+          await liveBase();
+          arrange();
+          await slowBuilder().tick();
+          const failed = await row(1);
+          expect(failed).toMatchObject({ state: "failed", result: null });
+          expect(boat.machine(failed.machineId!)!.state).toBe("deleted");
+        });
       });
     });
 
