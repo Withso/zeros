@@ -4,6 +4,10 @@ import ZerosCore
 struct StartingSession: View {
     let item: WorkspaceStart
     let scope: OrganizationStores
+    let replaced: (WorkspaceStart) -> Void
+    @State private var editingSource: NewSessionStart?
+    @State private var proposedSource: NewSessionStart?
+    @State private var confirmSource = false
     @State private var focused = false
     @State private var picking = false
     @State private var safeBottom: CGFloat = 0
@@ -85,6 +89,28 @@ struct StartingSession: View {
             finishVoice()
             item.focused = false
         }
+        .sheet(isPresented: Binding(get: { editingSource != nil }, set: { if !$0 { editingSource = nil } }),
+               onDismiss: { confirmSource = proposedSource != nil }) {
+            if let source = editingSource {
+                let key = source.scope
+                NewSessionStartPicker(store: scope.workspaces, repository: key.repository, projectID: key.projectID,
+                                      defaultBranch: nil, selected: source.branch, repositoryID: key.repositoryID,
+                                      current: source, allowPullRequests: false, allowTarget: false) { pick in
+                    guard allowed, let name = pick.branch ?? scope.workspaces.starts[key]?.branches.value?.reportedDefault,
+                          name != source.branch, key.accepts(name) else { return }
+                    proposedSource = source.choosing(name)
+                }
+            }
+        }
+        .confirmationDialog("Send with this branch?", isPresented: $confirmSource, titleVisibility: .visible) {
+            Button("Send") {
+                if allowed, let pick = proposedSource, let next = scope.newWorkspace.resendShared(item, from: pick, in: scope) {
+                    replaced(next)
+                }
+            }
+        } message: {
+            if let pick = proposedSource { Text(verbatim: pick.scope.repository + " · " + (pick.branch ?? "")) }
+        }
         .sheet(isPresented: $picking) {
             if case .closed = item.startNotice, let source = item.receipt.starts?.first {
                 NewSessionStartPicker(store: scope.workspaces, repository: source.scope.repository, projectID: source.scope.projectID,
@@ -116,6 +142,15 @@ struct StartingSession: View {
         } else if let refusal = progress.refusal {
             Text(CreateFailure.refused(refusal.code).message).font(.subheadline)
             if item.preview.isEmpty { check } else { waiting }
+            if progress.shared == true, item.destination == nil { branchRepair }
+        } else if progress.sharedIssue == .source {
+            Text("Check the starting branch.").font(.subheadline)
+            if item.preview.isEmpty { check } else { waiting }
+            branchRepair
+        } else if progress.sharedIssue == .model {
+            if item.preview.isEmpty { check } else { waiting }
+            if let options = scope.shareModels { replacement(options) }
+            else { Text("Waiting for a model").font(.subheadline) }
         } else if progress.phase == .stopped {
             if item.preview.isEmpty { pill } else { waiting }
         } else if let notice = item.startNotice {
@@ -147,6 +182,19 @@ struct StartingSession: View {
         } else {
             waiting
         }
+    }
+
+    private var branchRepair: some View {
+        Menu("Start from") {
+            ForEach(item.receipt.starts ?? [], id: \.scope) { row in
+                Button(row.scope.repository) {
+                    proposedSource = nil
+                    editingSource = row.start
+                }
+            }
+        }
+        .buttonStyle(.glass).frame(minHeight: 44)
+        .disabled(!allowed || item.flight != nil || !scope.chats.online)
     }
 
     private var correction: CloudAgentOptions? {
@@ -193,6 +241,10 @@ struct StartingSession: View {
         if let issue = progress.accessIssue, let project = item.receipt.project { return issue.message(for: project) }
         if progress.refusal != nil || progress.confirmingAgent == true { return String(localized: "Not sent") }
         if progress.phase == .uncertain {
+            if progress.sharedIssue == .source { return String(localized: "Check the starting branch.") }
+            if progress.sharedIssue == .model || (progress.shared == true && item.receipt.correctionWorkspaceID != nil) {
+                return String(localized: "Choose an available model or setting.")
+            }
             if item.receipt.correctionWorkspaceID != nil {
                 if correction?.offeredAgents.isEmpty == true {
                     return String(localized: "No agent is set up. Add one in Zeros on your Mac.")

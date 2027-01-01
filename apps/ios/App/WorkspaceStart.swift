@@ -9,9 +9,13 @@ nonisolated struct WorkspaceProgress: Codable, Sendable {
     let since: Date
     var phase = Phase.creating
     var created: CloudWorkspaceDocument?
+    var shared: Bool?
+    enum ShareIssue: String, Codable, Sendable { case model, source }
+    var sharedIssue: ShareIssue?
     var submitted = false
     var committed = false
     var keepUnsent: Bool?
+    var keptFiles: [ComposerItem]?
     var firstID: String?
     var unreadable: Int?
     var stopCount: String?
@@ -154,7 +158,7 @@ final class WorkspaceStart: AttachmentComposer {
             clock.manualRetry = true
         }
         if clock.manualRetry == true { clock.phase = .uncertain }
-        if clock.refusal != nil { clock.end = .failed }
+        if clock.refusal != nil, clock.shared != true { clock.end = .failed }
         self.progress = clock
         posted = clock.submitted || receipt.workspace != nil
         messages = saved.waiting
@@ -183,10 +187,12 @@ final class WorkspaceStart: AttachmentComposer {
     }
 
     func remove(_ message: PendingMessage, edit: Bool) {
-        guard editable, handing != message.id, let index = messages.firstIndex(of: message) else { return }
+        guard editable, !edit || message.sharedFiles.isEmpty || progress.keepUnsent == true,
+              handing != message.id, let index = messages.firstIndex(of: message) else { return }
         messages.remove(at: index)
         if progress.firstID == message.id { progress.firstID = messages.first?.id }
         if edit {
+            if !message.sharedFiles.isEmpty { progress.keptFiles = message.sharedFiles }
             words = ComposerText([message.text, composedText].filter { !$0.isEmpty }.joined(separator: "\n\n"))
             selection = NSRange(location: composedText.utf16.count, length: 0)
             let later = attachments
@@ -227,6 +233,7 @@ final class WorkspaceStart: AttachmentComposer {
 
     private func active(_ scope: OrganizationStores) -> Bool {
         !Task.isCancelled && scope.startsActive && scope.newWorkspace === home && scope.canStartWorkspace
+            && (progress.shared != true || scope.canReceiveShares)
             && scope.authorizes(.starting(scope.key, id)) && opened == nil && !returned
     }
 
@@ -370,21 +377,26 @@ final class WorkspaceStart: AttachmentComposer {
 
     func retry(in scope: OrganizationStores) {
         guard active(scope), flight == nil else { return }
-        if progress.refusal != nil { returnRefused(); return }
+        if progress.refusal != nil, progress.shared != true { returnRefused(); return }
         guard scope.chats.online else { return }
+        if progress.shared == true, progress.refusal != nil {
+            progress.refusal = nil
+            if destination == nil { progress.submitted = false; posted = false }
+            home?.changed()
+        }
         check(in: scope, refresh: true)
     }
 
     private func refuse(_ code: String, repository: String?, branch: String?) {
         progress.refusal = .init(code: code, repository: repository, branch: branch)
         progress.phase = .uncertain
-        progress.end = .failed
+        if progress.shared != true { progress.end = .failed }
         home?.changed()
         if !presented || code == "repository_branch_not_found" { returnRefused() }
     }
 
     private func returnRefused() {
-        guard let refusal = progress.refusal, let home, !dictating,
+        guard progress.shared != true, let refusal = progress.refusal, let home, !dictating,
               !attachments.contains(where: { $0.state == .preparing }) else { return }
         if refusal.code == "repository_branch_not_found" {
             returned = home.reject(self, repository: refusal.repository, branch: refusal.branch)
@@ -446,7 +458,27 @@ final class WorkspaceStart: AttachmentComposer {
         flight = Task { [self, scope] in
             defer { if !Task.isCancelled { flight = nil } }
             do {
-                if delivering, !progress.submitted, receipt.project != nil, scope.newWorkspace.projects.rows == nil {
+                if delivering, progress.shared == true, !progress.submitted, destination == nil {
+                    let picks = receipt.starts?.map(\.start) ?? []
+                    if refresh || !scope.newWorkspace.projects.confirmedForShare || scope.shareModels == nil {
+                        await scope.refreshSharing(for: picks)
+                    }
+                    if active(scope), scope.ownsSharedSources(picks, legacy: receipt.project == nil),
+                       shareIssue(in: scope) == .source {
+                        for pick in picks where scope.workspaces.starts[pick.scope] == nil {
+                            guard active(scope), scope.chats.online else { return }
+                            await scope.workspaces.starts.load(pick.scope, pulls: false)
+                        }
+                    }
+                    guard active(scope), scope.chats.online else { return }
+                    progress.sharedIssue = shareIssue(in: scope)
+                    if progress.sharedIssue != nil {
+                        update(.uncertain)
+                        try await checkpoint(scope)
+                        return
+                    }
+                }
+                if delivering, progress.shared != true, !progress.submitted, receipt.project != nil, scope.newWorkspace.projects.rows == nil {
                     await scope.newWorkspace.projects.refresh(in: scope)
                     await scope.newWorkspace.projects.agents.waitForLoad()
                     guard active(scope) else { return }
@@ -516,7 +548,7 @@ final class WorkspaceStart: AttachmentComposer {
             }
             if fresh {
                 guard let projects = home?.projects, projects.permits(receipt.choice),
-                      projects.canStart(request, from: receipt.project) else {
+                      (progress.shared == true ? shareIssue(in: scope) == nil : projects.canStart(request, from: receipt.project)) else {
                     progress.submitted = false
                     throw SendError.notSaved
                 }
@@ -698,6 +730,7 @@ final class WorkspaceStart: AttachmentComposer {
               progress.created?.repository.caseInsensitiveCompare(first) == .orderedSame,
               names.map({ $0.lowercased() }) == actual.map({ $0.lowercased() }),
               request.projectId == nil || row.projectId == request.projectId,
+              progress.shared != true || selections.allSatisfy({ $0.scope.projectID == nil || $0.scope.projectID == row.projectId }),
               request.sourceBranch == nil || row.sourceExisting != false else { return false }
         for (index, name) in names.enumerated() {
             let source = row.repositories?[index]
@@ -796,7 +829,30 @@ final class WorkspaceStart: AttachmentComposer {
         home?.changed()
     }
 
+    private func shareIssue(in scope: OrganizationStores) -> WorkspaceProgress.ShareIssue? {
+        let picks = receipt.starts?.map(\.start) ?? []
+        guard scope.ownsSharedSources(picks, legacy: receipt.project == nil) else { return .source }
+        guard let choice = receipt.choice, scope.shareModels?.sharedChoice(choice) != nil else { return .model }
+        guard let options = scope.shareOptions, let project = options.projects.first(where: {
+            $0.sources.map(\.id) == picks.map(\.scope)
+        }), options.permits(project, starts: picks, choice: choice) else { return .source }
+        return nil
+    }
+
     func replaceAgent(_ choice: AgentChoice, in scope: OrganizationStores) {
+        if progress.shared == true, destination == nil {
+            guard active(scope), flight == nil, progress.end == nil, progress.keepUnsent != true,
+                  progress.sharedIssue == .model,
+                  let models = scope.shareModels, var next = models.choice(preferring: choice),
+                  choice.agent == next.agent, choice.model.isEmpty || choice.model == next.model,
+                  let agent = models.agent(next.agent) else { return }
+            next.permissionMode = ""
+            receipt = receipt.replacingAgent(with: next, name: AgentNames.product(agentID: agent.id, name: agent.name))
+            progress.sharedIssue = nil
+            progress.manualRetry = true
+            home?.changed()
+            return
+        }
         guard active(scope), flight == nil, progress.end == nil, progress.keepUnsent != true,
               let workspace = receipt.workspace, scope.mayWrite(in: workspace),
               receipt.correctionWorkspaceID == workspace.workspaceID,
@@ -849,12 +905,17 @@ extension WorkspaceStart {
 
         let projects = scope.newWorkspace.projects
         progress.confirmingAgent = nil
+        if progress.shared == true {
+            guard let reader = scope.recovery as? any ProjectReads else { throw SendError.notSaved }
+            await projects.agents.reload { try await reader.connections(scope.key) }
+            guard allowed(), !projects.agents.missed, projects.agents.value != nil else { throw SendError.notSaved }
+        }
         var choice = receipt.choice
         switch read {
         case .options(let options):
             guard options.workspaceId == chat.workspace.workspaceID else { throw SendError.notSaved }
             let available = projects.agents.value?.options(using: options) ?? options
-            choice = available.requested(choice, keeping: nil)
+            choice = progress.shared == true ? available.sharedChoice(choice) : available.requested(choice, keeping: nil)
             guard let choice, available.missing(agent: choice.agent, model: choice.model) == nil,
                   projects.permits(choice) else {
                 receipt.correctionWorkspaceID = chat.workspace.workspaceID
@@ -865,6 +926,12 @@ extension WorkspaceStart {
             }
             receipt.correctionWorkspaceID = nil
         case .notServed:
+            if progress.shared == true {
+                receipt.correctionWorkspaceID = chat.workspace.workspaceID
+                update(.uncertain)
+                try await checkpoint(scope)
+                return
+            }
             if choice == nil { choice = AgentChoice(agent: CloudAgentID.claude.rawValue, model: "", permissionMode: "") }
         }
         guard projects.permits(choice), choice != nil, receipt.correctionWorkspaceID == nil else { throw SendError.notSaved }
@@ -917,8 +984,9 @@ extension WorkspaceStart {
             try await store.saveStart(StartNotice(chatID: chat.chatID, unreadable: progress.unreadable, firstID: progress.firstID))
             await workspaces.hintsRead()
             guard allowed(), resource === workspaces.agentOptions(chat.workspace), projects.permits(choice),
-                  !store.sender.queue.isFull, let options = store.sendOptions(read) else { throw SendError.notSaved }
-            if message.attachments.isEmpty {
+                  !store.sender.queue.isFull, let options = store.sendOptions(read),
+                  progress.shared != true || options == choice.flatMap({ SendOptions($0) }) else { throw SendError.notSaved }
+            if message.attachments.isEmpty && message.sharedFiles.isEmpty {
                 admittingFirst = true
                 try await store.sender.send(SendContent(sent: message.text, attachments: []), options: options, id: message.id,
                                             initialStopCount: count)
@@ -983,7 +1051,9 @@ extension WorkspaceStart {
         let original = words
         let text = words.isBlank ? ComposerText() : words, tiles = attachments
         let caret = text.isBlank ? NSRange() : selection
-        let next = WorkspaceProgress.DraftCopy(text: text, tiles: tiles.map { .init(id: $0.id, name: $0.name) })
+        let shared = progress.keptFiles ?? []
+        let first = shared.map { WorkspaceProgress.DraftCopy.Tile(id: $0.id, name: $0.name) }
+        let next = WorkspaceProgress.DraftCopy(text: text, tiles: first + tiles.map { .init(id: $0.id, name: $0.name) })
         // Persist ownership before publishing any part of the copy. A previous
         // version could have finished copying without recording the handoff.
         func checkDestination() async throws {
@@ -993,10 +1063,18 @@ extension WorkspaceStart {
                   previous.map({ next.matches($0.text, $0.items) }) ?? true else { throw SendError.notSaved }
         }
         try await checkDestination()
-        if !text.isBlank || !tiles.isEmpty {
+        if !text.isBlank || !tiles.isEmpty || !shared.isEmpty {
             progress.staged = next
             try await checkpoint(scope)
             try await checkDestination()
+        }
+        // A parked share stays private until the exact destination can keep its unsent copy.
+        for item in shared {
+            try await composer.files.stageSharedFile(item, in: chat)
+            try await checkDestination()
+        }
+        for item in shared where !composer.items.contains(where: { $0.id == item.id }) {
+            guard composer.hold(item) else { throw SendError.notSaved }
         }
         composer.text = text
         composer.selection = caret
@@ -1015,6 +1093,7 @@ extension WorkspaceStart {
         let draft = try await composer.files.draft(chat)
         guard allowed(), !dictating, words == original, composer.text == text, tiles == attachments, messages.isEmpty else { return }
         guard next.matches(draft?.text ?? ComposerText(), draft?.items ?? []),
+              shared.allSatisfy({ item in draft?.items.contains { $0.id == item.id && $0.file == item.id } == true }),
               tiles.allSatisfy({ tile in draft?.items.contains { $0.id == tile.id && (tile.prepared == nil || $0.file == tile.id) } == true })
         else { throw SendError.notSaved }
         // Commit the ownership change before exposing an editable chat. An interrupted cleanup

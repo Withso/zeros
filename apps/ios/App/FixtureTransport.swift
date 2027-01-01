@@ -4,6 +4,7 @@ import Synchronization
 import ZerosCore
 
 actor FixtureTransport: ShellTransport {
+    @MainActor static let shareProbe = ProcessInfo.processInfo.arguments.contains("-fixture-share") ? TransferProbe() : nil
     nonisolated let chatEvents = AsyncStream<AccountStreamEffect>.makeStream()
     private static let workingAfterSend = ProcessInfo.processInfo.arguments.contains("-fixture-working-after-send")
     private static let compacting = ProcessInfo.processInfo.arguments.contains("-fixture-compacting")
@@ -315,6 +316,7 @@ actor FixtureTransport: ShellTransport {
         row["name"] = "New workspace"
         row["repository"] = request.repository
         if let project = request.projectId { row["projectId"] = project }
+        if projectScenario == "wrongShareProject" { row["projectId"] = "77777777-0000-4000-8000-000000000002" }
         let branch = request.sourceBranch ?? ("zeros/new-workspace-" + String(id.prefix(8)))
         row["branch"] = branch
         row["baseBranch"] = request.baseBranch ?? request.repositories?.first?.baseBranch ?? "trunk"
@@ -724,7 +726,11 @@ actor FixtureTransport: ShellTransport {
     private let viewerAsk: Bool
     private let steerStatus: String?
 
-    init(viewerQuestion: Bool = ProcessInfo.processInfo.arguments.contains("-fixture-viewer-question"), steerStatus: String? = nil) {
+    private let shareUploads: Bool
+
+    init(viewerQuestion: Bool = ProcessInfo.processInfo.arguments.contains("-fixture-viewer-question"), steerStatus: String? = nil,
+         shareUploads: Bool = ProcessInfo.processInfo.arguments.contains("-fixture-share")) {
+        self.shareUploads = shareUploads
         self.steerStatus = steerStatus
         if Self.slow.contains("-fixture-new-chat-photo") { listScenario = "new-chat-files" }
         viewerAsk = Self.viewerApproval || viewerQuestion
@@ -1056,7 +1062,8 @@ actor FixtureTransport: ShellTransport {
         // A kept pull draft uploads its tiles through the session composer before any prompt is sent.
         let pullWorkspace = created.contains { $0["id"] as? String == key.workspaceID && $0["sourceExisting"] as? Bool == true }
         return FixtureBridge(answered: answeredAsks, uploads: uploads, pullWorkspace: pullWorkspace,
-                             newChatFiles: newChatFiles, upgrade: upgrade) { [weak self] frame in
+                             newChatFiles: newChatFiles, shareUploads: shareUploads && startCheckouts[key.workspaceID] != nil,
+                             upgrade: upgrade) { [weak self] frame in
             await self?.startReply(frame, in: key)
         }
     }
@@ -1243,6 +1250,9 @@ actor FixtureTransport: ShellTransport {
             written.append((key.workspace.workspaceID, key.chatID, prompt.userMessageId, message, prompt.startedAt))
         }
         sentAttachments.append(prompt.bubble?.attachments?.map(\.name) ?? [])
+        if let probe = await Self.shareProbe {
+            await probe.observe(prompt.bubble?.attachments?.count == 1 ? .accepted(receipt) : .refused("attachment_missing"))
+        }
         return listScenario == "lost" ? .lost : .accepted(receipt)
     }
 
@@ -1277,6 +1287,14 @@ actor FixtureTransport: ShellTransport {
             agent("codex", "Codex", [model("gpt-5.5", "GPT-5.5", ["low", "medium", "high"], "high")]),
             agent("cursor", "Cursor", []),
         ]
+        if projectScenario == "lostEffort", startCheckouts[key.workspaceID] != nil {
+            agents[0] = agent("claude", "Claude", [model("claude-opus-5-5", "Claude Opus 5.5", ["medium"], "medium")])
+        }
+        if projectScenario == "lostFast" || projectScenario == "fastRestored" {
+            var opus = model("claude-opus-5-5", "Claude Opus 5.5", levels, "medium")
+            opus["supportsFast"] = projectScenario == "fastRestored" || startCheckouts[key.workspaceID] == nil
+            agents[0] = agent("claude", "Claude", [opus])
+        }
         if projectScenario == "noModels", startCheckouts[key.workspaceID] != nil {
             agents = [agent("claude", "Claude", []), agent("codex", "Codex", [])]
         }
@@ -1338,14 +1356,16 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
     private let uploads: FixtureAttachments
     private let pullWorkspace: Bool
     private let newChatFiles: Bool
+    private let shareUploads: Bool
 
     private let startReply: (@Sendable (CloudJSONValue) async -> CloudJSONValue?)?
 
-    init(answered: Answered, uploads: FixtureAttachments, pullWorkspace: Bool, newChatFiles: Bool,
+    init(answered: Answered, uploads: FixtureAttachments, pullWorkspace: Bool, newChatFiles: Bool, shareUploads: Bool,
          upgrade: URLRequest? = nil,
          startReply: (@Sendable (CloudJSONValue) async -> CloudJSONValue?)? = nil) {
         self.startReply = startReply
         self.newChatFiles = newChatFiles
+        self.shareUploads = shareUploads
         self.uploads = uploads
         self.pullWorkspace = pullWorkspace
         let names = upgrade?.value(forHTTPHeaderField: "X-Zeros-Client-Features") ?? ""
@@ -1596,7 +1616,7 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             }
             push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "file.read", "result": result])
         case "WORKSPACE_REQUEST" where frame["op"] as? String == "attachment.write"
-            && (pullWorkspace || newChatFiles || FixtureTransport.uploadAfterNext || FixtureTransport.fullPhoto || FixtureTransport.reviews
+            && (shareUploads || pullWorkspace || newChatFiles || FixtureTransport.uploadAfterNext || FixtureTransport.fullPhoto || FixtureTransport.reviews
                 || FixtureTransport.quoteBack || StartUploadProbe.enabled
                 || ProcessInfo.processInfo.arguments.contains("-fixture-new-attachments")):
             if FixtureTransport.resumeFile { return try writePart(frame) }

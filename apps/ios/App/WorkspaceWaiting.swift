@@ -50,9 +50,9 @@ extension SessionQueuedMessage {
     init(pending: PendingMessage, editable: Bool, retry: Bool = false) {
         id = pending.id
         text = pending.text
-        attachments = pending.attachments.map(\.name)
+        attachments = pending.names
         canSendNow = retry
-        canChange = editable
+        canChange = editable && pending.sharedFiles.isEmpty
         canDelete = editable
         movable = false
         canGoFirst = false

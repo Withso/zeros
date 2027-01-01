@@ -168,6 +168,7 @@ private extension NewSessionSnapshot {
             current.returnedFailure = saved.returnedFailure
             current.returnedDraft = saved.returnedDraft
         }
+        current.sharedReceipts = saved.sharedReceipts
         current.needsCleanup = saved.needsCleanup
         if current.waiting.isEmpty { current.waiting = saved.waiting }
         if !typed { current.text = saved.text }

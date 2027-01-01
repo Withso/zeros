@@ -15,11 +15,21 @@ final class ShareIntake {
     /// doesn't hold up the others.
     func read(_ providers: [NSItemProvider], into share: ComposerShare) {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var text: [NSItemProvider] = []
         for provider in providers {
-            switch Self.kind(provider) {
-            case .file: add(provider, to: share)
-            case .link: Task { if let words = await Self.link(provider) { share.add(words: words) } }
-            case .words: Task { if let words = await Self.words(provider) { add(words, to: share) } }
+            if Self.kind(provider) == .file { add(provider, to: share) }
+            else { text.append(provider) }
+        }
+        guard !text.isEmpty else { return }
+        share.reading += 1
+        Task {
+            defer { share.reading -= 1 }
+            for provider in text {
+                if Self.kind(provider) == .link {
+                    if let words = await Self.link(provider) { share.add(words: words) }
+                } else if let words = await Self.words(provider), SharedInbox.safeWords(words) {
+                    add(words, to: share)
+                }
             }
         }
     }
@@ -79,30 +89,41 @@ final class ShareIntake {
         let type = Self.type(provider), id = Self.newID()
         let name = type == .image ? "Photo.png" : ComposerProvider.name(provider)
         // A refused one is refused before any of it is read.
+        guard SharedInbox.safeWords(name) else { return }
         let allowed = AttachmentPolicy.verdict(name: name, mimeType: type?.preferredMIMEType, size: 0) == .allowed
         share.add(Self.item(id, name, type, size: 0, allowed ? .preparing : .notAllowed))
         guard allowed else { return }
         Task {
+            // A removed tile may finish reading after Send moved the folder.
+            let part = URL.temporaryDirectory.appending(path: id)
+            defer { try? FileManager.default.removeItem(at: part) }
             let place = folder.appending(path: id)
-            guard let copy = await Self.copy(provider, type, to: place) else {
+            guard let copy = await Self.copy(provider, type, to: part) else {
                 share.update(Self.item(id, name, type, size: 0, .notFound))
                 return
             }
             // What was read has an ending; the name from the other app may lack one.
             let read = UTType(filenameExtension: copy.ending) ?? type
             let full = copy.name ?? (name as NSString).deletingPathExtension + "." + copy.ending
+            guard SharedInbox.safeWords(full) else {
+                share.remove(id)
+                return discard(id)
+            }
             let state: ComposerItem.State = switch AttachmentPolicy.verdict(
                 name: full, mimeType: read?.preferredMIMEType, size: copy.size) {
             case .allowed: .waiting
             case .tooLarge: .tooLarge
             case .notAllowed: .notAllowed
             }
-            // Nil once you took it away while it was read.
-            guard share.update(Self.item(id, full, read, size: copy.size, state)), state == .waiting else {
-                return discard(id)
+            guard share.items.contains(where: { $0.id == id }) else { return }
+            if state == .waiting, rename(part.path, place.path) != 0 {
+                share.update(Self.item(id, full, read, size: 0, .notFound))
+                return
             }
-            if let read, read.conforms(to: .image) || read.conforms(to: .movie) {
-                pictures[id] = await Self.picture(of: place, read)
+            share.update(Self.item(id, full, read, size: copy.size, state))
+            if state == .waiting, let read, read.conforms(to: .image) || read.conforms(to: .movie) {
+                let image = await Self.picture(of: place, read)
+                if share.items.contains(where: { $0.id == id }) { pictures[id] = image }
             }
         }
     }
@@ -163,10 +184,15 @@ final class ShareIntake {
 
     /// The copy shares the original's room on disk.
     nonisolated private static func keep(_ file: URL, at place: URL) -> Copy? {
+        guard file.isFileURL else { return nil }
         let mayRead = file.startAccessingSecurityScopedResource()
         defer { if mayRead { file.stopAccessingSecurityScopedResource() } }
-        guard (try? FileManager.default.copyItem(at: file, to: place)) != nil,
-              let size = try? place.resourceValues(forKeys: [.fileSizeKey]).fileSize else { return nil }
+        guard (try? AttachmentFile(file)) != nil,
+              (try? FileManager.default.copyItem(at: file, to: place)) != nil,
+              let size = try? AttachmentFile(place).size else {
+            try? FileManager.default.removeItem(at: place)
+            return nil
+        }
         return Copy(ending: file.pathExtension, size: size)
     }
 

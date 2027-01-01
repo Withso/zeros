@@ -23,9 +23,12 @@ nonisolated struct NewSessionSnapshot: Sendable {
     var returnedDraft: WorkspaceProgress.DraftCopy?
     var progress: WorkspaceProgress?
     var starts: [NewSessionSnapshot] = []
+    var sharedReceipts: Set<String> = []
 
     var fileIDs: Set<String> {
         Set(attachments.compactMap { $0.prepared?.id } + waiting.flatMap { $0.attachments.map(\.id) }).union(starts.flatMap(\.fileIDs))
+            .union(waiting.flatMap { $0.sharedFiles.map(\.id) })
+            .union(progress?.keptFiles?.map(\.id) ?? [])
     }
 }
 
@@ -46,6 +49,7 @@ nonisolated struct NewSessionStorage: Sendable {
     private struct Message: Codable {
         let id: String
         let text: String
+        var sharedFiles: [ComposerItem]?
     }
 
     private struct Record: Codable {
@@ -72,6 +76,7 @@ nonisolated struct NewSessionStorage: Sendable {
         var returnedDraft: WorkspaceProgress.DraftCopy?
         var progress: WorkspaceProgress?
         var starts: [Record]?
+        var sharedReceipts: Set<String>?
     }
 
     // Stop must survive process termination before even the next actor hop. The
@@ -79,6 +84,7 @@ nonisolated struct NewSessionStorage: Sendable {
     private struct Stop: Codable {
         let record: Record
         let files: [String: Data]
+        var pendingShares: Set<String>?
     }
 
     private func encodePage(_ draft: NewSessionSnapshot, copied: Set<String>) throws -> Stop {
@@ -91,7 +97,10 @@ nonisolated struct NewSessionStorage: Sendable {
     }
 
     func recordStop(_ draft: NewSessionSnapshot, copied: Set<String>) throws {
-        let data = try PropertyListEncoder().encode(encodePage(draft, copied: copied))
+        var page = try encodePage(draft, copied: copied)
+        // A Stop can precede the private file copy. The inbox still owns those bytes.
+        page.pendingShares = Set(draft.starts.flatMap { $0.waiting.flatMap { $0.sharedFiles.map(\.id) } }).subtracting(copied)
+        let data = try PropertyListEncoder().encode(page)
         try cache.attachments.recordStop(data, account: owner.account, organizationID: owner.organizationID)
     }
 
@@ -113,6 +122,13 @@ nonisolated struct NewSessionStorage: Sendable {
             if saved?.stopID != id {
                 for (key, file) in stop.files {
                     try await cache.attachments.saveNewSessionFile(file, id: key, account: owner.account, organizationID: owner.organizationID)
+                }
+                if let pending = stop.pendingShares, !pending.isEmpty {
+                    for start in stop.record.starts ?? [] {
+                        for item in start.waiting.flatMap({ $0.sharedFiles ?? [] }) where pending.contains(item.id) {
+                            try await copyShared(item, receipt: start.receipt)
+                        }
+                    }
                 }
                 saved = stop.record
             }
@@ -177,7 +193,7 @@ nonisolated struct NewSessionStorage: Sendable {
             choice = AgentChoice(agent: agent, model: model, effort: record.effort, speed: record.speed, permissionMode: record.permission ?? "")
         }
         let waiting = record.waiting.filter { !transferred.contains($0.id) }.map {
-            PendingMessage(id: $0.id, text: $0.text, attachments: files[$0.id] ?? [])
+            PendingMessage(id: $0.id, text: $0.text, attachments: files[$0.id] ?? [], sharedFiles: $0.sharedFiles ?? [])
         }
         let completed = waiting.isEmpty && record.destination != nil ? record.receipt : record.completedReceipt
         return NewSessionSnapshot(text: record.text, attachments: attachments, repository: record.repository,
@@ -188,7 +204,7 @@ nonisolated struct NewSessionStorage: Sendable {
                                   needsCleanup: record.destination != nil, legacyProjectID: record.legacyProjectID,
                                   attempt: record.progress == nil && completed == record.attempt?.intent.key ? nil : record.attempt,
                                   stopID: record.stopID, abandoned: record.abandoned, returnedFailure: record.returnedFailure,
-                                  returnedDraft: record.returnedDraft, progress: record.progress)
+                                  returnedDraft: record.returnedDraft, progress: record.progress, sharedReceipts: record.sharedReceipts ?? [])
     }
 
     /// An organization switch can also interrupt a write after a prompt was transferred.
@@ -250,8 +266,20 @@ nonisolated struct NewSessionStorage: Sendable {
         return next
     }
 
+    private func copyShared(_ item: ComposerItem, receipt: String?) async throws {
+        guard let inbox = cache.shared, let receipt else { throw AttachmentFilesError.failed }
+        let file = try await inbox.file(item, sessionID: receipt)
+        try await cache.attachments.saveSharedFile(file, id: item.id, account: owner.account,
+                                                   organizationID: owner.organizationID)
+    }
+
     @concurrent func save(_ draft: NewSessionSnapshot, copied: Set<String>) async throws -> Set<String> {
         let page = try encodePage(draft, copied: copied)
+        for start in draft.starts {
+            for item in start.waiting.flatMap(\.sharedFiles) where !copied.contains(item.id) {
+                try await copyShared(item, receipt: start.receipt)
+            }
+        }
         for (id, bytes) in page.files {
             try await cache.attachments.saveNewSessionFile(bytes, id: id, account: owner.account, organizationID: owner.organizationID)
         }
@@ -296,10 +324,13 @@ nonisolated struct NewSessionStorage: Sendable {
                             otherStarts: draft.otherStarts,
                             agent: draft.choice?.agent, model: draft.choice?.model, effort: draft.choice?.effort,
                             speed: draft.choice?.speed, permission: draft.choice?.permissionMode,
-                            waiting: draft.waiting.map { Message(id: $0.id, text: $0.text) },
+                            waiting: draft.waiting.map {
+                                Message(id: $0.id, text: $0.text, sharedFiles: $0.sharedFiles.isEmpty ? nil : $0.sharedFiles)
+                            },
                             destination: draft.destination, receipt: draft.receipt,
                             completedReceipt: draft.completedReceipt, legacyProjectID: draft.legacyProjectID, attempt: draft.attempt,
                             stopID: draft.stopID, abandoned: draft.abandoned, returnedFailure: draft.returnedFailure,
-                            returnedDraft: draft.returnedDraft, progress: draft.progress)
+                            returnedDraft: draft.returnedDraft, progress: draft.progress,
+                            sharedReceipts: draft.sharedReceipts.isEmpty ? nil : draft.sharedReceipts)
     }
 }

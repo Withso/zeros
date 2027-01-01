@@ -104,20 +104,22 @@ public actor AttachmentFiles {
     public func copy(_ source: AttachmentFile, as id: String, in chat: ChatCacheKey,
                      limit: Int = AttachmentPolicy.maxBytes) throws -> Int {
         guard source.size <= limit else { throw AttachmentFilesError.tooLarge }
-        try place(id, in: chat) { copy in
-            #if canImport(Darwin)
-            if Self.clone(source, to: copy) { return }
-            #endif
-            let writing = try Self.create(copy)
-            var offset = 0
-            while offset < source.size {
-                let piece = try source.read(at: offset, count: min(AttachmentPolicy.pieceBytes, source.size - offset))
-                guard !piece.isEmpty else { throw AttachmentFilesError.failed }
-                try writing.write(contentsOf: piece)
-                offset += piece.count
-            }
-        }
+        try place(id, in: chat) { try Self.write(source, to: $0) }
         return source.size
+    }
+
+    private static func write(_ source: AttachmentFile, to copy: URL) throws {
+        #if canImport(Darwin)
+        if Self.clone(source, to: copy) { return }
+        #endif
+        let writing = try Self.create(copy)
+        var offset = 0
+        while offset < source.size {
+            let piece = try source.read(at: offset, count: min(AttachmentPolicy.pieceBytes, source.size - offset))
+            guard !piece.isEmpty else { throw AttachmentFilesError.failed }
+            try writing.write(contentsOf: piece)
+            offset += piece.count
+        }
     }
 
     /// Keeps bytes the app made itself: a photo from the camera, a long pasted text.
@@ -329,6 +331,25 @@ public actor AttachmentFiles {
         try Self.remove(stopURL(account: account, organizationID: organizationID))
     }
 
+    public func saveSharedFile(_ source: AttachmentFile, id: String, account: ChatCacheKey.Account,
+                               organizationID: String) throws {
+        guard Self.isID(id), source.size <= AttachmentPolicy.maxBytes else { throw AttachmentFilesError.failed }
+        let folder = try newSessionFolder(account, organizationID)
+        try prepare(folder, of: account)
+        let part = folder.appending(path: UUID().uuidString + ".part")
+        defer { unlink(part.path) }
+        try Self.write(source, to: part)
+        guard rename(part.path, folder.appending(path: id + ".tile").path) == 0 else { throw Self.writeError() }
+    }
+
+    public func stageSharedFile(_ item: ComposerItem, in chat: ChatCacheKey) throws {
+        guard Self.isID(item.id) else { throw AttachmentFilesError.failed }
+        let folder = try newSessionFolder(chat.workspace.account, chat.workspace.organizationID)
+        let source = try AttachmentFile(folder.appending(path: item.id + ".tile"))
+        guard source.size == item.size else { throw AttachmentFilesError.failed }
+        try copy(source, as: item.id, in: chat)
+    }
+
     public func saveNewSessionFile(_ bytes: Data, id: String, account: ChatCacheKey.Account,
                                    organizationID: String) throws {
         guard Self.isID(id) else { throw AttachmentFilesError.failed }
@@ -348,8 +369,11 @@ public actor AttachmentFiles {
     public func pruneNewSessionFiles(keeping ids: Set<String>, account: ChatCacheKey.Account,
                                      organizationID: String) throws {
         let folder = try newSessionFolder(account, organizationID)
-        for url in try Self.contents(folder) where url.pathExtension == "tile" {
-            if !ids.contains(url.deletingPathExtension().lastPathComponent) { try Self.remove(url) }
+        for url in try Self.contents(folder) {
+            if url.pathExtension == "part" ||
+                (url.pathExtension == "tile" && !ids.contains(url.deletingPathExtension().lastPathComponent)) {
+                try Self.remove(url)
+            }
         }
     }
 

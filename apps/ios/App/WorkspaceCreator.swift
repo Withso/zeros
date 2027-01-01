@@ -55,8 +55,10 @@ nonisolated struct PendingMessage: Identifiable, Sendable, Equatable {
     let id: String
     let text: String
     let attachments: [PromptAttachment]
+    var sharedFiles: [ComposerItem] = []
+    var names: [String] { attachments.map(\.name) + sharedFiles.map(\.name) }
 
-    var waitingWords: String { text.isEmpty ? attachments.map(\.name).formatted(.list(type: .and)) : text }
+    var waitingWords: String { text.isEmpty ? names.formatted(.list(type: .and)) : text }
 }
 
 /// A new workspace from the moment you send until its session opens (Decision 8): what it is made from, and the
@@ -322,6 +324,7 @@ final class WorkspaceDraft: AttachmentComposer {
         guard valid else { return }
         applying = true
         if let saved {
+            sharedReceipts = saved.sharedReceipts
             starts = saved.starts.compactMap { WorkspaceStart(saved: $0, home: self) }
             completedReceipt = saved.completedReceipt
             stopID = saved.stopID
@@ -444,7 +447,8 @@ final class WorkspaceDraft: AttachmentComposer {
                                   destination: destination, receipt: destination == nil ? nil : intent.key,
                                   completedReceipt: completedReceipt, legacyProjectID: legacyProjectID, attempt: receipt,
                                   stopID: stopID, abandoned: abandoned.isEmpty ? nil : abandoned,
-                                  returnedFailure: returnedFailure, returnedDraft: returnedDraft, starts: starts.map(\.snapshot))
+                                  returnedFailure: returnedFailure, returnedDraft: returnedDraft,
+                                  starts: starts.map(\.snapshot), sharedReceipts: sharedReceipts)
     }
 
     /// A stored name is only a preference. Creation always needs the row returned for this organization.
@@ -1452,6 +1456,66 @@ final class WorkspaceDraft: AttachmentComposer {
         restored = false
     }
 
+    // Saved with the starts so a crash before the App Group unlink cannot replay a retired start.
+    private(set) var sharedReceipts = Set<String>()
+    var shareNeedsCheck = false
+
+    func receive(_ session: SharedSession, project: CloudProject?, in scope: OrganizationStores) -> WorkspaceStart? {
+        guard valid, loadedDraft, scope.newWorkspace === self, scope.canReceiveShares,
+              session.account == owner?.account, session.organizationID == owner?.organizationID,
+              !sharedReceipts.contains(session.id), let request = session.intent.request,
+              Set(session.items.map(\.id)).isDisjoint(with: attachments.map(\.id) + starts.flatMap { $0.snapshot.fileIDs }),
+              (session.legacy ? project == nil : project?.id == session.projectID),
+              scope.ownsSharedSources(session.starts, legacy: session.legacy) else { return nil }
+        let agent = session.choice.agent
+        let name = scope.shareModels?.agent(agent)?.name ?? agent
+        var receipt = NewSessionProjectReceipt(session.intent, project: project, branch: request.baseBranch,
+            agentName: AgentNames.product(agentID: agent, name: name), choice: session.choice)
+        receipt.starts = session.starts.map { .init(start: $0, defaultBranch: $0.branch) }
+        let message = PendingMessage(id: session.promptID, text: session.text, attachments: [], sharedFiles: session.items)
+        var progress = WorkspaceProgress(chatID: session.chatID, since: session.sharedAt)
+        progress.shared = true
+        let saved = NewSessionSnapshot(text: "", attachments: [], waiting: [message],
+                                       receipt: session.id, attempt: receipt, progress: progress)
+        guard let item = WorkspaceStart(saved: saved, home: self) else { return nil }
+        sharedReceipts.insert(item.id)
+        starts.insert(item, at: 0)
+        changed()
+        return item
+    }
+
+    // Changing a definitively rejected body is a new, explicitly confirmed create.
+    // The prompt, chat, private files and any later edits keep their identities.
+    func resendShared(_ item: WorkspaceStart, from pick: NewSessionStart, in scope: OrganizationStores) -> WorkspaceStart? {
+        guard valid, scope.newWorkspace === self, scope.startsActive, scope.canReceiveShares, scope.chats.online,
+              !storageProblem, item.progress.shared == true, item.progress.end == nil,
+              item.destination == nil, item.flight == nil,
+              item.progress.refusal != nil || (!item.progress.submitted && item.progress.sharedIssue == .source),
+              !item.dictating, !item.attachments.contains(where: { $0.state == .preparing }),
+              let index = starts.firstIndex(where: { $0 === item }), var picks = item.receipt.starts?.map(\.start),
+              let changedIndex = picks.firstIndex(where: { $0.scope == pick.scope }), pick.branch != nil,
+              pick.branch != picks[changedIndex].branch, let owner else { return nil }
+        picks[changedIndex] = pick
+        let project = item.receipt.project
+        guard let request = SharedSession.request(owner.organizationID, project?.id ?? item.request.repository,
+                                                  project == nil, picks), request.isValid else { return nil }
+        var intent = CloudCreateIntent()
+        let id = intent.key(for: request) { uuid().uuidString.lowercased() }
+        var receipt = NewSessionProjectReceipt(intent, project: project, branch: request.baseBranch,
+                                                agentName: item.receipt.agentName, choice: item.receipt.choice)
+        receipt.starts = picks.map { .init(start: $0, defaultBranch: $0.branch) }
+        var snapshot = item.snapshot
+        snapshot.receipt = id
+        snapshot.attempt = receipt
+        snapshot.progress = WorkspaceProgress(chatID: item.progress.chatID, since: .now, shared: true)
+        guard let next = WorkspaceStart(saved: snapshot, home: self) else { return nil }
+        starts[index] = next
+        item.invalidate()
+        changed()
+        next.retry(in: scope)
+        return next
+    }
+
     func begin(in scope: OrganizationStores, sending: Bool, now: Date = Date()) -> WorkspaceStart? {
         guard valid, scope.newWorkspace === self, loadedDraft, scope.canStartWorkspace, canBegin, !storageProblem,
               interrupted == nil, sending ? canQueue : !attachments.contains(where: { $0.state == .preparing }),
@@ -1502,7 +1566,7 @@ final class WorkspaceDraft: AttachmentComposer {
     }
 
     func returnFailed(_ item: WorkspaceStart, code: String, rejected: NewSessionStart? = nil) -> Bool {
-        guard valid, pending == nil, interrupted == nil, text.isEmpty, attachments.isEmpty, arriving.isEmpty, returned.isEmpty,
+        guard valid, item.progress.shared != true, pending == nil, interrupted == nil, text.isEmpty, attachments.isEmpty, arriving.isEmpty, returned.isEmpty,
               starts.contains(where: { $0 === item }), picked == nil || picked == item.receipt.choice else { return false }
         if selections != item.receipt.starts {
             // On cold launch the repository directory may still be loading.
@@ -1549,7 +1613,7 @@ final class WorkspaceDraft: AttachmentComposer {
         saved.receipt = key
         saved.destination = nil
         saved.attempt = attempt
-        saved.progress = WorkspaceProgress(chatID: uuid().uuidString.lowercased(), since: Date())
+        saved.progress = WorkspaceProgress(chatID: uuid().uuidString.lowercased(), since: Date(), shared: item.progress.shared)
         guard let next = WorkspaceStart(saved: saved, home: self) else { return nil }
         next.presented = item.presented
         next.selection = item.selection

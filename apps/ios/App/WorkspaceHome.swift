@@ -72,6 +72,14 @@ struct WorkspaceHome: View {
                 }
             }
         }
+        .safeAreaInset(edge: .top) {
+            if scope.newWorkspace.shareNeedsCheck && scope.canReceiveShares {
+                Button("Shared session waiting. Check again") {
+                    Task { await scope.receiveSharedStarts(refresh: true) }
+                }
+                .frame(minHeight: 44).buttonStyle(.glass).disabled(!scope.chats.online)
+            }
+        }
         .overlay(alignment: .top) {
             if let stopNotice {
                 SessionNoticePill(notice: stopNotice).task(id: stopNotice.id) {

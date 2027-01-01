@@ -37,10 +37,13 @@ extension FixtureTransport: ProjectReads {
         for (index, name) in names.prefix(count).enumerated() {
             let repositories = name == "Mobile" ? ["mobile-ios", "mobile-android", "mobile-api"]
                 : [name.lowercased().replacingOccurrences(of: " ", with: "-")]
-            let entries = repositories.enumerated().map { offset, slug in
+            let entries = repositories.enumerated().map { offset, slug -> [String: Any] in
                 let replaced = (example == "changed" && slug == "mobile-api") || (example == "replaced" && slug == "docs")
-                return ["repository": "example/" + slug, "repositoryId": replaced ? "202" : String(10 * (index + 1) + offset),
-                 "defaultBranch": offset == 1 || example == "changedDefault" ? "develop" : "main"]
+                let id = replaced ? "202" : String(10 * (index + 1) + offset)
+                var row: [String: Any] = ["repository": "example/" + slug, "repositoryId": id,
+                                          "defaultBranch": offset == 1 || example == "changedDefault" ? "develop" : "main"]
+                if example == "noDefault" { row["defaultBranch"] = NSNull() }
+                return row
             }
             rows.append(["id": String(format: "77777777-0000-4000-8000-%012d", index + 1),
                          "organizationId": owner.organizationID, "name": name, "repositories": entries,
