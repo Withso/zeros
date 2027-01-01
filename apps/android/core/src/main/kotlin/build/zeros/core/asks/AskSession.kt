@@ -81,6 +81,16 @@ public class AskSession(
     private val mutableState = MutableStateFlow(AsksState(hiddenPlans = hiddenPlans))
     public val state: StateFlow<AsksState> = mutableState.asStateFlow()
 
+    /** The desk checks its current queue by follow-up id, even when a public ask id has been reused. */
+    internal var queuedDecision: (String) -> Boolean = { false }
+
+    internal var onAnswer: (Ask, Answer, String?) -> Unit = { _, _, _ -> }
+    internal var onAccepted: (Ask, Answer) -> Unit = { _, _ -> }
+    internal var onReturned: (Ask, Answer) -> Unit = { _, _ -> }
+
+    /** Until the receipt comes, absence from the visible list is not a result. */
+    internal val awaitingReceipt: Boolean get() = entries.values.any { it.isSettled }
+
     private val givenOut = Channel<FollowUp>(Channel.UNLIMITED)
 
     /** What the caller has to send, each once. */
@@ -196,16 +206,24 @@ public class AskSession(
     public fun answer(
         askId: String,
         answer: Answer,
+        expected: WaitingAsk? = state.value.waiting.find { it.ask.id == askId },
     ) {
         scope.launch {
+            val current = entries[askId]
+            // A request id can be reused before this coroutine runs. Only the old ask knows which words are private.
+            if (current != null && (expected == null || !current.matches(expected.ask))) {
+                if (expected != null) giveBack(expected.ask, answer)
+                return@launch
+            }
             val entry =
-                entries[askId]?.takeUnless {
+                current?.takeUnless {
                     !it.mayAnswer || it.isBusy || it.isSettled || !it.shownAsk.takes(answer)
                 }
             if (entry == null) {
-                val known = entries[askId] ?: justOver?.takeIf { it.ask.id == askId }
+                val known = current ?: justOver?.takeIf { it.ask.id == askId }
                 // The same answer twice is one that is on its way or was given back.
-                if (known != null && known.answer != answer) giveBack(known.ask, answer)
+                val ask = expected?.ask ?: known?.ask
+                if (ask != null && known?.answer != answer) giveBack(ask, answer)
                 return@launch
             }
             val ask = entry.ask
@@ -235,15 +253,20 @@ public class AskSession(
     }
 
     /** Sends the answer that didn't arrive once more, just as it was. */
-    public fun retry(askId: String) {
+    public fun retry(
+        askId: String,
+        expected: WaitingAsk? = state.value.waiting.find { it.ask.id == askId },
+    ) {
         scope.launch {
             val entry =
                 entries[askId]?.takeIf {
-                    it.mayAnswer && (!it.answer.usesRule || it.isMine) &&
+                    expected != null && it.matches(expected.ask) && it.delivery == expected.delivery &&
+                        it.mayAnswer && (!it.answer.usesRule || it.isMine) &&
                         it.delivery is Delivery.NotDelivered && !it.isSettled
                 }
                     ?: return@launch
             val answer = entry.answer ?: return@launch
+            if (entry.ask is Approval && !entry.shownAsk.takes(answer)) return@launch
             val followUp = entry.followUp
             val ask = entry.ask
             when {
@@ -263,10 +286,14 @@ public class AskSession(
 
     /** The caller couldn't send a [FollowUp]. The plan it decides can be answered again. */
     public fun undelivered(followUpId: String) {
-        scope.launch {
-            val entry = entries.values.find { it.followUp?.id == followUpId && it.isBusy } ?: return@launch
-            keepUndelivered(entry)
-        }
+        scope.launch { keepForRetry(followUpId) }
+    }
+
+    /** Called on the desk thread. If the card disappeared during the save, the caller must return the words. */
+    internal fun keepForRetry(followUpId: String): Boolean {
+        val entry = entries.values.find { it.followUp?.id == followUpId } ?: return false
+        if (entry.isBusy) keepUndelivered(entry)
+        return true
     }
 
     /**
@@ -396,10 +423,17 @@ public class AskSession(
             answerRemembered(known)
             return
         }
-        // The same question of the agent under another name replaces the one before.
+        // An unconfirmed answer belongs to the old execution. A queued follow-up already owns its words.
+        if (known != null) recover(known)
+        // A native request can also be reissued under a different public id.
         val native = asked.nativeRequestId
-        val isSameKind = { entry: Entry -> entry.route?.type == asked.route?.type }
-        entries.values.removeAll { native != null && it.nativeRequestId == native && it.ask.id != id && isSameKind(it) }
+        if (native != null) {
+            entries.values.removeAll {
+                val replaced = it.ask.id != id && it.nativeRequestId == native && it.route?.type == asked.route?.type
+                if (replaced) recover(it)
+                replaced
+            }
+        }
         val entry = Entry(asked.ask, asked.route, native, asked.toolCallId)
         entry.actor = actor
         entries[id] = entry
@@ -420,13 +454,50 @@ public class AskSession(
         send(entry)
     }
 
-    // The worker may refresh the displayed details when replaying the same permission.
-    private fun Entry.matches(other: Ask): Boolean =
-        if (ask is Approval && other is Approval) {
-            ask.chatId == other.chatId && ask.executionId == other.executionId && ask.id == other.id
-        } else {
-            ask.isSame(other)
+    private fun recover(entry: Entry) {
+        // A save in progress will either reach the queue or report its own failure to the desk.
+        val handoff = entry.followUp
+        if (handoff != null && (entry.isBusy || queuedDecision(handoff.id))) return
+        entry.answer?.let { giveBack(entry.ask, it) }
+    }
+
+    // A replay may explain the same action or supply the files of a patch that weren't known yet.
+    private fun Entry.matches(other: Ask): Boolean {
+        val current = ask
+        if (current !is Approval || other !is Approval) return current.isSameRequest(other)
+        if (current.chatId != other.chatId || current.id != other.id || current.executionId != other.executionId ||
+            current.agent != other.agent || current.isExplicit != other.isExplicit
+        ) {
+            return false
         }
+        val next = other.action
+        return when (val action = current.action) {
+            is Approval.Action.Command -> {
+                next is Approval.Action.Command && action == next.copy(reason = action.reason)
+            }
+
+            is Approval.Action.Changes -> {
+                next is Approval.Action.Changes && action.opensFolder == next.opensFolder &&
+                    (action.files.isEmpty() || next.files.isEmpty() || action.files == next.files)
+            }
+
+            is Approval.Action.Tool -> {
+                next is Approval.Action.Tool && action == next.copy(about = action.about)
+            }
+
+            is Approval.Action.Network -> {
+                next is Approval.Action.Network && action == next.copy(reason = action.reason)
+            }
+
+            is Approval.Action.OutsideWrite -> {
+                next is Approval.Action.OutsideWrite && action == next.copy(reason = action.reason)
+            }
+
+            is Approval.Action.Other -> {
+                next is Approval.Action.Other && action == next.copy(reason = action.reason)
+            }
+        }
+    }
 
     private fun resume(entry: Entry) {
         val before = left[entry.ask.id]?.takeIf { it.matches(entry.ask) } ?: return
@@ -558,13 +629,16 @@ public class AskSession(
     ) {
         entry.answer = answer
         entry.followUp = followUp
+        onAnswer(entry.ask, answer, followUp.id)
         entry.delivery = Delivery.Answering(answer)
         publish()
         givenOut.send(followUp)
     }
 
     private fun send(entry: Entry) {
-        entry.delivery = Delivery.Answering(entry.answer ?: return)
+        val answer = entry.answer ?: return
+        onAnswer(entry.ask, answer, null)
+        entry.delivery = Delivery.Answering(answer)
         publish()
         scope.launch {
             deliver(entry)
@@ -670,6 +744,7 @@ public class AskSession(
         if (confirmed && entry.isMine && entry.answer.usesRule) {
             (entry.ask as? Approval)?.chatCommand?.let(commands::add)
         }
+        entry.answer?.let { onAccepted(entry.ask, it) }
         remove(entry)
         val ask = entry.ask
         val answer = entry.answer ?: return
@@ -689,7 +764,7 @@ public class AskSession(
         val isAnswered = ending == Ending.Answered
         // An answer that someone gave can be the one from here, whose receipt was lost.
         val mayHaveCounted = entry.won != false && isAnswered && entry.unsure != null && entry.unsure == entry.response
-        if (!mayHaveCounted) entry.answer?.let { giveBack(entry.ask, it) }
+        if (!mayHaveCounted) recover(entry)
         val isSilent =
             when {
                 !entry.wasInFront || entry.ask is OnlyOnMac -> true
@@ -718,6 +793,7 @@ public class AskSession(
         ask: Ask,
         answer: Answer,
     ) {
+        onReturned(ask, answer)
         ask.wordsIn(answer)?.let(givenBack::trySend)
     }
 
@@ -767,6 +843,7 @@ public class AskSession(
                         it === first
                     },
                     it.mayAnswer,
+                    planToolCallId = if (it.ask is Plan) it.toolCallId else null,
                 )
             }
         mutableState.update { it.copy(waiting = waiting, unconfirmed = unconfirmed) }
@@ -786,13 +863,13 @@ public class AskSession(
 
         /** How long an answer waits to be sent, as long as the link itself waits to open. */
         val PATIENCE = 10.seconds
-
-        /** Whether both show the same. The time that is left is counted anew each time one comes. */
-        fun Ask.isSame(other: Ask): Boolean =
-            when (this) {
-                is Question -> other is Question && this == other.copy(skipsAt = skipsAt, stopsAt = stopsAt)
-                is Form -> other is Form && this == other.copy(stopsAt = stopsAt)
-                else -> this == other
-            }
     }
 }
+
+/** Whether both show the same. The time that is left is counted anew each time one comes. */
+internal fun Ask.isSameRequest(other: Ask): Boolean =
+    when (this) {
+        is Question -> other is Question && this == other.copy(skipsAt = skipsAt, stopsAt = stopsAt)
+        is Form -> other is Form && this == other.copy(stopsAt = stopsAt)
+        else -> this == other
+    }

@@ -12,6 +12,7 @@ import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleMessage
 import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.session.workspace.pictureWithDialogs
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
@@ -88,59 +89,92 @@ class RecordedAnswerTest : AboveFlow() {
         steps()
     }
 
-    private fun question(reason: String) =
-        SampleMessage(
-            reason,
-            "tool",
-            result =
-                buildJsonObject {
-                    put("reason", reason)
-                    if (reason == "answered") put("replyId", "other-phone")
-                },
-        ) { at ->
+    private fun question(
+        reason: String,
+        privateAnswer: Boolean = false,
+    ) = SampleMessage(
+        reason,
+        "tool",
+        result =
             buildJsonObject {
-                put("id", reason)
-                put("kind", "tool")
-                put("toolKind", "question")
-                put("toolCallId", "call-$reason")
-                put("title", "User input")
-                put("createdAt", at)
-                put("status", "completed")
-                val prompt =
-                    if (reason ==
-                        "answered"
-                    ) {
-                        "Which loader should a working row show?"
-                    } else {
-                        "What about motion?"
+                put("reason", reason)
+                if (reason == "answered") put("replyId", "other-phone")
+            },
+    ) { at ->
+        buildJsonObject {
+            put("id", reason)
+            put("kind", "tool")
+            put("toolKind", "question")
+            put("toolCallId", "call-$reason")
+            put("title", "User input")
+            put("createdAt", at)
+            put("status", "completed")
+            val answered = reason == "answered"
+            val prompt = if (answered) "Which loader should a working row show?" else "What about motion?"
+            val other = "What is your private answer?"
+            putJsonObject("rawInput") {
+                putJsonArray("questions") {
+                    addJsonObject {
+                        put("prompt", prompt)
+                        put("question", prompt)
                     }
-                putJsonObject("rawInput") {
-                    putJsonArray("questions") {
-                        add(
-                            buildJsonObject {
-                                put("prompt", prompt)
-                                put("question", prompt)
-                            },
-                        )
+                    if (privateAnswer) {
+                        addJsonObject {
+                            put("prompt", other)
+                            put("question", other)
+                            put("secret", true)
+                        }
                     }
                 }
-                putJsonObject("rawOutput") {
-                    putJsonObject("zerosQuestion") {
-                        put("outcome", if (reason == "answered") "answered" else "skipped")
-                        if (reason == "answered") {
-                            putJsonArray("answers") {
-                                add(
-                                    buildJsonObject {
-                                        put("prompt", prompt)
-                                        put("value", "Run stream")
-                                    },
-                                )
+            }
+            putJsonObject("rawOutput") {
+                putJsonObject("zerosQuestion") {
+                    put("outcome", if (answered) "answered" else "skipped")
+                    if (answered) {
+                        putJsonArray("answers") {
+                            addJsonObject {
+                                put("prompt", prompt)
+                                put("value", "Run stream")
+                            }
+                            if (privateAnswer) {
+                                addJsonObject {
+                                    put("prompt", other)
+                                    put("value", "(secret answer hidden)")
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    @Test
+    fun privateAnswersRemainPrivateAfterReload() {
+        app.cloud.say(chat, SampleMessages.person("Check the setting"), question("answered", privateAnswer = true))
+        repeat(2) { attempt ->
+            if (attempt > 0) {
+                app.resetPhone()
+                waitFor(hasText(workspace.name))
+            }
+            open()
+            waitFor(hasText("Answered"))
+            compose.onNodeWithText("Run stream").assertIsDisplayed()
+            compose.onNodeWithText("Answered").assertIsDisplayed()
+            compose.onNodeWithText("What is your private answer?", useUnmergedTree = true).assertDoesNotExist()
+            if (attempt == 0) {
+                save("chat-two-answers")
+                compose.runOnIdle { app.fontScale = 2f }
+                save("chat-two-answers-large")
+            }
+            compose.onNodeWithText("(secret answer hidden)", useUnmergedTree = true).assertDoesNotExist()
+            compose
+                .onNodeWithText(
+                    "Which loader should a working row show?",
+                    useUnmergedTree = true,
+                ).assertDoesNotExist()
+        }
+    }
 
     @Test
     fun winningAnswerAndTimeoutFromHistory() {

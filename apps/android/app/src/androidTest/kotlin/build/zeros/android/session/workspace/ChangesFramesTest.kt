@@ -1,16 +1,9 @@
 package build.zeros.android.session.workspace
 
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.layout.padding
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.OnPhone
-import build.zeros.android.session.SessionSamples
-import build.zeros.core.changes.TurnPullRequest
-import build.zeros.core.home.PullRequestState
-import build.zeros.session.SessionFrame
-import build.zeros.session.workspace.TurnChangesBox
 import build.zeros.session.workspace.WorkspaceAsleepPage
 import org.junit.Rule
 import org.junit.Test
@@ -24,28 +17,6 @@ class ChangesFramesTest {
 
     private val stage by lazy { WorkspaceStage(compose) }
     private val changes = FakeChanges()
-
-    @Test
-    fun theEndOfATurn() {
-        val pullRequest = TurnPullRequest(412, "Working rows use the run stream", PullRequestState.Open)
-        stage.show {
-            OnPhone {
-                SessionFrame(
-                    title = SessionSamples.title,
-                    onBack = {},
-                    onSessions = {},
-                    onMore = {},
-                    isCovered = false,
-                    field = { SessionSamples.Field() },
-                ) { padding ->
-                    ChangesSamples.Turn(Modifier.padding(padding)) {
-                        TurnChangesBox(ChangesSamples.files, pullRequest, onChanges = {}, onPullRequest = {})
-                    }
-                }
-            }
-        }
-        stage.save("108")
-    }
 
     @Test
     fun allChangedFiles() {

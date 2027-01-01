@@ -2,13 +2,16 @@ package build.zeros.android.session.chat
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
@@ -19,6 +22,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -152,6 +156,32 @@ class LiveRowsTest {
     }
 
     @Test
+    fun onlyTheTitleKeepsItsMarkWhenWritingSlidesUnderTheControls() {
+        cloud.say(chat, *SampleScenes.history(40))
+        begin()
+        cloud.stream(chat, agent("Still writing.", "answer"))
+        shown("Still writing.")
+        val title = compose.onNode(hasText("zeros · Working rows") and hasStateDescription("Working"))
+        val mark = compose.onNodeWithContentDescription("Writing", useUnmergedTree = true)
+        mark.assertIsDisplayed()
+        title.assertDoesNotExist()
+        // Just past following distance, the last line is still in the list behind the field.
+        compose.onNode(hasScrollToIndexAction()).performSemanticsAction(SemanticsActions.ScrollBy) { scroll ->
+            check(scroll(0f, -40 * compose.density.density))
+        }
+        val arrow = compose.onNodeWithContentDescription("Go to the newest message")
+        app.waitUntil { arrow.isDisplayed() }
+        compose.onNodeWithText("Still writing.", useUnmergedTree = true).assertIsDisplayed()
+        title.assertIsDisplayed()
+        save("writing-under-controls")
+        mark.assertDoesNotExist()
+        arrow.performClick()
+        app.waitUntil { mark.isDisplayed() }
+        title.assertDoesNotExist()
+        save("writing-at-end")
+    }
+
+    @Test
     fun theListFollowsUntilThePersonScrollsAway() {
         cloud.say(chat, *SampleScenes.history(40))
         begin()
@@ -161,7 +191,11 @@ class LiveRowsTest {
         cloud.stream(chat, agent("$long\n\nAt the bottom.", "answer"))
         shown("At the bottom.")
         compose.onNodeWithContentDescription("Writing").assertIsDisplayed()
+        val title = compose.onNode(hasText("zeros · Working rows") and hasStateDescription("Working"))
+        title.assertDoesNotExist()
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(20)
+        title.assertIsDisplayed()
+        compose.onNodeWithContentDescription("Writing").assertDoesNotExist()
         val newest = "Go to the newest message"
         compose.onNodeWithContentDescription(newest).assertIsDisplayed()
 
@@ -178,11 +212,13 @@ class LiveRowsTest {
             agent("$long\n\nAt the bottom.\n\nEven more.", "answer"),
             reading("/work/Next.kt", isDone = false),
         )
-        shown("New activity")
+        app.waitUntil { compose.onNodeWithContentDescription("New activity").isDisplayed() }
         assertEquals(before, positions())
-        compose.onNodeWithText("New activity").performClick()
+        compose.onNodeWithContentDescription("New activity").performClick()
         shown("Even more.")
         shown("Reading Next.kt")
+        title.assertDoesNotExist()
+        compose.onNodeWithContentDescription("New activity").assertDoesNotExist()
     }
 
     @Test

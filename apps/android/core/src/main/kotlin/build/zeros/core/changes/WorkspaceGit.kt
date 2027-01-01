@@ -126,7 +126,7 @@ internal class WorkspaceGit(
         baseBranch: String,
         turn: TurnChanges?,
     ): FileContent {
-        if (file.change.known == FileChange.Untracked) return newFile(file.path)
+        if (turn == null && file.change.known == FileChange.Untracked) return newFile(file.path)
         val patch =
             try {
                 if (comparison == Comparison.ThisTurn) {
@@ -303,15 +303,21 @@ internal class WireFile(
     val additions: Int?,
     val deletions: Int?,
     val binary: Boolean?,
+    val tooLarge: Boolean? = null,
 ) {
-    fun changedFile(): ChangedFile =
-        ChangedFile(
+    fun changedFile(inTurn: Boolean = false): ChangedFile {
+        // Turn summaries can lose the binary flag, leaving a pair of placeholder zeros.
+        val unknown =
+            tooLarge == true || binary == true || (inTurn && binary == null && additions == 0 && deletions == 0)
+        return ChangedFile(
             path = path,
             change = status,
             oldPath = oldPath,
-            additions = additions.takeIf { binary != true },
-            deletions = deletions.takeIf { binary != true },
+            additions = additions.takeUnless { unknown },
+            deletions = deletions.takeUnless { unknown },
+            tooLarge = tooLarge == true,
         )
+    }
 }
 
 @Serializable

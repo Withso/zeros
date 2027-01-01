@@ -9,6 +9,7 @@ import build.zeros.core.above.DeskState
 import build.zeros.core.asks.AskNotice
 import build.zeros.core.send.StopNotice
 import build.zeros.core.send.StopState
+import build.zeros.core.trouble.Trouble
 import build.zeros.design.ZerosPill
 import build.zeros.session.R
 import kotlinx.coroutines.delay
@@ -56,6 +57,11 @@ public fun abovePill(
                 val again = stringResource(R.string.chat_try_again)
                 ZerosPill(AboveNotice.NotStopped.words, action = again, onClick = actions::stopAgain)
             }
+        }
+
+        // A failed cancellation leaves the plan selected. Its button must stay available to cancel it.
+        send.isPhoneFull && !above.isNotSaved && (state.trouble as? Trouble.UsageLimit)?.planned == true -> {
+            { ZerosPill(stringResource(R.string.above_not_saved)) }
         }
 
         said != null -> {

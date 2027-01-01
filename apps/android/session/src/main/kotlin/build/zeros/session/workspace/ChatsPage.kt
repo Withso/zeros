@@ -60,6 +60,7 @@ import build.zeros.design.ZerosIconButton
 import build.zeros.design.ZerosLoader
 import build.zeros.design.ZerosPill
 import build.zeros.design.ZerosType
+import build.zeros.design.withShortWords
 import build.zeros.session.R
 import java.time.ZonedDateTime
 
@@ -77,7 +78,7 @@ public class ChatsActions(
     public val follow: suspend (id: String) -> Unit,
 )
 
-/** Every chat of the workspace with its last line, the closed ones folded below, and a field that looks into all. */
+/** Every chat of the workspace, the closed ones folded below, and a field that looks into all. */
 @Composable
 public fun ChatsPage(
     workspace: String,
@@ -197,9 +198,11 @@ private fun AllChats(
     drafts: Map<String, UnsentDraft>,
 ) {
     val open =
-        remember(state.open) {
+        remember(state.open, drafts) {
             state.open.orEmpty().sortedWith(
-                compareByDescending<Room> { it.state == RoomState.Working }.thenByDescending { it.at },
+                compareByDescending<Room> { it.isNew && it.id in drafts }
+                    .thenByDescending { it.state == RoomState.Working }
+                    .thenByDescending { it.at },
             )
         }
     var choice by rememberSaveable { mutableStateOf<Boolean?>(null) }
@@ -266,16 +269,16 @@ private fun ChatRow(
     // Older servers need the last message even for a closed chat.
     LaunchedEffect(actions, room.id) { if (!room.isNew) actions.follow(room.id) }
     val isCurrent = room.id == state.current?.id
-    // As on the Mac: the one on screen has its words in the field, and what an agent does or needs comes first.
-    val shown = draft?.takeIf { room.state == RoomState.Read && !room.isClosed && !isCurrent }
+    val unsent = draft?.takeIf { room.isNew && !room.isClosed }
+    val waiting = room.state == RoomState.NeedsYou && !room.isClosed
     ChatRow(
         room = room,
-        line = shown?.line() ?: room.line.takeUnless { room.isClosed },
-        age = room.age(now),
+        title = unsent?.line()?.takeIf { it.isNotBlank() }?.withShortWords() ?: room.name(),
+        line = if (waiting) room.line ?: stringResource(R.string.workspace_chats_needs_you) else null,
+        age = if (unsent == null) room.age(now) else null,
         isCurrent = isCurrent,
-        hasDraft = shown != null,
+        hasDraft = unsent != null || (draft != null && room.state == RoomState.Read && !room.isClosed && !isCurrent),
         onClick = { actions.onOpen(room, null) },
-        modifier = if (room.isClosed) Modifier else Modifier.heightIn(min = 56.dp),
     )
 }
 
@@ -288,6 +291,7 @@ private fun ChatRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     hasDraft: Boolean = false,
+    title: String = room.name(),
 ) {
     val state =
         listOfNotNull(
@@ -297,13 +301,13 @@ private fun ChatRow(
             R.string.workspace_chats_draft.takeIf { hasDraft },
         ).map { stringResource(it) }.joinToString()
     WorkspaceRow(
-        text = room.name(),
+        text = title,
         modifier =
             modifier.semantics {
                 if (isCurrent) selected = true
                 if (state.isNotEmpty()) stateDescription = state
             },
-        note = line,
+        note = line?.withShortWords(),
         color = if (room.isClosed) ZerosColors.fg2 else ZerosColors.fg1,
         isChosen = isCurrent,
         onClick = onClick,

@@ -112,6 +112,28 @@ class ShownChatTest {
     }
 
     @Test
+    fun `only the latest finished answer has buttons but a held older answer still has its details`() {
+        val details = Details(0, 0, null, null, null, null, null, null)
+        val earlier = TurnEnd("earlier", "First.", details)
+        val latest = TurnEnd("latest", "Second.", details)
+        val shown =
+            chat(
+                said(*paragraphs(60)),
+                earlier,
+                said(words("Second."), id = "second"),
+                latest,
+                TurnEnd("files", "", details, hasChanges = true),
+                said(words("Working."), id = "interim").copy(isBeingWritten = true),
+                Working("working", Now.Writing, null),
+            )
+        assertEquals(listOf(latest), shown.lines.map { it.item }.filterIsInstance<TurnEnd>())
+        for (part in shown.message(0)) assertEquals("earlier", shown.turn(part))
+        assertEquals("latest", shown.turn(shown.place("second")))
+        assertEquals(null, shown.turn(shown.place("interim")))
+        assertEquals(null, shown.turn(-1))
+    }
+
+    @Test
     fun `two long answers with the same id have different lines`() {
         val answer = said(*paragraphs(70))
         val keys = chat(answer, answer.copy(text = "other")).lines.map { it.key }

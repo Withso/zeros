@@ -33,6 +33,7 @@ import build.zeros.core.composer.TileState
 import build.zeros.core.composer.Words
 import build.zeros.core.home.AccountPlace
 import build.zeros.core.live.LiveState
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -64,7 +65,7 @@ class SendFlowTest : AboveFlow() {
         send("First")
         app.waitUntil { chat.state == LiveState.Working }
         send("Second")
-        waitFor(hasText("Second") and !hasSetTextAction())
+        waitFor(hasText("1 queued"))
         assertEquals(listOf("First"), prompts.map { it.text })
         compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
         app.waitUntil { prompts.size == 2 }
@@ -142,7 +143,7 @@ class SendFlowTest : AboveFlow() {
         send("First")
         app.waitUntil { chat.state == LiveState.Working }
         send("Second")
-        waitFor(hasText("Second") and !hasSetTextAction())
+        waitFor(hasText("1 queued"))
         press("Stop the agent")
         app.waitUntil { chat.state == LiveState.Idle }
         waitFor(hasText("Paused after Stop"))
@@ -222,7 +223,10 @@ class SendFlowTest : AboveFlow() {
     fun wordsInTheFieldAnswerAQuestion() {
         open()
         play("question")
-        press("Type something…")
+        waitFor(hasText(QUESTION))
+        compose.mainClock.advanceTimeBy(600)
+        compose.onNodeWithText("Type something…").assertDoesNotExist()
+        field.performClick()
         waitFor(hasText("Your answer"))
         send("The stream, but slower")
         waitFor(hasText("The stream, but slower") and !hasSetTextAction())
@@ -230,6 +234,75 @@ class SendFlowTest : AboveFlow() {
         val answer = app.cloud.frames.last { it.text("type") == "AGENT_QUESTION_RESPONSE" }
         assertEquals(true, "The stream, but slower" in "$answer")
         assertEquals(0, prompts.size)
+    }
+
+    @Test
+    fun aHeldAnswerStaysAnAnswerWhenTheMenuCoversItsQuestion() = heldAnswer(false)
+
+    @Test
+    fun aHeldAnswerReturnsToTheDraftIfTheQuestionHasGone() = heldAnswer(true)
+
+    @Test
+    fun aHeldAnswerDoesNotIncludeALaterChoice() = heldAnswer(false, changeChoice = true)
+
+    private fun heldAnswer(
+        elsewhere: Boolean,
+        changeChoice: Boolean = false,
+    ) {
+        open()
+        play("question")
+        waitFor(hasText(QUESTION))
+        compose.mainClock.advanceTimeBy(600)
+        compose.onNodeWithText("Type something…").assertDoesNotExist()
+        field.performClick()
+        waitFor(hasText("Your answer"))
+        val home = (app.home.place.value as AccountPlace.Inside).home
+        val address = home.chats.open(workspace.id, chat.id).address
+        val desk = home.desk(workspace.id, chat.id)
+        val release = CompletableDeferred<Unit>()
+        val writing = CompletableDeferred<Unit>()
+        compose.runOnIdle {
+            app.drafts.submit(address, app.drafts[address]) {
+                writing.complete(Unit)
+                release.await()
+                false
+            }
+        }
+        app.waitUntil { writing.isCompleted }
+        val words = "Use the slower motion"
+        send(words)
+        field.assertTextContains("")
+        app.closeKeyboard()
+        if (changeChoice) {
+            if (compose.onAllNodes(hasText("Agent puzzle")).fetchSemanticsNodes().isEmpty()) press(QUESTION)
+            waitFor(hasText("Agent puzzle"))
+            press("Agent puzzle")
+        } else {
+            press("More")
+            waitFor(hasText("Close chat"))
+        }
+        if (elsewhere) {
+            compose.runOnIdle { app.cloud.answerElsewhere(chat) }
+            app.waitUntil {
+                desk.state.value.asks.waiting
+                    .isEmpty()
+            }
+        }
+        compose.runOnIdle { release.complete(Unit) }
+        compose.mainClock.advanceTimeBy(1000)
+        val answers = app.cloud.frames.filter { it.text("type") == "AGENT_QUESTION_RESPONSE" }
+        assertTrue(prompts.isEmpty())
+        assertTrue(
+            desk.sender.state.value.rows
+                .isEmpty(),
+        )
+        if (elsewhere || changeChoice) {
+            assertTrue(answers.isEmpty())
+            assertEquals(words, app.drafts[address].words.text)
+        } else {
+            assertTrue(words in answers.single().toString())
+            assertEquals("", app.drafts[address].words.text)
+        }
     }
 
     @Test
@@ -249,6 +322,26 @@ class SendFlowTest : AboveFlow() {
         val answer = app.cloud.frames.last { it.text("type") == "AGENT_QUESTION_RESPONSE" }
         assertEquals(true, "Like this" in "$answer" && place in "$answer")
         assertEquals(0, prompts.size)
+    }
+
+    @Test
+    fun aMessageCarryingAQuoteStaysAMessageBesideAQuestion() {
+        open()
+        play("question")
+        waitFor(hasText(QUESTION))
+        compose.mainClock.advanceTimeBy(600)
+        val home = (app.home.place.value as AccountPlace.Inside).home
+        val address = home.chats.open(workspace.id, chat.id).address
+        val quote = Tile("quote", TileContent.Quote("answer", "Check this"), TileState.Ready())
+        compose.runOnIdle { app.drafts.change(address) { Draft(Words("Later"), listOf(quote)) } }
+        press("Send")
+        val desk = home.desk(workspace.id, chat.id)
+        app.waitUntil {
+            desk.sender.state.value.rows
+                .any { it.message.content.text == "Later" }
+        }
+        assertEquals(0, app.cloud.frames.count { it.text("type") == "AGENT_QUESTION_RESPONSE" })
+        compose.onNodeWithText(QUESTION).assertIsDisplayed()
     }
 
     @Test
@@ -286,13 +379,14 @@ class SendFlowTest : AboveFlow() {
         send("First")
         app.waitUntil { chat.state == LiveState.Working }
         send("Second")
-        waitFor(hasText("Second") and !hasSetTextAction())
-        play("plan")
-        waitFor(hasText("Plan ready for review"))
         app.closeKeyboard()
+        press("1 queued")
         press("More for this message")
         press("Edit")
         waitFor(hasSetTextAction() and hasText("Second"))
+        play("plan")
+        waitFor(hasText("Plan ready for review"))
+        app.closeKeyboard()
         waitUntilGone(hasText("Approve with note"))
         press("Approve")
         waitUntilGone(hasText("Plan ready for review"))
@@ -357,7 +451,13 @@ class SendFlowTest : AboveFlow() {
         waitFor(hasText("Plan ready for review"))
         compose.onNodeWithContentDescription("Send").performClick()
         compose.waitForIdle()
-        waitFor(hasText("Also fix the header") and !hasSetTextAction())
+        val home = (app.home.place.value as AccountPlace.Inside).home
+        val sender = home.desk(workspace.id, chat.id).sender
+        app.waitUntil {
+            sender.state.value.rows
+                .any { it.message.content.text == "Also fix the header" }
+        }
+        compose.onNodeWithText("1 queued").assertDoesNotExist()
         compose.onNodeWithText("Plan ready for review").assertIsDisplayed()
         assertEquals(
             emptyList<String>(),
@@ -385,7 +485,12 @@ class SendFlowTest : AboveFlow() {
         waitFor(hasText(QUESTION))
         compose.mainClock.advanceTimeBy(1_000)
         app.cloud.operations["attachment.write"] = write
-        waitFor(hasText("Read this", substring = true) and !hasSetTextAction())
+        val sender = home.desk(workspace.id, chat.id).sender
+        app.waitUntil {
+            sender.state.value.rows
+                .any { it.message.content.text == "Read this" }
+        }
+        compose.onNodeWithText("1 queued").assertDoesNotExist()
         compose.onNodeWithText(QUESTION).assertIsDisplayed()
         assertEquals(0, app.cloud.frames.count { it.text("type") == "AGENT_QUESTION_RESPONSE" })
         field.assertTextContains("")
@@ -401,8 +506,11 @@ class SendFlowTest : AboveFlow() {
         waitFor(hasText(QUESTION))
         compose.mainClock.advanceTimeBy(1_000)
         app.sends.isFull = false
-        press("Try again")
-        waitUntilGone(hasText("Phone is full, not saved"))
+        compose.onNodeWithText("Phone is full, not saved").assertDoesNotExist()
+        field.assertTextContains("Also fix the header")
+        press("Send")
+        waitFor(hasText(QUESTION))
+        compose.mainClock.advanceTimeBy(600)
         field.assertTextContains("")
         compose.onNodeWithText(QUESTION).assertIsDisplayed()
         assertEquals(0, app.cloud.frames.count { it.text("type") == "AGENT_QUESTION_RESPONSE" })

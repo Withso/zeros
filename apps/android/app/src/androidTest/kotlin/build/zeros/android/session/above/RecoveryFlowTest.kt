@@ -47,6 +47,38 @@ class RecoveryFlowTest : AboveFlow() {
 
     private fun save(name: String) = Screenshots.save(compose.pictureWithDialogs(), "session-$name")
 
+    private fun card(name: String) {
+        val scale = app.fontScale
+        compose.mainClock.advanceTimeBy(600)
+        Screenshots.save(compose.pictureWithDialogs(), name)
+        compose.runOnIdle { app.fontScale = 2f }
+        compose.mainClock.advanceTimeBy(600)
+        Screenshots.save(compose.pictureWithDialogs(), "$name-large")
+        compose.runOnIdle { app.fontScale = scale }
+    }
+
+    @Test
+    fun continueWhenTheLimitResets() {
+        limit()
+        waitFor(hasText("Continue then"))
+        card("above-018")
+        press("Continue then")
+        waitFor(hasText("Continue then") and isSelected())
+    }
+
+    @Test
+    fun anUnexplainedFailureOffersARetry() {
+        val first = SampleMessages.person("Check the list", "check", "failed")
+        app.cloud.say(chat, first)
+        open()
+        waitFor(hasText("The agent stopped"))
+        compose.onNodeWithText("Something went wrong").assertIsDisplayed()
+        card("above-017")
+        press("Try again")
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals(1, prompts.size)
+    }
+
     @Test
     fun aLaterReceiptWithoutHistoryDisarmsContinueThen() {
         limit()
@@ -69,12 +101,15 @@ class RecoveryFlowTest : AboveFlow() {
         waitFor(hasText("Continue then") and isSelected())
         app.sends.isFull = true
         press("Continue then")
-        compose.onNodeWithText("Continue then").assertIsSelected()
         waitFor(hasText("Phone is full, not saved"))
+        compose.onNodeWithText("Continue then").assertIsDisplayed().assertIsSelected()
+        compose.onNodeWithText("Try again").assertDoesNotExist()
+        save("limit-cancellation-failed")
         app.sends.isFull = false
         press("Continue then")
         compose.onNodeWithText("Continue then").assertIsNotSelected()
         waitUntilGone(hasText("Phone is full, not saved"))
+        assertEquals(0, prompts.size)
     }
 
     @Test
@@ -318,19 +353,34 @@ class RecoveryFlowTest : AboveFlow() {
         send("First")
         app.waitUntil { chat.state == LiveState.Working }
         send("Keep paused")
-        waitFor(hasText("Keep paused") and !hasSetTextAction())
+        app.closeKeyboard()
+        val queued = hasText("Keep paused") and !hasSetTextAction()
+        press("1 queued")
+        waitFor(queued)
+        press("1 queued message")
+        waitFor(hasText("1 queued"))
         press("Stop the agent")
         app.waitUntil { chat.state == LiveState.Idle }
         waitFor(hasText("Paused after Stop"))
+        compose.onNode(queued).assertIsDisplayed()
         limit(openChat = false)
         compose.onNodeWithText("Continue then").assertDoesNotExist()
+        press("1 message waits")
+        waitFor(queued)
+        compose.onNodeWithText("Paused after Stop").assertIsDisplayed()
+        compose.onNodeWithText("Resume").assertIsDisplayed()
+        press("1 queued message")
+        waitFor(hasText("Usage limit reached"))
         compose.mainClock.advanceTimeBy(65_000)
         compose.waitForIdle()
         assertEquals(listOf("First"), prompts.map { it.text })
         press("Continue")
-        app.waitUntil { prompts.size >= 2 }
-        assertEquals(listOf("First", "Resume later"), prompts.map { it.text })
+        app.waitUntil { prompts.size >= 2 && chat.state == LiveState.Working }
         waitFor(hasText("Paused after Stop"))
+        compose.onNode(queued).assertIsDisplayed()
+        compose.onNodeWithText("Resume").assertIsDisplayed()
+        assertEquals(listOf("First", "Resume later"), prompts.map { it.text })
+        save("limit-still-paused")
     }
 
     @Test
@@ -454,6 +504,7 @@ class RecoveryFlowTest : AboveFlow() {
         open()
         waitFor(hasText(title))
         save("126")
+        card("above-020")
         press("Close")
         waitUntilGone(hasText(title))
         app.cloud.say(

@@ -6,6 +6,7 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -67,6 +68,8 @@ class ScreenFlowTest : AboveFlow() {
     private fun backgroundTask() {
         open()
         app.cloud.background(chat, listOf(SampleTask("preview", "pnpm dev", "ready")))
+        waitFor(hasText("1 task"))
+        press("1 task")
         waitFor(hasText("pnpm dev"))
     }
 
@@ -82,18 +85,28 @@ class ScreenFlowTest : AboveFlow() {
         app.cloud.sleep(workspace)
         waitFor(hasText("The workspace is asleep"))
         backgroundGap()
+        press("1 background task")
+        waitFor(hasText("1 task"))
+        text("pnpm dev").assertDoesNotExist()
     }
 
     @Test
-    fun backgroundWorkLeavesSpaceAboveTheQueue() {
+    fun backgroundAndQueueShareOneRowAndExpandAlone() {
         backgroundTask()
+        press("1 background task")
         send("First")
         app.waitUntil { chat.state == LiveState.Working }
         send("Next")
-        waitFor(hasText("Next") and !hasSetTextAction())
+        waitFor(hasText("1 queued"))
         app.closeKeyboard()
-        save("session-041-queue")
-        backgroundGap(text("Next"))
+        waitFor(hasText("1 task"))
+        assertEquals(bounds("1 task").top.value, bounds("1 queued").top.value, .5f)
+        save("session-tasks-and-queue")
+        press("1 queued")
+        waitFor(hasText("Next") and !hasSetTextAction())
+        text("1 task").assertDoesNotExist()
+        press("1 queued message")
+        waitFor(hasText("1 task"))
     }
 
     @Test
@@ -138,16 +151,19 @@ class ScreenFlowTest : AboveFlow() {
         text(workspace.name).performClick()
         press("All chats")
         waitFor(hasText("Chats and messages…"))
-        waitFor(hasText(old.title) and hasStateDescription("Working"))
+        val working = hasText(old.title) and hasStateDescription("Working")
+        waitFor(working)
         save("session-138")
         assertTrue(bounds(old.title).top < bounds(chat.title).top)
-        compose.onNode(hasText(old.title) and hasText("now")).assertIsDisplayed()
+        compose.onNode(working).assertIsDisplayed().assertTextEquals(old.title)
         compose.runOnIdle { app.cloud.status(old, LiveState.Idle) }
         // The last message is a few seconds after the start, right at the two-hour boundary.
         val age = hasText("1 hour ago") or hasText("2 hours ago")
         waitFor(hasText(old.title) and age)
         assertTrue(bounds(chat.title).top < bounds(old.title).top)
+        compose.onNode(working).assertDoesNotExist()
         compose.onNode(hasText(old.title) and age).assertIsDisplayed()
+        save("chats-stopped")
     }
 
     @Test
@@ -207,7 +223,7 @@ class ScreenFlowTest : AboveFlow() {
     fun aQuestionTakesThePlaceOfTheSetupLine() {
         app.cloud.setup.begin(workspace)
         open()
-        waitFor(hasText("Setting up"))
+        waitFor(hasText("Setup"))
         send("merge it when both dry runs pass")
         app.waitUntil { chat.state == LiveState.Working }
         send("also update the gallery")
@@ -217,9 +233,9 @@ class ScreenFlowTest : AboveFlow() {
         write("and write the note for the release")
         app.keyboard = 280.dp
         waitFor(hasText("Answer"))
-        text("2 queued messages").assertIsDisplayed()
+        text("2 queued").assertDoesNotExist()
         save("composer-086")
-        text("Setting up").assertDoesNotExist()
+        text("Setup").assertDoesNotExist()
     }
 
     @Test
@@ -227,12 +243,12 @@ class ScreenFlowTest : AboveFlow() {
         open()
         send("First")
         app.waitUntil { chat.state == LiveState.Working }
-        for (words in listOf("Check both loaders", "Run the tests", "Write the note")) {
+        for ((index, words) in listOf("Check both loaders", "Run the tests", "Write the note").withIndex()) {
             send(words)
-            waitFor((hasText(words) and !hasSetTextAction()) or hasText("queued messages", true))
+            waitFor(hasText("${index + 1} queued"))
         }
         app.closeKeyboard()
-        press("3 queued messages")
+        press("3 queued")
         compose.mainClock.advanceTimeBy(600)
         val other = bounds("Write the note")
         val row = text("Run the tests").fetchSemanticsNode()

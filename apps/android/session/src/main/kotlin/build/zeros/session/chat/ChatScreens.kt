@@ -25,9 +25,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
+import build.zeros.core.changes.ChangedFile
+import build.zeros.core.changes.TurnChanges
 import build.zeros.core.turns.ChatPage
 import build.zeros.core.turns.Helpers
-import build.zeros.core.turns.TurnEnd
 import build.zeros.design.ZerosBack
 import build.zeros.design.ZerosPill
 import build.zeros.session.R
@@ -39,8 +40,7 @@ public fun ChatMessages(
     chat: OpenedChat,
     padding: PaddingValues,
     modifier: Modifier = Modifier,
-    /** What a turn changed, for the place between its answer and the buttons. Only turns that did come here. */
-    changes: @Composable (TurnEnd) -> Unit = {},
+    changes: @Composable (String) -> TurnChanges? = { null },
 ) {
     // Another chat in the same place begins at its own end.
     key(chat.id) {
@@ -73,18 +73,18 @@ public fun noticeOf(chat: OpenedChat): (@Composable () -> Unit)? {
     }
 }
 
-/** What goes on after the answer, for the place above the field. Nothing if there is nothing. */
 @Composable
 public fun ChatBackground(
     chat: OpenedChat,
     modifier: Modifier = Modifier,
+    onClose: (() -> Unit)? = null,
 ) {
-    val background = chat.page?.background ?: return
     var isOpen by rememberSaveable { mutableStateOf(true) }
+    val background = chat.page?.background ?: return
     BackgroundCard(
         background = background,
         isOpen = isOpen,
-        onToggle = { isOpen = !isOpen },
+        onToggle = onClose ?: { isOpen = !isOpen },
         onHelper = { chat.open(Opened.Kind.Helper, it) },
         onTask = { chat.open(Opened.Kind.Task, it) },
         onStop = chat::stop,
@@ -111,10 +111,12 @@ public fun ChatScreens(
     draftFile: @Composable (id: String, onClose: () -> Unit) -> Unit = { _, _ -> },
     /** What the page of a file shows while the workspace sleeps. */
     asleep: @Composable () -> Unit,
+    changes: @Composable (String) -> TurnChanges? = { null },
+    onFile: ((TurnChanges, ChangedFile) -> Unit)? = null,
     screen: @Composable () -> Unit,
 ): Unit =
     key(chat.id) {
-        Screens(chat, chat.page, title, modifier, ask, asleepLine, asleep, draftFile, screen)
+        Screens(chat, chat.page, title, modifier, ask, asleepLine, asleep, draftFile, changes, onFile, screen)
         val messages = chat.state as? ChatContentState.Messages
         ChatMenu(chat.held, chat, messages?.canBranch == true, messages?.canChange == true)
         Notice(chat)
@@ -130,18 +132,30 @@ private fun Screens(
     asleepLine: String?,
     asleep: @Composable () -> Unit,
     draftFile: @Composable (id: String, onClose: () -> Unit) -> Unit,
+    changes: @Composable (String) -> TurnChanges?,
+    onFile: ((TurnChanges, ChangedFile) -> Unit)?,
     screen: @Composable () -> Unit,
 ) {
     val stack = chat.stack
-    LaunchedEffect(page, stack.all) {
-        if (page != null) stack.all.firstOrNull { !page.has(it) }?.let(stack::close)
+    val messages = chat.shown as? ChatContentState.Messages
+    val missing = remember(page, stack.all) { page?.let { stack.all.firstOrNull { !page.has(it) } } }
+    // The saved tail may not reach the group whose sheet was open.
+    LaunchedEffect(missing, messages?.hasOlder, messages?.isGettingNews, messages?.isMissingOlder) {
+        if (missing == null || messages == null) return@LaunchedEffect
+        if (missing.kind == Opened.Kind.Steps && (messages.hasOlder || messages.isGettingNews)) {
+            if (!messages.isMissingOlder) chat.goTo(missing.id)
+        } else {
+            stack.close(missing)
+        }
     }
     // Without its messages a chat has only what comes from the workspace.
     val current = if (page == null && !stack.page.kind.isFile) MESSAGES else stack.page
     val behind = if (current == stack.page) stack.behind else null
     val kept = rememberSaveableStateHolder()
     KeepOnly(stack.all, kept)
-    val isTop = page == null || (stack.sheetOn(current) == null && !chat.held.isMenuOpen)
+
+    fun sheetOn(opened: Opened): Opened? = stack.sheetOn(opened)?.takeIf { page != null && it != missing }
+    val isTop = sheetOn(current) == null && !chat.held.isMenuOpen
     Box(modifier.fillMaxSize()) {
         ZerosBack(
             current = current,
@@ -153,7 +167,7 @@ private fun Screens(
             isMoving = true,
         ) { opened ->
             kept.SaveableStateProvider(opened.toString()) {
-                val sheet = if (page == null) null else stack.sheetOn(opened)
+                val sheet = sheetOn(opened)
                 val isCovered = sheet != null || chat.held.isMenuOpen
                 Box(if (isCovered) Modifier.clearAndSetSemantics {} else Modifier) {
                     if (opened == MESSAGES) {
@@ -163,8 +177,17 @@ private fun Screens(
                     }
                 }
                 val close: () -> Unit = { if (sheet != null) stack.close(sheet) }
+                val group = sheet?.takeIf { it.kind == Opened.Kind.Steps }?.let { page?.group(it.id) }
                 StepSheet(
-                    group = sheet?.takeIf { it.kind == Opened.Kind.Steps }?.let { page?.group(it.id) },
+                    group = group,
+                    turn = group?.changedTurn?.let { changes(it) },
+                    onFile =
+                        onFile?.let { open ->
+                            { turn, file ->
+                                close()
+                                open(turn, file)
+                            }
+                        },
                     onClose = close,
                     look = rememberStepLook(chat),
                     now = chat.clock,

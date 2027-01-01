@@ -33,7 +33,10 @@ class RoomLineTest {
     @Test
     fun `reads the recorded history of the server`() {
         val page = Fixtures.read<HistoryReply<MessagePage>>("history-messages-range-response").result
-        assertEquals(RoomLine(7, "Thanks", "Thanks", 1_790_000_000_002), RoomLine.of(page.revision, page.rows))
+        assertEquals(
+            RoomLine(7, "Thanks", "Thanks", 1_790_000_000_002, isPrompt = true),
+            RoomLine.of(page.revision, page.rows),
+        )
     }
 
     @Test
@@ -72,6 +75,17 @@ class RoomLineTest {
         val line = line(said("Before"), "tool" to """{"title":"Bash","toolKind":"execute","status":"pending"}""")
         assertEquals("Before", line.live)
         assertEquals("Bash", line("tool" to """{"title":"Bash","status":"completed"}""").live)
+    }
+
+    @Test
+    fun `a waiting plan shows what to review instead of the original request`() {
+        val input = """{"plan":"# Update the tests\nCover the new button."}"""
+        val tool = """{"title":"ExitPlanMode","toolKind":"switch_mode","status":"%s","rawInput":$input}"""
+        val request = said("Make a plan", "user")
+        val pending = line(request, "tool" to tool.format("pending"))
+        assertEquals("Update the tests", pending.live)
+        assertEquals("Make a plan", pending.settled)
+        assertEquals("Make a plan", line(request, "tool" to tool.format("completed")).live)
     }
 
     @Test

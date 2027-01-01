@@ -28,6 +28,7 @@ import build.zeros.core.above.DeskState
 import build.zeros.core.asks.Answer
 import build.zeros.core.asks.AskNotice
 import build.zeros.core.asks.Form
+import build.zeros.core.asks.WaitingAsk
 import build.zeros.core.composer.AgentChoice
 import build.zeros.core.composer.AgentNames
 import build.zeros.core.composer.Draft
@@ -48,7 +49,7 @@ import build.zeros.core.trouble.Trouble.Action
 import build.zeros.core.turns.Asked
 import build.zeros.design.ZerosBack
 import build.zeros.session.above.AboveActions
-import build.zeros.session.above.AboveCards
+import build.zeros.session.above.AboveCard
 import build.zeros.session.above.AboveNames
 import build.zeros.session.above.AboveNotice
 import build.zeros.session.above.AboveState
@@ -56,6 +57,7 @@ import build.zeros.session.above.AskPage
 import build.zeros.session.above.NoticeActions
 import build.zeros.session.above.QueueActions
 import build.zeros.session.above.QueueNames
+import build.zeros.session.above.SelectedCard
 import build.zeros.session.above.TroubleNames
 import build.zeros.session.chat.AnswerActions
 import build.zeros.session.chat.AnswerText
@@ -133,7 +135,7 @@ internal class SessionCards(
     val words: String
         @Composable get() {
             val look by composer.look.collectAsState()
-            if (above.changing != null || look.isChanging || look.send == SendLook.Waits) return ""
+            if (above.isNotSaved || above.changing != null || look.isChanging || look.send == SendLook.Waits) return ""
             return composer.state.words.words.written
         }
 
@@ -157,17 +159,25 @@ internal class SessionCards(
     }
 
     override fun answer(
-        askId: String,
+        waiting: WaitingAsk,
         answer: Answer,
     ) {
+        if (session.cards !== this || waiting !in desk.state.value.asks.waiting) return
+        val askId = waiting.ask.id
         if (answer is Answer.Picks) above.drafts.submitted(askId)
-        desk.answer(askId, answer)
+        desk.answer(askId, answer, waiting)
         val words = (answer as? Answer.Approve)?.note ?: (answer as? Answer.Reject)?.change
         // They go with the answer.
-        if (words != null) composer.state.words.show(Words())
+        if (words != null && composer.state.words.words.written
+                .trim() == words
+        ) {
+            composer.state.words.show(Words())
+        }
     }
 
-    override fun answerAgain(askId: String): Unit = desk.retry(askId)
+    override fun answerAgain(waiting: WaitingAsk) {
+        if (session.cards === this) desk.retry(waiting.ask.id, waiting)
+    }
 
     override fun act(
         trouble: Trouble,
@@ -405,14 +415,13 @@ internal fun SessionCards.Show(
     /** The model that isn't there. */
     model: String?,
     creator: String?,
-    /** The list of the message field takes their place. */
-    isHidden: Boolean,
-    hasWakeRow: Boolean,
+    card: AboveCard?,
+    active: Boolean,
 ) {
     KeepForm(state)
     val asked = state.trouble?.messageId?.let { id -> chat.page?.asked(id)?.text }
     val failure = startFailure()
-    AboveCards(
+    SelectedCard(
         state = state,
         above = above,
         actions = this,
@@ -424,8 +433,8 @@ internal fun SessionCards.Show(
                 queue = QueueNames(creator, failure),
                 root = workspace?.sharedCheckoutPath,
             ),
-        isHidden = isHidden,
-        hasWakeRow = hasWakeRow,
+        card = card,
+        active = active,
     )
 }
 
