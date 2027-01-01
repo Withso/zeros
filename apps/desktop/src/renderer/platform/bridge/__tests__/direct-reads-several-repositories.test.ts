@@ -7,15 +7,15 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
 const runtime = vi.hoisted(() => ({ invoke: vi.fn<(command: string, args: never) => Promise<unknown>>() }));
-vi.mock("../../src/renderer/platform/runtime", () => ({
+vi.mock("../../runtime", () => ({
   isElectron: () => true, nativeInvoke: (command: string, args: never) => runtime.invoke(command, args), nativeListen: async () => () => {},
 }));
 
 import type { BridgeMessage } from "@zeros/protocol/messages";
-import { resetDirectReadsForTests, routeCloudRead } from "../../src/renderer/platform/bridge/direct-reads";
-import { CloudWorker } from "../../../cloud-worker/src/worker";
-import { CLIENT_A, CLIENT_B, FakeRelay, browserFrame, config } from "../../../cloud-worker/src/__tests__/worker-fixtures";
-import { DirectReads, type ReadSocket } from "../cloud-reads/direct";
+import { resetDirectReadsForTests, routeCloudRead } from "../direct-reads";
+import { CloudWorker } from "../../../../../../cloud-worker/src/worker";
+import { CLIENT_A, CLIENT_B, FakeRelay, browserFrame, config } from "../../../../../../cloud-worker/src/__tests__/worker-fixtures";
+import { DirectReads, type ReadSocket } from "../../../../../electron/cloud-reads/direct";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { resetDirectReadsForTests(); for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
