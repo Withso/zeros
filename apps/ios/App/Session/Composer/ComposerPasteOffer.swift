@@ -21,6 +21,8 @@ import Observation
     @ObservationIgnored private var closes = 0
     /// An unfinished count from the way out must not consume a new picture on the way back.
     @ObservationIgnored private var visit = 0
+    /// A different picture was already present when the waiting session reopened.
+    @ObservationIgnored private var beforeWaiting: Int?
     private static let key = "composer-copies-seen"
     private static let pendingKey = "composer-picture-offered"
 
@@ -44,15 +46,27 @@ import Observation
         }
     }
 
+    /// Only the first look after relaunch can distinguish a copy made while away
+    /// from a count change while the waiting card is already on screen.
+    @discardableResult func enteringWaitingSession() -> Task<Void, Never>? {
+        guard asking == nil, closes == 0, let seen else { return nil }
+        return ask { offer, now in
+            guard offer.visit == 0, offer.closes == 0, now.isPicture, now.count != seen else { return }
+            offer.beforeWaiting = now.count
+        }
+    }
+
     /// A chat opened, or you came back to it.
     @discardableResult func look(afterSend: Bool = false) -> Task<Void, Never> {
         visit += 1
         // The count can advance between Send and the new field appearing, still
         // in the same visit. A slow answer must leave the next visit alone.
         if afterSend {
+            let earlier = beforeWaiting
             close()
-            return checkForReplacement()
+            return checkForReplacement(keeping: earlier)
         }
+        beforeWaiting = nil
         let before = closes
         return ask { offer, now in
             let fresh = offer.seen.map { $0 != now.count } ?? false
@@ -63,10 +77,16 @@ import Observation
     }
 
     /// A copy in Zeros, or one last check on the way out. The count can go up by itself while you write.
-    @discardableResult func checkForReplacement() -> Task<Void, Never> {
-        ask { [visit] offer, now in
+    @discardableResult func checkForReplacement(keeping earlier: Int? = nil) -> Task<Void, Never> {
+        ask { [visit, closes] offer, now in
             guard visit == offer.visit else { return }
-            if !now.isPicture || offer.pending != now.count { offer.pending = nil }
+            if now.isPicture, now.count == earlier, closes == offer.closes {
+                // Keep the count for the next visit, leaving the just-sent field clear.
+                offer.pending = now.count
+                offer.isShown = false
+            } else if !now.isPicture || offer.pending != now.count {
+                offer.pending = nil
+            }
             offer.seen = now.count
         }
     }
@@ -79,6 +99,7 @@ import Observation
     }
 
     func close() {
+        beforeWaiting = nil
         closes += 1
         if pending != nil { pending = nil }
     }

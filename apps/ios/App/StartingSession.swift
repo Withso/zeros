@@ -74,7 +74,11 @@ struct StartingSession: View {
         }
         .onChange(of: item.composedText) { if !item.attachments.isEmpty { item.refit() } }
         .onChange(of: focused) { item.focused = focused }
-        .onAppear { visible = true; item.presented = true }
+        .onAppear {
+            visible = true
+            item.presented = true
+            if progress.firstID != nil { ComposerPasteOffer.shared.enteringWaitingSession() }
+        }
         .onChange(of: voice.active) {
             if !voice.active, visible, allowed { focused = true }
         }

@@ -14,8 +14,7 @@ struct SessionMessageView: View {
     var body: some View {
         VStack(spacing: 0) {
             content
-            if let notice = model.store.startNotice, let line = notice.line,
-               (notice.firstID ?? firstMessage) == message.id {
+            if let line = model.startNoticeLine(for: message.id) {
                 Text(verbatim: line).boardFont(14).foregroundStyle(ZerosColor.secondary)
                     .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 2)
                     .accessibilityIdentifier("skipped-submodules")
@@ -61,11 +60,6 @@ struct SessionMessageView: View {
         .accessibilityIdentifier(isOnItsWay ? "outgoing-message" : "message")
     }
 
-    private var firstMessage: String? {
-        guard let page = model.chat.page, page.startsHere else { return nil }
-        return page.items.first { if case .message = $0 { true } else { false } }?.id
-    }
-
     private func bubble(isLarge: Bool) -> some View {
         SessionFoldedText(text: message.text, sender: sender)
             .modifier(SessionBubble(isLarge: isLarge))
@@ -83,6 +77,32 @@ struct SessionMessageView: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("message-sender")
+    }
+}
+
+extension SessionModel {
+    func startNoticeLine(for id: String) -> String? {
+        guard let notice = store.startNotice, let line = notice.line else { return nil }
+        return (notice.firstID ?? firstStartMessage) == id ? line : nil
+    }
+
+    /// A workspace created without sending has no saved message ID. Its first
+    /// receipt can arrive before history, including while a follow-up is queued.
+    private var firstStartMessage: String? {
+        if let page = chat.page {
+            guard page.startsHere else { return nil }
+            if let first = page.items.first(where: { if case .message = $0 { true } else { false } }) {
+                return first.id
+            }
+        }
+        let sender = store.sender
+        if let first = (sender.unread + sender.queue.unsettled).first(where: { $0.sequence == "1" }) {
+            return first.id
+        }
+        // Only a new, still unlisted chat can use the pending ID before acceptance.
+        guard !store.created, store.metadata == nil, workspaces.isStarted(key),
+              sender.newest == nil, sender.lastSequence == nil else { return nil }
+        return sender.queue.head?.id
     }
 }
 
