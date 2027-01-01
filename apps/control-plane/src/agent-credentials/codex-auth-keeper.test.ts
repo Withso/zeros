@@ -35,7 +35,9 @@ describe("trusted native Codex keeper launch failure",()=>{
       await expect(renewCodexNativeAuth(syntheticCodexCache(),async()=>{})).rejects.toThrow("Codex authentication renewal is unavailable");
       const left=Number(await readFile(file,"utf8"));
       await expect.poll(()=>running(left)).toBe(false);
-      expect(sent).toEqual([[expect.any(Number),"SIGKILL"]]);
+      // One that ends before the first write to it is asked to end first: Node hasn't reported its end, so the number is still its own.
+      const group=sent[0]![0],last=[group,"SIGKILL"];expect(group).toBeLessThan(-1);
+      expect([[last],[[group,"SIGTERM"],last]]).toContainEqual(sent);
     }finally{state.script="";spy.mockRestore();}
   });
   it("tells a renewal that changed nothing from one that ended early",()=>{
