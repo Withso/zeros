@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import {
+  chmodSync,
   mkdtempSync,
   statSync,
   existsSync,
@@ -127,6 +128,7 @@ it("replays one queue on two machines with the same save id and immutable bytes"
   await expect.poll(() => a.pending).toBe(1);
   await a.stop();
   cpSync(join(dir, d, "original"), join(dir, d, "clone"), { recursive: true });
+  chmodSync(join(dir, d, "clone", "state"), 0o700); // Node 22's copy drops the private mode
   writeFileSync(file, "two");
   const [left, right] = await Promise.all([open(d, "original"), open(d, "clone")]);
   await expect.poll(() => read(join(root(d, "clone"), "note"))).toBe("two");

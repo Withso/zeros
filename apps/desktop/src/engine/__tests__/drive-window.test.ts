@@ -76,9 +76,15 @@ it("pages, searches text and names, and delivers counter deltas", async () => {
     files: { length: 1 },
     more: false,
   });
-  expect(await call("search", { search: "needle" })).toMatchObject({
-    files: [{ path: "item9", who: "Ada", chatId: "chat", versions: 1, line: 2 }],
-  });
+  // One answer covers what fits into its slice of time, so a busy computer needs more than one.
+  const found: unknown[] = [];
+  for (let after: string | null = ""; after !== null; ) {
+    const part = await call("search", { search: "needle", after });
+    if (!("after" in part) || !("files" in part)) throw Error("search failed");
+    found.push(...part.files);
+    after = part.after ?? null;
+  }
+  expect(found).toMatchObject([{ path: "item9", who: "Ada", chatId: "chat", versions: 1, line: 2 }]);
   expect(await call("list", { search: "item200" })).toMatchObject({
     files: [{ path: "item200" }],
   });
