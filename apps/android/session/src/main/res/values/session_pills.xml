@@ -1,0 +1,23 @@
+<resources>
+    <string name="session_checks_running">Checks running</string>
+    <string name="session_checks_failed">Checks failed</string>
+    <string name="session_review_status">#%1$d %2$s</string>
+    <string name="session_review_number">#%1$d</string>
+    <plurals name="session_queued">
+        <item quantity="one">%1$d queued</item>
+        <item quantity="other">%1$d queued</item>
+    </plurals>
+    <string name="session_setup">Setup</string>
+    <plurals name="session_agents">
+        <item quantity="one">%1$d agent</item>
+        <item quantity="other">%1$d agents</item>
+    </plurals>
+    <plurals name="session_tasks">
+        <item quantity="one">%1$d task</item>
+        <item quantity="other">%1$d tasks</item>
+    </plurals>
+    <plurals name="session_waiting">
+        <item quantity="one">%1$d message waits</item>
+        <item quantity="other">%1$d messages wait</item>
+    </plurals>
+</resources>

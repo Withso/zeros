@@ -408,6 +408,7 @@ private fun RestLine(state: ComposerState) {
 private fun hint(look: ComposerLook): String =
     stringResource(
         when {
+            look.hint == ComposerHint.Plan -> R.string.composer_hint_changes
             look.agent.choice?.isPlan == true -> R.string.composer_hint_plan
             look.hint == ComposerHint.Shared -> R.string.composer_hint_shared
             look.hint == ComposerHint.NewChat -> R.string.composer_hint_new

@@ -7,6 +7,7 @@
     <string name="composer_hint_shared">Add a message</string>
     <string name="composer_hint_follow_up">Send follow up</string>
     <string name="composer_hint_answer">Your answer</string>
+    <string name="composer_hint_changes">Say what to change</string>
     <string name="composer_hint_plan">What should the agent plan?</string>
 
     <string name="composer_add">Add photos or files</string>

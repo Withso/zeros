@@ -21,6 +21,7 @@ import build.zeros.core.asks.Approval
 import build.zeros.core.asks.AsksState
 import build.zeros.core.asks.Delivery
 import build.zeros.core.asks.Form
+import build.zeros.core.asks.Plan
 import build.zeros.core.asks.WaitingAsk
 import build.zeros.core.send.MessageContent
 import build.zeros.core.send.QueueRow
@@ -65,11 +66,58 @@ class AboveCardsTest {
     }
 
     @Test
-    fun aLongAskAndTheOpenListLeaveRoomForTheField() {
+    fun aHiddenPlanCannotTakeAnEditOrAnswerFromTheField() {
+        var hidden by mutableStateOf(false)
+        val ask = Plan("plan", "chat", CLAUDE, "run", "Change the menu", Plan.Source.Live, true, true)
+        val desk = DeskState(asks = asks(ask), send = waiting(1))
+        val front = desk.asks.waiting.first()
+        stage.show(menu = above.menu) {
+            AboveCards(desk, above, Nothing, isWriting = false, words = "", isHidden = hidden)
+        }
+        compose.mainClock.advanceTimeBy(600)
+        compose.runOnIdle { hidden = true }
+        compose.runOnIdle {
+            check(!above.take("Keep the draft", front) { error("Hidden plan") })
+            hidden = false
+            above.isNotSaved = true
+        }
+        compose.mainClock.advanceTimeBy(600)
+        compose.runOnIdle {
+            check(!above.take("Recovered text", front) { error("Recovery is not an answer") })
+            above.isNotSaved = false
+        }
+        compose.runOnIdle { check(!above.take("Too soon", front) { error("Too early") }) }
+        compose.mainClock.advanceTimeBy(600)
+        compose.runOnIdle {
+            check(above.take("Keep the menu", front) { check(it == Answer.Reject("Keep the menu")) })
+        }
+    }
+
+    @Test
+    fun aReplacementPlanCannotTakeWordsForAnEarlierExecution() {
+        val ask = Plan("plan", "chat", CLAUDE, "run", "Change the menu", Plan.Source.Live, true, true)
+        show(DeskState(asks = asks(ask)))
+        compose.mainClock.advanceTimeBy(600)
+        compose.runOnIdle {
+            val next = asks(ask.copy(executionId = "another"))
+            check(!above.take("Keep this draft", next.waiting.single()) { error("An unseen plan took the draft") })
+            state = DeskState(asks = next)
+        }
+        compose.runOnIdle {
+            check(!above.take("Still too early", state.asks.waiting.single()) { error("Too early") })
+        }
+        compose.mainClock.advanceTimeBy(600)
+        compose.runOnIdle {
+            check(above.take("Now", state.asks.waiting.single()) { check(it == Answer.Reject("Now")) })
+        }
+    }
+
+    @Test
+    fun aLongAskReplacesTheOpenListAndLeavesRoomForTheField() {
         above.isQueueOpen = true
         show(DeskState(asks = asks(LONG), send = waiting(8)))
-        compose.onNodeWithText("8 queued messages").assertIsDisplayed()
-        compose.onNodeWithText("message 1").assertIsDisplayed()
+        compose.onNodeWithText("8 queued messages").assertDoesNotExist()
+        compose.onNodeWithText("message 1").assertDoesNotExist()
         assertAllIsInSight("Allow once")
         stage.screenshot("above-ask-and-open-list")
 
@@ -105,11 +153,11 @@ class AboveCardsTest {
 
     private object Nothing : AboveActions {
         override fun answer(
-            askId: String,
+            waiting: WaitingAsk,
             answer: Answer,
         ) = Unit
 
-        override fun answerAgain(askId: String) = Unit
+        override fun answerAgain(waiting: WaitingAsk) = Unit
 
         override fun act(
             trouble: Trouble,

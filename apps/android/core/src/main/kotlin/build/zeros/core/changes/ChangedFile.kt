@@ -38,6 +38,7 @@ public data class ChangedFile(
     /** Null while nobody counted its lines, or it has none. */
     val additions: Int? = null,
     val deletions: Int? = null,
+    val tooLarge: Boolean = false,
 ) {
     public val name: String get() = path.substringAfterLast('/')
 
@@ -55,8 +56,9 @@ public data class ChangedFolder(
 /** Everything one comparison found, in the order of the Mac's list. */
 public data class ChangedFiles(
     val files: List<ChangedFile>,
+    /** A turn shows its total only when every file is accounted for. */
+    private val requireAllCounts: Boolean = false,
 ) {
-    /** Of all files that were counted. Null if none was. */
     val additions: Int? = total(files) { it.additions }
     val deletions: Int? = total(files) { it.deletions }
 
@@ -76,13 +78,13 @@ public data class ChangedFiles(
     private fun total(
         files: List<ChangedFile>,
         count: (ChangedFile) -> Int?,
-    ): Int? = files.mapNotNull(count).takeIf { it.isNotEmpty() }?.sum()
+    ): Int? = files.mapNotNull(count).takeIf { it.isNotEmpty() && (!requireAllCounts || it.size == files.size) }?.sum()
 }
 
 internal val ChangedFile.isInConflict: Boolean get() = change == ServerValue.Known(FileChange.Conflicted)
 
 /** Conflicts first. Then folder by folder, with the folders in a folder before its own files, by name. */
-internal fun List<ChangedFile>.inOrder(): ChangedFiles {
+internal fun List<ChangedFile>.inOrder(requireAllCounts: Boolean = false): ChangedFiles {
     val names = Collator.getInstance()
     val byPath =
         Comparator<List<String>> { a, b ->
@@ -100,5 +102,5 @@ internal fun List<ChangedFile>.inOrder(): ChangedFiles {
             compareByDescending<Pair<List<String>, ChangedFile>> { it.second.isInConflict }.thenBy(byPath) { it.first },
         )
     // A path is what a file is known by.
-    return ChangedFiles(sorted.map { it.second }.distinctBy { it.path })
+    return ChangedFiles(sorted.map { it.second }.distinctBy { it.path }, requireAllCounts)
 }

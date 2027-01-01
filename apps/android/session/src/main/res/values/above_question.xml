@@ -13,7 +13,6 @@
     <string name="above_question_skip">Skip the question</string>
     <!-- The minutes and the seconds that are left. -->
     <string name="above_question_skips">Skips in %1$d:%2$02d</string>
-    <string name="above_question_write">Type something…</string>
     <!-- What a tap does, as in "double tap to …". -->
     <string name="above_question_write_label">write your own answer</string>
 
@@ -23,14 +22,14 @@
     <string name="above_secret_send">Send</string>
     <string name="above_secret_show">Show the value</string>
 
-    <string name="above_form_choose">Choose…</string>
-    <string name="above_form_date">Choose a date</string>
+    <string name="above_form_required_value">Required</string>
+    <string name="above_form_secret">Key or password</string>
     <string name="above_form_leave_empty">Leave empty</string>
     <string name="above_form_missing">This is needed</string>
     <string name="above_form_not_a_number">Write a number, such as 12 or 3.5</string>
     <string name="above_form_not_allowed">This can’t be sent</string>
     <!-- The name of a field that may stay empty. -->
-    <string name="above_form_optional">%1$s, not needed</string>
+    <string name="above_form_optional">%1$s, optional</string>
     <string name="above_form_skip">Skip the form</string>
     <string name="above_form_title">%1$s needs a few details</string>
     <string name="above_form_title_unknown">A tool needs a few details</string>
@@ -44,6 +43,5 @@
 
     <string name="above_answered_declined">Declined</string>
     <string name="above_answered_late">Not answered in time</string>
-    <string name="above_answered_secret">Value sent</string>
     <string name="above_answered_stopped">Stopped before an answer</string>
 </resources>

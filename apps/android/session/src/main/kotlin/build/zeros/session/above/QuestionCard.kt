@@ -107,7 +107,7 @@ public fun QuestionCard(
         AskCard(
             waiting = waiting,
             count = count,
-            icon = if (item.isSecret) R.drawable.ic_above_lock else R.drawable.ic_above_question,
+            icon = if (item.isSecret) R.drawable.ic_above_lock else null,
             title = item.prompt,
             modifier = modifier,
             onClose = { onAnswer(Answer.Dismiss) },
@@ -146,7 +146,7 @@ private fun Answers(
 ) {
     val item = draft.item
     val pick = draft.pick
-    if (item.options.isNotEmpty() || draft.takesFieldWords) {
+    if (item.options.isNotEmpty() || draft.words != null) {
         ChoiceList {
             for (option in item.options) {
                 ChoiceRow(
@@ -158,9 +158,8 @@ private fun Answers(
                     note = option.description,
                 )
             }
-            if (draft.takesFieldWords) {
-                // With one answer only, an option takes the place of the words.
-                OwnWords(draft.words, onWrite, if (item.takesSeveral) draft::removeWords else null)
+            draft.words?.let { words ->
+                OwnWords(words, onWrite, if (item.takesSeveral) draft::removeWords else null)
             }
         }
     }
@@ -173,32 +172,28 @@ private fun Answers(
 
 @Composable
 private fun OwnWords(
-    words: String?,
+    words: String,
     onWrite: () -> Unit,
     onRemove: (() -> Unit)?,
 ) {
     val label = stringResource(R.string.above_question_write_label)
     ChoiceGround(
-        isChosen = words != null,
+        isChosen = true,
         touch =
             Modifier
                 .clickable(onClickLabel = label, role = Role.Button, onClick = onWrite)
-                .semantics { if (words != null) selected = true },
-        lead = {
-            val color = if (words == null) ZerosColors.fg3 else ZerosColors.fg2
-            Icon(painterResource(R.drawable.ic_above_pen), null, Modifier.size(17.dp), color)
-        },
+                .semantics { selected = true },
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                words?.withShortWords() ?: stringResource(R.string.above_question_write),
+                words.withShortWords(),
                 Modifier.weight(1f),
-                if (words == null) ZerosColors.fg3 else ZerosColors.fg1,
+                ZerosColors.fg1,
                 overflow = TextOverflow.Ellipsis,
                 maxLines = WORDS,
                 style = AboveType.choice,
             )
-            if (words != null && onRemove != null) {
+            if (onRemove != null) {
                 val remove = stringResource(R.string.above_question_remove)
                 PlainIconButton(DesignR.drawable.ic_clear, remove, onRemove, width = 24.dp, height = 20.dp)
             }
@@ -370,8 +365,6 @@ public fun FoldedQuestion(
                 titleLines = lines,
                 noteLines = lines,
                 canUnfold = false,
-                icon = R.drawable.ic_above_question,
-                iconColor = ZerosColors.fg2,
             ) {
                 Row(verticalAlignment = CENTER) {
                     if (draft.items.size > 1) {
@@ -405,7 +398,7 @@ internal fun ViewerCard(ask: ViewerAsk) {
             when (ask) {
                 is ViewerAsk.Questions -> {
                     for (item in ask.items) {
-                        CardTitle(item.prompt, icon = R.drawable.ic_above_question)
+                        CardTitle(item.prompt, Modifier.padding(start = 2.dp))
                         if (item.options.isNotEmpty()) {
                             ChoiceList(selectable = false) {
                                 for (option in item.options) {

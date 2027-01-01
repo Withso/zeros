@@ -824,7 +824,7 @@ it("protects a whole deleted group under history pressure for 30 days and only g
     );
   for (let i = 0; i < 20; i++) await save("x", null, "small" + i);
   await remove();
-  expect(store.lastDeletion(drive)).toBeUndefined();
+  expect(store.lastDeletion(drive) ?? null).toBeNull();
   for (let i = 0; i < 21; i++) await save("one", null, "bulk" + i);
   const target = store.byPath(drive, "bulk1")!;
   await save("two", target.id, target.path);
@@ -836,7 +836,7 @@ it("protects a whole deleted group under history pressure for 30 days and only g
   const clock = vi.spyOn(Date, "now").mockReturnValue(batch.when + 30 * 86400000);
   await store.cleanup();
   expect(store.history(target.file_id)).toHaveLength(0);
-  expect(store.lastDeletion(drive)).toBeUndefined();
+  expect(store.lastDeletion(drive) ?? null).toBeNull();
   clock.mockRestore();
 });
 

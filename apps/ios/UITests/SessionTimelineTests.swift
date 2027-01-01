@@ -266,8 +266,13 @@ final class SessionTimelineTests: SessionCase {
         // Coming back to the app reads the news.
         XCUIDevice.shared.press(.home)
         app.activate()
-        let news = app.buttons["new-activity"]
-        wait(news, "Nothing says that something is new")
+        let news = app.buttons["jump-latest"]
+        expectation(for: NSPredicate(format: "value == %@", "New messages"), evaluatedWith: news)
+        waitForExpectations(timeout: 10)
+        XCTAssertEqual(news.label, "Latest message")
+        XCTAssertEqual(news.frame.height, 44, accuracy: 1)
+        XCTAssertFalse(app.buttons["new-activity"].exists)
+        XCTAssertFalse(app.staticTexts["New activity"].exists)
         XCTAssertFalse(text(app, "Home is done").isHittable, "The chat pulled you down")
         shoot(app, "session-12-activity", settled: news)
         news.tap()

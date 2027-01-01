@@ -50,13 +50,13 @@ nonisolated struct SavedChangeCounts: Codable, Sendable {
     var total: Int { files.values.reduce(0, +) }
 
     /// Deduplicate, group and sort once, away from the screen. Count those same files without another flat list.
-    @concurrent static func count(_ files: [ChangedFile], for comparison: Comparison) async -> (WorkspaceChanges, Self) {
+    @concurrent static func count(_ files: [ChangedFile], for comparison: Comparison) async -> (WorkspaceChanges, Self, SessionPillLines) {
         let list = WorkspaceChanges(files)
         var totals: [String: Int] = [:]
         for folder in list.folders {
             for file in folder.files { totals[file.repository ?? comparison.primary.repository, default: 0] += 1 }
         }
-        return (list, Self(comparison: comparison, files: totals))
+        return (list, Self(comparison: comparison, files: totals), SessionPillLines(list))
     }
 }
 

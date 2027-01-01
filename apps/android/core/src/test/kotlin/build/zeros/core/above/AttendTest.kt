@@ -7,8 +7,12 @@ import build.zeros.core.above.DeskPhone.Companion.PLAN
 import build.zeros.core.asks.Answer
 import build.zeros.core.asks.CHAT
 import build.zeros.core.asks.Delivery
+import build.zeros.core.asks.FieldValue
+import build.zeros.core.asks.Form
 import build.zeros.core.asks.Frames
 import build.zeros.core.asks.Pick
+import build.zeros.core.asks.Question
+import build.zeros.core.asks.RealRequests
 import build.zeros.core.asks.json
 import build.zeros.core.composer.AttachmentPolicy
 import build.zeros.core.link.LinkState
@@ -354,6 +358,145 @@ class AttendTest {
             phone.pass()
             val returned = DeskEvent.Returned("Like this\n\nLoader.png", hadFiles = true)
             assertEquals(listOf<DeskEvent>(returned), screen.events)
+        }
+
+    @Test
+    fun aRefusedSingleAnswerSurvivesRestart() =
+        desk { phone ->
+            phone.works()
+            val screen = phone.opens()
+            phone.connects()
+            phone.question()
+            val question = screen.asks.single().ask as Question
+            val picks = mapOf("a" to Pick(words = "Leave it here"))
+            screen.desk.answer(question.id, Answer.Picks(picks))
+            phone.pass()
+            phone.hears(QUESTION_REPLY, """"code":"invalid-params","message":"Try again"""", reply = "AGENT_ERROR")
+            phone.pass()
+            assertIs<Delivery.NotDelivered>(screen.asks.single().delivery)
+            phone.works()
+            val again = phone.opens()
+            phone.connects()
+            phone.question()
+            assertEquals(picks, again.desk.picks(question))
+            assertTrue(again.events.isEmpty())
+        }
+
+    @Test
+    fun aRefusedLivePlanChangeReturnsOnceAfterRestart() =
+        desk { phone ->
+            phone.works()
+            val screen = phone.opens()
+            phone.connects()
+            phone.says(PLAN)
+            screen.desk.answer("permission:2b7e", Answer.Reject("Smaller steps"))
+            phone.pass()
+            phone.hears(ANSWER, """"code":"invalid-params","message":"Try again"""", reply = "AGENT_ERROR")
+            phone.pass()
+            assertIs<Delivery.NotDelivered>(screen.asks.single().delivery)
+            phone.works()
+            val again = phone.opens()
+            phone.pass()
+            assertEquals(listOf<DeskEvent>(DeskEvent.Returned("Smaller steps", hadFiles = false)), again.events)
+            phone.works()
+            assertTrue(phone.opens().events.isEmpty())
+        }
+
+    @Test
+    fun aRefusedFinalAnswerSurvivesRestartWithoutTheSecret() =
+        desk { phone ->
+            val frame = Frames.question(RealRequests.codexQuestions, "codex")
+            phone.works("codex")
+            val screen = phone.opens()
+            phone.connects()
+            phone.says(frame)
+            val question = screen.asks.single().ask as Question
+            val ordinary = mapOf("env" to Pick(words = "Preview"))
+            screen.desk.answer(question.id, Answer.Picks(ordinary + ("token" to Pick(words = "Private"))))
+            phone.pass()
+            phone.hears(QUESTION_REPLY, """"code":"invalid-params","message":"Try again"""", reply = "AGENT_ERROR")
+            phone.pass()
+            assertIs<Delivery.NotDelivered>(screen.asks.single().delivery)
+            phone.works("codex")
+            val again = phone.opens()
+            phone.connects()
+            phone.says(frame)
+            assertEquals(ordinary, again.desk.picks(question))
+            assertTrue(again.events.isEmpty())
+            val answer = Answer.Picks(ordinary + ("token" to Pick(words = "New private value")))
+            again.desk.answer(question.id, answer)
+            phone.pass()
+            phone.hears(QUESTION_REPLY, """"accepted":true""")
+            phone.pass()
+            assertTrue(again.asks.isEmpty())
+            assertTrue(again.desk.picks(question).isEmpty())
+            assertTrue(again.events.isEmpty())
+        }
+
+    @Test
+    fun aRemoteWinnerReturnsOurFormWords() = settleForm(elsewhere = true)
+
+    @Test
+    fun aSuccessfulRetryConsumesOurFormWords() = settleForm(elsewhere = false)
+
+    private fun settleForm(elsewhere: Boolean) =
+        desk { phone ->
+            phone.works()
+            val screen = phone.opens()
+            phone.connects()
+            phone.says(
+                Frames.question(
+                    """{"sessionId":"s","questionId":"issue","toolCallId":"mcp-elicitation:issue",
+                    "source":"native_rpc","blocking":true,"allowDecline":true,"mcpForm":{"server":"Tracker"},
+                    "questions":[{"id":"title","prompt":"Title","options":[],"allowOther":true,
+                    "multiSelect":false,"mcpField":{"label":"Title","type":"string"}}]}""",
+                ),
+            )
+            val form = screen.asks.single().ask as Form
+            screen.desk.write(form, mapOf("title" to "Bug"))
+            screen.desk.answer(form.id, Answer.Values(mapOf("title" to FieldValue.Words("Bug"))))
+            phone.pass()
+            if (elsewhere) {
+                phone.says(
+                    json(
+                        """{"type":"AGENT_QUESTION_SETTLED","chatId":"$CHAT","questionId":"issue",
+                        "result":{"reason":"answered","replyId":"elsewhere"},"outcome":{"outcome":"answered"}}""",
+                    ),
+                )
+            } else {
+                phone.hears(QUESTION_REPLY, """"code":"invalid-params","message":"Try again"""", reply = "AGENT_ERROR")
+                phone.pass()
+                assertIs<Delivery.NotDelivered>(screen.asks.single().delivery)
+                screen.desk.retry(form.id)
+                phone.pass()
+            }
+            phone.hears(QUESTION_REPLY, """"accepted":true""")
+            phone.pass(12.seconds)
+            assertTrue(screen.asks.isEmpty())
+            val returned = DeskEvent.Returned("Bug", hadFiles = false)
+            assertEquals(if (elsewhere) listOf<DeskEvent>(returned) else emptyList(), screen.events)
+        }
+
+    @Test
+    fun anEarlierTapCannotAnswerAnotherExecutionWithTheSameId() =
+        desk { phone ->
+            phone.works("codex")
+            val screen = phone.opens()
+            phone.connects()
+            val frame = Frames.aside()
+            phone.says(frame)
+            val tapped = screen.asks.single()
+            phone.says(Frames.question(frame.getValue("request").toString().replace("exec-1", "exec-2"), "codex"))
+            assertEquals(
+                "exec-2",
+                screen.asks
+                    .single()
+                    .ask.executionId,
+            )
+            screen.desk.answer(tapped.ask.id, Answer.Picks(mapOf("q0" to Pick(words = "Keep it"))), tapped)
+            phone.pass()
+            assertEquals(Delivery.Waiting, screen.asks.single().delivery)
+            assertEquals(listOf<DeskEvent>(DeskEvent.Returned("Keep it", hadFiles = false)), screen.events)
         }
 
     @Test

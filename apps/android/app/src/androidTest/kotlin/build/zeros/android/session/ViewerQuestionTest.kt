@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
@@ -69,6 +70,27 @@ class ViewerQuestionTest {
         app.waitUntil { compose.onNodeWithText("View only").isDisplayed() }
         compose.waitForIdle()
         compose.onNodeWithText(title).assertDoesNotExist()
+    }
+
+    @Test
+    fun aPendingViewerPlanLeavesActionsUnderTheLastAnswer() {
+        app.cloud.say(
+            app.cloud.viewOnly.chats
+                .first(),
+            SampleMessages.person("What changed?", turn = "completed"),
+            SampleMessages.agent("Added a button."),
+        )
+        openPlan(true)
+        val prompt =
+            compose
+                .onNodeWithText("Plan it")
+                .fetchSemanticsNode()
+                .boundsInRoot.top
+        for (action in listOf("Copy", "Share")) {
+            val button = compose.onNodeWithContentDescription(action)
+            button.assertIsDisplayed()
+            assertTrue(button.fetchSemanticsNode().boundsInRoot.top < prompt)
+        }
     }
 
     @Test

@@ -126,8 +126,10 @@ class SessionFlowTest {
         open(session = chat.title)
         title(workspace, chat.title).assert(SemanticsMatcher.expectValue(StateDescription, "Needs you"))
         app.waitUntil { reads(chat) > 0 && loaded == listOf(chat.id) }
+        app.cloud.say(chat, SampleMessages.reading("file.kt", isDone = false))
         app.cloud.status(chat, LiveState.Working)
-        app.waitUntil { title(workspace, chat.title).hasState("Working") }
+        app.waitUntil { compose.onNodeWithText("Reading file.kt").isDisplayed() }
+        app.waitUntil { title(workspace, chat.title).hasState(null) }
         app.cloud.status(chat, LiveState.Idle)
         app.waitUntil { title(workspace, chat.title).hasState(null) }
     }

@@ -39,7 +39,6 @@ import build.zeros.core.CloudFailure
 import build.zeros.core.ServerValue
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceState
-import build.zeros.core.asks.AsksState
 import build.zeros.core.asks.Plan
 import build.zeros.core.asks.ViewerAsk
 import build.zeros.core.asks.viewerAsk
@@ -75,13 +74,8 @@ import build.zeros.core.trouble.trouble
 import build.zeros.core.turns.Asked
 import build.zeros.core.turns.Author
 import build.zeros.core.turns.Said
-import build.zeros.core.turns.TurnEnd
 import build.zeros.session.above.AboveMenuLayer
-import build.zeros.session.above.QueueCard
-import build.zeros.session.above.QueueNames
-import build.zeros.session.above.ViewerCard
 import build.zeros.session.above.abovePill
-import build.zeros.session.chat.ChatBackground
 import build.zeros.session.chat.ChatContentState
 import build.zeros.session.chat.ChatFacts
 import build.zeros.session.chat.ChatMessages
@@ -294,9 +288,8 @@ private fun WorkspaceSession(
         val shared = workspace?.let { it.following != null } ?: true
         val unknown = if (shared) Author(stringResource(R.string.session_unknown_writer)) else null
         val reading = rights?.isViewOnly == true && !room.isClosed
-        val otherPlan = known.asks.cards.any { !it.mayAnswer && it.ask is Plan }
         val viewer =
-            if (reading || otherPlan) {
+            if (reading) {
                 val viewerWorkspace = workspace.takeIf { reading && !room.isAtWork }
                 val shown =
                     remember(chat, desk, viewerWorkspace) {
@@ -345,12 +338,8 @@ private fun WorkspaceSession(
                         planResults = known.planResults,
                         recoveryTurn = if (reading && viewer != null) viewer.second else known.trouble.recovery?.turnId,
                         viewerPlan = viewerAsk as? ViewerAsk.Review,
-                        inCards =
-                            if (reading) {
-                                setOfNotNull(viewerAsk?.id)
-                            } else {
-                                remember(known.asks) { known.asks.messageIds }
-                            },
+                        pendingPlan = if (reading) null else known.asks.cards.firstOrNull { it.ask is Plan },
+                        inCards = setOfNotNull(viewerAsk?.takeUnless { it is ViewerAsk.Review }?.id),
                         merges = around.merges(),
                     ),
                 requests = requests,
@@ -393,17 +382,38 @@ private fun WorkspaceSession(
         val missing = live.state as? ChatContentState.Nothing
         val isMaking = workspace?.state?.known == WorkspaceState.Creating
         val deskNotice = around.notice()
-        val lastChanges = live.page?.items?.lastOrNull { it is TurnEnd && it.hasChanges }
         val name = room.title.orEmpty()
-        ChatScreens(live, name, draftFile = { id, close ->
-            DraftFile(field?.composer, id, live, close)
-        }, ask = {
-            id,
-            onClose,
-            ->
-            field?.Ask(id, name, onClose)
-        }, asleep = { around.Asleep() }, asleepLine = title.place) {
+        val canReadFiles =
+            around.around
+                ?.changes
+                ?.state
+                ?.collectAsState()
+                ?.value
+                ?.opensFiles == true
+        ChatScreens(
+            live,
+            name,
+            changes = { around.changesOf(it) },
+            onFile = if (canReadFiles) around::openTurnFile else null,
+            draftFile = { id, close ->
+                DraftFile(field?.composer, id, live, close)
+            },
+            ask = {
+                id,
+                onClose,
+                ->
+                field?.Ask(id, name, onClose)
+            },
+            asleep = { around.Asleep() },
+            asleepLine = title.place,
+        ) {
             Dropping(field?.composer) {
+                val covered =
+                    front.readsTools || field?.isCovered == true || archived?.above?.menu?.isOpen == true ||
+                        around.isCovered
+                val visibleField = field?.takeIf { missing == null && !it.isHidden() }
+                // The menu can open and close between measurements of the controls.
+                visibleField?.OpenOnce(covered)
                 SessionFrame(
                     title =
                         when {
@@ -412,37 +422,32 @@ private fun WorkspaceSession(
                             // At that moment no agent works.
                             known.reconnecting != null && sessions.isOnlyOneAtWork(room) -> title.copy(mark = null)
 
+                            title.mark == SessionMark.Working && live.showsWork -> title.copy(mark = null)
+
                             else -> title
                         },
                     onBack = onBack,
                     onSessions = around.onSessions?.takeIf { missing == null },
                     onMore = around.onMore?.takeIf { missing == null },
-                    isCovered =
-                        front.readsTools || field?.isCovered == true || archived?.above?.menu?.isOpen == true ||
-                            around.isCovered,
+                    isCovered = covered,
                     veil = field?.let { Modifier.dropVeil(it.composer.state.drop) } ?: Modifier,
                     // What passes comes before what lasts, or its Undo is gone before anybody saw it.
                     notice = field?.notice ?: undo ?: noticeOf(live) ?: deskNotice,
+                    underControls = live.state is ChatContentState.Messages,
+                    chatScroll = live.reading?.list,
                     above = {
-                        // It gets what the others and the field leave.
-                        around.Cards(Modifier.weight(1f, fill = false), isAsking = known.asks.cards.isNotEmpty())
-                        ChatBackground(live, Modifier.padding(bottom = 6.dp))
-                        field?.Above()
-                        if (archived != null) {
-                            QueueCard(
-                                state = sending,
-                                isTyping = false,
-                                isOpen = archived.above.isQueueOpen,
-                                onOpen = { archived.above.isQueueOpen = it },
-                                actions = archived,
-                                names = QueueNames(),
-                                menu = archived.above.menu,
-                            )
-                        }
-                        if (reading && viewerAsk != null && missing == null) ViewerCard(viewerAsk)
+                        SessionAbove(
+                            around,
+                            live,
+                            field,
+                            archived,
+                            sending,
+                            viewerAsk.takeIf { reading && missing == null },
+                            visible = missing == null && !front.readsTools,
+                        )
                     },
                     // What can't be read can't be answered.
-                    field = field?.takeIf { missing == null && !it.isHidden() }?.let { { it.Field() } },
+                    field = visibleField?.let { { it.Field() } },
                     low = { field?.composer?.state?.photosHeight ?: 0.dp },
                     isWriting = field?.composer?.state?.run { isFocused || hasPhotos } == true,
                     over = {
@@ -457,9 +462,7 @@ private fun WorkspaceSession(
                     if (isMaking && live.state == ChatContentState.Empty) {
                         CreatingWorkspace(workspace?.madeAt?.toEpochMilli(), padding)
                     } else {
-                        ChatMessages(live, padding, changes = { end ->
-                            end.turn?.let { around.TurnEnd(it, end == lastChanges) }
-                        })
+                        ChatMessages(live, padding, changes = { around.changesOf(it) })
                     }
                 }
             }
@@ -841,10 +844,6 @@ private fun noChat(workspace: Workspace?) =
 
 private fun RoomsState.isOnlyOneAtWork(room: Room): Boolean =
     mark == RoomsMark.Working && open.orEmpty().none { it.id != room.id && it.state == RoomState.Working }
-
-/** The messages that a card above the field shows. */
-private val AsksState.messageIds: Set<String>
-    get() = waiting.mapNotNullTo(mutableSetOf()) { (it.ask as? Plan)?.messageId }
 
 @Composable
 private fun title(

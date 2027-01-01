@@ -1,4 +1,4 @@
-import { configureCloudTeamOwnership, readCloudTeamOwnership } from "./db-context.js";
+import { configureOperatorPool } from "./operator-pool.js";
 import {constants,openSync,fstatSync,readFileSync,closeSync} from "node:fs";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
@@ -14,7 +14,7 @@ async function main(){
   const fd=openSync(file,constants.O_RDONLY|constants.O_NOFOLLOW);let input:unknown;
   try{const stat=fstatSync(fd);if(!stat.isFile()||stat.size>16384)throw new Error("Invalid operator document");input=JSON.parse(readFileSync(fd,"utf8"));}finally{closeSync(fd);}
   const pool=createMigrationPool(databaseUrl);
-  configureCloudTeamOwnership(pool,readCloudTeamOwnership(process.env.ZEROS_CLOUD_TEAM_OWNERSHIP));
+  configureOperatorPool(pool);
   try{const result=await manageAccountPro(pool,input,{databaseUrl,channel,execute:args.includes("--execute"),approval:process.env.ACCOUNT_PRO_PLAN_SHA256});console.log(JSON.stringify(result));}
   finally{await pool.end();}
 }

@@ -114,10 +114,18 @@ internal class FeedReader(
     }
 
     private fun add(row: Row) {
-        // The viewer card only names the pending review. Both tool and text plans belong in the chat.
+        // A decision can reach history before the card disappears.
         val plan = page.state.viewerPlan
-        if (depth == 0 && plan != null && row.id == plan.id) {
-            put(Said(row.id, plan.text, blocksOf(plan.text), row.entry.at, isAnswer = true))
+        if (depth == 0 && plan != null && row.id == plan.id && row.canShowPlan && plan.text.isNotBlank()) {
+            val blocks =
+                if (row.entry is Entry.Words &&
+                    row.entry.text == plan.text
+                ) {
+                    row.blocks
+                } else {
+                    blocksOf(plan.text)
+                }
+            put(Said(row.id, plan.text, blocks, row.entry.at))
             return
         }
         when (val entry = row.entry) {
@@ -128,7 +136,7 @@ internal class FeedReader(
                     }
 
                     entry.isChatFinished -> {
-                        addTurning(row.id, Change.ChatFinished)
+                        put(Turning(row.id, Change.ChatFinished))
                     }
 
                     entry.isReadable -> {
@@ -156,7 +164,7 @@ internal class FeedReader(
             }
 
             is Entry.Switch -> {
-                entry.change()?.let { addTurning(row.id, it) }
+                entry.change()?.let { put(Turning(row.id, it)) }
             }
 
             is Entry.Unknown -> {
@@ -167,12 +175,21 @@ internal class FeedReader(
         }
     }
 
+    private val Row.canShowPlan: Boolean
+        get() =
+            answered == null && entry.parent == null &&
+                when (entry) {
+                    is Entry.Words -> entry.isShown
+                    is Entry.Call -> entry.status == Status.Running && !entry.isQuiet
+                    else -> false
+                }
+
     private fun addWords(
         row: Row,
         entry: Entry.Words,
     ) {
         if (!entry.isShown || (depth == 0 && row.id in page.state.inCards)) return
-        if (row.answered != null) return addDecision(row.id, row.answered)
+        if (row.answered != null) return put(Decided(row.id, row.answered))
         val isNewest = isRunning && row === newest
         val isAnswer = entry.isDeclaredAnswer || row in ending
         // Words without a phase may become the answer, so they stay in sight until something follows them.
@@ -192,16 +209,21 @@ internal class FeedReader(
         entry: Entry.Call,
     ) {
         val change = entry.change()
+        val plan = entry.approvedPlan
         val presented = row.presented
         when {
             entry.isQuiet || entry.kind == BACKGROUND_TASK || (depth == 0 && row.id in page.state.inCards) -> {}
 
             row.answered != null && depth == 0 -> {
-                addDecision(row.id, row.answered)
+                put(Decided(row.id, row.answered))
+            }
+
+            plan != null && depth == 0 -> {
+                put(Decided(row.id, Answered.PlanReview(Answered.Outcome.Yes, null, plan)))
             }
 
             change != null -> {
-                addTurning(row.id, change)
+                put(Turning(row.id, change))
             }
 
             entry.kind == HARNESS_SWITCH -> {}
@@ -251,7 +273,7 @@ internal class FeedReader(
         val isLine = page.state.showsInBetween || isByPerson || row in ending
         when {
             entry.status == Status.Completed && isLine -> {
-                addTurning(row.id, Change.MadeRoom)
+                put(Turning(row.id, Change.MadeRoom))
             }
 
             entry.status == Status.Running || isByPerson -> {}
@@ -260,36 +282,6 @@ internal class FeedReader(
                 addStep(row, isRunning)
             }
         }
-    }
-
-    private fun addDecision(
-        id: String,
-        answered: Answered,
-    ) {
-        endRun()
-        if (answered is Answered.PlanReview) endPlan()
-        items += Decided(id, answered)
-    }
-
-    private fun addTurning(
-        id: String,
-        change: Change,
-    ) {
-        endRun()
-        if (change is Change.PlanApproved) endPlan()
-        val before = items.lastOrNull() as? Turning
-        val mode = (change as? Change.ToMode)?.mode
-        if (mode == Turning.Mode.FullAccess && before?.what == Change.PlanApproved(mode = null)) {
-            items[items.lastIndex] = before.copy(what = Change.PlanApproved(mode))
-        } else {
-            items += Turning(id, change)
-        }
-    }
-
-    /** What the agent said to its plan can be copied and shared like an answer, though the turn goes on. */
-    private fun endPlan() {
-        val said = items.lastOrNull() as? Said ?: return
-        if (depth == 0 && !said.isAnswer) items += TurnEnd("end-${said.id}", said.text.trim(), details = null)
     }
 
     private fun put(item: ChatItem) {

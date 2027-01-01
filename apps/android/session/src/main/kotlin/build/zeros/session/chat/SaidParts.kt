@@ -5,6 +5,7 @@ import build.zeros.core.markdown.Block
 import build.zeros.core.markdown.Item
 import build.zeros.core.turns.ChatItem
 import build.zeros.core.turns.Said
+import build.zeros.core.turns.Turning
 
 @Immutable
 internal data class ShownLine(
@@ -15,7 +16,7 @@ internal data class ShownLine(
     val gap: Gap,
     /** Null if the line shows all of the item, as nearly all do. */
     val part: SaidPart? = null,
-    val showsAnswerActions: Boolean = false,
+    val notes: List<Turning.Change> = emptyList(),
 ) {
     /**
      * A list uses a line that left the screen again for another one of the same kind. With another space above it, it

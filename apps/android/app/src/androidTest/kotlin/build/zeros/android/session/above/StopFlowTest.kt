@@ -70,6 +70,7 @@ open class StopFlowTest : AboveFlow() {
     protected fun steer() {
         send("Check the logs too")
         app.closeKeyboard()
+        press("1 queued")
         press("More for this message")
         press("Send now")
         app.waitUntil { prompts.size == 2 }

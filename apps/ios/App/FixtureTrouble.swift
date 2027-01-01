@@ -48,7 +48,8 @@ nonisolated enum FixtureTrouble: String, CaseIterable {
         if index == 0 {
             let status: String = switch self {
             case .reconnecting: "running"
-            case .tool, .plan, .weekly, .refused, .mineRefused, .signedOutCursor, .compact: "completed"
+            case .plan, .tool: FixtureDock.working ? "running" : "completed"
+            case .weekly, .refused, .mineRefused, .signedOutCursor, .compact: "completed"
             default: cause == nil ? "failed" : "cancelled"
             }
             var summary: [String: Any] = ["agentId": agent, "status": status, "startedAt": time]
@@ -100,7 +101,7 @@ nonisolated enum FixtureTrouble: String, CaseIterable {
 
     func loaded(request: String) -> [String: Any] {
         ["type": "AGENT_SESSION_LOADED", "requestId": request, "agentId": agent, "sessionId": "exec-1",
-         "executionId": "exec-1", "promptActive": self == .reconnecting, "canCompact": canCompact]
+         "executionId": "exec-1", "promptActive": self == .reconnecting || FixtureDock.working, "canCompact": canCompact]
     }
 
     func options(_ agents: inout [[String: Any]]) {

@@ -1,9 +1,11 @@
 package build.zeros.session.chat
 
 import androidx.compose.runtime.Immutable
+import build.zeros.core.asks.Answered
 import build.zeros.core.turns.Asked
 import build.zeros.core.turns.ChatItem
 import build.zeros.core.turns.ChatPage
+import build.zeros.core.turns.Decided
 import build.zeros.core.turns.Group
 import build.zeros.core.turns.Helpers
 import build.zeros.core.turns.Said
@@ -104,15 +106,17 @@ public class ShownChat internal constructor(
     }
 
     /** The id of the end of the turn that the answer at [place] ends, if there is small print to it. */
-    internal fun turn(place: Int): String? =
-        lines
+    internal fun turn(place: Int): String? {
+        val item = lines.getOrNull(place)?.item ?: return null
+        return page.items
             .asSequence()
-            .drop(message(place).last + 1)
-            .map { it.item }
+            .dropWhile { it !== item }
+            .drop(1)
             .takeWhile { it !is Asked && it !is Said && (it as? Turning)?.what != Turning.Change.ChatFinished }
             .firstNotNullOfOrNull { it as? TurnEnd }
             ?.takeIf { it.details != null }
             ?.id
+    }
 
     private companion object {
         const val MOST_NEW = 20
@@ -120,29 +124,54 @@ public class ShownChat internal constructor(
         fun lines(items: List<ChatItem>): List<ShownLine> {
             // How often each key is there already.
             val times = HashMap<String, Int>(items.size * 2)
-            val latest = items.indexOfLast { it is TurnEnd && it.answer.isNotBlank() }
-            var nextGap = Gap.None
-            return items.flatMapIndexed { index, item ->
-                // The line of the group that works now becomes the line of that group, so it stays the same one.
-                val name = (item as? Working)?.opens ?: item.id
-                // Keep older ends for Details, without making space for missing buttons.
-                val hidden = item is TurnEnd && !item.hasChanges && index != latest
-                val gap =
-                    when {
-                        hidden || nextGap == Gap.None -> Gap.None
-                        item is TurnEnd && !item.hasChanges -> Gap.BeforeEnd
-                        else -> nextGap
-                    }
-                val lines = item.lines(name, gap)
-                if (!hidden) nextGap = if (index == latest) Gap.AfterEnd else Gap.Normal
-                lines.map { line ->
-                    // A list with the same key twice would crash.
-                    var key = line.key
-                    while (key in times) key = "${line.key} ${times.merge(line.key, 1, Int::plus)}"
-                    times[key] = 1
-                    line.copy(key = key, showsAnswerActions = index == latest)
+            var last: ChatItem? = null
+            val newest = items.lastOrNull { it is TurnEnd && it.answer.isNotBlank() }
+            val result = mutableListOf<ShownLine>()
+            val notes = mutableListOf<Turning.Change>()
+
+            fun flush() {
+                if (notes.isNotEmpty()) {
+                    result[result.lastIndex] = result.last().copy(notes = notes.toList())
+                    notes.clear()
                 }
             }
+            for (item in items) {
+                if (item is TurnEnd && item !== newest) continue
+                if (item is Turning) {
+                    val plan = (last as? Decided)?.answered as? Answered.PlanReview
+                    val fullAccess = item.what == Turning.Change.ToMode(Turning.Mode.FullAccess)
+                    if (plan?.outcome == Answered.Outcome.Yes && fullAccess) continue
+                    notes += item.what
+                    if (notes.size > 1) continue
+                } else {
+                    flush()
+                }
+                // The line of the group that works now becomes the line of that group, so it stays the same one.
+                val name = (item as? Working)?.opens ?: item.id
+                val lines = item.lines(name, gap(last, item))
+                last = item
+                result +=
+                    lines.map { line ->
+                        // A list with the same key twice would crash.
+                        var key = line.key
+                        while (key in times) key = "${line.key} ${times.merge(line.key, 1, Int::plus)}"
+                        times[key] = 1
+                        line.copy(key = key)
+                    }
+            }
+            flush()
+            return result
         }
+
+        fun gap(
+            last: ChatItem?,
+            item: ChatItem,
+        ): Gap =
+            when {
+                last == null -> Gap.None
+                item is TurnEnd -> Gap.BeforeEnd
+                last is TurnEnd -> Gap.AfterEnd
+                else -> Gap.Normal
+            }
     }
 }

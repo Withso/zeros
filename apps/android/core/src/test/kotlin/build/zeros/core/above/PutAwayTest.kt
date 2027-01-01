@@ -11,7 +11,16 @@ import build.zeros.core.WireJson
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceAddress
 import build.zeros.core.WorkspaceListResponse
+import build.zeros.core.asks.Answer
+import build.zeros.core.asks.AsksState
+import build.zeros.core.asks.Delivery
+import build.zeros.core.asks.FieldValue
 import build.zeros.core.asks.Form
+import build.zeros.core.asks.Frames
+import build.zeros.core.asks.Pick
+import build.zeros.core.asks.Question
+import build.zeros.core.asks.RealRequests
+import build.zeros.core.asks.WaitingAsk
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.trouble.LostWork
 import build.zeros.core.trouble.Trouble
@@ -42,6 +51,68 @@ class PutAwayTest {
         )
 
     @Test
+    fun aReplacementReturnsUnsentWordsOnceAndAReplayKeepsThem() {
+        val question = Frames.asked(Frames.question(RealRequests.codexQuestions, "codex")).ask as Question
+        val picks = mapOf("env" to Pick(words = "Preview"), "token" to Pick(words = "Private"))
+        val saved = PutAway().withQuestion(question, picks)
+        val json = WireJson.encodeToString(saved)
+        assertEquals(false, "Private" in json || "token" in json)
+        val restored = WireJson.decodeFromString<PutAway>(json)
+        val chat = question.chatId
+        val returned = mutableListOf<String>()
+
+        fun PutAway.keep(ask: Question): PutAway {
+            val row = WaitingAsk(ask, Delivery.Waiting, null)
+            return keepQuestions(chat, AsksState(listOf(row), isComplete = true), returned::add)
+        }
+
+        assertEquals(restored, restored.keepQuestions(chat, AsksState(), returned::add))
+        assertEquals(restored, restored.keep(question.copy(stopsAt = null)))
+        val replacement = question.copy(executionId = "another")
+        val submitted = restored.withQuestion(question, emptyMap())
+        assertEquals(submitted, submitted.keep(replacement))
+        assertEquals(emptyList(), returned)
+        val empty = restored.keep(replacement)
+        assertEquals(emptyMap(), empty.of(chat).questions)
+        assertEquals(empty, empty.keep(replacement))
+        assertEquals(listOf("Preview"), returned)
+        assertEquals(empty, restored.keep(question.copy(id = "new")))
+        assertEquals(listOf("Preview", "Preview"), returned)
+    }
+
+    private fun PutAway.keepForms(
+        chatId: String,
+        forms: List<Form>,
+        returned: (String) -> Unit = {},
+    ): PutAway {
+        val rows = forms.map { WaitingAsk(it, Delivery.Waiting, null) }
+        return keepForms(chatId, AsksState(rows, isComplete = true), returned)
+    }
+
+    @Test
+    fun anEarlierFormIsUpgradedOnlyForTheSameExecution() {
+        val json = """{"chats":{"a":{"forms":{"issue":{"execution":"run","words":{"title":"Bug","code":"Old"}}}}}}"""
+        val legacy = WireJson.decodeFromString<PutAway>(json)
+        val title = Form.Field("title", "Title", null, true, Form.Input.Text(null, false, true))
+        val code = title.copy(id = "code", isSecret = true)
+        val form = Form("issue", "a", null, "run", "server", null, null, listOf(title, code), null)
+        val readOnly = WaitingAsk(form, Delivery.Waiting, null, mayAnswer = false)
+        assertEquals(legacy, legacy.keepForms("a", AsksState(listOf(readOnly))) { error("Not the writer") })
+        val upgraded = legacy.keepForms("a", listOf(form))
+        assertEquals(
+            mapOf("title" to "Bug"),
+            upgraded
+                .of("a")
+                .forms
+                .getValue("issue")
+                .words,
+        )
+        assertEquals(upgraded, PutAway().withForm(form, mapOf("title" to "Bug")))
+        assertEquals(emptyMap(), upgraded.keepForms("a", listOf(form.copy(message = "Changed"))).of("a").forms)
+        assertEquals(emptyMap(), legacy.keepForms("a", listOf(form.copy(executionId = "next"))).of("a").forms)
+    }
+
+    @Test
     fun onlyOrdinaryFieldsOfAWaitingFormAreSaved() {
         val title = Form.Field("title", "Title", null, true, Form.Input.Text(null, false, true))
         val code = title.copy(id = "code", isSecret = true)
@@ -59,7 +130,21 @@ class PutAwayTest {
                 .words,
         )
         assertEquals(emptyMap(), restored.of("b").forms)
-        assertEquals(restored, restored.keepForms("a", listOf(form)))
+        assertEquals(restored, restored.keepForms("a", listOf(form.copy(stopsAt = Instant.EPOCH))))
+        val input = Form.Input.Text("New", false, true)
+        val changed = form.copy(fields = listOf(title.copy(input = input), code))
+        assertEquals(emptyMap(), restored.keepForms("a", listOf(changed)).of("a").forms)
+        val returned = mutableListOf<String>()
+        val next = form.copy(host = "other.example")
+        val sent = restored.consume(form, Answer.Values(mapOf("title" to FieldValue.Words("Bug"))))
+        sent.keepForms("a", listOf(next.copy(id = "next")), returned::add)
+        assertEquals(emptyList(), returned)
+        val removed = restored.keepForms("a", listOf(next), returned::add)
+        assertEquals(removed, removed.keepForms("a", listOf(next), returned::add))
+        assertEquals(listOf("Bug"), returned)
+        assertEquals(emptyMap(), restored.keepForms("a", listOf(form.copy(host = "elsewhere.example"))).of("a").forms)
+        assertEquals(emptyMap(), restored.keepForms("a", listOf(form.copy(message = "Other issue"))).of("a").forms)
+        assertEquals(emptyMap(), restored.keepForms("a", listOf(form.copy(server = "Reports"))).of("a").forms)
         assertEquals(emptyMap(), restored.keepForms("a", listOf(form.copy(executionId = "next"))).of("a").forms)
         assertEquals(emptyMap(), restored.keepForms("a", emptyList()).of("a").forms)
     }

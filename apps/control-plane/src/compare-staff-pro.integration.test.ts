@@ -146,6 +146,19 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("read-only staff Pro comparison"
     expect(result.stderr).not.toContain(secretId);
   });
 
+  it.each([["no switch", {}], ["old switches", { ZEROS_CLOUD_TEAM_OWNERSHIP: "0", CLOUD_V2_PERSONAL_CLOUD_ENABLED: "false" }],
+    ["broken switches", { ZEROS_CLOUD_TEAM_OWNERSHIP: "obsolete", CLOUD_V2_PERSONAL_CLOUD_ENABLED: "obsolete" }]])(
+    "reports the server's Personal Cloud and team ownership with %s", async (_name, switches) => {
+      const userId = await person(true);
+      const org = await shared([userId, ...await Promise.all(Array.from({ length: 5 }, () => person()))]);
+      await pool.query(`INSERT INTO cloud_v2_workspaces(id,org_id,creator_user_id,name,repository,branch,base_branch,state,execution_mode)
+        VALUES(gen_random_uuid(),$1,$2,'Existing','example/repo','work','main','stopped','active')`, [org, userId]);
+      const result = await runComparison([], { DATABASE_URL: env.DATABASE_URL, ...switches });
+      expect(result).toEqual(summary(compareStaffPro(await snapshot())));
+      // The shared and the Personal organization. Without either value only one place, or no workspace, would show.
+      expect(result.together).toMatchObject({ workspaces: 1, rights: { openWorkspace: 2 } });
+    });
+
   it("returns counts only and puts IDs only in a new local private file", async () => {
     const userId = await person(true);
     const org = await shared([userId]);

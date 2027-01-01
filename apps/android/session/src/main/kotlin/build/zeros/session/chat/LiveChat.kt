@@ -14,6 +14,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import build.zeros.core.WorkspaceRepository
 import build.zeros.core.asks.PlanResult
 import build.zeros.core.asks.ViewerAsk
+import build.zeros.core.asks.WaitingAsk
 import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatState
 import build.zeros.core.chat.Transcript
@@ -76,6 +77,7 @@ public data class ChatFacts(
     /** The messages that a card above the field shows instead. */
     val inCards: Set<String> = emptySet(),
     val viewerPlan: ViewerAsk.Review? = null,
+    val pendingPlan: WaitingAsk? = null,
     val planResults: Map<String, PlanResult> = emptyMap(),
     /** The id of the message that is in the field again. */
     val changing: String? = null,
@@ -193,6 +195,7 @@ private class Pages {
                 reconnectingSince = facts.reconnectingSince,
                 inCards = facts.inCards,
                 viewerPlan = facts.viewerPlan,
+                pendingPlan = facts.pendingPlan,
                 planResults = facts.planResults,
                 recoveryTurn = facts.recoveryTurn,
                 isGone = now.isGone,

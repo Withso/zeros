@@ -597,7 +597,7 @@ internal fun OtherTurn(
 
             is Question -> {
                 for (item in ask.items) {
-                    CardTitle(item.prompt, icon = R.drawable.ic_above_question)
+                    CardTitle(item.prompt, Modifier.padding(start = 2.dp))
                     for (option in item.options) {
                         SmallText(listOfNotNull(option.label, option.description).joinToString(" · "))
                     }

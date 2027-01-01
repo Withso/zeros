@@ -1,6 +1,7 @@
 package build.zeros.android.session
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertTextContains
@@ -115,12 +116,18 @@ class NewChatFieldTest {
         app.cloud.make(workspace, since = Instant.now().minusSeconds(34))
         app.start()
         enter()
+        field.assertIsNotFocused()
         more.performClick()
-        app.cloud.wake(workspace)
-        compose.waitForIdle()
+        val newChat = compose.onNodeWithText("New chat")
+        newChat.assertIsDisplayed()
+        compose.runOnIdle { app.cloud.wake(workspace) }
+        app.waitUntil { app.cloud.isConnected(workspace) }
+        newChat.assertIsDisplayed()
+        Screenshots.save(compose.pictureWithDialogs(), "setup-under-menu")
         compose.pressBack()
         app.waitUntil { empty.isDisplayed() }
         field.assertIsNotFocused()
+        field.performClick().assertIsFocused()
     }
 
     @Test

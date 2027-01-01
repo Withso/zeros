@@ -129,7 +129,7 @@ internal fun AskedMessage(
                 } else {
                     Modifier.sharesSelection(selection, onShare)
                 }
-            Bubble(asked, isHeld, selection, onFold, onWeb, ground.then(state))
+            ChatAction { Bubble(asked, isHeld, selection, onFold, onWeb, ground.then(state)) }
         }
     }
 }
@@ -178,9 +178,11 @@ private fun Bubble(
                     Words(text, names, style, selection, onWeb)
                 }
                 if (isLong) {
-                    FoldButton(isFolded) {
-                        onFold(!isFolded)
-                        isUnfolded = isFolded
+                    ChatAction {
+                        FoldButton(isFolded) {
+                            onFold(!isFolded)
+                            isUnfolded = isFolded
+                        }
                     }
                 }
             }

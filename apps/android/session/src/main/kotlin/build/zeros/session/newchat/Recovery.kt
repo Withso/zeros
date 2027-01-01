@@ -12,7 +12,6 @@ import build.zeros.session.SessionCards
 import build.zeros.session.above.AboveCard
 import build.zeros.session.above.WaitingButton
 import build.zeros.session.above.WaitingCard
-import build.zeros.session.above.cards
 
 internal val Trouble?.recovery: Trouble.OfTurn?
     get() =
@@ -25,12 +24,11 @@ internal val Trouble?.recovery: Trouble.OfTurn?
 @Composable
 internal fun DeskState.withRecovery(
     actions: SessionCards,
-    hidden: Boolean,
-    wake: Boolean,
+    card: AboveCard?,
 ): DeskState {
     val problem = trouble.recovery ?: return this
     if (Trouble.Action.NewChat !in problem.actions) return this
-    if (hidden || AboveCard.Trouble !in cards(actions.above.isNotSaved, wake)) return this
+    if (card != AboveCard.Trouble) return this
     WaitingCard(
         words = "",
         line = stringResource(R.string.chat_cannot_continue),

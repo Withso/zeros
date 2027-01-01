@@ -22,6 +22,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -30,12 +31,14 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasStateDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -47,6 +50,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
@@ -201,6 +205,19 @@ class ChatContentTest {
     }
 
     @Test
+    fun aGrowingAnswerBehindTheSameWorkLineMarksNewActivity() {
+        val before = turns(60)
+        val thinking = working(Now.Thinking, 3)
+        show(before + said("One line", id = "growing") + thinking)
+        scrollUp(3000)
+        compose.onNodeWithContentDescription(TO_END).assertIsDisplayed()
+        update(before + said("One line and another", id = "growing") + thinking)
+        compose.onNodeWithContentDescription("New activity").assertIsDisplayed().performClick()
+        text("One line and another").assertIsDisplayed()
+        compose.onNodeWithContentDescription("New activity").assertDoesNotExist()
+    }
+
+    @Test
     fun nothingMovesWhileThePersonReadsFurtherUp() {
         val before = turns(500)
         show(before)
@@ -211,9 +228,9 @@ class ChatContentTest {
         assertStill(place, top(visible))
         update(before + said("Something new. ".repeat(80), id = "new"))
         assertStill(place, top(visible))
-        tap("New activity")
+        compose.onNodeWithContentDescription("New activity").performClick()
         assertAtEnd("Something new.")
-        assertFalse(isShown("New activity"))
+        compose.onNodeWithContentDescription("New activity").assertDoesNotExist()
         compose.onNodeWithContentDescription(TO_END).assertDoesNotExist()
     }
 
@@ -224,7 +241,7 @@ class ChatContentTest {
         scrollUp(20)
         compose.onNodeWithContentDescription(TO_END).assertDoesNotExist()
         scrollUp(6_000)
-        assertFalse(isShown("New activity"))
+        compose.onNodeWithContentDescription("New activity").assertDoesNotExist()
         compose.onNodeWithContentDescription(TO_END).performClick()
         assertAtEnd("answer 499")
         compose.onNodeWithContentDescription(TO_END).assertDoesNotExist()
@@ -253,11 +270,11 @@ class ChatContentTest {
         scrollUp(3_000)
         update(before + asked("just sent", isOnItsWay = true))
         text("just sent").assertIsDisplayed().assert(hasStateDescription("On its way"))
-        assertFalse(isShown("New activity"))
+        compose.onNodeWithContentDescription("New activity").assertDoesNotExist()
         // Another person's message doesn't.
         scrollUp(3_000)
         update(before + asked("just sent") + asked("from the team", author = Author("Maya")))
-        assertTrue(isShown("New activity"))
+        compose.onNodeWithContentDescription("New activity").assertIsDisplayed()
     }
 
     @Test
@@ -533,7 +550,20 @@ class ChatContentTest {
         tap("Show more")
         screens.emulateSavedInstanceStateRestore()
         compose.waitForIdle()
-        compose.onNodeWithText("Show less").assertExists()
+        assertStill(open.height.value, text("The list on Home").getUnclippedBoundsInRoot().height.value)
+        foldExpandedMessage()
+        compose.onNodeWithText("Show more").assertIsDisplayed()
+    }
+
+    private fun foldExpandedMessage() {
+        // Expanding keeps the reading place, so the last line can be below the screen.
+        list.performScrollToNode(hasText("Show less"))
+        val fold = compose.onNodeWithText("Show less").assertIsDisplayed()
+        fold
+            .assertTextEquals("Show less")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+            .assert(hasClickAction())
+            .performSemanticsAction(SemanticsActions.OnClick)
     }
 
     @Test
@@ -839,7 +869,8 @@ class ChatContentTest {
         // All words are there, on more than one line.
         assertTrue(line.getUnclippedBoundsInRoot().height > 60.dp)
         tap("Show more")
-        compose.onNodeWithText("Show less").assertExists()
+        foldExpandedMessage()
+        compose.onNodeWithText("Show more").assertIsDisplayed()
         hold("question")
         for (row in listOf("Copy", "Select text", "Share")) compose.onNodeWithText(row).assertIsDisplayed()
     }

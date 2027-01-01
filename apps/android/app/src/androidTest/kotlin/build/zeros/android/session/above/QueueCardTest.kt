@@ -800,7 +800,14 @@ class QueueCardTest {
     fun onlyOneIsLeftWhileItIsHeld() {
         show(*many(2), isOpen = true)
         changeWhileHeld("message 2", (-20).dp, then = (-20).dp) { rows(state.rows.drop(1)) }
+        assertEquals(HapticFeedbackType.GestureThresholdActivate, felt.first())
         assertEquals(emptyList<String>(), done)
+        assertTrue(isOpen)
+        seen("1 queued message", "message 2")
+        assertEquals("1 of 1", place("message 2"))
+        assertEquals(emptyList<String>(), steps("message 2"))
+        stage.letStand()
+        stage.press("1 queued message")
         assertEquals(false, isOpen)
         seen("message 2", "Sends when the agent is done")
     }
@@ -873,11 +880,16 @@ class QueueCardTest {
         show(*many(2), isOpen = true)
         rows(state.rows.drop(1))
         compose.waitForIdle()
-        assertEquals("a list of one is no list", false, isOpen)
-        seen("message 2", "Sends when the agent is done")
+        assertTrue(isOpen)
+        seen("1 queued message", "message 2")
+        gone("message 1", "2 queued messages")
+        val announcement = "1 queued message, Sends when the agent is done"
+        compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, announcement)).assertIsDisplayed()
+        icons("More for this message").assertCountEquals(1)
         rows(emptyList())
         compose.waitForIdle()
-        gone("message 2")
+        assertEquals(false, isOpen)
+        gone("1 queued message", "message 2")
         stage.buttons().assertCountEquals(0)
     }
 

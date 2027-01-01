@@ -42,7 +42,7 @@ public data class ComposerLook(
 )
 
 /** What the empty field says. */
-public enum class ComposerHint { NewChat, FollowUp, Answer, Shared }
+public enum class ComposerHint { NewChat, FollowUp, Answer, Plan, Shared }
 
 public enum class SendLook {
     /** There is nothing to send, or an upload failed. */
