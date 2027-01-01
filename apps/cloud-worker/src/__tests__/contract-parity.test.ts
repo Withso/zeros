@@ -351,3 +351,14 @@ it("preserves the projectless binding and empty repository list across both peer
   }
   expect(legacyWorkerFrame.safeParse(frame).success).toBe(false);
 });
+
+it("takes the names of renamed repositories alike on both peers, by number and well formed only", () => {
+  const frame = (repositoryNames: unknown) => ({ ...config, workspace: { ...config.workspace, repositoryNames } });
+  for (const contract of [shared, control]) {
+    const names = frame([{ repositoryId: "43", names: ["withso/site", "withso/web"] }]);
+    expect(contract.CloudV2ControlFrameSchema.parse(names)).toEqual(names);
+    for (const invalid of [[], [{ repositoryId: "43", names: [] }], [{ repositoryId: "0", names: ["withso/web"] }], [{ repositoryId: "43", names: ["../web/x"] }],
+      [{ names: ["withso/web"] }], [{ repositoryId: "43", names: ["withso/web"], folder: "web" }]])
+      expect(contract.CloudV2ControlFrameSchema.safeParse(frame(invalid)).success, JSON.stringify(invalid)).toBe(false);
+  }
+});

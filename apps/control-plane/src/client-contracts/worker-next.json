@@ -2,7 +2,7 @@
   "version": 1,
   "client": "worker",
   "headers": {
-    "X-Zeros-Worker-Features": "quiet-report-v1,small-backup-v2,cut-revision-v1,attachment-resume-v1,file-sizes-v1,interaction-result-v1,merge-preview-v1,setup-rerun-v1,mcp-form-fields-v1,context-compact-v1,repository-behavior-v1,prompt-outbox-v1,mcp-v1,workspace-setup-v1,checkout-v2,agent-interactions-v1,plan-review-v1,answer-receipts-v1,github-pr-v1,git-identity-v1,github-user-token-v1,code-review-v1,history-replace-v1,workspace-environment-v1,repository-setup-v1,runtime-update-v1,worker-push-v1,workspace-api-v1,session-name-v1,chat-edit-v1,local-commands-v1,setup-status-v1,notify-user-v1,sync-v1,local-commands-reason-v1,acting-user-v1,sync-context-v1,creator-agent-logins-v1,creator-agent-models-v1,creator-commit-identity-v1,push-signals-v1,recovery-quiesce-v1,history-digest-v1,history-digest-deletions-v1,boot-timings-v1,message-authority-v1,history-batch-v1,begin-lease-v1,turn-events-v1,workspace-repositories-v1,workspace-submodules-v1,setup-newer-code-v1,checkout-source-v1,workspace-environment-reload-v1,shared-turn-follow-ups-v1,prompt-activity-v1,prompt-speed-v1,dev-fixture-git-v1,live-waiting-v1,plan-usage-v1,mcp-keep-running-v1,mcp-off-here-v1,mcp-tool-permissions-v1,mcp-member-tool-rules-v1,mcp-always-allow-v1,mcp-tool-account-v1,checkout-failure-cause-v1,checkout-upstream-v1,direct-terminals-v1,direct-reads-v1,direct-grant-life-v1,direct-github-v1,github-token-hold-v1,history-cadence-v1,history-gzip-v1,prompt-begin-ack-v1,github-token-hold-v2,prompt-sender-name-v1,review-effort-v1,repository-run-actions-v1,bot-parent-v1,bot-projects-v1,bot-claude-56-v1,bot-claude-reply-v1,sync-repositories-v1,file-link-v1,file-link-v2,device-commands-v1,workspace-commands-v1,agent-handovers-v1,drive-v1"
+    "X-Zeros-Worker-Features": "quiet-report-v1,small-backup-v2,cut-revision-v1,attachment-resume-v1,file-sizes-v1,interaction-result-v1,merge-preview-v1,setup-rerun-v1,mcp-form-fields-v1,context-compact-v1,repository-behavior-v1,prompt-outbox-v1,mcp-v1,workspace-setup-v1,checkout-v2,agent-interactions-v1,plan-review-v1,answer-receipts-v1,github-pr-v1,git-identity-v1,github-user-token-v1,code-review-v1,history-replace-v1,workspace-environment-v1,repository-setup-v1,runtime-update-v1,worker-push-v1,workspace-api-v1,session-name-v1,chat-edit-v1,local-commands-v1,setup-status-v1,notify-user-v1,sync-v1,local-commands-reason-v1,acting-user-v1,sync-context-v1,creator-agent-logins-v1,creator-agent-models-v1,creator-commit-identity-v1,push-signals-v1,recovery-quiesce-v1,history-digest-v1,history-digest-deletions-v1,boot-timings-v1,message-authority-v1,history-batch-v1,begin-lease-v1,turn-events-v1,workspace-repositories-v1,workspace-submodules-v1,setup-newer-code-v1,repository-names-v1,checkout-source-v1,workspace-environment-reload-v1,shared-turn-follow-ups-v1,prompt-activity-v1,prompt-speed-v1,dev-fixture-git-v1,live-waiting-v1,plan-usage-v1,mcp-keep-running-v1,mcp-off-here-v1,mcp-tool-permissions-v1,mcp-member-tool-rules-v1,mcp-always-allow-v1,mcp-tool-account-v1,checkout-failure-cause-v1,checkout-upstream-v1,direct-terminals-v1,direct-reads-v1,direct-grant-life-v1,direct-github-v1,github-token-hold-v1,history-cadence-v1,history-gzip-v1,prompt-begin-ack-v1,github-token-hold-v2,prompt-sender-name-v1,review-effort-v1,repository-run-actions-v1,bot-parent-v1,bot-projects-v1,bot-claude-56-v1,bot-claude-reply-v1,sync-repositories-v1,file-link-v1,file-link-v2,device-commands-v1,workspace-commands-v1,agent-handovers-v1,drive-v1"
   },
   "entries": [
     {
@@ -1554,6 +1554,34 @@
                             "checkoutPath",
                             "branch",
                             "baseBranch"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "repositoryNames": {
+                        "minItems": 1,
+                        "maxItems": 10,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "repositoryId": {
+                              "type": "string",
+                              "pattern": "^[1-9][0-9]{0,15}$"
+                            },
+                            "names": {
+                              "minItems": 1,
+                              "maxItems": 102,
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9_.-]{1,100}\\/[A-Za-z0-9_.-]{1,100}$"
+                              }
+                            }
+                          },
+                          "required": [
+                            "repositoryId",
+                            "names"
                           ],
                           "additionalProperties": false
                         }
@@ -3307,6 +3335,34 @@
                             "checkoutPath",
                             "branch",
                             "baseBranch"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "repositoryNames": {
+                        "minItems": 1,
+                        "maxItems": 10,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "repositoryId": {
+                              "type": "string",
+                              "pattern": "^[1-9][0-9]{0,15}$"
+                            },
+                            "names": {
+                              "minItems": 1,
+                              "maxItems": 102,
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9_.-]{1,100}\\/[A-Za-z0-9_.-]{1,100}$"
+                              }
+                            }
+                          },
+                          "required": [
+                            "repositoryId",
+                            "names"
                           ],
                           "additionalProperties": false
                         }

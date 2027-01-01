@@ -591,7 +591,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       if (index === 0) return { ...entry, ...(first ? { github: first } : {}), ...(layout.firstSetup ?? {}) };
       const environment = entry.github ? environments?.get(entry.github.repositoryId) : undefined;
       return environment ? { ...entry, environment } : entry;
-    }) } : {};
+    }), repositoryNames: layout.repositoryNames } : {};
   const workerConfig = async (workspace: CloudV2Workspace & Partial<Pick<CloudV2WorkerSession, "loginRevision" | "executionMode">>, mode: "admission" | "continuation" = "admission",
     proof?: CloudSourceProof): Promise<ConfigFrame> => {
     if (workspace.botParent) {

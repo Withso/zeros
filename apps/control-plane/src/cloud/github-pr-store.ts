@@ -189,18 +189,14 @@ export class CloudGithubPrStore {
               AND v.canonical_repository <> EXCLUDED.canonical_repository
           )
         )))`;
-      if (current.other) {
-        await tx.query(`INSERT INTO cloud_v2_github_workspace_repositories AS saved
+      const result = current.other ? await tx.query(`INSERT INTO cloud_v2_github_workspace_repositories AS saved
           (workspace_id,repository_id,canonical_repository,repository_observed_at)
           VALUES($1,$2,$3,coalesce($4::timestamptz,clock_timestamp()))
           ON CONFLICT(workspace_id,repository_id) DO UPDATE SET canonical_repository=EXCLUDED.canonical_repository,
             repository_observed_at=EXCLUDED.repository_observed_at,
             updated_at=CASE WHEN saved.canonical_repository IS DISTINCT FROM EXCLUDED.canonical_repository
               THEN clock_timestamp() ELSE saved.updated_at END
-          WHERE ${newer}`, values);
-        return;
-      }
-      const result = await tx.query(
+          WHERE ${newer} RETURNING workspace_id`, values) : await tx.query(
         `INSERT INTO cloud_v2_github_workspaces AS saved (workspace_id,repository_id,canonical_repository,repository_observed_at)
         VALUES($1,$2,$3,coalesce($4::timestamptz,clock_timestamp())) ON CONFLICT(workspace_id) DO UPDATE SET repository_id=EXCLUDED.repository_id,
           canonical_repository=EXCLUDED.canonical_repository,

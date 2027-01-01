@@ -33,6 +33,9 @@ export class WorkspaceScope {
   private readonly folders: ReadonlySet<string>;
   /** The project folder's scope (atRoot) of a workspace of several: each repository's checkout, in order. Empty otherwise. */
   readonly nested: readonly string[];
+  /** Per repository: its name on GitHub now, then the earlier ones it still answers to, in lower case. */
+  private names: readonly (readonly string[])[] = [];
+  private readonly everNamed = new Set<string>();
   constructor(readonly workspace: WorkerConfig["workspace"], options: { within?: readonly string[]; projectless?: true } = {}) {
     const { within, projectless } = options;
     if (!isAbsolute(workspace.checkoutPath) || (workspace.root !== undefined && !isAbsolute(workspace.root)))
@@ -53,7 +56,30 @@ export class WorkspaceScope {
       throw new WorkspaceError("WORKSPACE_NOT_FOUND", "Invalid workspace checkout.");
     this.folders = new Set([this.root, this.workspaceRoot, ...checkouts, ...(within ?? [])]);
     this.nested = (within ?? []).map(path => resolve(path));
+    this.rename(workspace.repositoryNames);
   }
+
+  /** The names a configuration gives this scope's repositories (repository-names-v1). A list counts only for a number the
+   * scope already holds, so a name never brings another repository in. */
+  rename(lists: WorkerConfig["workspace"]["repositoryNames"]): void {
+    this.names = this.repositories.map(entry => (lists?.find(list => list.repositoryId === entry.github?.repositoryId)?.names ?? [entry.repository])
+      .map(name => name.toLowerCase()));
+    // An older control plane names none: nothing it leaves out is lost.
+    if (!lists) this.everNamed.clear();
+    for (const name of [...this.repositories.map(entry => entry.repository.toLowerCase()), ...this.names.flat()]) this.everNamed.add(name);
+  }
+
+  /** The repository a name stands for (GitHub compares names case-insensitively): the one called so now, else the one
+   * called so earlier. Undefined when none is, or when it could be two. */
+  named(name: string): WorkerRepository | undefined {
+    const key = name.toLowerCase();
+    const now = this.repositories.filter((_, index) => this.names[index]![0] === key);
+    const found = now.length ? now : this.repositories.filter((_, index) => this.names[index]!.includes(key));
+    return found.length === 1 ? found[0] : undefined;
+  }
+
+  /** Whether a name was one of these repositories' and stands for none of them now: on GitHub it is another's. */
+  lostName(name: string): boolean { return this.everNamed.has(name.toLowerCase()) && !this.named(name); }
 
   /** Whether the workspace holds several repositories. */
   get several(): boolean { return this.repositories.length > 1; }
@@ -78,11 +104,9 @@ export class WorkspaceScope {
 
   /** The repository a request names (`repository`), or whose checkout its repoRoot, cwd or folder is; undefined for the first. */
   repositoryFor(params: Record<string, unknown>): WorkerRepository | undefined {
-    // A named repository must be one of this workspace's own (GitHub compares names
-    // case-insensitively), with one repository as with several: never served by another.
+    // A named repository must be one of this workspace's own, with one repository as with several: never served by another.
     if (params.repository !== undefined) {
-      const name = typeof params.repository === "string" ? params.repository.toLowerCase() : null;
-      const named = this.repositories.find(entry => entry.repository.toLowerCase() === name);
+      const named = typeof params.repository === "string" ? this.named(params.repository) : undefined;
       if (!named) throw new WorkspaceError("WORKSPACE_NOT_FOUND", "This request belongs to another workspace.");
       return this.several ? named : undefined;
     }

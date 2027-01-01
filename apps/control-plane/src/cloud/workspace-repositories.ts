@@ -10,6 +10,7 @@ export type WorkerRepositoryConfig = {
   github?: { repositoryId: string; repository: string; previousRepositories: string[] };
   setup?: string; setupScript?: string; builtCommit?: string; behavior?: RepositoryBehavior;
 };
+const GITHUB_NAME = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
 type Row = { position: number; repository: string; repository_id: string | null; folder: string | null; branch: string; base_branch: string;
   base_commit: string | null; setup: string | null; setup_script: string | null;
   /** C4: this repository's planned submodules (cloud_v2_workspace_submodules 'fetch' rows), parents first; null without any. */
@@ -17,14 +18,39 @@ type Row = { position: number; repository: string; repository_id: string | null;
 /** One planned submodule as the worker gets it (workspace-submodules-v1). */
 export type WorkerSubmodule = { position: number; path: string; repository: string; commit: string; gitDir: string; public?: true };
 
+/** Repository r of a workspace with the name GitHub was last seen to give its number (known.name), and every name it is
+ * known to have had (known.names). Names are ASCII by schema and compared as GitHub does, ignoring case. */
+const KNOWN_NAMES = `LEFT JOIN cloud_v2_github_workspaces named ON r.position=0 AND named.workspace_id=r.workspace_id AND named.repository_id=coalesce(r.repository_id, s.repository_id)
+    LEFT JOIN cloud_v2_github_workspace_repositories other ON r.position>0 AND other.workspace_id=r.workspace_id AND other.repository_id=coalesce(r.repository_id, s.repository_id)
+    CROSS JOIN LATERAL (SELECT coalesce(named.canonical_repository, other.canonical_repository, r.repository) AS name,
+      coalesce(named.repository_aliases, '{}') || r.repository AS names) known`;
+/** Whether, since this workspace was created, a member's GitHub check found another repository under that name. */
+const nameTaken = (name: string, repositoryId: string, except = "false") => `EXISTS (SELECT 1 FROM cloud_github_source_verifications v
+      WHERE v.org_id=w.org_id AND v.repository_id<>${repositoryId} AND v.verified_at>w.created_at AND lower(v.canonical_repository)=lower(${name}) AND NOT (${except}))`;
+
+/** GitHub now gives this name to this repository: the workspaces that still take it for an earlier name of another of their
+ * repositories are configured again, without it. Once per name, by the first member's check that finds it. */
+export async function repositoryNameTaken(tx: Tx, organizationId: string, userId: string, repositoryId: string, repository: string): Promise<void> {
+  await tx.query(`WITH told AS (UPDATE cloud_v2_workspaces w SET login_revision=login_revision+1
+      WHERE w.org_id=$1 AND w.folder IS NOT NULL AND w.state NOT IN ('deleting','deleted') AND EXISTS (SELECT 1 FROM cloud_v2_workspace_repositories r
+        LEFT JOIN cloud_v2_github_sources s ON s.workspace_id=r.workspace_id AND s.source_repository=lower(r.repository)
+        ${KNOWN_NAMES}
+        WHERE r.workspace_id=w.id AND coalesce(r.repository_id, s.repository_id)<>$3::bigint AND lower(known.name)<>lower($4)
+          AND EXISTS (SELECT 1 FROM unnest(known.names) earlier WHERE lower(earlier)=lower($4))
+          AND NOT ${nameTaken("$4", "coalesce(r.repository_id, s.repository_id)", "v.owner_user_id=$2 AND v.repository_id=$3::bigint")})
+      RETURNING w.creator_user_id)
+    SELECT pg_notify('zeros_cloud_v2_logins', json_build_object('organizationId', $1::uuid, 'ownerUserId', creator_user_id)::text)
+    FROM (SELECT DISTINCT creator_user_id FROM told) told`, [organizationId, userId, repositoryId, repository]);
+}
+
 /** Each repository's checkout, branch, GitHub identity and setup. In a ready-copy fork the build already ran it, but for
  * repositories it found empty: there it comes with the build's commit, for code that is newer. */
 export async function workerRepositories(tx: Tx, workspace: CloudV2Workspace, options: { forked: boolean }):
-  Promise<{ root?: string; repositories?: WorkerRepositoryConfig[]; firstSetup?: Pick<WorkerRepositoryConfig, "setup" | "setupScript" | "builtCommit">; submodules?: WorkerSubmodule[] }> {
+  Promise<{ root?: string; repositories?: WorkerRepositoryConfig[]; firstSetup?: Pick<WorkerRepositoryConfig, "setup" | "setupScript" | "builtCommit">; repositoryNames?: { repositoryId: string; names: string[] }[]; submodules?: WorkerSubmodule[] }> {
   if (!workspace.checkoutFolder) return {};
   // The submodules ride in this same statement: a workspace's hello costs no more for them (and a workspace with
   // none costs nothing at all). Removed projects leave their setup on the workspace checkout rows.
-  type SetupRow = Row & { empty_in_copy: boolean; built_commit: string | null; behavior?: unknown };
+  type SetupRow = Row & { empty_in_copy: boolean; built_commit: string | null; behavior?: unknown; name_now: string; earlier_names: string[] | null };
   const { rows } = await tx.query<SetupRow>(`SELECT r.position, r.repository, coalesce(r.repository_id, s.repository_id)::text AS repository_id, r.folder,
       (b.settings - 'run') AS behavior, r.branch, r.base_branch, r.base_commit, coalesce(p.setup, r.setup) AS setup, coalesce(p.setup_script, r.setup_script) AS setup_script,
       coalesce(coalesce(r.repository_id, s.repository_id)::text=ANY(restored.ready_copy_restore_empty_repository_ids), false)
@@ -35,14 +61,17 @@ export async function workerRepositories(tx: Tx, workspace: CloudV2Workspace, op
         WHERE built.entry->>'repositoryId'=coalesce(r.repository_id, s.repository_id)::text LIMIT 1) AS built_commit,
       (SELECT jsonb_agg(jsonb_build_object('path', m.path, 'repository', m.repository, 'commit', m.commit, 'gitDir', m.git_dir, 'public', m.public)
           ORDER BY char_length(m.git_dir), m.path)
-        FROM cloud_v2_workspace_submodules m WHERE m.workspace_id=r.workspace_id AND m.position=r.position AND m.status='fetch') AS submodules
-    FROM cloud_v2_workspace_repositories r
+        FROM cloud_v2_workspace_submodules m WHERE m.workspace_id=r.workspace_id AND m.position=r.position AND m.status='fetch') AS submodules,
+      known.name AS name_now, (SELECT array_agg(DISTINCT lower(earlier)) FROM unnest(known.names) earlier
+        WHERE lower(earlier)<>lower(known.name) AND NOT ${nameTaken("earlier", "coalesce(r.repository_id, s.repository_id)")}) AS earlier_names
+    FROM cloud_v2_workspace_repositories r JOIN cloud_v2_workspaces w ON w.id=r.workspace_id
     LEFT JOIN cloud_v2_github_sources s ON s.workspace_id=r.workspace_id AND s.source_repository=lower(r.repository)
     LEFT JOIN cloud_repository_behavior b ON b.org_id=$4 AND b.owner_user_id=(SELECT creator_user_id FROM cloud_v2_workspaces WHERE id=r.workspace_id) AND b.repository_id=coalesce(r.repository_id,s.repository_id)
     LEFT JOIN cloud_project_repositories p ON p.project_id=$2 AND p.repository_id=coalesce(r.repository_id, s.repository_id)::text
     LEFT JOIN cloud_v2_ready_copy_forks f ON f.workspace_id=r.workspace_id AND f.sandbox_id=$3
     LEFT JOIN cloud_v2_ready_copies c ON c.id=f.copy_id
     LEFT JOIN cloud_v2_workspaces restored ON restored.id=r.workspace_id AND restored.ready_copy_restore_sandbox_id=$3
+    ${KNOWN_NAMES}
     WHERE r.workspace_id=$1 ORDER BY r.position`, [workspace.id, workspace.projectId ?? null, options.forked ? workspace.boatSandboxId ?? null : null, workspace.organizationId]);
   const setupOf = (row: SetupRow) => {
     const setup = { ...(row.setup ? { setup: row.setup } : {}), ...(row.setup_script ? { setupScript: row.setup_script } : {}) };
@@ -54,15 +83,19 @@ export async function workerRepositories(tx: Tx, workspace: CloudV2Workspace, op
   const submodules = planned.length ? { submodules: planned } : {};
   const first = rows[0];
   if (!workspace.folder || rows.length < 2) return first ? { firstSetup: setupOf(first), ...submodules } : {};
+  const renamed = rows.filter(row => row.repository_id && GITHUB_NAME.test(row.name_now)
+    && (row.earlier_names || row.name_now.toLowerCase() !== row.repository.toLowerCase()))
+    .map(row => ({ repositoryId: row.repository_id!, names: [row.name_now, ...(row.earlier_names ?? []).filter(name => GITHUB_NAME.test(name))] }));
   return {
     root: `${CLOUD_V2_HOME_PATH}/${workspace.folder}`,
+    ...(renamed.length ? { repositoryNames: renamed } : {}),
     firstSetup: setupOf(first!), ...submodules,
     repositories: rows.map((row, index) => ({
       repository: index === 0 ? workspace.repository : row.repository,
       checkoutPath: index === 0 ? workspaceCheckoutPath(workspace) : `${CLOUD_V2_HOME_PATH}/${workspace.folder}/${row.folder}`,
       branch: index === 0 ? workspace.branch : row.branch, baseBranch: index === 0 ? workspace.baseBranch : row.base_branch,
       ...(row.base_commit ? { baseCommit: row.base_commit } : {}),
-      ...(row.repository_id && /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(row.repository)
+      ...(row.repository_id && GITHUB_NAME.test(row.repository)
         ? { github: { repositoryId: row.repository_id, repository: row.repository, previousRepositories: [row.repository] } } : {}),
       ...setupOf(row), ...(row.behavior ? { behavior: RepositoryBehaviorSchema.parse(row.behavior) } : {}),
     })),

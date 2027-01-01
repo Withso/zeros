@@ -59,8 +59,10 @@ async function fixture() {
   const worker = new CloudWorker({ directory: join(directory, "state"), homeDirectory: directory, transport: relay, prepareCheckout: async () => {}, drivers: {}, workspaceServices: { watch: false } });
   cleanups.push(() => worker.dispose());
   worker.start();
-  const repositories = ["api", "web"].map(name => ({ repository: `example/${name}`, checkoutPath: join(root, name), branch: "main", baseBranch: "main" }));
-  await relay.receive({ ...config, agents: {}, workspace: { ...config.workspace, ...repositories[0]!, root, repositories } });
+  const repositories = [["api", "42"], ["web", "43"]].map(([name, repositoryId]) => ({ repository: `example/${name}`, checkoutPath: join(root, name!), branch: "main", baseBranch: "main",
+    github: { repositoryId: repositoryId!, repository: `example/${name}`, previousRepositories: [] } }));
+  const configure = (loginRevision: string, names = {}) => relay.receive({ ...config, loginRevision, agents: {}, workspace: { ...config.workspace, ...repositories[0]!, root, repositories, ...names } });
+  await configure("0");
   await relay.receive({ t: "open", clientId: CLIENT_A });
   const ready = relay.bridge("ENGINE_READY").find(({ clientId }) => clientId === CLIENT_A)!.frame as { instanceId: string };
   const reads = new DirectReads({
@@ -80,7 +82,7 @@ async function fixture() {
       relayInstanceId: ready.instanceId, dialRevision: "1", relay: () => relayed({ op, params }) });
     return { reply, by: relayed.mock.calls.length ? "relay" : "direct" };
   };
-  return { read };
+  return { read, configure };
 }
 
 it("reads each named repository directly, and falls back to the relay without an error when none is named", async () => {
@@ -94,4 +96,14 @@ it("reads each named repository directly, and falls back to the relay without an
     expect(await f.read(op, params), op).toMatchObject({ by: "relay", reply: { type: "WORKSPACE_RESPONSE" } });
   // A refusal ends nothing: the socket still answers.
   expect((await f.read("file.read", { repository: "example/web", path: "readme.txt" })).by).toBe("direct");
+});
+
+it("reads a repository renamed on GitHub under the name the app now shows, directly and over the relay", async () => {
+  const f = await fixture(), renamed = { repository: "example/site", path: "readme.txt" };
+  await expect.poll(async () => (await f.read("git.status", { repository: "example/web" })).by).toBe("direct");
+  await f.configure("1", { repositoryNames: [{ repositoryId: "43", names: ["example/site", "example/web"] }] });
+  const answer = { type: "WORKSPACE_RESPONSE", result: { content: "web\n" } };
+  expect(await f.read("file.read", renamed)).toMatchObject({ by: "direct", reply: answer });
+  resetDirectReadsForTests();
+  expect(await f.read("file.read", renamed)).toMatchObject({ by: "relay", reply: answer });
 });

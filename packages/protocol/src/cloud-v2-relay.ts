@@ -119,6 +119,8 @@ export const WORKSPACE_SUBMODULES_FEATURE = "workspace-submodules-v1";
 /** config.workspace's (and each repository's) builtCommit: the setup beside it already ran in the build of that commit, and
  * runs once more in a new workspace whose code is newer. A worker without it gets neither. */
 export const SETUP_NEWER_CODE_FEATURE = "setup-newer-code-v1";
+/** config.workspace.repositoryNames: in a workspace of several repositories, the names of each one renamed on GitHub. */
+export const REPOSITORY_NAMES_FEATURE = "repository-names-v1";
 /** config.workspace.sourceExisting: the workspace branch is an existing GitHub branch (a picked branch or pull request
  * head), checked out from origin under its own name and tracking it. A worker without it gets baseBranch = branch. */
 export const CHECKOUT_SOURCE_FEATURE = "checkout-source-v1";
@@ -513,6 +515,12 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
         /** Creator path: this repository's own pinned environment, seeded into its checkout. */
         environment: CloudWorkspaceEnvironmentSchema.optional(),
       }).strict()).max(10).optional(),
+      /** Delivered only with repository-names-v1: each repository renamed on GitHub, by its number. Its name now comes first,
+       * then the earlier ones it still answers to. `repository` above stays its key between worker and control plane. */
+      repositoryNames: z.array(z.object({
+        repositoryId: z.string().regex(/^[1-9][0-9]{0,15}$/),
+        names: z.array(z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/)).min(1).max(102),
+      }).strict()).min(1).max(10).optional(),
       /** workspace-submodules-v1: the submodules to bring each repository's checkout to (position 0 is the first). The
        * worker checks every field again; a submodule's token is read-only, so pushing from one is refused. */
       submodules: z.array(z.object({
