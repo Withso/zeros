@@ -25,7 +25,7 @@ const COVERED_TRIGGERS: Record<string, readonly string[]> = {
   // zz_cloud_v2_authorization*: functions that only pg_notify the account stream (0297); the account fan-out is a
   // definer function that reads every membership of the changed account.
   // authority_recheck_*: definer functions that only mark running R2 workspaces for re-evaluation (0253).
-  organizations: ["zzz_end_drive_org", "cloud_awake_organization_deleted", "organizations_personal_classification_immutable", "local_command_setting_changed", "execution_organization_update", "execution_organization_personal",
+  organizations: ["zzz_end_cloud_drive", "zzz_end_drive_org", "cloud_awake_organization_deleted", "organizations_personal_classification_immutable", "local_command_setting_changed", "execution_organization_update", "execution_organization_personal",
     "authority_recheck_organization", "zz_cloud_v2_authorization", "zz_cloud_v2_worker_session"],
   // zz_cloud_v2_worker_session: an invoker function that only pg_notifies the worker session verdicts (0300).
   // cloud_v2_private_member_*: definer functions that archive a departed member's private workspaces and restore
