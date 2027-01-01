@@ -129,7 +129,7 @@ actor LiveTransport: ShellTransport {
         let reply: CloudWorkspaceCreateReply
         do { reply = try await read(.create, request, owner.account) }
         catch let error as AuthHTTPError where (400..<500).contains(error.status) {
-            throw CloudRefusal(status: error.status, code: error.code ?? "unavailable", repository: error.repository)
+            throw CloudRefusal(status: error.status, code: error.code ?? "unavailable", repository: error.repository, branch: error.branch)
         }
         guard reply.workspace.organizationId == owner.organizationID else { throw ShellError.mismatchedOwner }
         return reply

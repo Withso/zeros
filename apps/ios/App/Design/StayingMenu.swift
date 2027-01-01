@@ -38,11 +38,29 @@ final class StayingMenuButton: UIButton {
     private var isOpen = false
     /// The menu for the next time, made while this one is open.
     private var newest: UIMenu?
+    private var afterDismissal: (@MainActor () -> Void)?
+
+    /// A deferred submenu can lead straight to a sheet. Let UIKit finish the menu transition first.
+    func dismissMenu(then open: @escaping @MainActor () -> Void) {
+        guard afterDismissal == nil else { return }
+        guard isOpen, let interaction = contextMenuInteraction else {
+            contextMenuInteraction?.dismissMenu()
+            open()
+            return
+        }
+        afterDismissal = open
+        // Finish resolving the deferred children before asking UIKit to close the menu.
+        Task { @MainActor [weak self] in
+            guard self?.afterDismissal != nil else { return }
+            interaction.dismissMenu()
+        }
+    }
 
     func show(_ next: UIMenu) {
         guard isOpen else { return menu = next }
         // Given to the button now, it would fold the submenu.
         newest = next
+        guard afterDismissal == nil else { return }
         contextMenuInteraction?.updateVisibleMenu { next.first($0.identifier) ?? $0 }
     }
 
@@ -60,6 +78,10 @@ final class StayingMenuButton: UIButton {
         isOpen = false
         if let newest { menu = newest }
         newest = nil
+        if let open = afterDismissal {
+            afterDismissal = nil
+            if let animator { animator.addCompletion { open() } } else { open() }
+        }
     }
 }
 

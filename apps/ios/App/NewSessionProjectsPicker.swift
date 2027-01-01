@@ -164,12 +164,13 @@ struct NewSessionProjectsBranches: View {
                          detents: size.isAccessibilitySize ? [.large] : [.height(height), .large]) {
                 List(project.repositories) { source in
                     let explicit = projects.branch(for: source.repository)
+                    let inherited = source.defaultBranch ?? store.starts[project.startScope(source)]?.branches.value?.reportedDefault
                     Button { repository = source } label: {
                         HStack(spacing: 8) {
                             Text(verbatim: source.repository.repositoryName).foregroundStyle(ZerosColor.ink)
                             Spacer()
-                            Text(verbatim: explicit ?? source.defaultBranch ?? String(localized: "Default branch"))
-                                .foregroundStyle(explicit == nil ? ZerosColor.quiet : ZerosColor.ink)
+                            Text(verbatim: explicit ?? inherited ?? String(localized: "Default branch"))
+                                .foregroundStyle(explicit == nil || explicit == inherited ? ZerosColor.quiet : ZerosColor.ink)
                             Image(systemName: "chevron.right").font(.caption).foregroundStyle(ZerosColor.quiet)
                                 .accessibilityHidden(true)
                         }
@@ -195,11 +196,11 @@ struct NewSessionProjectsBranches: View {
     }
 
     private func branches(_ source: CloudProject.Repository) -> some View {
-        let row = RepositoryChoice(repository: source.repository, defaultBranch: source.defaultBranch, level: project.level,
-                                   projectId: project.id, readyCopy: project.readyCopy)
-        return BranchPicker(store: store, repository: row, selection: Binding(
-            get: { projects.branch(for: source.repository) },
-            set: { projects.pick($0, in: project, repository: source.repository) }
-        ))
+        NewSessionStartPicker(store: store, repository: source.repository, projectID: project.id,
+                              defaultBranch: source.defaultBranch, selected: projects.branch(for: source.repository),
+                              repositoryID: source.repositoryId, current: projects.start(for: source, in: project),
+                              allowPullRequests: project.repositories.count == 1) { next in
+            projects.pickStart(next, in: project)
+        }
     }
 }

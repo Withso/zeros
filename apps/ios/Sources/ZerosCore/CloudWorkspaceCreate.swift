@@ -9,15 +9,18 @@ public struct CloudWorkspaceCreateRequest: Codable, Sendable, Equatable {
     public let organizationId: String
     private let single: String?
     public let baseBranch: String?
+    public let sourceBranch: String?
     public let projectId: String?
     public let repositories: [Base]?
 
     /// For the pending session's label only. A project with several checkouts has no single repository on the wire.
     public var repository: String { single ?? repositories?.first?.repository ?? "" }
 
-    public init(organizationId: String, repository: String, baseBranch: String? = nil, projectId: String? = nil) {
+    public init(organizationId: String, repository: String, baseBranch: String? = nil, projectId: String? = nil,
+                sourceBranch: String? = nil) {
         self.organizationId = organizationId
         self.single = repository
+        self.sourceBranch = sourceBranch
         self.baseBranch = baseBranch
         self.projectId = projectId
         self.repositories = nil
@@ -29,11 +32,16 @@ public struct CloudWorkspaceCreateRequest: Codable, Sendable, Equatable {
         self.repositories = repositories
         self.baseBranch = nil
         self.single = nil
+        self.sourceBranch = nil
     }
 
     public var isValid: Bool {
         guard UUID(uuidString: organizationId) != nil else { return false }
         if let projectId, UUID(uuidString: projectId) == nil { return false }
+        if let sourceBranch {
+            guard let single, let baseBranch, sourceBranch != baseBranch,
+                  Self.valid(single, baseBranch: sourceBranch) else { return false }
+        }
         if let single { return repositories == nil && Self.valid(single, baseBranch: baseBranch) }
         guard let repositories, projectId != nil, baseBranch == nil, repositories.count <= 10,
               Set(repositories.map { $0.repository.lowercased() }).count == repositories.count else { return false }
@@ -58,7 +66,7 @@ public struct CloudWorkspaceCreateRequest: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case organizationId, single = "repository", baseBranch, projectId, repositories
+        case organizationId, single = "repository", baseBranch, sourceBranch, projectId, repositories
     }
 }
 

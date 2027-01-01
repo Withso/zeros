@@ -150,6 +150,8 @@ private extension NewSessionSnapshot {
             current.repository = saved.repository
             current.legacyProjectID = saved.legacyProjectID
             current.branch = saved.branch
+            current.start = saved.start
+            current.otherStarts = saved.otherStarts
         }
         if current.choice == nil { current.choice = saved.choice }
         let added = Set(current.attachments.map(\.id))
