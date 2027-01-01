@@ -836,6 +836,10 @@ jobs:
       - name: Test Drive folders and Finder on macOS
         run: pnpm exec vitest run apps/desktop/src/engine/__tests__/drive-
 
+      - name: Test Drive folders and Finder on macOS with Bun
+        # The app's engine runs on Bun there, with its own folder watcher and SQLite driver.
+        run: bun --bun node_modules/vitest/vitest.mjs run apps/desktop/src/engine/__tests__/drive-
+
       - name: Check installed fixed-width fonts with AppKit
         run: pnpm exec vitest run apps/desktop/electron/ipc/commands/__tests__/code-fonts.test.ts
 
