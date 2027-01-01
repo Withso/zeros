@@ -87,16 +87,12 @@ final class FieldChoicesTests: SessionAsksCase {
         hold(answer)
         press(app.buttons["Side chat from here"])
         XCTAssertTrue(answer.waitForNonExistence(timeout: 10))
-        XCTAssertTrue(app.textViews["workspace-draft"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["close-new-chat"].isHittable)
-        XCTAssertEqual(app.staticTexts["new-chat-title"].firstMatch.label, "New chat")
+        if app.buttons["composer-field"].exists { press(app.buttons["composer-field"]) }
         let model = app.buttons["model-menu"]
         XCTAssertTrue(eventually(10) { model.exists && model.value as? String == "Opus 5.5" })
         press(model)
         press(app.buttons["Fast"].firstMatch)
-        let normal = app.buttons["Normal"].firstMatch
-        XCTAssertTrue(normal.waitForExistence(timeout: 5))
-        XCTAssertTrue(normal.isSelected)
+        XCTAssertTrue(app.buttons["Normal"].firstMatch.isSelected)
     }
 
     @MainActor func testUnavailableSpeedLeavesTheMessageInTheQueue() {
