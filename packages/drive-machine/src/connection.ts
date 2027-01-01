@@ -1,6 +1,6 @@
 import WebSocket from "ws";
 import { isUtf8 } from "node:buffer";
-import type { Entry } from "@zeros/protocol/drive/decide";
+import type { Entry, Version } from "@zeros/protocol/drive/decide";
 import { inline, payload, verify, type Head, type Journal, type Save } from "./journal";
 
 export type Answer = { result: string; code?: string; saved?: string | null; newest?: Entry | null; upload?: string };
@@ -13,6 +13,7 @@ interface Reply {
   files: Head[];
   next: number | null;
   version: Head;
+  versions: Version[];
   text?: string;
   base64?: string;
   packed?: boolean;

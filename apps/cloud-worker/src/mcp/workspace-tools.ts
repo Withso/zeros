@@ -35,6 +35,8 @@ export interface WorkspaceToolAdmission {
   assertCurrent(): void;
   /** Read-only tools: retired only with the native execution itself. */
   assertExecutionCurrent(): void;
+  /** Rechecked before a Drive command writes. */
+  assertDriveWrite?(): void;
 }
 export interface WorkspaceToolGrant {
   servers: DriverMcpServers;
