@@ -834,7 +834,7 @@ export class CloudWorker {
       await this.directGithubRead(client, frame);
       return;
     }
-    if (client.reader && frame.type !== "CONNECTED" && frame.type !== "HEARTBEAT" && !isDirectReadFrame(frame)) {
+    if (client.reader && frame.type !== "CONNECTED" && frame.type !== "HEARTBEAT" && (!isDirectReadFrame(frame) || this.namesNoRepository(frame))) {
       // Anything outside the read list goes over the relay instead; the socket stays open.
       if (frame.type === "WORKSPACE_REQUEST")
         await client.send(createMessage({ type: "WORKSPACE_ERROR", source: "engine", requestId: frame.id, op: frame.op, code: DIRECT_READ_REFUSED_CODE, message: "This request goes over the relay." }));
@@ -1660,6 +1660,13 @@ export class CloudWorker {
     if (this.environmentUpdates.size > ENVIRONMENT_REPOSITORY_LIMIT) {
       this.environmentUpdates.delete(this.environmentUpdates.keys().next().value!);
     }
+  }
+
+  /** With several repositories, a file or Git read that names none: workspaceFor would answer it from the first. */
+  private namesNoRepository(frame: BridgeMessage): boolean {
+    if (frame.type !== "WORKSPACE_REQUEST" || !this.scope?.several || !/^(?:file|fs|git)\./.test(frame.op)) return false;
+    const params = frame.params ?? {};
+    return params.project !== true && params.repository === undefined && !this.scope.repositoryFor(params);
   }
 
   /** The service a request is for: its repository's, named or by folder; the first repository's otherwise. */
