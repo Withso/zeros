@@ -307,7 +307,7 @@ class NewChatFramesTest : AboveFlow() {
     @Test
     fun implementingAPlan() {
         planMenu()
-        save("new-066")
+        save("new-066-menu")
     }
 
     private fun expiredChat() {
@@ -362,7 +362,7 @@ class NewChatFramesTest : AboveFlow() {
     fun implementingAPlanInLargeText() {
         app.fontScale = 2f
         planMenu()
-        save("new-066-large")
+        save("new-066-menu-large")
     }
 
     @Test
