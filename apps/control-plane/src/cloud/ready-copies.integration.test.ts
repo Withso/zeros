@@ -15,7 +15,7 @@ import { checkoutScript, CloudV2ComputerBuilder, CloudV2Computers, type CloudV2C
 import type { CloudV2ComputerSourceResolver } from "./computer-provenance.js";
 import { CLOUD_V2_WORKER_TOKEN_PATH, CloudV2Lifecycle } from "./lifecycle.js";
 import { CloudV2ReadyCopies, CloudV2ReadyCopyBuilder, CloudV2ReadyCopyForks, readyCopyBaselineCommand, readyCopyLayout, READY_COPY_HISTORY_LIMIT, READY_COPY_KEEP_MS, READY_COPY_REFRESH_STARTS, READY_COPY_RETRY_LIMIT,
-  type ReadyCopyWorkspace } from "./ready-copies.js";
+  type CloudV2ReadyCopy, type ReadyCopyWorkspace } from "./ready-copies.js";
 import { CloudV2ReadyCopySecrets } from "./ready-copy-secrets.js";
 import { readyCopyRestoreSource } from "./retention-restore-source.js";
 import { readyCopyHistory } from "./ready-copy-status.js";
@@ -783,6 +783,54 @@ d("cloud v2 ready copies", () => {
       createdBy: admin, computerBuildId: base.buildId, builtFromBase: `snapshot:${base.snapshot}` })));
     expect(new Set(requests.map(request => request.id)).size).toBe(1);
     expect(await copies.list(org)).toHaveLength(1);
+  });
+
+  describe("two servers that queue a project's build at the same moment", () => {
+    const request = (createdBy: string, projectId = zeros) => copies.request({ organizationId: org, projectId, createdBy,
+      computerBuildId: randomUUID(), builtFromBase: "snapshot:base" });
+    /** The member's request is held in the middle of its insert, after Postgres looked for a running build and before it
+     * writes its generation number: its key is one that an open transaction also writes. `meanwhile` runs in between. */
+    async function overtaken(meanwhile: () => Promise<unknown>) {
+      await pool.query(`CREATE FUNCTION fixture_held_key() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN NEW.idempotency_key := 'fixture-held'; RETURN NEW; END $$;
+        CREATE TRIGGER fixture_held BEFORE INSERT ON cloud_v2_ready_copies FOR EACH ROW
+          WHEN (NEW.created_by = '${member}') EXECUTE FUNCTION fixture_held_key()`);
+      const holder = await pool.connect();
+      try {
+        const { pid } = (await holder.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0]!;
+        await holder.query("BEGIN");
+        await holder.query(`INSERT INTO cloud_v2_ready_copies (id, org_id, project_id, generation, state, idempotency_key)
+          VALUES ($1,$2,$3,1,'building','fixture-held')`, [randomUUID(), org, randomUUID()]);
+        const late = request(member);
+        late.catch(() => {});
+        await vi.waitFor(async () => expect((await pool.query("SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [pid])).rowCount).toBe(1),
+          { timeout: 5_000, interval: 10 });
+        await meanwhile();
+        await holder.query("ROLLBACK");
+        return await late;
+      } finally {
+        await holder.query("ROLLBACK").finally(() => holder.release());
+        await pool.query("DROP TRIGGER fixture_held ON cloud_v2_ready_copies; DROP FUNCTION fixture_held_key()");
+      }
+    }
+
+    it("gives both the same build", async () => {
+      let first: CloudV2ReadyCopy | undefined;
+      const late = await overtaken(async () => { first = await request(admin); });
+      expect(late).toEqual(first);
+      expect(await copies.list(org, zeros)).toMatchObject([{ generation: 1, state: "building", createdBy: admin }]);
+    });
+
+    it("queues the next one when the other has already ended", async () => {
+      const late = await overtaken(async () => { await copies.fail((await request(admin)).id, "ready_copy_setup_failed", new Date(clock)); });
+      expect(late).toMatchObject({ generation: 2, state: "building", createdBy: member });
+      expect(await copies.list(org, zeros)).toMatchObject([{ generation: 1, state: "failed" }, { generation: 2, state: "building" }]);
+    });
+
+    it("still says when there is no such project", async () => {
+      await expect(request(admin, randomUUID())).rejects.toMatchObject({ status: 404, code: "not_found" });
+      expect(await copies.list(org)).toEqual([]);
+    });
   });
 
   it("free starts holds a weekly renewal without losing the old copy or a try", async () => {
