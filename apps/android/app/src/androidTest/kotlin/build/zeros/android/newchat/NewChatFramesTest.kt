@@ -65,7 +65,14 @@ class NewChatFramesTest : AboveFlow() {
     }
 
     private fun inOrder(vararg names: String) {
-        val rows = names.map { compose.onNodeWithText(it).assertIsDisplayed().fetchSemanticsNode().boundsInRoot }
+        val rows =
+            names.map {
+                compose
+                    .onNodeWithText(it)
+                    .assertIsDisplayed()
+                    .fetchSemanticsNode()
+                    .boundsInRoot
+            }
         assertTrue(rows.zipWithNext().all { (above, below) -> above.bottom <= below.top })
     }
 
@@ -293,7 +300,12 @@ class NewChatFramesTest : AboveFlow() {
         val step = hasText("Update the design gallery", substring = true)
         waitFor(hasText("Plan ready for review"))
         waitFor(step)
-        val body = compose.onNode(step).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val body =
+            compose
+                .onNode(step)
+                .assertIsDisplayed()
+                .fetchSemanticsNode()
+                .boundsInRoot
         val card = compose.onNodeWithText("Plan ready for review").fetchSemanticsNode().boundsInRoot
         assertTrue(body.bottom <= card.top)
         press("More choices")
@@ -325,7 +337,12 @@ class NewChatFramesTest : AboveFlow() {
         for (label in listOf("Copy", "Share")) {
             val button = hasContentDescription(label)
             waitFor(button)
-            val bounds = compose.onNode(button).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val bounds =
+                compose
+                    .onNode(button)
+                    .assertIsDisplayed()
+                    .fetchSemanticsNode()
+                    .boundsInRoot
             assertTrue(bounds.top >= answer.fetchSemanticsNode().boundsInRoot.bottom)
         }
     }
