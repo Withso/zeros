@@ -357,6 +357,7 @@ final class ChatRegistry {
     private var recent: [ChatStore] = []
     private var entries: [ChatCacheKey: WeakStore] = [:]
     let allowances = ChatAllowances()
+    var mayDispatch: @MainActor (ChatCacheKey.Workspace) -> Bool = { _ in true }
     var mayAllow: @MainActor (ChatCacheKey) -> Bool = { _ in true }
     private var live: [ChatCacheKey: AccountStreamLiveState] = [:]
     /// `live` as last known, kept for a workspace the stream doesn't speak for now.
@@ -455,6 +456,11 @@ final class ChatRegistry {
             self.places[key] = place.map { ($0, top) }
         }
         store.sender.liveProven = { [weak self] in self?.provesLive(key.workspace.workspaceID) ?? false }
+        store.sender.mayDispatch = { [weak self] in self?.mayDispatch(key.workspace) == true }
+        store.sender.finishFirstUpload = { [weak store, weak drafts] upload in
+            guard let store, let drafts else { return false }
+            return await store.finishFirstUpload(upload, drafts: drafts)
+        }
         store.sender.pausesAfterError = true
         store.sender.machineStopped = { [weak self] in self?.machineStopped(key.workspace.workspaceID) ?? false }
         return store
@@ -635,6 +641,10 @@ final class ChatRegistry {
         if !queue.holdsNothing { try await cache.save(ChatSendQueue(), for: key) }
         if saved != nil { try await cache.attachments.save(ComposerDraft(changedAt: now()), for: key) }
         drafts.keep("", files: false, for: key)
+    }
+
+    func writeAccessReturned() {
+        for entry in entries.values { entry.store?.sender.writeAccessReturned() }
     }
 
     /// Back in the foreground: try what waits once more.

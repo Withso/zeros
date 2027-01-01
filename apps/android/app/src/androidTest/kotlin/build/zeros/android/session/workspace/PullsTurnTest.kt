@@ -2,6 +2,7 @@ package build.zeros.android.session.workspace
 
 import android.content.Intent
 import android.os.SystemClock
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
@@ -10,6 +11,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import build.zeros.android.SampleActivity
@@ -69,6 +71,9 @@ class PullsTurnTest {
         val line = "Error: Process completed with exit code 1."
         play("pull-failed")
         open()
+        waitFor("Workspace status")
+        compose.onNodeWithContentDescription("Show more").performSemanticsAction(SemanticsActions.Expand)
+        tap("Checks")
         tap("Simulator UI")
         waitFor(line)
         turn()
@@ -90,7 +95,7 @@ class PullsTurnTest {
         turn()
         waitFor(refused)
 
-        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithContentDescription("Close").performClick()
         waitFor(hasText("Working rows", substring = true))
         compose.onNodeWithContentDescription("More").performClick()
         tap("Workspace details")

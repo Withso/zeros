@@ -16,10 +16,14 @@ import ZerosCore
         async let second: Void = reviews.read(pull, transport: server)
         _ = await (first, second)
         let page = try #require(reviews.page(pull))
-        #expect(await server.calls.count == 2)
+        #expect(await server.calls.count == 3)
         #expect(await server.calls.allSatisfy { $0.repository == "org/api" })
         #expect(page.rows.map(\.id) == ["github:T1", "review:2"])
         let held = try #require(page.rows.first)
+        #expect(page.count == 3)
+        await server.edit()
+        await reviews.read(pull, transport: server)
+        #expect(!reviews.canAdd(held, to: pull))
         await server.resolve()
         await reviews.read(pull, transport: server)
         #expect(reviews.page(pull)?.rows.map(\.id) == ["review:2"])
@@ -202,9 +206,11 @@ actor ReviewScript: WorkspaceActions {
 
     func github<Answer: Decodable & Sendable>(_ key: ChatCacheKey.Workspace, _ call: CloudGithubCall) async throws -> CloudGithubReply<Answer> {
         calls.append(call)
-        if denied && call.op == .inlineReview { throw CloudRefusal(status: 409, code: "github_authorization_expired") }
+        if denied && call.op != .reviews { throw CloudRefusal(status: 409, code: "github_authorization_expired") }
         let result: CloudJSONValue
-        if call.op == .reviews {
+        if call.op == .commits {
+            result = [["sha": .string(head), "message": "Update", "date": 2]]
+        } else if call.op == .reviews {
             if resolved { throw URLError(.timedOut) }
             result = [["kind": "review", "id": 2, "author": "Jonas", "createdAt": 3, "body": "Looks good"]]
         } else {

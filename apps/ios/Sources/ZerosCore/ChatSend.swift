@@ -247,6 +247,8 @@ public struct WaitingUpload: Codable, Sendable, Equatable {
 
     public let id: String
     public let target: Target
+    /// A new workspace's first message already has its identity before it reaches the chat.
+    public let fromNewSession: Bool?
     public var text: ComposerText
     public var items: [ComposerItem]
     /// An interrupted queued edit still holds the original, but needs another tap on Save.
@@ -264,8 +266,9 @@ public struct WaitingUpload: Codable, Sendable, Equatable {
 
     public init(target: Target, text: ComposerText, items: [ComposerItem], agent: CloudAgentID, model: String?,
                 effort: String?, speed: CloudPromptSpeed? = nil, permissionMode: CloudPromptPermissionMode?,
-                preamble: String?, sideChatBreaks: [Int]? = nil) {
-        id = UUID().uuidString.lowercased()
+                preamble: String?, sideChatBreaks: [Int]? = nil, firstMessageID: String? = nil) {
+        id = firstMessageID ?? UUID().uuidString.lowercased()
+        fromNewSession = firstMessageID == nil ? nil : true
         self.target = target
         self.text = text
         self.items = items

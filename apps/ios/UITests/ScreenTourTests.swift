@@ -286,22 +286,22 @@ final class ScreenTourTests: XCTestCase {
         app.buttons["New Workspace"].tap()
         let entry = app.descendants(matching: .any)["workspace-draft"].firstMatch
         XCTAssertTrue(entry.waitForExistence(timeout: 5))
-        _ = app.buttons["agent-chip"].waitForExistence(timeout: 5)
         type("Plan the next change", into: entry)
         shoot(app, "new-02-typing")
         app.buttons["repository-chip"].tap()
         shoot(app, "new-03-pick-repository")
         if app.buttons["repo-example/project"].waitForExistence(timeout: 5) { app.buttons["repo-example/project"].tap() }
-        let branch = app.buttons["branch-chip"]
-        if branch.waitForExistence(timeout: 5) {
-            branch.tap()
-            shoot(app, "new-04-pick-branch")
-            if app.buttons["branch-trunk"].waitForExistence(timeout: 5) { app.buttons["branch-trunk"].tap() }
-        }
-        if app.buttons["agent-chip"].exists {
-            app.buttons["agent-chip"].tap()
-            shoot(app, "new-05-pick-agent")
-        }
+        let options = app.buttons["session-options"]
+        XCTAssertTrue(options.waitForExistence(timeout: 5))
+        options.tap()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Start from'")).firstMatch.tap()
+        XCTAssertTrue(app.buttons["branch-trunk"].waitForExistence(timeout: 5))
+        shoot(app, "new-04-pick-branch")
+        app.buttons["branch-trunk"].tap()
+        options.tap()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Model'")).firstMatch.tap()
+        XCTAssertTrue(app.buttons["Opus 5.5"].waitForExistence(timeout: 5))
+        shoot(app, "new-05-pick-agent")
     }
 
     /// The New workspace board's Creating and Couldn't create frames: the session opens at once, its message waiting
@@ -314,12 +314,11 @@ final class ScreenTourTests: XCTestCase {
             let start = app.buttons["New Workspace"]
             XCTAssertTrue(start.waitForExistence(timeout: 10))
             start.tap()
-            _ = app.buttons["agent-chip"].waitForExistence(timeout: 5)
             let entry = app.descendants(matching: .any)["workspace-draft"].firstMatch
             XCTAssertTrue(entry.waitForExistence(timeout: 5))
             app.buttons["repository-chip"].tap()
             if app.buttons["repo-example/project"].waitForExistence(timeout: 10) { app.buttons["repo-example/project"].tap() }
-            _ = app.buttons["branch-chip"].waitForExistence(timeout: 5)
+            XCTAssertTrue(app.buttons["session-options"].waitForExistence(timeout: 5))
             type("Run the parity tests again and fix what fails", into: entry)
             app.buttons["create-workspace"].tap()
             let card = app.buttons["pending-card"]

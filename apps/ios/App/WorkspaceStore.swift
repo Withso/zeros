@@ -66,6 +66,7 @@ final class WorkspaceStore {
     /// Changes to chats that the server hasn't answered yet.
     @ObservationIgnored private var naming: [ChatCacheKey: Task<CloudChatEditReply.Chat, Error>] = [:]
     @ObservationIgnored private var edits: [(id: UUID, chat: ChatCacheKey, edit: CloudChatEdit)] = []
+    @ObservationIgnored var mayReadGit: (@MainActor (ChatCacheKey.Workspace) -> Bool)?
     @ObservationIgnored private var works: [ChatCacheKey.Workspace: WorkspaceWork] = [:]
     /// Asks the open workspace itself, over its live connection.
     @ObservationIgnored var ask: @MainActor (ChatCacheKey.Workspace, String, [String: CloudJSONValue]) async throws -> CloudJSONValue = { _, _, _ in
@@ -876,6 +877,10 @@ final class WorkspaceStore {
         if let work = works[key] { return work }
         let work = WorkspaceWork(workspace: key, transport: transport, now: now, saved: savedReads, saves: saves,
                                  document: { [weak self] in self?.document(key) },
+                                 mayReadGit: { [weak self] in
+                                     guard let self else { return false }
+                                     return mayReadGit?(key) ?? canStartSession(in: key)
+                                 },
                                  ask: { [weak self] op, params in
                                      guard let self else { throw CancellationError() }
                                      return try await self.ask(key, op, params)
