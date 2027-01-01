@@ -17,8 +17,7 @@ import { changedFiles, classifyChanges } from "./source";
 
 const repository = "Withso/zeros";
 const checks = [...REQUIRED_CI, { file: "release-alpha.yml", name: "Release (alpha)" }];
-const releases = ["release-alpha.yml", "release.yml", "release-promote.yml", "runtime-release.yml",
-  "controlled-cutover.yml", "relay-production.yml"];
+const releases = ["release-alpha.yml", "release.yml", "runtime-release.yml", "controlled-cutover.yml", "relay-production.yml"];
 const states = ["queued", "requested", "pending", "waiting", "in_progress"];
 const commit = z.object({ sha: z.string().regex(SHA) });
 const ref = z.object({ ref: z.string(), object: commit });

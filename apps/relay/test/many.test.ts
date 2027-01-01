@@ -1,9 +1,8 @@
-// A room for many devices, and an account with many computers. Both are off until somebody switches them on, and then a
-// room takes more only for a computer that says it can serve them.
+// A room takes more devices only for a computer that says it can serve them.
 import { afterEach, expect, it } from "vitest";
 import { accept, inspect, open, request, setup } from "./client";
 import { frame, hostCarrier, settled, stream, wires, type Setup } from "./carriers";
-import { id, key, mf, ownerRooms, register, start, ticket } from "./harness";
+import { id, key, mf, ownerRooms, register, start } from "./harness";
 import { features } from "../src/features";
 
 type Headers = Record<string, string>;
@@ -11,9 +10,9 @@ const asks: Headers = { "x-relay-features": "split-rates, many" }, today: Header
 const refused = { kind: "relay-notice", code: "quota" }, full = { kind: "relay-notice", code: "full" };
 
 afterEach(() => { for (const wire of wires.splice(0)) wire.destroy(); });
-async function restart(on: boolean) {
+async function restart() {
   await mf.dispose();
-  await start("1", "dev", { MANY_DEVICES: on ? "1" : "0" });
+  await start();
 }
 
 /** One record as the room reads it: it checks the outside, and never what is encrypted. */
@@ -75,18 +74,14 @@ it("hears from a computer and from a device that it knows many", () => {
   expect(features("many", "/certificate")).toEqual([]);
 });
 
-it.each([
-  ["the Relay is switched off for it", false, asks, refused],
-  ["the computer is an older one", true, today, full],
-])("lets four devices in and never a fifth, while %s", async (_, on, headers, newer) => {
-  await restart(on);
-  const s = await setup({ headers });
+it("lets four devices in and never a fifth for an older computer", async () => {
+  const s = await setup({ headers: today });
   expect(s.ready).toEqual({ kind: "ready", epoch: expect.any(Number), challenge: expect.any(String), rates: "split" });
   const four = await enter(s, 4);
   for (let i = 0; i < 2; i++) {
     expect(await turnedAway(s, today)).toEqual(refused);
     // Only where many are served does a device that asks hear the new word.
-    expect(await turnedAway(s, asks)).toEqual(newer);
+    expect(await turnedAway(s, asks)).toEqual(full);
   }
   await reaches(s, four);
   const waiting = [];
@@ -99,12 +94,7 @@ it.each([
   await reaches(s, four);
 });
 
-it.each([
-  ["30", "off", false, asks, 30],
-  ["30", "on for an older computer", true, today, 30],
-  ["120", "on", true, asks, 120],
-])("counts %s attempts of all devices in a minute while the switch is %s", async (_, __, on, headers, most) => {
-  await restart(on);
+it.each([{ headers: today, most: 30 }, { headers: asks, most: 120 }])("counts $most attempts of all devices in a minute", async ({ headers, most }) => {
   const s = await setup({ headers }), passes = [], statuses: number[] = [];
   for (let i = 0; i < most / 7.5; i++) passes.push(await s.publish(s.book.issue("pairing", Date.now())));
   // An attempt counts once its pass is accepted, also if it gets no further because that device is connected already.
@@ -113,7 +103,6 @@ it.each([
 });
 
 it("says quota as before when a second person pairs at the same time", async () => {
-  await restart(true);
   const s = await setup({ headers: asks }), pair = async () => {
     const pass = await s.publish(s.book.issue("pairing", Date.now())), c = await open("/stream", pass, asks);
     expect(await s.host.json()).toMatchObject({ kind: "stream", scope: "pairing" });
@@ -128,7 +117,6 @@ it("says quota as before when a second person pairs at the same time", async () 
 });
 
 it("counts as many while the computer is away, until an older one takes its place", async () => {
-  await restart(true);
   const s = await setup({ headers: asks }), room = await inspect(s.roomId), passes: Device["pass"][] = [];
   for (let i = 0; i < 8; i++) passes.push(await s.publish(s.book.issue("session", Date.now())));
   const tries = async (count: number) => {
@@ -139,7 +127,7 @@ it("counts as many while the computer is away, until an older one takes its plac
   s.host.socket.close();
   await expect.poll(async () => (await room.inspect()).connections).toBe(0);
   // A sleeping room must remember the computer even after the Relay restarts.
-  await restart(true);
+  await restart();
   expect(await tries(40)).toEqual({ 503: 40, last: 503 });
   await s.connect();
   expect(await tries(1)).toEqual({ 101: 1, last: 101 });
@@ -159,7 +147,6 @@ async function sends(s: Setup, device: Device, count: number) {
 }
 
 it("serves 32 devices of a computer that can, refuses the 33rd, and leaves the 32 connected", async () => {
-  await restart(true);
   const s = await setup({ headers: asks });
   expect(s.ready).toEqual({ kind: "ready", epoch: expect.any(Number), challenge: expect.any(String), rates: "split", features: ["many"] });
   const devices = await enter(s, 5);
@@ -180,7 +167,6 @@ it("serves 32 devices of a computer that can, refuses the 33rd, and leaves the 3
 }, 30_000);
 
 it("says full only when it is, and not for a pass that never lets a device in", async () => {
-  await restart(true);
   const s = await setup({ headers: asks });
   for (const [scope, kind] of [["reentry", "admitted"], ["pairing", "admitted"], ["session", "pairing-verified"]] as const) {
     const pass = await s.publish(s.book.issue(scope, Date.now())), c = await open("/stream", pass, asks);
@@ -193,12 +179,10 @@ it("says full only when it is, and not for a pass that never lets a device in", 
 });
 
 it("tells a computer that also restores passes both", async () => {
-  await restart(true);
   expect((await setup({ headers: { "x-relay-features": "many, recovery" } })).ready.features).toEqual(["recovery", "many"]);
 });
 
 it("takes 200 packets at once and 50 a second from an older computer", async () => {
-  await restart(true);
   const s = await setup({ headers: today }), room = await inspect(s.roomId), devices = await enter(s, 4);
   await room.later(60_000);
   await sends(s, devices.pop()!, 200);
@@ -207,7 +191,6 @@ it("takes 200 packets at once and 50 a second from an older computer", async () 
 });
 
 it("takes five packets a second for each device, four times as many at once, and fewer again half a minute after they left", async () => {
-  await restart(true);
   const s = await setup({ headers: asks }), room = await inspect(s.roomId), devices = await enter(s, 32);
   await room.later(4_000);
   await sends(s, devices.pop()!, 640);
@@ -231,7 +214,6 @@ it("takes five packets a second for each device, four times as many at once, and
 }, 30_000);
 
 it("takes no more than before from a device, and no more answers from the computer", async () => {
-  await restart(true);
   const s = await setup({ headers: asks }), room = await inspect(s.roomId), devices = await enter(s, 32);
   await room.later(60_000);
   const [first, second] = devices;
@@ -245,7 +227,6 @@ it("takes no more than before from a device, and no more answers from the comput
 }, 30_000);
 
 it("has them all back at the same moment, sixteen at a time", async () => {
-  await restart(true);
   const first = await setup({ headers: asks }), before = await enter(first, 32);
   // Another connection of the computer ends every device's, and they all try again at once.
   const s = { ...first, ...await first.connect() }, room = await inspect(s.roomId), back: Device[] = [];
@@ -270,7 +251,6 @@ it("has them all back at the same moment, sixteen at a time", async () => {
 }, 30_000);
 
 it("keeps the others going while one of 32 reads nothing", async () => {
-  await restart(true);
   const s = await setup({ headers: asks }), room = await inspect(s.roomId), host = hostCarrier(s);
   const devices: Awaited<ReturnType<typeof stream>>[] = [];
   for (let i = 0; i < 32; i++) {
@@ -289,8 +269,8 @@ it("keeps the others going while one of 32 reads nothing", async () => {
   expect(notices.flat().filter(({ kind }) => kind === "relay-notice" || kind === "ended")).toEqual([]);
 }, 60_000);
 
-it.each([["off", false, 10, 30], ["on", true, 200, 400]])("holds as many computers of an account as fit while the switch is %s", async (_, on, rooms, tickets) => {
-  await restart(on);
+it("limits an account to 200 computers and 400 tickets an hour", async () => {
+  const rooms = 200, tickets = 400;
   const owner = key(), ledger = await ownerRooms(owner), all = Array.from({ length: rooms }, () => ({ room: id(), key: key() }));
   const reserve = async (computer: { room: string; key: string }) => (await ledger.reserve(owner, computer.room, computer.key)).status;
   const first = [];
@@ -303,22 +283,25 @@ it.each([["off", false, 10, 30], ["on", true, 200, 400]])("holds as many compute
   expect(tally(again)).toEqual({ issued: tickets - rooms, "ticket-limit": 1, last: "ticket-limit" });
 }, 60_000);
 
-it("keeps every computer an account has when the switch goes off again, and takes no more", async () => {
-  await restart(true);
-  const owner = key(), all = [];
-  for (let i = 0; i < 12; i++) all.push(await ticket(owner));
-  for (const { headers } of all) expect(await register(headers)).toBe(201);
-  await restart(false);
-  for (const { headers } of all) expect(await register(headers)).toBe(204);
-  expect((await (await ownerRooms(owner)).reserve(owner, id(), key())).status).toBe("room-limit");
-}, 30_000);
-
-it("serves a room as before from the moment the switch goes off", async () => {
-  await restart(true);
-  const s = await setup({ headers: asks }), passes = (await enter(s, 5)).map(({ pass }) => pass), statuses: number[] = [];
-  await restart(false);
-  // Its computer isn't back yet.
-  for (let i = 0; i < 31; i++) statuses.push((await request("/stream", passes[i % 5], asks)).status);
-  expect(tally(statuses)).toEqual({ 503: 25, 429: 6, last: 429 });
-  expect((await s.connect()).ready.features).toBeUndefined();
-}, 30_000);
+it("reopens a room stored before device negotiation and pass counts, keeping its owner and both devices", async () => {
+  const s = await setup({ headers: today });
+  const passes = (await enter(s, 2, today)).map(device => device.pass);
+  const room = await inspect(s.roomId);
+  s.host.socket.close();
+  await expect.poll(async () => (await room.inspect()).connections).toBe(0);
+  await room.impair("legacy");
+  await restart();
+  expect(await register(s.headers)).toBe(204);
+  const back = { ...s, ...await s.connect(false, asks) };
+  const devices = [];
+  for (const pass of passes) {
+    const client = await open("/stream", pass, today);
+    expect(await back.host.json()).toMatchObject({ kind: "stream", passId: pass.passId });
+    const device = await greet(back, client, pass);
+    expect(await admit(back, device)).toEqual({ kind: "admitted", ...device.to });
+    devices.push(device);
+  }
+  await reaches(back, devices);
+  await back.publish(back.book.issue("session", Date.now()));
+  expect(await (await inspect(s.roomId)).ledger()).toMatchObject({ live: 3 });
+});
