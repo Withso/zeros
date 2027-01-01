@@ -33,13 +33,18 @@ struct SessionQueueBody: View {
     private var single: SessionQueuedMessage? { messages.count == 1 && form == .closed ? messages.first : nil }
 
     var body: some View {
+        let preview = !opened && (!oneLine || (openingID != nil && openingID == face.first))
+        // A single message waiting for wake keeps its reason below it, even when opened.
+        let singleWait = !oneLine && face.wait == .workspace && messages.count == 1 && onFold == nil
         Group {
-            if words.isReason && !opened && (!oneLine || (openingID != nil && openingID == face.first)) {
+            if words.isReason && (preview || singleWait) {
                 SessionWaitingCard(messages: messages.map(\.words), reason: words.line, isError: words.isBad,
-                                   moving: words.loads, id: "queue-card", open: toggle) {
+                                   moving: words.loads, id: "queue-card", expanded: opened, open: toggle) {
                     recovery
                 } menu: {
                     if messages.count == 1, let message = messages.first { SessionQueueMenu(message: message, act: row) }
+                } rows: {
+                    SessionQueueList(messages: messages, act: row)
                 }
                 .transition(.sessionCard)
             } else {

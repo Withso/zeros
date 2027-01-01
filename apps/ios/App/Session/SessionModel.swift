@@ -77,6 +77,10 @@ final class SessionModel {
     var sheet: SessionDestination? {
         didSet { if sheet != nil { pillReturn = nil } }
     }
+    var showsNewChat = false
+    var afterChats = false
+    var newContext: NewChatContext?
+    var startingPlan = false
     var pushed: SessionDestination?
     /// Pictures over the whole screen.
     var cover: SessionPictureShow?

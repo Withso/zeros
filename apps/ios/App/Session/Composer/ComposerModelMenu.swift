@@ -58,7 +58,7 @@ private extension View {
     }
 }
 
-private struct ModelMenuButton: UIViewRepresentable {
+struct ModelMenuButton: UIViewRepresentable {
     let menu: ComposerAgentMenu
     let openings: Int
     let choose: (ComposerAgentMenu.Choice) -> Void

@@ -596,7 +596,7 @@ final class SessionAsksRoom {
             self?.fill(request.prompt.lazy.compactMap { if case .text(let words, _) = $0 { words } else { nil } }.first ?? "")
             self?.isFocused = true
         }
-        desk.hooks.newChat = { [weak self] content, _ in self?.say(content.text) }
+        desk.hooks.newChat = { [weak self] content, _, done in self?.say(content.text); done() }
         desk.hooks.open = { [weak self] in self?.say($0.absoluteString) }
         desk.hooks.fold = { [weak self] in
             self?.isFolded = true

@@ -23,9 +23,16 @@ nonisolated struct SessionSideChat: Equatable, Sendable {
     /// Nil when the chat doesn't hold the answer any more.
     init?(_ page: SessionPage, title: String, from answer: String) {
         guard let end = page.items.firstIndex(where: { $0.id == answer }), case .words(let words) = page.items[end] else { return nil }
-        let items = page.items[...end]
+        self.init(page, title: title, items: page.items[...end], quote: Self.quote(words.text))
+    }
+
+    init(_ page: SessionPage, title: String) {
+        self.init(page, title: title, items: page.items[...], quote: "")
+    }
+
+    private init(_ page: SessionPage, title: String, items: ArraySlice<SessionItem>, quote: String) {
         self.title = title
-        quote = Self.quote(words.text)
+        self.quote = quote
         var kept: [String] = [], length = 0, whole = true
         for section in Self.sections(items).reversed() {
             guard kept.isEmpty || length + section.utf8.count <= Self.longest else {
@@ -44,6 +51,9 @@ nonisolated struct SessionSideChat: Equatable, Sendable {
     var prefix: String { Preamble.sideChat(self).text }
 
     private var header: String {
+        if quote.isEmpty {
+            return Self.opening + " kind=\"side_chat\">\nPrior conversation for context only.\n\n" + heading
+        }
         let quoted = quote.components(separatedBy: "\n").map { "> " + $0 }.joined(separator: "\n")
         return """
             \(Self.opening) from="\(title.replacing("\"", with: "'"))" kind="side_chat">
@@ -57,7 +67,7 @@ nonisolated struct SessionSideChat: Equatable, Sendable {
     }
 
     /// Keep the original boundaries. The words inside a message can look just like a new heading.
-    nonisolated struct Preamble: Equatable, Sendable {
+    nonisolated struct Preamble: Codable, Equatable, Sendable {
         let text: String
         let breaks: [Int]?
 
@@ -205,16 +215,70 @@ nonisolated struct SessionSideChat: Equatable, Sendable {
 
 extension SessionModel {
     /// Opens a second chat of the workspace that takes this one along, up to the answer. Nothing is sent until you write.
-    func openSideChat(from answer: String) {
-        guard let page = chat.page else { return }
-        let title = store.metadata.map(sessionTitle) ?? String(localized: "New chat"), choice = store.nextChatChoice
-        Task {
-            guard let side = await SessionSideChat.prepare(page, title: title, from: answer),
-                  let next = workspaces.startSession(in: workspace, from: store.key.chatID, fresh: true),
-                  let target = scope.chats.store(for: next) else { return }
-            target.sender.preamble = side
-            target.picked = choice
-            open(chat: next)
+    func openSideChat(from answer: String? = nil) {
+        guard canStartChat, !showsNewChat, let page = chat.page else { return }
+        let generation = newDraft.generation
+        let title = listedChat.name
+        var history: NewChatContext.History?
+        if let read = self.page?.read, read.key == key, read.nextRangeRequest != nil,
+           let saved = read.snapshot, let source = SessionPageSource(self, chat) {
+            let shown = source.snapshot
+            let cutoff = answer.flatMap { id in shown.rows.first { $0.value.msgId == id }?.key }
+                ?? (shown.messageCount - 1)
+            history = .init(source: key, generation: read.generation, revision: saved.revision,
+                            count: saved.messageCount, cutoff: cutoff,
+                            overrides: shown.rows.filter { $0.key <= cutoff && saved.rows[$0.key] != $0.value },
+                            showsNotes: source.inputs.showsNotes)
         }
+        Task {
+            let side = await SessionSideChat.context(page, title: title, answer: answer)
+            guard let side, store.isVisible, canStartChat, !showsNewChat, generation == newDraft.generation,
+                  let current = chat.page else { return }
+            if let answer {
+                guard let selected = page.items.first(where: { $0.id == answer }), current.items.contains(selected) else { return }
+            } else if current.items != page.items { return }
+            if let history {
+                guard let read = self.page?.read, history.matches(read) else { return }
+            }
+            composeChat(context: NewChatContext(title: title, preamble: side, answer: answer,
+                                                 history: side.text.utf8.count < SessionSideChat.longest ? history : nil))
+        }
+    }
+
+    /// Fill in an earlier range without changing the scroll position or the page in the original chat.
+    /// Capture the same revision and live tail as the tap. A later answer never belongs to this transfer.
+    func earlierContext(_ initial: NewChatContext) async {
+        guard let history = initial.history, history.source.workspace == workspace else { return }
+        let draft = newDraft, editor = draft.editor
+        func active() -> Bool {
+            !Task.isCancelled && showsNewChat && canStartChat && scope.authorizes(.chat(history.source))
+                && draft.valid && !draft.sending && draft.editor == editor && draft.context == initial
+        }
+        guard active(), var read = try? await scope.cache.read(history.source), history.matches(read) else { return }
+        let reader = TranscriptReader(transport: store.transport, cache: scope.cache)
+        let maker = SessionPageMaker()
+        while active(), let current = read.snapshot {
+            // A cancelled read may already have committed earlier rows to the cache.
+            let rows = current.rows.filter { $0.key <= history.cutoff }.merging(history.overrides) { _, live in live }
+            let snapshot = TranscriptSnapshot(revision: history.revision, messageCount: history.cutoff + 1, rows: rows,
+                                              historyState: current.historyState, turnOpenings: current.turnOpenings)
+            let earlier = await maker.make(snapshot, SessionPageInputs(showsNotes: history.showsNotes))
+            guard let side = await SessionSideChat.context(earlier, title: initial.title, answer: initial.answer),
+                  active() else { return }
+            if read.nextRangeRequest == nil || side.text.utf8.count >= SessionSideChat.longest {
+                draft.context = NewChatContext(title: initial.title, preamble: side, answer: initial.answer)
+                return
+            }
+            guard scope.chats.online, let next = try? await reader.read(read, count: history.count, older: true),
+                  history.matches(next), let loaded = next.snapshot, loaded.rows.count > current.rows.count else { return }
+            read = next
+        }
+    }
+}
+
+extension SessionSideChat {
+    @concurrent static func context(_ page: SessionPage, title: String, answer: String?) async -> Preamble? {
+        if let answer { return await prepare(page, title: title, from: answer) }
+        return .sideChat(SessionSideChat(page, title: title))
     }
 }

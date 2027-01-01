@@ -8,12 +8,13 @@ extension SessionModel {
 struct SessionChatsSheet: View {
     let model: SessionModel
     @State private var showsClosed = false
+    @State private var earlier: ChatCacheKey?
 
     var body: some View {
         // The closed ones have a search field, which needs the room.
         SessionSheet(title: String(localized: "Chats"), detents: showsClosed ? [.large] : [.medium, .large]) {
             List {
-                SessionOpenChats(model: model)
+                SessionOpenChats(model: model, earlier: earlier)
                 SessionClosedChatsRow(count: model.closedChats.count) { showsClosed = true }
             }
             .listStyle(.plain)
@@ -24,8 +25,7 @@ struct SessionChatsSheet: View {
             .toolbar {
                 if model.canStartChat {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button { start() } label: { Label { Text("New chat") } icon: { Image("lucide-plus") } }
-                            .disabled(model.isBlank)
+                        Button { model.composeChat() } label: { Label { Text("New chat") } icon: { Image("lucide-plus") } }
                     }
                 }
             }
@@ -34,25 +34,30 @@ struct SessionChatsSheet: View {
         .sessionQuestions(model, inSheet: true)
         .tint(ZerosColor.ink)
         .accessibilityIdentifier("chats-sheet")
+        .task(id: model.canStartChat) {
+            guard model.canStartChat else { return }
+            await model.newDraft.load()
+            earlier = await model.earlierDraft()
+        }
     }
 
     static func movingChat(in chats: [WorkspaceChat], visible: Set<String>, status: (String) -> WorkspaceChatStatus) -> String? {
         chats.first { visible.contains($0.id) && status($0.id) == .working }?.id
     }
-
-    private func start() {
-        model.sheet = nil
-        model.newChat()
-    }
 }
 
 private struct SessionOpenChats: View {
     let model: SessionModel
+    let earlier: ChatCacheKey?
     @State private var visible = Set<String>()
 
     var body: some View {
         let chats = model.openChats
         let moving = SessionChatsSheet.movingChat(in: chats, visible: visible, status: model.status(of:))
+        if model.canStartChat {
+            if model.newDraft.hasDraft { NewChatDraftRow(model: model).sessionSheetRow() }
+            if let earlier { EarlierChatDraftRow(model: model, earlier: earlier).sessionSheetRow() }
+        }
         ForEach(chats) { chat in
             SessionOpenChat(model: model, chat: chat, moving: moving == chat.id, visible: $visible)
                 .sessionSheetRow()
@@ -115,16 +120,13 @@ private struct SessionChatRow: View {
     @Binding var visible: Set<String>
     let draft: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .body) private var lead = 20.0
 
     var body: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                if status != .idle {
-                    SessionChatMark(id: chat.id, status: status, moving: moving, visible: $visible)
-                }
+        SessionChatRowLabel(draft: draft) {
+            if status != .idle {
+                SessionChatMark(id: chat.id, status: status, moving: moving, visible: $visible)
             }
-            .frame(width: lead)
+        } content: {
             SessionTimedRow(date: status == .idle || status == .done ? chat.date : nil) {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(verbatim: chat.name).font(.body).foregroundStyle(ZerosColor.ink)
@@ -134,13 +136,28 @@ private struct SessionChatRow: View {
                     }
                 }
             }
+        }
+        .frame(minHeight: status == .needsYou || status == .done ? 54 : 46)
+        .contentShape(.rect)
+    }
+}
+
+/// Keep a column for the mark even when a chat has no status or is still a private draft.
+struct SessionChatRowLabel<Mark: View, Content: View>: View {
+    let draft: Bool
+    @ViewBuilder let mark: Mark
+    @ViewBuilder let content: Content
+    @ScaledMetric(relativeTo: .body) private var lead = 20.0
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ZStack { mark }.frame(width: lead)
+            content
             if draft {
                 Image("lucide-pencil").font(.body).foregroundStyle(ZerosColor.secondary).accessibilityHidden(true)
             }
         }
         .padding(.vertical, 6)
-        .frame(minHeight: status == .needsYou || status == .done ? 54 : 46)
-        .contentShape(.rect)
     }
 }
 

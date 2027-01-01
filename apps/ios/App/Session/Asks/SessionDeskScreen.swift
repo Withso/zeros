@@ -25,7 +25,8 @@ extension SessionDesk {
             model.pickForEdit(choice)
             model.send()
         }
-        hooks.newChat = { [weak model] in model?.startChat(with: $0, options: $1) }
+        hooks.continueInNewChat = { [weak model] in model?.openSideChat() }
+        hooks.newChat = { [weak model] in model?.implement($0, options: $1, done: $2) }
         hooks.retryInNewChat = { [weak model] content, options in
             await model?.sendInNewChat(content, options: options) ?? false
         }
@@ -38,11 +39,6 @@ extension SessionDesk {
 }
 
 extension SessionModel {
-    /// Sends the message in a new chat of this workspace and goes there. When the iPhone can't keep it, you stay here.
-    func startChat(with content: SendContent, options: SendOptions) {
-        Task { await sendInNewChat(content, options: options) }
-    }
-
     @discardableResult
     func sendInNewChat(_ content: SendContent, options: SendOptions, moving id: String? = nil,
                        edited: WaitingUpload? = nil, waitedForFiles: Bool = false) async -> Bool {

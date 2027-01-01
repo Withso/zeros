@@ -962,8 +962,10 @@ final class SessionFlowTests: SessionLaunchCase {
         let app = try open("Planning session")
         press(title(app))
         press(app.buttons["New chat"])
-        XCTAssertTrue(eventually { !((self.title(app).value as? String ?? "").contains("Planning session")) })
-        say("Start the parity run", app)
+        XCTAssertTrue(app.staticTexts["new-chat-title"].waitForExistence(timeout: 5))
+        XCTAssertFalse(title(app).exists)
+        type("Start the parity run", into: app.textViews["workspace-draft"])
+        press(app.buttons["create-workspace"])
         XCTAssertTrue(message(app, "Start the parity run").waitForExistence(timeout: 10))
         press(title(app))
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Planning session'")).firstMatch
