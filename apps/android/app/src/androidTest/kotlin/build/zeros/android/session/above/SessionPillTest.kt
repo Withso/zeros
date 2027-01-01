@@ -457,7 +457,10 @@ class SessionPillTest {
         val field = compose.onNode(hasSetTextAction()).fetchSemanticsNode().boundsInRoot
         val dp = compose.density.density
 
-        fun line() = link.fetchSemanticsNode().boundsInRoot.center.y
+        fun line() =
+            link
+                .fetchSemanticsNode()
+                .boundsInRoot.center.y
 
         val x = link.fetchSemanticsNode().boundsInRoot.left + 50 * dp
         val beside = Offset(x, target.center.y)
