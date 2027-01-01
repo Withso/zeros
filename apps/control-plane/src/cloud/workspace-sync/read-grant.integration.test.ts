@@ -129,20 +129,40 @@ suite("direct read grants (direct-reads-v1) through the production composition a
     expect((await stopped.json()).error.code).toBe("cloud_workspace_not_running");
   });
 
-  it("keeps activated workspaces and workspaces of several repositories on the relay", async () => {
+  // Every kind beside the others, so that opening one never opens another.
+  it.each([
+    { several: false, shared: false, read: 200, terminal: 200 },
+    { several: true, shared: false, read: 200, terminal: "direct_terminals_unavailable" },
+    { several: false, shared: true, read: "direct_reads_unavailable", terminal: "direct_terminals_unavailable" },
+    { several: true, shared: true, read: "direct_reads_unavailable", terminal: "direct_terminals_unavailable" },
+  ])("with several repositories $several and shared $shared: reads $read, terminals $terminal", async ({ several, shared, read, terminal }) => {
+    const fixture = await setup({ directReads: true, directTerminals: true });
+    expect((await fixture.hello("sync-v1,direct-reads-v1,direct-terminals-v1")).status).toBe(200);
+    const mac = await connected(fixture);
+    if (several) await pool.query("UPDATE cloud_v2_workspaces SET checkout_path='zeros-app/api', folder='zeros-app' WHERE id=$1", [fixture.workspaceId]);
+    if (shared) await pool.query("UPDATE cloud_v2_workspaces SET execution_mode='active' WHERE id=$1", [fixture.workspaceId]);
+    const answer = async (response: Response) => response.status === 200 ? claims((await response.json()).grant) : `${response.status} ${(await response.json()).error.code}`;
+    for (const [scope, expected, response] of [["read", read, await readGrant(fixture, mac.headers)], ["terminal", terminal, await terminalGrant(fixture, mac.headers)]] as const)
+      expect(await answer(response), scope).toEqual(expected === 200 ? { iss: "zeros-cp", aud: fixture.workspaceId, boot: fixture.boot, scope, sub: fixture.owner.id,
+        dev: mac.device.deviceId, iat: expect.any(Number), exp: expect.any(Number), jti: expect.any(String) } : `409 ${expected}`);
+  });
+
+  it("checks person, device, session and a running workspace for several repositories as for one", async () => {
     const fixture = await setup();
     expect((await fixture.hello("sync-v1,direct-reads-v1")).status).toBe(200);
-    const mac = await connected(fixture);
-    const { rows: [workspace] } = await pool.query("SELECT checkout_path FROM cloud_v2_workspaces WHERE id=$1", [fixture.workspaceId]);
     await pool.query("UPDATE cloud_v2_workspaces SET checkout_path='zeros-app/api', folder='zeros-app' WHERE id=$1", [fixture.workspaceId]);
-    const several = await readGrant(fixture, mac.headers);
-    expect(several.status).toBe(409);
-    expect((await several.json()).error.code).toBe("direct_reads_unavailable");
-    await pool.query("UPDATE cloud_v2_workspaces SET folder=NULL, checkout_path=$2 WHERE id=$1", [fixture.workspaceId, workspace.checkout_path]);
-    await pool.query("UPDATE cloud_v2_workspaces SET execution_mode='active' WHERE id=$1", [fixture.workspaceId]);
-    const activated = await readGrant(fixture, mac.headers);
-    expect(activated.status).toBe(409);
-    expect((await activated.json()).error.code).toBe("direct_reads_unavailable");
+    const mac = await connected(fixture), theirs = await fixture.register(randomUUID(), fixture.other);
+    const refused = async (headers: Record<string, string>) => { const response = await readGrant(fixture, headers); return [response.status, (await response.json()).error?.code]; };
+    expect((await readGrant(fixture, mac.headers)).status).toBe(200);
+    expect((await refused(theirs.headers))[0]).toBe(404);
+    expect(await refused({ ...mac.headers, "x-zeros-device-registration": randomUUID() })).toEqual([409, "device_registration_changed"]);
+    await pool.query("UPDATE cloud_v2_workspaces SET state='stopped' WHERE id=$1", [fixture.workspaceId]);
+    expect(await refused(mac.headers)).toEqual([409, "cloud_workspace_not_running"]);
+    await pool.query("UPDATE cloud_v2_workspaces SET state='running', creator_user_id=$2 WHERE id=$1", [fixture.workspaceId, fixture.other.id]);
+    expect((await refused(mac.headers))[0]).toBe(404);
+    await pool.query("UPDATE cloud_v2_workspaces SET creator_user_id=$2 WHERE id=$1", [fixture.workspaceId, fixture.owner.id]);
+    await pool.query("UPDATE auth_sessions SET status='revoked', revoked_at=now() WHERE user_id=$1", [fixture.owner.id]);
+    expect(await refused(mac.headers)).toEqual([401, "session_revoked"]);
   });
 
   it("writes nothing when it mints, and answers a device past its rate as 429 rate_limited", async () => {

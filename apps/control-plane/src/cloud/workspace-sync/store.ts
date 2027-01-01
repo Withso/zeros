@@ -44,7 +44,9 @@ type Route = { access_epoch: string; login_revision: string; stop_generation: st
 
 function refusal(row: Route, kind: DirectGrantKind, repository?: SyncRepository): HttpError | undefined {
   if (kind === "design" && row.execution_mode === "active") return designUnavailable();
-  if (kind !== "sync" && kind !== "design" && (row.folder || row.execution_mode === "active")) return kind === "terminal" ? terminalsUnavailable() : readsUnavailable();
+  if (kind === "terminal" && (row.folder || row.execution_mode === "active")) return terminalsUnavailable();
+  // One read grant covers every repository of the workspace, as the relay does: each read names its own.
+  if (kind === "read" && row.execution_mode === "active") return readsUnavailable();
   // Sync covers one checkout; a workspace of several repositories would sync only its first, unless the client names
   // one (sync-repositories-v1). A named repository must still be the workspace's at that position, under that folder.
   if (kind === "sync" && row.folder && !repository) return new HttpError(409, "sync_unsupported", "Syncing to this Mac isn't available yet for a workspace of several repositories.");
