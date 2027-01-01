@@ -5,6 +5,7 @@ import * as receiptReader from "./runtime-receipt";
 import { runtimeGithub } from "./runtime-github";
 import type { RuntimeReleaseConfig } from "./runtime-contracts";
 
+const RELEASE_APPROVAL = { approvalName: "Approve Production release", approvalStep: "Record the approved release" };
 function fixture(channel: "alpha" | "production" = "alpha") {
   const config: RuntimeReleaseConfig = { channel, action: channel === "alpha" ? "publish" : "promote", repository: "example/project", workflowSha: "1".repeat(40),
     branch: channel === "alpha" ? "main" : "release/1.2.3", runId: "123", runAttempt: 2, sourceSha: "2".repeat(40),
@@ -80,28 +81,28 @@ describe("runtime release source and workflow provenance", () => {
   ] as const)("authenticates the %s automatic caller and its approval", async (channel, file, event) => {
     const f = fixture(channel); Object.assign(f.config, { workflowFile: file });
     f.run.path = `.github/workflows/${file}`; f.run.event = event;
-    Object.assign(f.state, { approvalName: "Cloud runtime / Approve runtime promotion" });
+    Object.assign(f.state, RELEASE_APPROVAL);
     await expect(f.client.source()).resolves.toBeUndefined();
     f.run.path = ".github/workflows/runtime-release.yml";
     await expect(f.client.source()).rejects.toThrow();
   });
   it.each([
-    ["Approve Production release", "Record the approved candidate"], ["Cloud runtime / Approve runtime promotion", "Record the approved candidate"],
-    ["Approve Production release", "Record runtime approval"], ["Approve runtime promotion", "Record runtime approval"],
-  ])("refuses anything but the runtime's own approval for the automatic Production caller: %s / %s", async (name, step) => {
+    ["Cloud runtime / Approve runtime promotion", "Record runtime approval"], ["Cloud runtime / Approve runtime promotion", "Record the approved release"],
+    ["Approve Production release", "Record runtime approval"], ["Other / Approve Production release", "Record the approved release"],
+  ])("refuses anything but the release's own approval for the automatic Production caller: %s / %s", async (name, step) => {
     const f = fixture("production"); Object.assign(f.config, { workflowFile: "release.yml" });
     f.run.path = ".github/workflows/release.yml"; Object.assign(f.state, { approvalName: name, approvalStep: step });
     await expect(f.client.source()).rejects.toThrow(/approval/);
   });
-  it("refuses the runtime's approval from another attempt or a failed one", async () => {
+  it("refuses the release's approval from another attempt or a failed one", async () => {
     for (const patch of [{ approvalAttempt: 1 }, { approval: false }]) {
       const f = fixture("production"); Object.assign(f.config, { workflowFile: "release.yml" });
       f.run.path = ".github/workflows/release.yml";
-      Object.assign(f.state, { approvalName: "Cloud runtime / Approve runtime promotion" }, patch);
+      Object.assign(f.state, RELEASE_APPROVAL, patch);
       await expect(f.client.source()).rejects.toThrow(/approval/);
     }
   });
-  it.each([["Approve Production release", "Record the approved candidate"], ["Other / Approve runtime promotion", "Record runtime approval"]])(
+  it.each([["Approve Production release", "Record the approved release"], ["Other / Approve runtime promotion", "Record runtime approval"]])(
     "keeps the manual runtime release's own protected approval: refuses %s", async (name, step) => {
       const f = fixture("production"); Object.assign(f.state, { approvalName: name, approvalStep: step });
       await expect(f.client.source()).rejects.toThrow(/approval/);
@@ -140,7 +141,7 @@ describe("runtime release source and workflow provenance", () => {
     await expect(f.client.mainSource(f.config.workflowSha)).rejects.toThrow(/Preflight/);
     f.config.workflowFile = "release.yml";
     f.run.path = ".github/workflows/release.yml";
-    f.state.approvalName = "Cloud runtime / Approve runtime promotion";
+    Object.assign(f.state, RELEASE_APPROVAL);
     await expect(f.client.source()).resolves.toBeUndefined();
     await expect(f.client.mainSource(f.config.workflowSha)).resolves.toBeUndefined();
   });
@@ -148,7 +149,7 @@ describe("runtime release source and workflow provenance", () => {
     const f = fixture("production");
     Object.assign(f.config, { workflowFile: "release.yml" });
     f.run.path = ".github/workflows/release.yml";
-    f.state.approvalName = "Cloud runtime / Approve runtime promotion";
+    Object.assign(f.state, RELEASE_APPROVAL);
     f.state.ciBranch = "release/9.9.9";
     await expect(f.client.source()).rejects.toThrow(/Preflight/);
     await expect(f.client.mainSource(f.config.workflowSha)).rejects.toThrow(/Preflight/);

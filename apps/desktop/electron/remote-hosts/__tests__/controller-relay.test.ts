@@ -17,7 +17,7 @@ import { relayFixture } from "./relay-fixture";
 
 async function setup(script: CarrierScript = {}, rotateSoon = false,
   wrap: (relay: ControllerRelay) => Partial<RemoteControllerDeps> = relay => ({ relay }), harness: Parameters<typeof relayFixture>[1] = {}, grants = FULL) {
-  const { h, port, connector, authority, restartConnector, registerAgain, publish, forget } = await relayFixture(rotateSoon, harness);
+  const { h, port, connector, ingress, authority, restartConnector, registerAgain, publish, forget } = await relayFixture(rotateSoon, harness);
   const open = socketCarrier(() => h.socketPath, undefined, script);
   const c = await testController(open);
   const { profile, keys, store, notices, sealing } = c;
@@ -34,7 +34,7 @@ async function setup(script: CarrierScript = {}, rotateSoon = false,
     if (!result.ok) throw new Error("connect failed: " + result.reading.state + "/" + result.reading.cause);
     return result.session;
   };
-  return { ...c, h, open, host, select, connect, connector, authority, restartConnector, registerAgain, publish, forget, relay };
+  return { ...c, h, open, host, select, connect, connector, ingress, authority, restartConnector, registerAgain, publish, forget, relay };
 }
 
 it("adds Relay explicitly over SSH, recovers a lost create result and returns to SSH with one pairing", async () => {
@@ -81,8 +81,12 @@ it("adds Relay explicitly over SSH, recovers a lost create result and returns to
   expect(store.get(HOST)!.pairingAlias).toBe(host.pairingAlias);
 });
 
-it("treats a signed access end as authoritative over Relay", async () => {
+it.each([false, true])("treats a signed access end as authoritative over Relay (one that serves few devices %s)", async few => {
+  await mf.dispose();
+  await start("1", "dev", few ? { TEST_PREVIOUS_FEATURES: "1" } : {});
+  onTestFinished(async () => { await mf.dispose(); await start(); });
   const c = await setup();
+  expect(!c.connector["pace"]).toBe(few);
   expect(await (await c.connect()).enableRelay()).toBe(true);
   expect(c.select("relay")).toBe(true);
   const session = await c.connect();
@@ -90,25 +94,51 @@ it("treats a signed access end as authoritative over Relay", async () => {
   expect(await session.ended).toMatchObject({ state: "access-revoked" });
 });
 
-it("drops an admitted device's queue on revocation and refuses its next connection", async () => {
+/** A device on a Relay that serves many, whose computer waits its turn on one lane until `release`. */
+async function waiting(lane: "control" | "bulk", child: boolean) {
   await mf.dispose();
-  await start("1", "dev", { MANY_DEVICES: "1" });
+  await start();
   onTestFinished(async () => { await mf.dispose(); await start(); });
-  const c = await setup();
+  const c = await setup({}, false, undefined, { child });
   expect(await (await c.connect()).enableRelay()).toBe(true);
   expect(c.select("relay")).toBe(true);
   const session = await c.connect();
-  const pace = c.connector["pace"]!;
-  const original = pace.wait.bind(pace);
-  const wait = vi.spyOn(pace, "wait").mockImplementation((lane, bytes) => lane === "bulk" ? 5000 : original(lane, bytes));
+  const pace = c.connector["pace"]!, original = pace.wait.bind(pace);
+  const wait = vi.spyOn(pace, "wait").mockImplementation((at, bytes) => at === lane ? 5_000 : original(at, bytes));
   const reply = session.read("workspace.list");
-  await expect.poll(() => c.connector["waiting"].bulk.size).toBeGreaterThan(0);
+  if (lane === "bulk") await expect.poll(() => c.connector["waiting"].bulk.size).toBe(1);
+  else expect((await reply).ok).toBe(true);
+  const release = () => { wait.mockRestore(); c.connector["flush"](); };
+  return { ...c, session, reply, release };
+}
+
+it.each([
+  ["control", false], ["control", true], ["bulk", false], ["bulk", true],
+] as const)("tells a removed device that access ended while the computer waits its turn (%s, own process %s)", async (lane, child) => {
+  const c = await waiting(lane, child);
   c.h.controllers.revoke(c.host.controllerId);
-  await expect.poll(() => c.connector["links"].size).toBe(0);
-  wait.mockRestore();
-  c.connector["flush"]();
-  await session.ended;
-  expect((await reply).ok).toBe(false);
+  // The engine has finished, and asked the Relay to end the pass. The device hasn't heard of it yet.
+  await expect.poll(() => c.ingress["admitted"].size).toBe(0);
+  const command = c.session.operate("workspace.create", repoDestination("web"), {});
+  await delay(100);
+  c.release();
+  expect(await c.session.ended).toMatchObject({ state: "access-revoked" });
+  expect((await command).ok).toBe(false);
+  expect(c.h.port.workspaces.size).toBe(0);
+  await c.reply;
+  await c.authority.flush();
+  expect(await c.controller.connect(HOST)).toMatchObject({ ok: false, reading: { cause: "relay-pass-revoked" } });
+});
+
+it("drops an admitted device's queue on revocation when it can't leave in time, and refuses its next connection", async () => {
+  const c = await waiting("bulk", false);
+  const from = performance.now();
+  c.h.controllers.revoke(c.host.controllerId);
+  await expect.poll(() => c.connector["links"].size, { timeout: 4_000 }).toBe(0);
+  expect(performance.now() - from).toBeLessThan(2_600);
+  c.release();
+  await c.session.ended;
+  expect((await c.reply).ok).toBe(false);
   await c.authority.flush();
   expect(await c.controller.connect(HOST)).toMatchObject({ ok: false, reading: { cause: "relay-pass-revoked" } });
   expect(c.select("ssh")).toBe(true);
@@ -641,7 +671,7 @@ it("says in the app's log that it ended the line for a message that nobody can r
 
 it("changes pace on the same live connection and keeps large reads behind the computer's shared budget", async () => {
   await mf.dispose();
-  await start("1", "dev", { SLOW_AFTER_DAILY: "1" });
+  await start();
   onTestFinished(async () => { await mf.dispose(); await start(); });
   const c = await setup({}, false, undefined, {}, [...FULL, "edit", "terminal"]);
   const terminalId = randomUUID();
@@ -687,7 +717,7 @@ it("changes pace on the same live connection and keeps large reads behind the co
 
 it("paces full terminal answers for older apps without delaying typing, Ctrl-C or short answers", async () => {
   await mf.dispose();
-  await start("1", "dev", { SLOW_AFTER_DAILY: "1" });
+  await start();
   onTestFinished(async () => { await mf.dispose(); await start(); });
   const c = await setup({}, false, undefined, {}, [...FULL, "edit", "terminal"]);
   const terminalId = randomUUID(), other = randomUUID(), sent = vi.fn();

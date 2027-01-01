@@ -24,3 +24,10 @@ export function runtimeJobNames(file: RuntimeWorkflow, kind: "build" | "release"
   // Retained dispatch artifacts predate the reusable runner.
   return file === "runtime-release.yml" ? [name, prefix + name] : [prefix + name];
 }
+
+/** Where a person approved a Production runtime: release.yml asks once, before it
+ *  changes anything, and every other Production run asks for the runtime itself. */
+export function runtimeApproval(file: RuntimeWorkflow): { jobs: readonly string[]; step: string } {
+  return file === "release.yml" ? { jobs: ["Approve Production release"], step: "Record the approved release" }
+    : { jobs: runtimeJobNames(file, "approval"), step: "Record runtime approval" };
+}

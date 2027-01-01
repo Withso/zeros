@@ -55,6 +55,12 @@ export async function start(
     export class Room extends Original{
       now(){return this.clock??Date.now()+(this.ahead??0);}
       fetch(req){
+        // Simulate the feature negotiation of a Relay that knows only recovery and split rates.
+        if(this.env.TEST_PREVIOUS_FEATURES==="1"){
+          req=new Request(req);
+          const asked=(req.headers.get("X-Relay-Features")??"").split(",").map(name=>name.trim());
+          req.headers.set("X-Relay-Features",asked.filter(name=>name==="split-rates"||name==="recovery").join(","));
+        }
         this.ctx.storage.kv.put("features:"+new URL(req.url).pathname,req.headers.get("X-Relay-Features")??"none");
         return super.fetch(req);
       }
@@ -85,6 +91,11 @@ export async function start(
         await this.ctx.storage.setAlarm(Date.now()+1);
       }
       impair(kind){
+        if(kind==="legacy"){
+          this.ctx.storage.kv.delete("pass-count");
+          this.ctx.storage.kv.delete("many");
+          return;
+        }
         if(kind==="erase"){
           this.ctx.storage.deleteAll=async()=>{throw new Error("erase interrupted")};
           return;
