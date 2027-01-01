@@ -22,8 +22,8 @@ struct SessionTimeline: View {
             case .chat: SessionTimelineScroll(model: model)
             }
         }
-        // A new chat has nothing to read, so you write at once.
-        .onChange(of: state == .empty && model.canWrite ? model.key : nil, initial: true) { _, new in
+        // The first message may still be in the waiting card, leaving the timeline empty.
+        .onChange(of: state == .empty && model.canWrite && !model.openedAfterSend ? model.key : nil, initial: true) { _, new in
             if new != nil { model.fieldFocused = true }
         }
         // Both change by themselves: what didn't load is tried again when you come back, and when the network does.

@@ -294,6 +294,7 @@ struct NewChatPage: View {
         Task {
             guard model.showsNewChat, draft.editor == screen, let key = await draft.send(from: model, using: pick),
                   model.showsNewChat, draft.editor == screen, model.canStartChat else { return }
+            model.scope.chats.existing(key)?.openingAfterSend = true
             ComposerPasteOffer.shared.sentFromWorkspace()
             close()
             model.open(chat: key)

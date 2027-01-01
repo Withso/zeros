@@ -45,8 +45,14 @@ import Observation
     }
 
     /// A chat opened, or you came back to it.
-    @discardableResult func look() -> Task<Void, Never> {
+    @discardableResult func look(afterSend: Bool = false) -> Task<Void, Never> {
         visit += 1
+        // The count can advance between Send and the new field appearing, still
+        // in the same visit. A slow answer must leave the next visit alone.
+        if afterSend {
+            close()
+            return checkForReplacement()
+        }
         let before = closes
         return ask { offer, now in
             let fresh = offer.seen.map { $0 != now.count } ?? false

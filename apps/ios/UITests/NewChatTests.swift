@@ -472,6 +472,8 @@ final class NewChatTests: SessionUploadCase {
         XCTAssertFalse(message(app, "Check the bottom bar").exists)
         XCTAssertEqual(card.label, "Check the bottom bar, Waiting for the workspace")
         XCTAssertFalse(paste.exists)
+        XCTAssertTrue(app.buttons["composer-field"].isHittable)
+        XCTAssertFalse(app.showsKeyboard)
         shoot(app, "chat-waking", settled: card)
         press(card)
         let waiting = row(app, "Check the bottom bar")
@@ -488,6 +490,8 @@ final class NewChatTests: SessionUploadCase {
         XCTAssertTrue(waiting.waitForNonExistence(timeout: 5))
         XCTAssertEqual(card.label, "Check the bottom bar, Waiting for the workspace")
         XCTAssertFalse(paste.exists)
+        press(app.buttons["composer-field"])
+        XCTAssertTrue(eventually { app.showsKeyboard && app.textViews["composer-text"].exists })
     }
 
     @MainActor func testOfflineAndInlineSpeechKeepTheFirstMessage() {
