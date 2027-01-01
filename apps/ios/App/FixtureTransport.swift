@@ -807,6 +807,12 @@ actor FixtureTransport: ShellTransport {
             ?? (Self.slow.contains("-fixture-recorded-files") ? "FixtureRecordedFiles" : "FixtureTranscript"))
         let longTurn = key.chatID == "chat-2" && Self.slow.contains("-fixture-recorded-files")
         let own = written.filter { $0.workspace == key.workspace.workspaceID && $0.chat == key.chatID }
+        // After acceptance the chat reads its first message. Tell the normal queue
+        // to read the completed receipt before the next ordinary Send.
+        if Self.slow.contains("-fixture-complete-first-turn"), own.count == 1, bounds.contains(0) {
+            let target = AccountStreamTarget(organizationId: key.workspace.organizationID, workspaceId: key.workspace.workspaceID)
+            chatEvents.continuation.yield(.receipt(target, chatId: key.chatID, revision: 1))
+        }
         let compaction = Self.compacting && key.chatID == "chat-2"
         if compaction { chatEvents.continuation.yield(.live([key.workspace.workspaceID: [key.chatID: .working]])) }
         func row(_ index: Int) throws -> [String: Any] {

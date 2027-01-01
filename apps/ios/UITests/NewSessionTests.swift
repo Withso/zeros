@@ -1073,7 +1073,7 @@ extension NewSessionTests {
 
     @MainActor func testPreparingSlowAndUnreadableSubmodules() {
         for option in ["-fixture-create-preparing", "-fixture-create-notice", "-fixture-slow-create"] {
-            let app = home([option])
+            let app = home(option == "-fixture-create-notice" ? [option, "-fixture-complete-first-turn"] : [option])
             begin(app, words: "Read this project")
             let card = app.buttons["pending-card"]
             switch option {
