@@ -23,7 +23,7 @@ const workflow = load(
 };
 const { simulator, upload } = workflow.jobs;
 
-it("runs New session and New chat together and skips each named suite in rest", () => {
+it("splits New session across two simulators and skips each named suite in rest", () => {
   const { jobs } = load(readFileSync(simulator.uses, "utf8")) as {
     jobs: {
       simulator: {
@@ -37,7 +37,9 @@ it("runs New session and New chat together and skips each named suite in rest", 
   const full = strategy.matrix.part.match(/\|\| '([^']+)'/)?.[1];
   const parts: string[] = JSON.parse(full ?? "[]");
   expect(parts).toContain("new-session");
+  expect(parts).toContain("new-start");
   expect(parts).toContain("rest");
+  expect(new Set(parts).size).toBe(parts.length);
 
   // Run just the workflow's test selection, before it boots a simulator.
   const script = steps.find(({ run }) => run?.includes('case "$PART"'))?.run;
@@ -52,16 +54,15 @@ it("runs New session and New chat together and skips each named suite in rest", 
     expect(result.status, result.stderr).toBe(0);
     return result.stdout.trim().split("\n");
   };
-  const sessions = [
-    "NewSessionTests",
-    "NewSessionProjectsTests",
-    "NewSessionStartTests",
-    "NewSessionEntryTests",
-    "NewChatTests",
-  ];
-  expect(flags("new-session")).toEqual(
-    sessions.map((suite) => `-only-testing:ZerosUITests/${suite}`),
-  );
+  expect(flags("new-session")).toEqual([
+    "-only-testing:ZerosUITests/NewSessionTests",
+    "-only-testing:ZerosUITests/NewChatTests",
+  ]);
+  expect(flags("new-start")).toEqual([
+    "-only-testing:ZerosUITests/NewSessionProjectsTests",
+    "-only-testing:ZerosUITests/NewSessionStartTests",
+    "-only-testing:ZerosUITests/NewSessionEntryTests",
+  ]);
   const named = parts.filter((part) => part !== "rest").flatMap(flags);
   expect(new Set(named).size).toBe(named.length);
   const skipped = named.map((flag) => flag.replace("-only-testing:", "-skip-testing:"));
