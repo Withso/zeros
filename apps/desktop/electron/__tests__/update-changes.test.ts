@@ -67,7 +67,11 @@ async function download(earlierMapUrl: () => string | null = () => null) {
   updater.logger = null;
   updater.disableDifferentialDownload = true;
   updater.autoInstallOnAppQuit = false;
-  const whole = vi.fn(async (url: URL, destination: string) => { const body = Buffer.from(await (await fetch(url)).arrayBuffer()); writeFileSync(destination, body); return destination; });
+  const whole = vi.fn(async (url: URL, destination: string) => {
+    if (!(await fetch(url)).ok) throw new Error("the download failed");
+    writeFileSync(destination, next);
+    return destination;
+  });
   const executor: DownloadExecutor = { download: whole }, progress: number[] = [];
   const own = updater as unknown as { httpExecutor: DownloadExecutor; downloadedUpdateHelper: unknown; configOnDisk: { value: Promise<unknown> }; doDownloadUpdate(options: unknown): Promise<string[]>; server?: Server };
   own.httpExecutor = executor;

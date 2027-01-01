@@ -86,7 +86,6 @@ export async function loadChanges(options: Changes): Promise<number> {
   const { earlier, next, file } = options;
   const { copies, loads, bytes } = planChanges(earlier, next);
   if (bytes > next.bytes * WORTHWHILE) throw new Error("nearly all of it changed");
-  if ((await stat(options.earlierFile)).size !== earlier.bytes) throw new Unusable("the earlier file doesn't match its block map");
   const parts: Load[] = [];
   for (const { start, end } of loads)
     for (let at = start; at < end; at += PIECE_BYTES) parts.push({ start: at, end: Math.min(end, at + PIECE_BYTES) });
@@ -95,6 +94,7 @@ export async function loadChanges(options: Changes): Promise<number> {
   const from = await open(options.earlierFile, "r"), to = await open(file, "w").catch(async (error) => { await from.close(); throw error; });
   let transferred = 0, address: Promise<string> | null = null;
   try {
+    if ((await from.stat()).size !== earlier.bytes) throw new Unusable("the earlier file doesn't match its block map");
     await to.truncate(next.bytes);
     const load = async (): Promise<void> => {
       for (let part = parts.shift(); part && !stop.signal.aborted; part = parts.shift()) {
