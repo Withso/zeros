@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import {
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -23,7 +24,7 @@ const workflow = load(
 };
 const { simulator, upload } = workflow.jobs;
 
-it("splits New session across two simulators and skips each named suite in rest", () => {
+it("runs each iOS suite once, leaving unlisted UI suites to rest and unit tests to builds", () => {
   const { jobs } = load(readFileSync(simulator.uses, "utf8")) as {
     jobs: {
       simulator: {
@@ -36,6 +37,10 @@ it("splits New session across two simulators and skips each named suite in rest"
   const { strategy, env, steps } = jobs.simulator;
   const full = strategy.matrix.part.match(/\|\| '([^']+)'/)?.[1];
   const parts: string[] = JSON.parse(full ?? "[]");
+  expect(parts.length).toBeLessThanOrEqual(11);
+  expect(parts).toContain("builds");
+  expect(parts).toContain("session-composer");
+  expect(parts).toContain("sending");
   expect(parts).toContain("new-session");
   expect(parts).toContain("new-start");
   expect(parts).toContain("rest");
@@ -54,10 +59,13 @@ it("splits New session across two simulators and skips each named suite in rest"
     expect(result.status, result.stderr).toBe(0);
     return result.stdout.trim().split("\n");
   };
-  expect(flags("new-session")).toEqual([
-    "-only-testing:ZerosUITests/NewSessionTests",
-    "-only-testing:ZerosUITests/NewChatTests",
-  ]);
+  expect(flags("builds")).toEqual(["-only-testing:ZerosTests"]);
+  expect(steps).toContainEqual({ if: "matrix.part == 'builds'", run: "swift test" });
+  expect(script).toContain('if [ "$PART" != builds ]; then exit 0; fi');
+  expect(flags("chat-flows")).toContain("-only-testing:ZerosUITests/SessionFlowTests");
+  expect(flags("sending")).toContain("-only-testing:ZerosUITests/SessionSendingTests");
+  expect(flags("new-session")).toEqual(["-only-testing:ZerosUITests/NewSessionTests"]);
+  expect(flags("composer")).toContain("-only-testing:ZerosUITests/NewChatTests");
   expect(flags("new-start")).toEqual([
     "-only-testing:ZerosUITests/NewSessionProjectsTests",
     "-only-testing:ZerosUITests/NewSessionStartTests",
@@ -66,7 +74,21 @@ it("splits New session across two simulators and skips each named suite in rest"
   const named = parts.filter((part) => part !== "rest").flatMap(flags);
   expect(new Set(named).size).toBe(named.length);
   const skipped = named.map((flag) => flag.replace("-only-testing:", "-skip-testing:"));
-  expect(flags("rest").sort()).toEqual(skipped.sort());
+  const rest = flags("rest");
+  expect(rest.sort()).toEqual(skipped.sort());
+
+  const directory = "apps/ios/UITests";
+  const suites = readdirSync(directory)
+    .filter((file) => file.endsWith(".swift"))
+    .flatMap((file) => {
+      const source = readFileSync(join(directory, file), "utf8");
+      return [...source.matchAll(/^final class (\w+)\s*:\s*\w+Case\b/gm)]
+        .map((match) => `ZerosUITests/${match[1]}`);
+    });
+  const all = ["ZerosTests", ...suites];
+  const remaining = all.filter((suite) => !rest.includes(`-skip-testing:${suite}`));
+  const selected = named.map((flag) => flag.replace(/^-only-testing:/, ""));
+  expect([...selected, ...remaining].sort()).toEqual(all.sort());
 });
 
 it("requires a fresh main dispatch, the unsigned simulator lane and environment approval", () => {
