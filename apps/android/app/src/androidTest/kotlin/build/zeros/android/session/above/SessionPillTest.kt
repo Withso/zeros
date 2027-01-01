@@ -502,6 +502,38 @@ class SessionPillTest {
     }
 
     @Test
+    fun aDragOnAnEmptySuggestionCardLeavesTheChatInPlace() {
+        app.cloud.say(chat, *SampleScenes.history(20))
+        open()
+        val field = compose.onNode(hasSetTextAction())
+        app.waitUntil { field.isDisplayed() && text("answer 19").isDisplayed() }
+        field.performClick().performTextInput("/nothing")
+        app.keyboard = 281.dp
+        val empty = text("No commands match")
+        app.waitUntil { empty.isDisplayed() }
+        shot("empty-suggestion-card")
+        val screen = compose.onAllNodes(isRoot())[0]
+        val row = empty.fetchSemanticsNode().boundsInRoot.center
+
+        fun top() = text("question 19").fetchSemanticsNode().boundsInRoot.top
+
+        fun drag(start: Offset) {
+            screen.performTouchInput {
+                down(start)
+                repeat(4) { moveBy(Offset(0f, 12.dp.toPx())) }
+            }
+        }
+
+        val before = top()
+        drag(row)
+        assertEquals(before, top(), 1f)
+        screen.performTouchInput { up() }
+        drag(Offset(4 * compose.density.density, row.y))
+        assertTrue(top() > before + 24 * compose.density.density)
+        screen.performTouchInput { up() }
+    }
+
+    @Test
     fun unpublishedFilesAndDraftSurviveTheKeyboard() {
         files(4, 149, 105)
         open()
