@@ -246,11 +246,16 @@ describe("an update that is prepared before the press", () => {
     mkdirSync(join(root, "locked", "Zeros.app"), { recursive: true });
     chmodSync(join(root, "locked"), 0o555);
     process.execPath = join(root, "locked", "Zeros.app", "Contents", "MacOS", "Zeros");
-    const { updater } = await downloaded();
-    await new Promise(resolve => setTimeout(resolve, 50));
-    expect(squirrel.handOvers).toBe(0);
-    updater.installStagedUpdate();
-    await installs();
+    try {
+      const { updater } = await downloaded();
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(squirrel.handOvers).toBe(0);
+      updater.installStagedUpdate();
+      await installs();
+    } finally {
+      // Nothing can be removed from a folder that is read-only.
+      chmodSync(join(root, "locked"), 0o755);
+    }
   });
 });
 
