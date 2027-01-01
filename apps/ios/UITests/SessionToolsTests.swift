@@ -16,7 +16,15 @@ final class SessionToolsTests: SessionAsksCase {
         if example == "new-chat" {
             press(more)
             press(app.buttons["New chat"].firstMatch)
-            XCTAssertTrue(eventually { app.buttons["session-title"].firstMatch.label == "New chat" })
+            let heading = app.staticTexts["new-chat-title"]
+            XCTAssertTrue(heading.waitForExistence(timeout: 5))
+            XCTAssertEqual(heading.label, "New chat")
+            type("Check available tools", into: app.textViews["workspace-draft"])
+            press(app.buttons["create-workspace"])
+            XCTAssertTrue(words(app, "You said: Check available tools").waitForExistence(timeout: 10))
+            // A listed conversation must use its own inventory.
+            let title = app.buttons["session-title"].firstMatch
+            XCTAssertTrue(eventually(12) { (title.value as? String)?.contains("Listed tools chat") == true })
         }
         press(more)
         openDetailsMenu(app)

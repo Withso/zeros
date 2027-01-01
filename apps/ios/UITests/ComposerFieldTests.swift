@@ -44,7 +44,9 @@ final class ComposerFieldTests: SessionAsksCase {
         XCTAssertTrue(heading.waitForExistence(timeout: 10))
         waitUntilStill(heading)
         let search = app.searchFields.firstMatch
-        XCTAssertEqual(heading.frame.midY - search.frame.midY, 71, accuracy: 5)
+        // The native search drawer leaves less space above the first section on iOS 27.
+        let expectedGap: CGFloat = if #available(iOS 27, *) { 61.5 } else { 71 }
+        XCTAssertEqual(heading.frame.midY - search.frame.midY, expectedGap, accuracy: 5)
         press(chat)
         XCTAssertTrue(chat.isSelected)
         shoot(app, "add-chat", settled: chat)

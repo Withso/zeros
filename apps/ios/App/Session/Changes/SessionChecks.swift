@@ -6,7 +6,7 @@ struct SessionChecks: View {
     let model: SessionModel
     let pull: PullRequestWork
     @State private var folded: Set<GroupName> = [.skipped]
-    @State private var opened: Int?
+    @State private var opened: (job: Int, id: UUID)?
     @State private var viewport: CGFloat = 0
     @State private var since = Date()
     @Environment(\.dynamicTypeSize) private var size
@@ -55,11 +55,11 @@ struct SessionChecks: View {
                             if !folded.contains(group) {
                                 ForEach(rows) { line in
                                     row(line, moving: running == line.id)
-                                    if let job = line.job, opened == job, let revision = pull.reviewRevision {
+                                    if let job = line.job, let opened, opened.job == job, let revision = pull.reviewRevision {
                                         if model.canReadLog(for: pull) && pull.hasLog(job, at: revision) {
                                             CheckLogView(model: model, pull: pull, line: line, revision: revision, job: job,
                                                          height: min(288, max(120, viewport - 190)))
-                                                .id(job)
+                                                .id(opened.id)
                                         } else {
                                             Text("Log unavailable").foregroundStyle(ZerosColor.secondary).padding()
                                         }
@@ -100,7 +100,7 @@ struct SessionChecks: View {
         let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
             : AnyLayout(HStackLayout(spacing: 10))
         return Button {
-            if let job = line.job { opened = opened == job ? nil : job }
+            if let job = line.job { opened = opened?.job == job ? nil : (job: job, id: UUID()) }
             else if let url = line.page { openURL(url) }
         } label: {
             HStack(spacing: 10) {
@@ -112,7 +112,7 @@ struct SessionChecks: View {
                     if let time = line.time { Text(verbatim: time).font(.subheadline).monospacedDigit() }
                 }
                 if let job = line.job {
-                    Image(systemName: opened == job ? "chevron.down" : "chevron.right").font(.caption)
+                    Image(systemName: opened?.job == job ? "chevron.down" : "chevron.right").font(.caption)
                 } else if line.page != nil { Image(systemName: "arrow.up.right").font(.footnote) }
             }
             .foregroundStyle(ZerosColor.secondary)
@@ -157,7 +157,7 @@ nonisolated struct CheckOutput: Sendable {
                         lower.contains("::error") || lower.contains(" failed") ||
                         lower.contains("process completed with exit code") && !lower.hasSuffix(" 0."))
         }
-        longest = lines.max { $0.text.utf8.count < $1.text.utf8.count }?.text ?? ""
+        longest = lines.lazy.map { (text: $0.text, count: $0.text.count) }.max { $0.count < $1.count }?.text ?? ""
     }
 }
 
@@ -169,8 +169,6 @@ private struct CheckLogView: View {
     let job: Int
     let height: CGFloat
     @State private var log = CheckLogRead()
-    @State private var space: CGFloat = 0
-    @State private var needed: CGFloat = 0
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -198,28 +196,8 @@ private struct CheckLogView: View {
             }
             if log.truncated { Text("Earlier lines omitted").font(.footnote).padding(.horizontal, 16) }
             if let output = log.output {
-                ScrollView([.vertical, .horizontal]) {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(output.lines.indices, id: \.self) { index in
-                            let row = output.lines[index]
-                            Text(verbatim: row.text.isEmpty ? " " : row.text)
-                                .lineLimit(1).fixedSize()
-                                .foregroundStyle(row.error ? ZerosColor.deletionText : ZerosColor.ink)
-                        }
-                    }
-                    .frame(width: max(0, max(space - 32, needed)), alignment: .leading)
-                    .background(alignment: .topLeading) {
-                        Text(verbatim: output.longest).fixedSize().hidden().accessibilityHidden(true)
-                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { needed = $0 }
-                    }
-                    .boardFont(12.5, design: .monospaced, relativeTo: .footnote)
-                    .padding(.horizontal, 16)
-                }
-                .defaultScrollAnchor(line.outcome == .failed ? .bottomLeading : .topLeading)
-                .defaultScrollAnchor(.topLeading, for: .alignment)
-                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { space = $0 }
-                .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .leading)
+                CheckLogLines(output: output, failed: line.outcome == .failed)
+                    .frame(height: height)
             } else if log.finished {
                 Text("Log unavailable").padding(.horizontal, 16)
             } else { Text("Loading").foregroundStyle(ZerosColor.secondary).padding(.horizontal, 16).frame(minHeight: 44) }
@@ -234,6 +212,59 @@ private struct CheckLogView: View {
             do { try await Task.sleep(for: .seconds(20)) } catch { return }
             log.expire()
         }
+    }
+}
+
+private struct CheckLogLines: View {
+    let output: CheckOutput
+    let failed: Bool
+    @State private var position: ScrollPosition
+    @State private var widestLine: CGFloat = 0
+
+    init(output: CheckOutput, failed: Bool) {
+        self.output = output
+        self.failed = failed
+        _position = State(initialValue: ScrollPosition(edge: failed ? .bottom : .top))
+    }
+
+    var body: some View {
+        GeometryReader { viewport in
+            ScrollView(.horizontal) {
+                // Size the vertical viewport in the first layout. A two-axis lazy stack can lose
+                // its opening edge when the measured line width arrives after layout.
+                Text(verbatim: output.longest)
+                    .fixedSize().hidden()
+                    .padding(.horizontal, 16)
+                    .frame(minWidth: max(viewport.size.width, widestLine), minHeight: viewport.size.height)
+                    .overlay { lines }
+            }
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        }
+        .boardFont(12.5, design: .monospaced, relativeTo: .footnote)
+    }
+
+    private var lines: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 2) {
+                ForEach(output.lines.indices, id: \.self) { index in
+                    let row = output.lines[index]
+                    Text(verbatim: row.text.isEmpty ? " " : row.text)
+                        .lineLimit(1).fixedSize()
+                        .foregroundStyle(row.error ? ZerosColor.deletionText : ZerosColor.ink)
+                        .padding(.horizontal, 16)
+                        // A line with tabs can fit in landscape and overflow in portrait
+                        // without reporting a new width when the phone turns.
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { measured in
+                            if measured > widestLine { widestLine = measured }
+                        }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scrollPosition($position)
+        .defaultScrollAnchor(failed && !position.isPositionedByUser ? .bottom : .top, for: .sizeChanges)
+        .defaultScrollAnchor(.topLeading, for: .alignment)
+        .accessibilityIdentifier("check-log")
     }
 }
 

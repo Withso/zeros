@@ -1,6 +1,7 @@
 package build.zeros.core.composer
 
 import build.zeros.core.Placement
+import build.zeros.core.WireJson
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceAccess
 import build.zeros.core.WorkspaceAddress
@@ -13,7 +14,7 @@ import build.zeros.core.home.HomeState
 import build.zeros.core.home.OrganizationHome
 import build.zeros.core.known
 import build.zeros.core.rooms.Room
-import build.zeros.core.rooms.RoomsState
+import build.zeros.core.rooms.RoomCopy
 import build.zeros.core.rooms.SessionRights
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.coroutineScope
@@ -22,19 +23,17 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.mapNotNull
-import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.SerializationException
 import java.time.Instant
 import kotlin.time.Duration.Companion.seconds
 
@@ -195,22 +194,22 @@ public class ChatPicker(
 }
 
 /**
- * The home of the organization that [chat] is in, once the person is in it. Null if there is no such chat, or if the
- * person can't write in it: another app can name any.
+ * A shortcut can name any chat, including one from a previous organization. Only open a writable chat in the
+ * current organization. Otherwise a share stays in the picker and an icon tap leaves the current screen alone.
  */
 public suspend fun AccountHome.homeOf(chat: ChatAddress): OrganizationHome? {
     val (placement, organizationId, workspaceId) = chat.workspace
     if (placement != Placement.Cloud) return null
     return withTimeoutOrNull(PATIENCE) {
-        // By then the organizations are known, too.
-        place.first { it != AccountPlace.Opening }
-        if (organizations.value.none { it.id == organizationId }) return@withTimeoutOrNull null
-        enter(organizationId)
-        val home =
-            place
-                .filterIsInstance<AccountPlace.Inside>()
-                .first { it.organization.id == organizationId }
-                .home
+        val inside =
+            place.first { it != AccountPlace.Opening } as? AccountPlace.Inside
+                ?: return@withTimeoutOrNull null
+        if (inside.organization.id != organizationId || inside.organization.isViewOnly ||
+            !inside.organization.workspaceCapabilities.cloud
+        ) {
+            return@withTimeoutOrNull null
+        }
+        val home = inside.home
         val row =
             home.state
                 .first { it.content != HomeContent.Loading }
@@ -218,15 +217,15 @@ public suspend fun AccountHome.homeOf(chat: ChatAddress): OrganizationHome? {
                 .find { it.id.equals(workspaceId, ignoreCase = true) }
         if (row?.workspace?.isWritable(home) != true) return@withTimeoutOrNull null
         val rooms = home.rooms.open(workspaceId)
-        val room = { state: RoomsState -> state.room(chat.chatId) }
-        // What an earlier read says is enough.
-        val now =
-            flow {
-                rooms.refresh()
-                emit(room(rooms.state.value))
-            }
-        val found = merge(rooms.state.mapNotNull(room), now).first()
-        home.takeIf { found?.isClosed == false }
+        // A saved open chat can already have been closed on another device.
+        if (!rooms.refresh()) return@withTimeoutOrNull null
+        val list = rooms.state.value
+        val found = list.open?.any { it.id == chat.chatId && !it.isClosed } == true
+        home.takeIf {
+            found && !list.isMissed && place.value == inside &&
+                home.state.value.rows
+                    .any { it.id.equals(workspaceId, true) && it.workspace.isWritable(home) }
+        }
     }
 }
 
@@ -241,20 +240,33 @@ public data class NamedChat(
  * known, which isn't the same as none.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-public fun OrganizationHome.lastChats(): Flow<List<NamedChat>?> =
+public fun OrganizationHome.lastChats(byWorkspace: Boolean = false): Flow<List<NamedChat>?> =
     state
         .map { state ->
             if (state.content == HomeContent.Loading || state.content == HomeContent.Unavailable) return@map null
             val writable = state.rows.map { it.workspace }.filter { it.isWritable(this) }
             state.view.opened
-                .mapNotNull { id -> writable.find { it.id.equals(id, ignoreCase = true) }?.id }
+                .mapNotNull { id -> writable.find { it.id.equals(id, ignoreCase = true) } }
+                .distinctBy { it.id }
                 .take(LAST)
+                .map { Recent(it.id, it.displayName) }
         }.distinctUntilChanged()
         .flatMapLatest { ids ->
             if (ids.isNullOrEmpty()) return@flatMapLatest flowOf(ids?.let { emptyList() })
-            combine(ids.map { rooms.open(it).state }) { lists ->
+            if (byWorkspace) {
+                return@flatMapLatest combine(ids.map { latestChat(it) }) { chats ->
+                    ids
+                        .zip(chats)
+                        .mapNotNull { (workspace, chat) ->
+                            val address = WorkspaceAddress(Placement.Cloud, organizationId, workspace.id)
+                            chat?.let { NamedChat(ChatAddress(address, it), workspace.name) }
+                        }.take(3)
+                }
+            }
+            combine(ids.map { rooms.open(it.id).state }) { lists ->
                 if (lists.all { it.open == null }) return@combine null
                 ids
+                    .map { it.id }
                     .zip(lists)
                     .flatMap { (id, list) ->
                         list.open
@@ -268,6 +280,43 @@ public fun OrganizationHome.lastChats(): Flow<List<NamedChat>?> =
                     }.take(NAMED)
             }
         }.distinctUntilChanged()
+
+private data class Recent(
+    val id: String,
+    val name: String,
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+private fun OrganizationHome.latestChat(workspace: Recent): Flow<String?> =
+    rooms.existing(workspace.id).flatMapLatest { active ->
+        if (active == null) {
+            flow { emit(rooms.savedList(workspace.id)?.let(::latestSavedChat)) }
+        } else {
+            active.state.map { list ->
+                if (list.isGone) return@map null
+                list.open
+                    .orEmpty()
+                    .filterNot { it.isNew || it.isClosed }
+                    .maxByOrNull { it.at ?: Instant.MIN }
+                    ?.id
+            }
+        }
+    }
+
+private fun latestSavedChat(value: String): String? {
+    val copy =
+        try {
+            WireJson.decodeFromString<RoomCopy>(value)
+        } catch (_: SerializationException) {
+            return null
+        }
+    return copy.chats
+        .orEmpty()
+        .filterNot { it.archived == true }
+        .maxByOrNull { chat ->
+            maxOf(chat.updatedAt ?: chat.createdAt ?: Long.MIN_VALUE, copy.lines[chat.id]?.at ?: Long.MIN_VALUE)
+        }?.id
+}
 
 private fun Workspace.isWritable(home: OrganizationHome) = SessionRights.of(this, home.viewerId).mayWrite
 

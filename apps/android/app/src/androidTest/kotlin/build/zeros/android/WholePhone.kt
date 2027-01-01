@@ -1,5 +1,7 @@
 package build.zeros.android
 
+import android.accessibilityservice.AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+import android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
 import android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
 import android.graphics.Rect
 import android.graphics.RectF
@@ -11,7 +13,9 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE
+import android.view.accessibility.AccessibilityNodeInfo.ACTION_FOCUS
 import android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT
+import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD
 import android.view.accessibility.AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_LENGTH
 import android.view.accessibility.AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_START_INDEX
 import android.view.accessibility.AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY
@@ -72,6 +76,93 @@ internal class WholePhone {
             .toList()
 
     fun isThere(words: String): Boolean = places(Regex(words)).isNotEmpty()
+
+    private fun launcher() = shown().filter { it.packageName == "com.android.launcher3" }
+
+    private val AccessibilityNodeInfo.launcherId get() = viewIdResourceName?.substringAfterLast('/')
+
+    private fun inAllApps(): Boolean =
+        launcher().any {
+            it.launcherId == "apps_view" || it.launcherId == "apps_list_view" ||
+                it.launcherId == "search_container_all_apps" || it.className?.endsWith("RecyclerView") == true
+        }
+
+    fun launcherIcon(
+        label: String,
+        screen: Rect,
+    ): Rect? {
+        val original = automation.serviceInfo.flags
+        try {
+            automation.serviceInfo =
+                automation.serviceInfo.apply {
+                    flags = original or FLAG_REPORT_VIEW_IDS or FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+                }
+            press("KEYCODE_HOME")
+            launcherPlace { it.isLongClickable || it.launcherId == "workspace" || it.launcherId == "hotseat" }
+            press("KEYCODE_ALL_APPS")
+            launcherItem(label)?.let { return it }
+
+            // Quickstep can return to Home during the transition. Swiping again in All Apps can close it.
+            if (!inAllApps() && launcher().any()) {
+                val x = screen.centerX()
+                run("input swipe $x ${screen.height() * 7 / 8} $x ${screen.height() / 8} 300")
+                launcherItem(label)?.let { return it }
+            }
+            return searchApps(label)
+        } finally {
+            automation.serviceInfo = automation.serviceInfo.apply { flags = original }
+        }
+    }
+
+    fun launcherItem(
+        label: String,
+        scroll: Boolean = false,
+    ): Rect? = launcherPlace(scroll) { !it.isEditable && label in it.words }
+
+    private fun launcherPlace(
+        scroll: Boolean = false,
+        matches: (AccessibilityNodeInfo) -> Boolean,
+    ): Rect? {
+        val start = SystemClock.uptimeMillis()
+        var steadySince = start
+        var nextPage = start + SETTLED
+        var before: Rect? = null
+        while (SystemClock.uptimeMillis() - start < LAUNCHER_WAIT) {
+            val now =
+                launcher()
+                    .filter(matches)
+                    .map { it.place }
+                    .firstOrNull { !it.isEmpty }
+            if (now != before) steadySince = SystemClock.uptimeMillis()
+            if (now != null && SystemClock.uptimeMillis() - steadySince >= SETTLED) return now
+            before = now
+            if (scroll && now == null && SystemClock.uptimeMillis() >= nextPage) {
+                // Move only the app list, and only while it offers another page.
+                val apps =
+                    launcher().firstOrNull { it.collectionInfo != null && ACTION_SCROLL_FORWARD in it.actionList }
+                apps?.performAction(ACTION_SCROLL_FORWARD.id)
+                nextPage = SystemClock.uptimeMillis() + SETTLED
+            }
+            SystemClock.sleep(PAUSE)
+        }
+        return null
+    }
+
+    /** A launcher can accept a search without finding the app. Restore the list before scrolling it. */
+    private fun searchApps(label: String): Rect? {
+        if (!inAllApps()) return null
+        val search = launcher().firstOrNull { it.isEditable }
+        if (search != null) {
+            search.performAction(ACTION_FOCUS)
+            val text = Bundle().apply { putCharSequence(ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, label) }
+            if (search.refresh() && search.performAction(ACTION_SET_TEXT, text)) {
+                launcherItem(label)?.let { return it }
+                text.putCharSequence(ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+                if (search.refresh()) search.performAction(ACTION_SET_TEXT, text)
+            }
+        }
+        return launcherItem(label, scroll = true)
+    }
 
     /** Where [words], a pattern for all of a text or a description, stand still. */
     fun waitFor(words: String): Rect = waitForAll(words).first()
@@ -219,6 +310,7 @@ internal class WholePhone {
     private companion object {
         /** In milliseconds. */
         const val LONGEST_WAIT = 40_000L
+        const val LAUNCHER_WAIT = 8_000L
         const val PAUSE = 250L
         const val SETTLED = 1_000L
         const val ANSWER = 2_000L

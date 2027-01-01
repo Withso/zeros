@@ -293,6 +293,13 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
         #expect(ActivityDate.label(6_100_000, now: now, comment: true) == "1h ago")
     }
 
+    @Test func checkLogWidthIncludesTheLongerMonospacedLine() {
+        let accented = String(repeating: "é", count: 100)
+        let wider = String(repeating: "x", count: 150)
+        let output = CheckOutput(accented + "\n" + wider)
+        #expect(output.longest == wider)
+    }
+
     @Test func logsOnlyOpenForActionsAndDropTheTimestamp() throws {
         let checks: CloudPullRequestChecks = try value(["checks": [
             ["name": "External", "checkRunId": 8], ["name": "Missing", "rerunnable": true],
@@ -543,6 +550,54 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
         #expect(computer.asked.last(where: { $0.op == "git.diff" })?.params["mode"] == "worktree-vs-head")
     }
 
+    @Test(arguments: ["edits", "another pull", "join", "no turn", "cancel"])
+    func aTurnRefreshesTheMergedComparisonOnTheSameBranch(_ scenario: String) async throws {
+        let row = try await document(["repository": "example/api", "branch": "topic", "baseBranch": "main"])
+        let merged: CloudJSONValue = ["number": 7, "state": "merged", "headSha": "tip", "baseSha": "base"]
+        let next: CloudJSONValue = scenario == "another pull" ? ["number": 8, "state": "closed"] : merged
+        let server = GithubScript(["gh.prSync": [merged, next], "gh.prGet": [merged], "gh.prChecks": [["checks": []]]])
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        var diffs = 0
+        let work = WorkspaceWork(workspace: place, transport: server, now: Date.init, saved: nil, saves: SerialSaves(),
+                                 document: { row }, mayReadGit: { true }) { op, _ in
+            switch op {
+            case "git.changeCounts": return ["uncommitted": 1]
+            case "git.log": return ["commits": [["sha": "tip", "parents": []]]]
+            case "git.status": return ["untracked": []]
+            case "git.diff":
+                diffs += 1
+                if diffs == 1 {
+                    for await _ in gate.stream {}
+                    return ["hunks": [], "files": [["path": "Old.swift", "status": "modified", "additions": 1]]]
+                }
+                return ["hunks": [], "files": [["path": "New.swift", "status": "modified", "additions": 20, "deletions": 4]]]
+            default: throw ShellError.missingFixture
+            }
+        }
+        let pull = try #require(work.pull)
+        let before = ContinuousClock.now
+        let sheet = Task.immediate { await pull.read(details: true) }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while diffs == 0, ContinuousClock.now < deadline { await Task.yield() }
+        try #require(diffs == 1)
+        let ended: ContinuousClock.Instant? = scenario == "no turn" ? nil : scenario == "join" ? before : .now
+        let follow = Task.immediate { await pull.follow(after: ended) }
+        if scenario == "cancel" { follow.cancel() }
+        gate.continuation.finish()
+        await sheet.value
+        await follow.value
+        #expect(await server.count("gh.prSync") == (scenario == "edits" || scenario == "another pull" ? 2 : 1))
+        #expect(diffs == (scenario == "edits" ? 2 : 1))
+        if scenario == "another pull" {
+            #expect(pull.number == 8 && pull.stage == .closed && pull.submission == nil)
+        } else {
+            let count = scenario == "edits" ? 20 : 1
+            #expect(work.statusTotals(for: pull, in: row, isViewOnly: false).added == count)
+            #expect(work.changes.files(for: pull)?.files.first?.path == (scenario == "edits" ? "New.swift" : "Old.swift"))
+        }
+    }
+
     @Test(arguments: [true, false])
     func mixedNewWorkUsesOneComparisonForTotalsAndFileContents(_ squashed: Bool) async throws {
         let row = try await document(["state": "running"])
@@ -641,6 +696,72 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
             }
         }
         #expect(await work.submission(after: "merged", in: nil, base: "main") == nil)
+    }
+
+    @Test(arguments: ["turn", "join", "branch", "sleep", "cancel", "permission"])
+    func aTurnCannotFinishWithAnEarlierRead(_ outcome: String) async throws {
+        var row: CloudWorkspaceDocument? = try await document()
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        var reads = 0
+        let changes = ChangesWork(workspaceID: "w", document: { row }) { op, _ in
+            if op == "git.status" { return ["untracked": []] }
+            reads += 1
+            let added = reads == 1 ? 1 : 20
+            if reads == 1 { for await _ in gate.stream {} }
+            return ["hunks": [], "files": [["path": "List.swift", "status": "modified", "additions": .integer(Int64(added))]]]
+        }
+        let before = ContinuousClock.now
+        let first = Task.immediate { await changes.load() }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while reads == 0, ContinuousClock.now < deadline { await Task.yield() }
+        try #require(reads == 1)
+        let sheet = Task.immediate { await changes.refresh() }
+        let ended = outcome == "join" ? before : ContinuousClock.now
+        let follow = Task.immediate { await changes.load(again: true, after: ended) }
+        switch outcome {
+        case "branch": row = try await document(["branch": "other"])
+        case "sleep": row = try await document(["state": "stopped"])
+        case "permission": row = nil
+        case "cancel": follow.cancel()
+        default: break
+        }
+        gate.continuation.finish()
+        await first.value
+        await sheet.value
+        await follow.value
+        #expect(reads == (outcome == "turn" ? 2 : 1))
+        if outcome == "turn" { #expect(changes.pillLines.added == 20) }
+    }
+
+    @Test(arguments: ["branch", "baseBranch", "repository"])
+    func aDifferentCheckoutCannotSupplyReviewTotals(_ field: String) async throws {
+        var fields: [String: CloudJSONValue] = ["repository": "example/api", "branch": "topic", "baseBranch": "main"]
+        var current = try await document(fields)
+        let review: CloudJSONValue = ["number": 7, "state": "ready", "headSha": "aaa", "baseSha": "bbb",
+                                      "changedFiles": 4, "additions": 149, "deletions": 105]
+        let server = GithubScript(["gh.prSync": [review], "gh.prGet": [review], "gh.prChecks": [["checks": []]]])
+        let work = WorkspaceWork(workspace: place, transport: server, now: Date.init, saved: nil, saves: SerialSaves(),
+                                 document: { current }, mayReadGit: { true }) { op, _ in
+            if op == "git.status" { return ["untracked": []] }
+            return ["hunks": [], "files": [["path": "List.swift", "status": "modified", "additions": 20, "deletions": 4]]]
+        }
+        let pull = try #require(work.pull)
+        await pull.read()
+        #expect(work.statusTotals(for: pull, in: current, isViewOnly: false).added == 149)
+        fields[field] = field == "repository" ? "example/web" : "other"
+        current = try await document(fields)
+        await work.changes.load(again: true)
+        #expect(work.changes.pillLines == SessionPillLines(added: 20, removed: 4))
+        #expect(work.statusTotals(for: pull, in: current, isViewOnly: false) == .unknown)
+        await server.timeOut()
+        await pull.read()
+        #expect(pull.missed)
+        #expect(work.statusTotals(for: pull, in: current, isViewOnly: false) == .unknown)
+        fields["state"] = "stopped"
+        current = try await document(fields)
+        #expect(work.changes.counts?.total == 1)
+        #expect(work.statusTotals(for: pull, in: current, isViewOnly: false) == .unknown)
     }
 
     @Test func theListAndItsFiles() async throws {
@@ -919,6 +1040,90 @@ private extension SessionSampleTransport {
         if step == .merge { #expect(face.words.hasPrefix("Ready to merge")) }
     }
 
+    @Test(arguments: ["awake", "asleep", "empty", "zero", "partial", "uncounted", "unknown", "remoteSide", "missed", "otherRepository"])
+    func statusUsesOneComparison(_ state: String) async throws {
+        var sample = try #require(SessionSample.changes("pull-ready"))
+        var file: [String: CloudJSONValue] = ["path": "List.swift", "status": "modified", "additions": 20, "deletions": 4]
+        if state == "zero" { file["additions"] = 0; file["deletions"] = nil }
+        if state == "partial" { file["additions"] = 1; file["deletions"] = nil }
+        if ["uncounted", "unknown", "remoteSide"].contains(state) {
+            file["additions"] = nil
+            file["deletions"] = nil
+        }
+        if state == "otherRepository" {
+            sample.workspace["github"] = ["repositoryId": "2", "baseBranch": "main", "prNumber": 1598, "prState": "ready"]
+        }
+        if state == "asleep" { sample.workspace["state"] = "stopped" }
+        if state == "unknown" || state == "remoteSide" {
+            var remote = try #require(sample.answers["gh.prGet"]?.objectValue)
+            remote["changedFiles"] = nil
+            remote["additions"] = nil
+            if state == "unknown" { remote["deletions"] = nil }
+            sample.answers["gh.prGet"] = .object(remote)
+        }
+        sample.answers["git.diff"] = ["hunks": [], "files": .array(state == "empty" ? [] : [.object(file)])]
+        let model = try await opened(sample)
+        if state == "asleep" {
+            model.workspaces.ask = { _, _, _ in
+                Issue.record("Status contacted a sleeping computer")
+                throw WorkspaceRequestFailure.asleep
+            }
+        }
+        await read(model)
+        if state == "missed" {
+            model.workspaces.ask = { _, _, _ in throw ShellError.missingFixture }
+            await model.work.changes.load(again: true)
+        }
+        let expected: SessionChangeTotals = switch state {
+        case "awake": .init(files: 1, added: 20, removed: 4)
+        case "empty": .init(files: 0, added: 0, removed: 0)
+        case "zero": .init(files: 1, added: 0, removed: nil)
+        case "partial": .init(files: 1, added: 1, removed: nil)
+        case "remoteSide": .init(files: nil, added: nil, removed: 105)
+        case "unknown": .init(files: 1, added: nil, removed: nil)
+        case "otherRepository": .unknown
+        default: .init(files: 4, added: 149, removed: 105)
+        }
+        let pull = try #require(model.work.pull)
+        #expect(model.statusTotals(for: pull) == expected)
+        let pill = try #require(SessionPullRequestPill(model: model).status)
+        #expect(pill.lines == expected.lines)
+        if state == "partial" { #expect(pill.lines.spoken == "1 line added") }
+        if state == "asleep" { #expect(model.isAsleep) }
+    }
+
+    @Test func aMissedRetryKeepsTheConfirmedFileCountWithoutAPull() async throws {
+        let model = try await opened("no-pull-request")
+        await read(model)
+        let pull = try #require(model.work.pull)
+        #expect(pull.none && model.changedFiles == 4)
+        model.workspaces.ask = { _, _, _ in throw ShellError.missingFixture }
+        await model.work.changes.load(again: true)
+        #expect(model.work.changes.list.missed && model.changedFiles == 4)
+        #expect(model.statusTotals(for: pull) == SessionChangeTotals(files: 4, added: nil, removed: nil))
+        #expect(SessionPullRequestPill(model: model).status?.words == "4 files")
+    }
+
+    @Test func eachRepositoryUsesItsOwnCheckoutTotals() async throws {
+        var sample = try #require(SessionSample.changes("pull-ready"))
+        sample.workspace["repositories"] = [
+            ["repository": "example/app", "checkoutPath": "/workspace/app", "branch": "topic", "baseBranch": "main"],
+            ["repository": "example/api", "checkoutPath": "/workspace/api", "branch": "topic", "baseBranch": "main"],
+        ]
+        let model = try await opened(sample)
+        model.workspaces.ask = { _, op, params in
+            if op == "git.status" { return ["untracked": []] }
+            let api = params["repository"] == "example/api"
+            return ["hunks": [], "files": [["path": "List.swift", "status": "modified", "additions": api ? 3 : 20, "deletions": api ? 1 : 4]]]
+        }
+        await read(model)
+        let app = SessionChangeTotals(files: 1, added: 20, removed: 4)
+        let api = SessionChangeTotals(files: 1, added: 3, removed: 1)
+        #expect(model.work.pulls.map { model.statusTotals(for: $0) } == [app, api])
+        #expect(SessionPullRequestPill(model: model).status?.lines == app.lines)
+        #expect(model.work.changes.pillLines == SessionPillLines(added: 23, removed: 5))
+    }
+
     @Test(arguments: ["squash", "later", "uncommitted", "rewritten", "asleep", "unknown"])
     func onlyNewWorkOffersAnotherPullRequest(_ state: String) async throws {
         var sample = try #require(SessionSample.changes("pull-merged"))
@@ -1164,6 +1369,8 @@ private extension SessionSampleTransport {
         #expect(asleep.work.changes.list.value == nil && restored.count == 1)
         #expect(asleep.changedFiles == 3 && asleep.pullRequestFace?.words == "3 changed files")
         #expect(SessionPullRequestPill(model: asleep).status?.lines == SessionPillLines.none)
+        let pull = try #require(asleep.work.pull)
+        #expect(asleep.statusTotals(for: pull) == SessionChangeTotals(files: 3, added: nil, removed: nil))
         asleep.scope.invalidate()
 
         try await cache.purge(place.account)
@@ -1359,6 +1566,7 @@ private extension SessionSampleTransport {
         await read(model)
         if moment == "after" {
             #expect(pull.newWork && model.changedFiles == 1)
+            #expect(model.statusTotals(for: pull) == SessionChangeTotals(files: 1, added: 1, removed: nil))
             #expect(SessionPullRequestPill(model: model).status?.lines == SessionPillLines(added: 1, removed: nil))
             model.scope.organization = { free }
             calls.removeAll()
@@ -1368,6 +1576,7 @@ private extension SessionSampleTransport {
         await model.work.changes.load(again: true)
         #expect(pull.pull?.title != nil && !pull.missed)
         #expect(!pull.newWork && pull.submission == nil)
+        #expect(model.statusTotals(for: pull) == .unknown)
         #expect(model.work.changes.pillLines == .none)
         #expect(SessionPullRequestPill(model: model).status?.lines == SessionPillLines.none)
         #expect(model.work.changes.counts == nil && model.work.changes.current == nil)

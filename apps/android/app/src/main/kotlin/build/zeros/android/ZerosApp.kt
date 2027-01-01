@@ -90,14 +90,7 @@ class ZerosApp : Application() {
                                 { fields(account, home.place, main) },
                             ) { fields ->
                                 if (BuildConfig.NEW_SESSION) {
-                                    NewSessions(
-                                        home,
-                                        fields.composers,
-                                        accounts,
-                                        main,
-                                    ) { creates, draft, withoutSending ->
-                                        creates.submit(draft, withoutSending)
-                                    }
+                                    newSessions(home, fields.composers, accounts, main, delivery, account, accounts)
                                 } else {
                                     null
                                 }
@@ -149,7 +142,7 @@ class ZerosApp : Application() {
     /** What other apps share with this one. Made on the main thread, once a build opens sessions. */
     val share: ShareIn by lazy(LazyThreadSafetyMode.NONE) {
         val main = scope + Dispatchers.Main.immediate
-        ShareIn(this, main).also {
+        ShareIn(this, main, channel = config.channel, enabled = BuildConfig.NEW_SESSION) { account.value?.home }.also {
             main.launch { it.keepWindow(session.state, account.map { open -> open?.home }) }
         }
     }

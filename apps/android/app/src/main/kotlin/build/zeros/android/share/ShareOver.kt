@@ -29,11 +29,11 @@ import build.zeros.core.composer.ChatPicker
 import build.zeros.core.composer.WritableChats
 import build.zeros.core.home.AccountHome
 import build.zeros.core.home.AccountPlace
-import build.zeros.core.home.OrganizationHome
 import build.zeros.core.home.RowAge
 import build.zeros.core.rooms.Room
 import build.zeros.core.rooms.RoomState
 import build.zeros.design.ZerosColors
+import build.zeros.home.create.NewSessions
 import build.zeros.home.letters
 import build.zeros.home.words
 import java.time.ZonedDateTime
@@ -48,12 +48,18 @@ fun ShareOver(
     /** To the other app. */
     onLeave: () -> Unit,
     clock: () -> ZonedDateTime = ZonedDateTime::now,
+    sessions: NewSessions? = null,
     content: @Composable () -> Unit,
 ) {
+    val arrival by share.arrival.collectAsState()
     val shared by share.sharing.look.collectAsState()
     val named by share.named.collectAsState()
     val place by home.place.collectAsState()
     val inside = place as? AccountPlace.Inside
+    LaunchedEffect(arrival, home, place, sessions) {
+        val request = arrival ?: return@LaunchedEffect
+        if (sessions != null && inside != null) share.deliver(request, home, sessions)
+    }
     val currentComposers by rememberUpdatedState(composers)
     LaunchedEffect(share, home, named) { named?.let { share.find(it, home, currentComposers()) } }
 
@@ -74,7 +80,15 @@ fun ShareOver(
             val look = shared
             // The chat that was tapped opens in a moment, so there is nothing to choose.
             if (look != null && named == null && inside != null) {
-                key(inside.home) { Choice(look, share, inside.home, currentComposers(), onLeave, clock) }
+                key(inside.home) {
+                    val newSession =
+                        if (sessions != null && inside.eligible) {
+                            { share.chooseSession(home) }
+                        } else {
+                            null
+                        }
+                    Choice(look, share, inside, currentComposers(), onLeave, clock, newSession)
+                }
             }
         }
         // After the screens below, so this one comes first.
@@ -91,16 +105,26 @@ fun ShareOver(
 private fun Choice(
     look: SharedLook,
     share: ShareIn,
-    home: OrganizationHome,
+    inside: AccountPlace.Inside,
     composers: Composers,
     onLeave: () -> Unit,
     clock: () -> ZonedDateTime,
+    onNewSession: (() -> Unit)?,
 ) {
+    val home = inside.home
     val picker = remember(home) { ChatPicker(home) }
+    val full by share.full.collectAsState()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val chats by picker.chats.collectAsState(WritableChats(isBusy = true))
+    val chats =
+        if (inside.eligible) {
+            picker.chats.collectAsState(WritableChats(isBusy = true)).value
+        } else {
+            WritableChats(groups = emptyList())
+        }
     ShareScreen(
         shared = look,
+        onNewSession = onNewSession,
+        sessionFull = full,
         chats = chats.shown(home.organizationId, clock()),
         onClose = {
             share.close()

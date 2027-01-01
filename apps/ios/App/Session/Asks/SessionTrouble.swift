@@ -7,6 +7,7 @@ nonisolated struct SessionTrouble: Identifiable, Equatable, Sendable {
     enum Kind: Equatable, Sendable {
         /// The turn ended with an error that names no reason you can act on.
         case stopped
+        case expired
         /// `until`: when the provider takes messages again, if it said so.
         case limit(until: Date?)
         case signedOut(agent: String)
@@ -137,7 +138,7 @@ private nonisolated extension SessionTrouble.Kind {
     /// When a turn left several, the one that says most about why comes first.
     var rank: Int {
         switch self {
-        case .signedOut, .creatorLogin, .missingCreator: 0
+        case .expired, .signedOut, .creatorLogin, .missingCreator: 0
         case .limit: 1
         case .modelUnavailable: 2
         case .noRoom: 3
@@ -346,6 +347,8 @@ nonisolated struct SessionTroubleTurn {
     private func kind(of notice: Fields, agent: String, model: (String?) -> String) -> SessionTrouble.Kind? {
         let cloud = notice["cloud"]?.objectValue ?? [:]
         // The exact reason first: a workspace without a creator also counts as an account problem in the wider one.
+        if cloud["source"]?.text == "provider" && cloud["reason"]?.text == "session-expired"
+            || notice["turnFailure"]?.objectValue?["kind"]?.text == "session-expired" { return .expired }
         switch cloud["reason"]?.text ?? notice["failureKind"]?.text ?? notice["turnFailure"]?.objectValue?["kind"]?.text {
         case "creator-required": return .missingCreator
         case "auth-required":

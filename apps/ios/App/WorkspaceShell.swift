@@ -6,9 +6,20 @@ private enum Sheet: Hashable, Identifiable {
     var id: Self { self }
 }
 
+extension OrganizationStores {
+    func owningStart(for route: Route) -> Route? {
+        let item: WorkspaceStart?
+        switch route {
+        case .workspace(let workspace): item = newWorkspace.starts.first { $0.receipt.workspace == workspace }
+        case .chat(let chat): item = newWorkspace.starts.first { $0.destination == chat }
+        default: return nil
+        }
+        return item.map { .starting(key, $0.id) }
+    }
+}
+
 struct WorkspaceShell: View {
     let session: SessionStore
-    @Binding var link: WorkspaceLink?
     let scope: OrganizationStores
     @State private var path: [Route] = []
     /// A link put the workspace in the place of a screen that was open.
@@ -24,9 +35,38 @@ struct WorkspaceShell: View {
     @State private var entry: Entry?
     @Environment(\.scenePhase) private var scenePhase
     @State private var reads = WorkspaceReads()
+    @State private var hasPath = false
 
     private func newWorkspace() {
         entry = .typing
+    }
+
+    private func openSession(_ target: SessionEntry?) {
+        guard session.scope === scope, scope.organization() != nil else { return }
+        scope.newWorkspace.openEntry(target, in: scope)
+        sheet = nil
+        if entry == nil && path.last != .createWorkspace(scope.key) { entry = .typing }
+    }
+
+    private func handleEntry() {
+        guard let action = session.entries.take(in: session, scope: scope) else { return }
+        if case .newSession(let target) = action {
+            openSession(target)
+            return
+        }
+        scope.newWorkspace.projects.leaveEntry()
+        entry = nil
+        sheet = nil
+        writing = nil
+        home.settingsOpen = false
+        home.arranging = false
+        if case .workspace(let key) = action {
+            replaces = !path.isEmpty
+            path = [.workspace(key)]
+        } else {
+            path = []
+            place = .home
+        }
     }
 
     private func dictateWorkspace() {
@@ -47,7 +87,7 @@ struct WorkspaceShell: View {
             Tab(value: HomePlace.home) {
                 stack(.home) {
                     WorkspaceHome(session: session, scope: scope, state: home, place: $place,
-                                  newWorkspace: newWorkspace, dictate: dictateWorkspace)
+                                  newWorkspace: newWorkspace, dictate: dictateWorkspace, startIn: { openSession($0) })
                 }
             } label: { Text(HomePlace.home.title) }
             Tab(value: HomePlace.search) {
@@ -56,12 +96,34 @@ struct WorkspaceShell: View {
         }
     }
 
+    private func awaitingOwner(_ route: Route) -> Bool {
+        switch route {
+        case .workspace, .chat: !scope.newWorkspace.loadedDraft
+        default: false
+        }
+    }
+
+    private var visibleRoute: Route? {
+        guard let route = path.last, !awaitingOwner(route) else { return nil }
+        return scope.owningStart(for: route) ?? route
+    }
+
+    private var replacement: Route? {
+        if let route = path.last, let owner = scope.owningStart(for: route) { return owner }
+        guard case .starting(let owner, let id) = path.last, owner == scope.key else { return nil }
+        if let next = scope.newWorkspace.restarted[id] { return .starting(owner, next) }
+        if scope.newWorkspace.rejectedID == id { return .createWorkspace(owner) }
+        guard let chat = scope.newWorkspace.finished[id]?.chat, scope.authorizes(.chat(chat)) else { return nil }
+        return .chat(chat)
+    }
+
     var body: some View {
         places
         #if DEBUG
         .overlay(alignment: .topTrailing) { OpeningControl(online: scope.chats.online) }
         .overlay(alignment: .top) {
-            if let probe = (scope.recovery as? CreationReplies)?.probe, !probe.report.isEmpty {
+            if let probe = StartUploadProbe.shared { StartUploadControls(probe: probe, scope: scope) }
+            if let probe = (scope.recovery as? CreationReplies)?.probe ?? FixtureTransport.shareProbe, !probe.report.isEmpty {
                 Text(verbatim: probe.report).font(.caption2).accessibilityIdentifier("new-session-transfer")
                     .allowsHitTesting(false)
             }
@@ -82,18 +144,31 @@ struct WorkspaceShell: View {
                 }
             }
         }
-        .onChange(of: link, initial: true) { _, destination in
-            guard let destination, destination.organizationID == scope.key.organizationID else { return }
-            entry = nil
-            sheet = nil
-            replaces = !path.isEmpty
-            path = [.workspace(scope.key.workspace(destination.workspaceID))]
-            link = nil
-        }
+        .onChange(of: session.entries.delivery, initial: true) { handleEntry() }
         .onChange(of: scope.newWorkspace.returnToField) {
             guard path.last == .creating(scope.key), scope.organization() != nil else { return }
             path[path.count - 1] = .createWorkspace(scope.key)
         }
+        .onChange(of: replacement, initial: true) { _, next in
+            guard let next, replacement == next, !path.isEmpty else { return }
+            if case .starting(_, let id) = path.last, let finish = scope.newWorkspace.finished[id], finish.focused {
+                writing = finish.chat
+            }
+            var swap = Transaction()
+            swap.disablesAnimations = true
+            withTransaction(swap) { path[path.count - 1] = next }
+        }
+        .onChange(of: scenePhase == .active && hasPath && scope.newWorkspace.loadedDraft && scope.canStartWorkspace, initial: true) { _, active in
+            scope.startsActive = active
+            if active { scope.resumeStarts() }
+        }
+        .task(id: scope.shareOptions) { await scope.publishShareOptions() }
+        .task(id: scenePhase == .active && hasPath && scope.newWorkspace.loadedDraft && scope.canReceiveShares && scope.chats.online) {
+            guard scenePhase == .active, hasPath, scope.newWorkspace.loadedDraft, scope.canReceiveShares,
+                  scope.chats.online else { return }
+            await scope.watchSharedStarts()
+        }
+        .onChange(of: scope.chats.online) { scope.resumeStarts() }
         .onChange(of: path) { routed(from: $0, to: $1) }
         // A shell made again starts with an empty path, which no change reports.
         .onAppear {
@@ -176,6 +251,7 @@ struct WorkspaceShell: View {
             if ProcessInfo.processInfo.arguments.contains("-fixture-reconnecting") { scope.chats.connection.stream(away: true) }
             if ProcessInfo.processInfo.arguments.contains("-fixture-offline") || OfflineLaunchTransport.enabled {
                 scope.chats.connectivity(online: false)
+                hasPath = true
                 return
             }
             // The phone's own network would bring an offline sample back at once.
@@ -184,6 +260,7 @@ struct WorkspaceShell: View {
             for await online in paths() {
                 let back = online && !scope.chats.online
                 scope.chats.connectivity(online: online)
+                hasPath = true
                 guard back else { continue }
                 session.native?.stream?.networkReturned()
                 Task {
@@ -205,9 +282,10 @@ struct WorkspaceShell: View {
             scope.chats.connection.stream(away: native.stream?.isAway ?? false)
             native.stream?.follow(targets)
         }
-        .task(id: scenePhase == .active ? VisibleRead(route: path.last, filter: path.isEmpty ? scope.workspaces.readFilter : nil) : nil) {
+        .task(id: scenePhase == .active ? VisibleRead(route: visibleRoute, filter: path.isEmpty ? scope.workspaces.readFilter : nil) : nil) {
             guard scenePhase == .active else { return }
-            await reads.open(path.last, in: scope, live: session.native != nil, stream: session.native?.stream)
+            guard path.isEmpty || visibleRoute != nil else { return }
+            await reads.open(visibleRoute, in: scope, live: session.native != nil, stream: session.native?.stream)
         }
     }
 }
@@ -265,14 +343,23 @@ extension WorkspaceShell {
     }
 
     @ViewBuilder private func destination(_ route: Route) -> some View {
-        if scope.authorizes(route) {
-            switch route {
+        if awaitingOwner(route) && scope.newWorkspace.storageProblem {
+            Button("Couldn’t save draft. Try again") { scope.newWorkspace.retrySaving() }.frame(minHeight: 44)
+        } else if !awaitingOwner(route), scope.authorizes(route) {
+            switch scope.owningStart(for: route) ?? route {
             case .createWorkspace:
                 WorkspaceCreator(scope: scope) { next in
                     // Only from the screen that asked: leaving it meanwhile keeps you where you went.
                     guard path.last == .createWorkspace(scope.key), scope.authorizes(next) else { return false }
                     path[path.count - 1] = next
                     return true
+                }
+            case .starting(_, let id):
+                if let item = scope.newWorkspace.starts.first(where: { $0.id == id }) {
+                    StartingSession(item: item, scope: scope) { next in
+                        guard path.last == route else { return }
+                        path[path.count - 1] = .starting(scope.key, next.id)
+                    }
                 }
             case .creating:
                 PendingSession(scope: scope) { chat in
@@ -305,6 +392,8 @@ extension WorkspaceShell {
                         .id(key)
                 }
             }
+        } else if awaitingOwner(route) {
+            Color.clear
         } else if case .chat = route {
             SessionGone(leave: leaveGone)
         } else {
@@ -344,7 +433,7 @@ extension WorkspaceShell {
 
     private var streamTargets: [AccountStreamTarget] {
         let open: ChatCacheKey.Workspace?
-        switch path.last {
+        switch visibleRoute {
         case .workspace(let key): open = key
         case .chat(let key): open = key.workspace
         default: open = nil
@@ -418,7 +507,7 @@ private struct VisibleRead: Equatable {
         case nil: await scope.workspaces.openHome(refresh: refreshHome)
         case .workspace(let key): await scope.workspaces.openWorkspace(key)
         case .chat: await chat?.open()
-        case .createWorkspace, .creating: break
+        case .createWorkspace, .creating, .starting: break
         }
     }
 

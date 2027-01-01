@@ -12,8 +12,29 @@ struct SessionMessageView: View {
     private var sender: String? { model.chat.senders[message.id] }
 
     var body: some View {
+        if message.text == SessionPlan.attached {
+            Group {
+                if let plan = model.store.newChatPlan, plan.id == message.id {
+                    NewChatPlanLine(transfer: plan)
+                        .contextMenu { SessionMessageMenu(message: message, model: model) }
+                } else {
+                    messageBody
+                }
+            }
+            .task(id: message.id) {
+                guard model.store.newChatPlan == nil,
+                      let plan = await NewChatPlan.read(model.key, cache: model.scope.cache),
+                      plan.id == message.id, model.scope.authorizes(.chat(model.key)) else { return }
+                model.store.newChatPlan = plan
+            }
+        } else {
+            messageBody
+        }
+    }
+
+    private var messageBody: some View {
         let isLarge = typeSize.isAccessibilitySize
-        VStack(alignment: .trailing, spacing: 5) {
+        return VStack(alignment: .trailing, spacing: 5) {
             if let sender { name(sender) }
             if !message.attachments.isEmpty { SessionAttachments(attachments: message.attachments, model: model) }
             if !message.text.isEmpty {
@@ -26,6 +47,17 @@ struct SessionMessageView: View {
         .animation(.easeOut(duration: 0.2), value: isOnItsWay)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(isOnItsWay ? "outgoing-message" : "message")
+        if let notice = model.store.startNotice, let line = notice.line,
+           (notice.firstID ?? firstMessage) == message.id {
+            Text(verbatim: line).boardFont(14).foregroundStyle(ZerosColor.secondary)
+                .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 2)
+                .accessibilityIdentifier("skipped-submodules")
+        }
+    }
+
+    private var firstMessage: String? {
+        guard let page = model.chat.page, page.startsHere else { return nil }
+        return page.items.first { if case .message = $0 { true } else { false } }?.id
     }
 
     private func bubble(isLarge: Bool) -> some View {

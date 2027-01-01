@@ -30,7 +30,6 @@ import build.zeros.core.rooms.Room
 import build.zeros.core.rooms.RoomState
 import build.zeros.core.send.ChatSender
 import build.zeros.core.send.MessageContent
-import build.zeros.core.send.PermissionMode
 import build.zeros.core.send.PromptSpeed
 import build.zeros.core.send.QueuedMessage
 import build.zeros.core.send.SendOptions
@@ -44,9 +43,9 @@ import build.zeros.core.send.followedBy
 import build.zeros.core.send.message
 import build.zeros.core.send.options
 import build.zeros.core.sharedCheckoutPath
-import build.zeros.core.transcripts.Handoff
 import build.zeros.session.above.AboveNotice
 import build.zeros.session.above.AboveState
+import build.zeros.session.newchat.ApprovedPlan
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -414,27 +413,23 @@ internal class OpenSession(
 
     /** Begins a session with a plan of this one. */
     fun implement(plan: DeskEvent.NewChat) {
+        if (!rooms.state.value.rights.canStart) return
+        val approved = ApprovedPlan(plan, composers.agentsFor(chat, link))
         val id = rooms.start()
-        val message = plan.content.message
         lasting.launch {
             val isSent =
                 unlessLeft(false) {
-                    val start = options(newChat = true) ?: return@unlessLeft false
-                    val options = (plan.options ?: start).copy(permissionMode = PermissionMode.FullAccess, speed = null)
-                    val sender = home.desk(workspaceId, id).sender
-                    sender.send(message.message(checkoutPath()), options) is SendResult.Saved
+                    if (!isCurrent || !rooms.state.value.rights.canStart) return@unlessLeft false
+                    approved.send(home.desk(workspaceId, id).sender, checkoutPath())
                 }
-            if (!isSent) composers.drafts.change(chat.copy(chatId = id)) { message.followedBy(it) }
+            if (!isSent) composers.drafts.change(chat.copy(chatId = id)) { approved.message.followedBy(it) }
         }
     }
 
     /** What the session ran with, or what a new one begins with while nobody knows the agents of the workspace. */
-    private fun options(
-        choice: AgentChoice? = null,
-        newChat: Boolean = false,
-    ): SendOptions? {
+    private fun options(choice: AgentChoice? = null): SendOptions? {
         val room = rooms.state.value.room(chat.chatId)
-        if (newChat || room?.isNew != false) {
+        if (room?.isNew != false) {
             val agents = composers.agentsFor(chat, link)
             if (agents != null) return agents.choice?.let { (choice ?: it).options }
         }
@@ -480,12 +475,6 @@ internal class OpenSession(
     }
 
     override fun startChat(choice: AgentChoice?) = start(newChat(), choice)
-
-    fun startSideChat(handoff: Handoff) {
-        val next = newChat()
-        composers.drafts.change(next) { it.copy(handoff = handoff) }
-        start(next, null)
-    }
 
     override fun switchAgent(
         choice: AgentChoice,

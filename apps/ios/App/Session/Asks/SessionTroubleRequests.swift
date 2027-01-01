@@ -3,6 +3,7 @@ import ZerosCore
 
 /// The few requests that the buttons on a trouble's card need, beside sending a message.
 nonisolated protocol SessionTroubleRequests: Sendable {
+    func stopWorkspace(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse
     /// Wakes a stopped workspace.
     func startWorkspace(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse
     /// Starts a failed workspace again. The server refuses it (`workspace_not_recoverable`) where that can't help.
@@ -16,6 +17,10 @@ nonisolated protocol SessionTroubleRequests: Sendable {
 /// Reading scripts in tests that never use these. `@concurrent`, because an actor that takes one of these from here crashes
 /// as it is called when Xcode 27.0 built it.
 extension SessionTroubleRequests {
+    @concurrent nonisolated func stopWorkspace(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
+        throw ShellError.missingFixture
+    }
+
     @concurrent nonisolated func startWorkspace(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
         throw ShellError.missingFixture
     }
@@ -40,6 +45,20 @@ extension CloudWorkspaceDocument {
 }
 
 extension LiveTransport {
+    func stopWorkspace(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
+        var request = try URLRequest(url: workspace(key).appending(path: "stop"))
+        request.httpMethod = "POST"
+        let reply: CloudWorkspaceResponse
+        do { reply = try await read(.stopWorkspace, request, key.account) }
+        catch let error as AuthHTTPError where [403, 404].contains(error.status) {
+            throw CloudRefusal(status: error.status, code: error.code ?? "unavailable")
+        }
+        guard reply.workspace.id == key.workspaceID, reply.workspace.organizationId == key.organizationID else {
+            throw ShellError.mismatchedOwner
+        }
+        return reply
+    }
+
     func startWorkspace(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
         try await change(.start, "start", key)
     }

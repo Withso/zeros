@@ -182,6 +182,7 @@ for (const { name, contract } of clientContracts("ios")) {
         if (String(value) === "https://storage.example.test/build-log") return new Response("Build failed");
         const review = reviewAnswer(pathname, f.workspace.branch);
         if (review) return Response.json(review);
+        if (pathname.endsWith("/branches/topic")) return Response.json({ ...head, name: "topic" });
         if (pathname.endsWith("/branches")) return Response.json([head]);
         return pathname.endsWith("/branches/main") ? Response.json(head) : github(value, init);
       });
@@ -201,6 +202,32 @@ for (const { name, contract } of clientContracts("ios")) {
     });
     afterEach(async () => { await f?.close(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
     afterAll(() => pool.end());
+
+    if (name === "ios-next") it("distinguishes an unchanged creation from a stopped base wait", async () => {
+      const stop = contract.entries.find(entry => entry.id === "workspaces.stop");
+      expect(stop).toMatchObject({ method: "POST", path: "/v1/cloud-v2/workspaces/{workspaceId}/stop" });
+      const values = { workspaceId: f.workspace.id, requestId: crypto.randomUUID() };
+      const call = () => f.call(fill(stop!.path, values, stop!.id, encodeURI), stop!.method,
+        stop!.body, f.creator, fill(stop!.headers, values, stop!.id));
+      await pool.query(`UPDATE cloud_v2_workspaces SET state='creating', boat_sandbox_id=NULL,
+        worker_token_hash=NULL, waiting_for_base_at=NULL WHERE id=$1`, [f.workspace.id]);
+      const unchanged = await call();
+      expect(unchanged.status).toBe(200);
+      expect(await unchanged.json()).toMatchObject({
+        workspace: { id: f.workspace.id, state: "creating", personStoppedAt: expect.any(String) },
+      });
+      await pool.query("UPDATE cloud_v2_workspaces SET waiting_for_base_at=clock_timestamp() WHERE id=$1", [f.workspace.id]);
+      const moved = await call();
+      expect(moved.status).toBe(202);
+      const proof = { workspace: { id: f.workspace.id, state: "failed", errorCode: "cloud_create_stopped" } };
+      expect(await moved.json()).toMatchObject(proof);
+      expect((await call()).status).toBe(200);
+      const detail = contract.entries.find(entry => entry.id === "workspaces.get")!;
+      const read = await f.call(fill(detail.path, values, detail.id, encodeURI), detail.method, undefined, f.creator, detail.headers);
+      const body = await read.json();
+      expect(body).toMatchObject(proof);
+      expect(rejected(detail.response, body)).toEqual([]);
+    });
 
     it.each(contract.entries.map(entry => [entry.id, entry] as const))("%s", async (_id, entry) => {
       if (entry.id === "chats.tools") await f.cp.routes.chatTools!.put(f.organizationId, f.creator.id, crypto.randomUUID(), {
@@ -233,11 +260,18 @@ for (const { name, contract } of clientContracts("ios")) {
       const response = await f.call(route, entry.method, request, f.creator, fill(entry.headers, values, entry.id));
       const body: unknown = await response.json().catch(() => null);
       expect(response.status, `${entry.id} answered ${JSON.stringify(body)}`).toBeLessThan(300);
-      if (entry.id === "projects.multiple" || entry.id === "projects.single") {
+      if (["projects.multiple", "projects.single", "projects.branch", "projects.pull"].includes(entry.id)) {
         const replay = await f.call(fill(entry.path, values, entry.id, encodeURI), entry.method,
           fill(entry.body, values, entry.id), f.creator, fill(entry.headers, values, entry.id));
         expect(replay.status).toBe(201);
         expect(await replay.json()).toEqual(body);
+        if (entry.id === "projects.branch" || entry.id === "projects.pull") {
+          const pull = entry.id === "projects.pull";
+          const id = (body as { workspace: { id: string } }).workspace.id;
+          const { rows } = await pool.query("SELECT branch, base_branch, source_existing FROM cloud_v2_workspaces WHERE id=$1", [id]);
+          expect(rows).toEqual([{ branch: pull ? "topic" : expect.not.stringMatching(/^topic$/),
+            base_branch: pull ? "main" : "topic", source_existing: pull }]);
+        }
         if (entry.id === "projects.multiple") {
           expect(body).toMatchObject({ workspace: { projectId } });
           // The receipt has no list of checkouts. Check what was committed while the old computer was active.

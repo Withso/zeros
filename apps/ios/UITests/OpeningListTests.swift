@@ -138,9 +138,11 @@ final class OpeningListTests: SessionAsksCase {
         let title = app.buttons["session-title"].firstMatch
         press(title)
         press(app.buttons["New chat"].firstMatch)
-        XCTAssertTrue(eventually { title.label == "New chat" })
-        write("Check the notebook and the tests again", in: app)
-        press(app.buttons["composer-send"])
+        let heading = app.staticTexts["new-chat-title"]
+        XCTAssertTrue(heading.waitForExistence(timeout: 5))
+        XCTAssertEqual(heading.label, "New chat")
+        type("Check the notebook and the tests again", into: app.textViews["workspace-draft"])
+        press(app.buttons["create-workspace"])
         XCTAssertTrue(eventually(12) { (title.value as? String)?.contains("Check the notebook and the tests") == true })
         press(title)
         press(app.buttons["All chats"].firstMatch)
@@ -219,7 +221,8 @@ final class OpeningListTests: SessionAsksCase {
         press(app.buttons["composer-field"])
         let field = app.textViews["composer-text"].firstMatch
         XCTAssertTrue(eventually { field.exists && field.value(forKey: "hasKeyboardFocus") as? Bool == true })
-        app.typeKey("v", modifierFlags: .command)
+        hold(field)
+        press(app.descendants(matching: .any)["Paste"].firstMatch)
         let pasted = words(app, "Pasted text")
         XCTAssertTrue(pasted.waitForExistence(timeout: 5))
         press(event)

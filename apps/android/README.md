@@ -76,6 +76,7 @@ certificate, both as PEM. Only the job that signs sees it, on a machine where ne
   Never add a link scheme of the app's own for it, because any other app can claim the same one. The web address names the
   app and the fingerprints of Google Play's signing keys (`androidAppLinks`): a new key goes there before the first build
   that is signed with it.
+- Unlike the secret-bearing sign-in answer, the Mac’s `zeros-alpha://create` link only supplies untrusted text for a local draft.
 - Only the server's answer that this version no longer works shows the update card. A normal update never interrupts.
 - Back leads one step up, through `ZerosBack` or `ZerosMenu`, which show where it leads while a finger swipes. A plain
   `BackHandler` shows nothing until it is too late to turn round.

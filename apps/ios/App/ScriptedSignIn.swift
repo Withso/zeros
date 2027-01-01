@@ -13,8 +13,8 @@ private actor SignInScript {
     /// -scripted-deletion: the account waits for its deletion until it is restored.
     private var deletion = ProcessInfo.processInfo.arguments.contains("-scripted-deletion") ? UUID().uuidString : nil
 
-    /// -scripted-outdated: Home reads the fixture workspaces, until New workspace asks for its repositories. From then on
-    /// the server refuses this version.
+    /// With -scripted-outdated, Home reads the fixture workspaces. Once New session asks for projects
+    /// or repositories, the server refuses this version.
     static let goesOutdated = ProcessInfo.processInfo.arguments.contains("-scripted-outdated")
     private var outdated = false
 
@@ -25,7 +25,7 @@ private actor SignInScript {
         let json: [String: Any]
         var status = 200
         if Self.goesOutdated, url.path.hasPrefix("/v1/") {
-            if url.path.hasSuffix("/repositories") { outdated = true }
+            if url.path.hasSuffix("/repositories") || url.path.hasSuffix("/cloud-projects") { outdated = true }
             let answers = ["/v1/me": "FixtureIdentity", "/v1/cloud-v2/workspaces": "FixtureWorkspaces"]
             guard outdated || answers[url.path] != nil else { throw AuthFailure.unavailable }
             let answer = outdated ? nil : Bundle.main.url(forResource: answers[url.path], withExtension: "json")

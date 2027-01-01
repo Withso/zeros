@@ -24,9 +24,9 @@ actor LiveTransport: ShellTransport {
     }
 
     func read<T: Decodable & Sendable>(_ route: CloudReadRoute, _ request: URLRequest,
-                                              _ owner: ChatCacheKey.Account) async throws -> T {
+                                       _ owner: ChatCacheKey.Account, beforeSend: @Sendable () throws -> Void = {}) async throws -> T {
         do {
-            let data = try await auth.cloudRead(request, owner: owner, route: route)
+            let data = try await auth.cloudRead(request, owner: owner, route: route, beforeSend: beforeSend)
             return try JSONDecoder().decode(T.self, from: data)
         } catch let error as AuthFailure {
             switch error {
@@ -118,18 +118,26 @@ actor LiveTransport: ShellTransport {
 
     func createWorkspace(_ owner: OrganizationKey, _ create: CloudWorkspaceCreateRequest, key: String) async throws
         -> CloudWorkspaceCreateReply {
-        guard create.organizationId == owner.organizationID, create.isValid else { throw ShellError.mismatchedOwner }
+        var intent = CloudCreateIntent()
+        _ = intent.key(for: create) { key }
+        return try await createWorkspace(owner, intent: intent)
+    }
+
+    func createWorkspace(_ owner: OrganizationKey, intent: CloudCreateIntent,
+                         beforePost: @Sendable () throws -> Void = {}) async throws -> CloudWorkspaceCreateReply {
+        guard let create = intent.request, let key = intent.key, let body = intent.body,
+              create.organizationId == owner.organizationID, create.isValid,
+              try JSONDecoder().decode(CloudWorkspaceCreateRequest.self, from: body) == create
+        else { throw ShellError.mismatchedOwner }
         var request = CloudWorkspaceAPI.request(to: list)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(key, forHTTPHeaderField: "Idempotency-Key")
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .sortedKeys
-        request.httpBody = try encoder.encode(create)
+        request.httpBody = body
         let reply: CloudWorkspaceCreateReply
-        do { reply = try await read(.create, request, owner.account) }
+        do { reply = try await read(.create, request, owner.account, beforeSend: beforePost) }
         catch let error as AuthHTTPError where (400..<500).contains(error.status) {
-            throw CloudRefusal(status: error.status, code: error.code ?? "unavailable", repository: error.repository)
+            throw CloudRefusal(status: error.status, code: error.code ?? "unavailable", repository: error.repository, branch: error.branch)
         }
         guard reply.workspace.organizationId == owner.organizationID else { throw ShellError.mismatchedOwner }
         return reply

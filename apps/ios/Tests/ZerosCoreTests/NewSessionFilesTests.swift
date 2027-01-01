@@ -96,4 +96,36 @@ struct NewSessionFilesTests {
         #expect(kept.text.string == " first after" && kept.items == [later])
         #expect(try await twice.sendQueue(chat).isEmpty)
     }
+
+    @Test func twoStartsKeepSeparateTransferMarkersAcrossTwoLaunches() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = GRDBChatCache(directory: root)
+        let scope = SavedReadScope.organization("org")
+        let chats = ["one", "two"].map {
+            ChatCacheKey(environment: "fixture", accountID: "person", organizationID: "org", workspaceID: $0, chatID: $0)
+        }
+        let account = chats[0].workspace.account
+        let headers = try chats.map { chat -> [String: Any] in
+            ["destination": try JSONSerialization.jsonObject(with: JSONEncoder().encode(chat)),
+             "receipt": chat.chatID, "waiting": [["id": chat.chatID]]]
+        }
+        let data = try JSONSerialization.data(withJSONObject: ["waiting": [], "starts": headers])
+        try await cache.save([SavedReadChange("newSession.v1", in: scope, value: data)], of: account, at: Date())
+        for chat in chats {
+            let id = chat.chatID
+            let request = CloudPromptRequest(chatId: id, userMessageId: id, agentId: .claude,
+                                             prompt: [.text(text: "hello", annotations: nil)], startedAt: 1_790_000_000_000)
+            var queue = ChatSendQueue()
+            queue.enqueue(QueuedSend(try CloudPendingSend(request), id: id, text: "hello", createdAt: Date()))
+            try await cache.save(queue, for: chat)
+            try await cache.save(ChatSendQueue(), for: chat)
+        }
+        for _ in 0..<2 {
+            let disk = GRDBChatCache(directory: root)
+            let saved = try #require(try await disk.savedRead("newSession.sent.v1", in: scope, of: account))
+            let ids = try JSONDecoder().decode([String: Set<String>].self, from: saved.value)
+            #expect(ids == ["one": ["one"], "two": ["two"]])
+        }
+    }
 }

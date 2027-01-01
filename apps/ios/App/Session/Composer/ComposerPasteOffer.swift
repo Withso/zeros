@@ -45,8 +45,14 @@ import Observation
     }
 
     /// A chat opened, or you came back to it.
-    @discardableResult func look() -> Task<Void, Never> {
+    @discardableResult func look(afterSend: Bool = false) -> Task<Void, Never> {
         visit += 1
+        // The count can advance between Send and the new field appearing, still
+        // in the same visit. A slow answer must leave the next visit alone.
+        if afterSend {
+            close()
+            return checkForReplacement()
+        }
         let before = closes
         return ask { offer, now in
             let fresh = offer.seen.map { $0 != now.count } ?? false
@@ -63,6 +69,13 @@ import Observation
             if !now.isPicture || offer.pending != now.count { offer.pending = nil }
             offer.seen = now.count
         }
+    }
+
+    /// A workspace send can precede the chat's first clipboard check. Count the
+    /// current picture as seen, including when that check is still in flight.
+    func sentFromWorkspace() {
+        close()
+        _ = ask { offer, now in offer.seen = now.count }
     }
 
     func close() {

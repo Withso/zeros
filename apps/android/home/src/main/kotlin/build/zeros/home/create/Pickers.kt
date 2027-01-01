@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -25,6 +27,7 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -36,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -330,16 +334,19 @@ private fun SourceTab(
     onSelect: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val touches = remember { MutableInteractionSource() }
     Box(
         modifier
             .heightIn(min = 48.dp)
-            .selectable(chosen, role = Role.RadioButton, onClick = onSelect),
+            .selectable(chosen, touches, indication = null, role = Role.RadioButton, onClick = onSelect),
         Alignment.Center,
     ) {
         Box(
             Modifier
                 .heightIn(min = 34.dp)
-                .then(if (chosen) Modifier.background(ZerosColors.selectedBg, CircleShape) else Modifier)
+                .clip(CircleShape)
+                .background(if (chosen) ZerosColors.selectedBg else Color.Transparent)
+                .indication(touches, ripple())
                 .padding(horizontal = 13.dp),
             Alignment.Center,
         ) {

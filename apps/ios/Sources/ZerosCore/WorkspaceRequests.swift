@@ -58,7 +58,7 @@ public struct WorkspaceCall: Sendable, Equatable {
     static let readingOperations: Set<String> = [
         "artifact.get", "artifact.list", "chats.changes", "chats.list", "chats.summariesForFolder", "file.ignored",
         "file.read", "file.readRange", "file.tree", "fs.listDir", "git.blame", "git.branches", "git.changeCounts",
-        "git.changeLineCounts", "git.changeTarget", "git.diff", "git.hasChanges", "git.listAllBranches", "git.log",
+        "git.changeLineCounts", "git.diff", "git.hasChanges", "git.listAllBranches", "git.log",
         "git.remoteBranches", "git.repoBranchCatalog", "git.show", "git.stashList", "git.status", "git.tagList",
         "messages.changes", "messages.rowPart", "messages.search", "messages.window", "messages.windowOlder",
         "messages.windowPart", "model.list", "repository.list", "settings.read", "settings.resolve", "skills.list",

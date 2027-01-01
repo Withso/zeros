@@ -3,10 +3,17 @@ import ZerosCore
 
 /// The immutable destination for the waiting message IDs. The field can already hold a different draft.
 nonisolated struct NewSessionProjectReceipt: Codable, Sendable {
-    let intent: CloudCreateIntent
+    private(set) var intent: CloudCreateIntent
     let project: CloudProject?
     let branch: String?
     let agentName: String?
+    var workspace: ChatCacheKey.Workspace?
+    var sessionID: String?
+    var keepingDraft: Bool?
+    var starts: [NewSessionStartSelection]?
+    var targets: [String: NewSessionStartTarget]?
+    var replacements: [String: String]?
+    var targetIssue: NewSessionStartSelection?
     var correctionWorkspaceID: String?
     private let agent: String?
     private let model: String?
@@ -31,8 +38,23 @@ nonisolated struct NewSessionProjectReceipt: Codable, Sendable {
         return AgentChoice(agent: agent, model: model, effort: effort, speed: speed, permissionMode: permission ?? "")
     }
 
+    /// Old receipts stored the exact request and key. Their transport used sorted JSON as well.
+    mutating func pinLegacyBody() {
+        guard intent.body == nil, let request = intent.request, let key = intent.key else { return }
+        var pinned = CloudCreateIntent()
+        _ = pinned.key(for: request) { key }
+        intent = pinned
+    }
+
     func replacingAgent(with choice: AgentChoice, name: String) -> Self {
         var next = Self(intent, project: project, branch: branch, agentName: name, choice: choice)
+        next.workspace = workspace
+        next.sessionID = sessionID
+        next.keepingDraft = keepingDraft
+        next.starts = starts
+        next.targets = targets
+        next.replacements = replacements
+        next.targetIssue = targetIssue
         next.correctionWorkspaceID = correctionWorkspaceID
         return next
     }

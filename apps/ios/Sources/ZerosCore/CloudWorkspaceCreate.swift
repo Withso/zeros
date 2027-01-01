@@ -9,15 +9,18 @@ public struct CloudWorkspaceCreateRequest: Codable, Sendable, Equatable {
     public let organizationId: String
     private let single: String?
     public let baseBranch: String?
+    public let sourceBranch: String?
     public let projectId: String?
     public let repositories: [Base]?
 
     /// For the pending session's label only. A project with several checkouts has no single repository on the wire.
     public var repository: String { single ?? repositories?.first?.repository ?? "" }
 
-    public init(organizationId: String, repository: String, baseBranch: String? = nil, projectId: String? = nil) {
+    public init(organizationId: String, repository: String, baseBranch: String? = nil, projectId: String? = nil,
+                sourceBranch: String? = nil) {
         self.organizationId = organizationId
         self.single = repository
+        self.sourceBranch = sourceBranch
         self.baseBranch = baseBranch
         self.projectId = projectId
         self.repositories = nil
@@ -29,11 +32,16 @@ public struct CloudWorkspaceCreateRequest: Codable, Sendable, Equatable {
         self.repositories = repositories
         self.baseBranch = nil
         self.single = nil
+        self.sourceBranch = nil
     }
 
     public var isValid: Bool {
         guard UUID(uuidString: organizationId) != nil else { return false }
         if let projectId, UUID(uuidString: projectId) == nil { return false }
+        if let sourceBranch {
+            guard let single, let baseBranch, sourceBranch != baseBranch,
+                  Self.valid(single, baseBranch: sourceBranch) else { return false }
+        }
         if let single { return repositories == nil && Self.valid(single, baseBranch: baseBranch) }
         guard let repositories, projectId != nil, baseBranch == nil, repositories.count <= 10,
               Set(repositories.map { $0.repository.lowercased() }).count == repositories.count else { return false }
@@ -58,7 +66,7 @@ public struct CloudWorkspaceCreateRequest: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case organizationId, single = "repository", baseBranch, projectId, repositories
+        case organizationId, single = "repository", baseBranch, sourceBranch, projectId, repositories
     }
 }
 
@@ -66,6 +74,7 @@ public struct CloudWorkspaceCreateReply: Codable, Sendable {
     public let workspace: CloudWorkspaceDocument
     /// The one sentence naming submodules the create skipped; absent when none.
     public let submoduleNotice: String?
+    public let unreadableSubmoduleCount: Int?
 }
 
 /// GET /v1/cloud-v2/organizations/{org}/github/repositories/{owner}/{name}/branches, read as the organization's cloud
@@ -90,12 +99,16 @@ public struct CloudSourceBranches: Codable, Sendable {
 public struct CloudCreateIntent: Codable, Sendable, Equatable {
     public private(set) var request: CloudWorkspaceCreateRequest?
     public private(set) var key: String?
+    public private(set) var body: Data?
 
     public init() {}
 
     public mutating func key(for request: CloudWorkspaceCreateRequest, fresh: () -> String) -> String {
         if let key, self.request == request { return key }
         let next = fresh()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        body = try? encoder.encode(request)
         self.request = request
         key = next
         return next
@@ -105,6 +118,7 @@ public struct CloudCreateIntent: Codable, Sendable, Equatable {
     public mutating func finish() {
         request = nil
         key = nil
+        body = nil
     }
 }
 

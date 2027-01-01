@@ -8,6 +8,7 @@ import android.view.KeyboardShortcutGroup
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
@@ -15,7 +16,10 @@ import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.isFocused
+import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -32,6 +36,7 @@ import androidx.compose.ui.unit.height
 import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import build.zeros.android.session.workspace.pictureWithDialogs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -70,6 +75,53 @@ class SampleActivityTest {
         val groups = mutableListOf<KeyboardShortcutGroup>()
         compose.runOnUiThread { compose.activity.onProvideKeyboardShortcuts(groups, null, 0) }
         return groups.filter { it.label == "Message" }
+    }
+
+    @Test
+    fun sendFromHomeStartsAnAgentInANewWorkspace() {
+        assertTrue(BuildConfig.NEW_SESSION)
+        waitFor(hasText(WORKSPACE))
+        val hint = "Plan, ask, build…"
+        compose.onNodeWithText(hint).assertIsDisplayed()
+        Screenshots.save(compose.pictureWithDialogs(), "sample-home")
+        compose.onNodeWithText(hint).performClick()
+        waitFor(hasSetTextAction())
+        compose.onNodeWithText("New session").assertIsDisplayed()
+        val words = "Shorten the empty state on Home to one line"
+        compose.onNode(hasSetTextAction()).performTextInput(words)
+        val send = hasContentDescription("Send") and isEnabled()
+        waitFor(send)
+        Screenshots.save(compose.pictureWithDialogs(), "sample-new-session")
+        compose.onNode(send).performClick()
+
+        val creating = hasText("Creating the workspace…", substring = true)
+        waitFor(creating or hasText("Thinking"))
+        if (compose.onNode(creating).isDisplayed()) {
+            Screenshots.save(compose.pictureWithDialogs(), "sample-creating")
+        }
+        waitFor(hasText("Thinking"))
+        waitFor(hasText(words) and !hasSetTextAction())
+        waitFor(hasContentDescription("Stop the agent") and isEnabled())
+        compose.onNodeWithText("Thinking").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Stop the agent").assertIsDisplayed()
+        compose.onNode(creating).assertDoesNotExist()
+        compose.onNodeWithText("New workspace").assertDoesNotExist()
+        compose.onNodeWithText("Loader on both phones", substring = true).assertDoesNotExist()
+        compose.onAllNodes(hasText(words)).assertCountEquals(1)
+        compose.onNode(hasText(words) and !hasSetTextAction()).assertIsDisplayed()
+
+        val title = "Shorten the empty state on Home"
+        compose.onNodeWithText(title).performClick()
+        waitFor(hasText(title) and isSelected())
+        compose.pressBack()
+        compose.onNode(hasText(title) and hasText("zeros")).assertIsDisplayed()
+        Screenshots.save(compose.pictureWithDialogs(), "sample-agent-working")
+
+        compose.onNodeWithContentDescription("More").performClick()
+        compose.onNodeWithText("Rename").performClick()
+        compose.onNodeWithContentDescription("Name").performTextReplacement("Home copy")
+        compose.onNodeWithText("Save").performClick()
+        waitFor(hasText(title) and hasText("zeros · Home copy"))
     }
 
     @Test
@@ -260,8 +312,9 @@ class SampleActivityTest {
         waitFor(hasText(WORKSPACE))
         compose.onNodeWithText(WORKSPACE).performClick()
         waitFor(hasContentDescription("More"))
-        pickMore("New chat")
-        waitFor(hasText("zeros · New chat"))
+        compose.onNode(hasSetTextAction()).performTextInput("/clear")
+        compose.onNodeWithContentDescription("Send").performClick()
+        waitFor(hasText(WORKSPACE) and hasText("zeros"))
         compose.onNode(hasSetTextAction()).performTextInput("Try the new easing")
         waitFor(hasText("Try the new easing"))
         pickMore("Close chat")
@@ -271,7 +324,7 @@ class SampleActivityTest {
         compose.onNodeWithText("Try the new easing").assertDoesNotExist()
         compose.onNodeWithText("Undo").performClick()
         waitFor(hasText("Try the new easing"))
-        compose.onNodeWithText("zeros · New chat").assertExists()
+        compose.onNode(hasText(WORKSPACE) and hasText("zeros")).assertExists()
     }
 
     private companion object {

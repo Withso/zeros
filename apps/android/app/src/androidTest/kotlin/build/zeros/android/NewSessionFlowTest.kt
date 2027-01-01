@@ -3,13 +3,21 @@ package build.zeros.android
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.ViewConfiguration
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.PixelMap
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -19,8 +27,10 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -43,6 +53,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -230,6 +241,55 @@ class NewSessionFlowTest {
         field().assertTextContains(words)
     }
 
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun sourceTabsKeepFeedbackInsideThePillAndAcceptEdgeTaps() {
+        open()
+        ready()
+        tap("Library")
+        tap("Start from")
+        text("Branches").assertIsSelected()
+        val tabs = listOf("Pull requests", "Branches")
+        val inset = with(compose.density) { 2.dp.roundToPx() }
+        val corner = with(compose.density) { 11.dp.roundToPx() }
+        val inside = with(compose.density) { 8.dp.roundToPx() }
+
+        fun checkEdges(
+            idle: PixelMap,
+            active: PixelMap,
+        ) {
+            assertEquals(idle[idle.width / 2, inset], active[active.width / 2, inset])
+            assertEquals(idle[inset, corner], active[inset, corner])
+        }
+
+        // Compare both hover states before a touch ripple can affect the baseline.
+        val resting = tabs.associateWith { text(it).assertHeightIsAtLeast(48.dp).captureToImage().toPixelMap() }
+        for (name in tabs) {
+            val tab = text(name)
+            val idle = resting.getValue(name)
+            tab.performMouseInput { enter(center) }
+            try {
+                compose.mainClock.advanceTimeByFrame()
+                val hovered = tab.captureToImage().toPixelMap()
+                checkEdges(idle, hovered)
+                assertNotEquals(name, idle[inside, idle.height / 2], hovered[inside, hovered.height / 2])
+            } finally {
+                tab.performMouseInput { exit() }
+            }
+        }
+        for (name in tabs) {
+            val tab = text(name)
+            tab.performTouchInput { down(Offset(center.x, 2.dp.toPx())) }
+            try {
+                compose.mainClock.advanceTimeBy(ViewConfiguration.getLongPressTimeout().toLong())
+                checkEdges(resting.getValue(name), tab.captureToImage().toPixelMap())
+            } finally {
+                tab.performTouchInput { up() }
+            }
+            tab.assertIsSelected()
+        }
+    }
+
     @Test
     fun holdKeepsTheWordsAndContinuesOnlyALocalPull() {
         val accepted = mutableListOf<Pair<CreateDraft, Boolean>>()
@@ -353,12 +413,15 @@ class NewSessionFlowTest {
             }
         }
         compose.onNode(hasText("Folder9") and !hasSetTextAction()).performClick()
-        app.waitUntil { text("Choose project").isDisplayed() }
+        app.waitUntil { text("Your GitHub access doesn’t include folder9.").isDisplayed() }
+        text("Folder9").assertIsDisplayed()
         button("Send").assertIsNotEnabled()
         field().assertTextContains(words)
         setup.denied = null
         button("Close").performClick()
         tap(words)
+        app.waitUntil { text("Choose project").isDisplayed() }
+        button("Send").assertIsNotEnabled()
         tap("Choose project")
         tap("All projects")
         field().performTextInput("Folder9")
@@ -502,7 +565,8 @@ class NewSessionFlowTest {
                 setup.denied = "sample/library"
             }.isEmpty(),
         )
-        text("Choose project").assertIsDisplayed()
+        text("Library").assertIsDisplayed()
+        text("Your GitHub access doesn’t include library.").assertIsDisplayed()
         button("Send").assertIsNotEnabled()
     }
 
@@ -671,7 +735,49 @@ class NewSessionFlowTest {
         text("Library, No access to library").assertIsNotEnabled()
         compose.pressBack()
         compose.pressBack()
-        text("Choose project").assertIsDisplayed()
+        text("Library").assertIsDisplayed()
+        button("Send").assertIsNotEnabled()
+        field().assertTextContains(words)
+    }
+
+    @Test
+    fun aDeniedProjectCanBeReplacedWithoutLosingTheDraft() {
+        val mobile = SampleProject("Mobile", listOf("sample/android", "sample/api"))
+        setup.projects = listOf(mobile)
+        open()
+        app.waitUntil { text("Mobile").isDisplayed() }
+        setup.denied = "sample/api"
+        button("Close").performClick()
+        setup.projects += SampleProject("Library")
+        tap(words)
+        app.waitUntil { text("Your GitHub access doesn’t include api.").isDisplayed() }
+        button("Send").assertIsNotEnabled()
+        tap("Mobile")
+        text("Mobile, No access to api").assertIsNotEnabled()
+        text("Start from").assertDoesNotExist()
+        tap("Library")
+        ready()
+        field().assertTextContains(words)
+        text("Your GitHub access doesn’t include api.").assertDoesNotExist()
+    }
+
+    @Test
+    fun accessReturningDoesNotSelectTheBlockedProject() {
+        setup.projects = listOf(SampleProject("Mobile", listOf("sample/android", "sample/api")))
+        setup.denied = "sample/api"
+        open()
+        val warning = "Your GitHub access doesn’t include api."
+        app.waitUntil { text(warning).isDisplayed() }
+        button("Close").performClick()
+        tap(words)
+        text("Mobile").assertIsDisplayed()
+        text(warning).assertIsDisplayed()
+        button("Close").performClick()
+        setup.denied = null
+        tap(words)
+        app.waitUntil { text("Choose project").isDisplayed() }
+        text(warning).assertDoesNotExist()
+        button("Send").assertIsNotEnabled()
         field().assertTextContains(words)
     }
 

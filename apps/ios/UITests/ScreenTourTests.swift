@@ -323,9 +323,11 @@ final class ScreenTourTests: XCTestCase {
             app.buttons["create-workspace"].tap()
             let card = app.buttons["pending-card"]
             _ = card.waitForExistence(timeout: 10)
-            if argument == "-fixture-slow-create" { XCTAssertTrue(card.label.contains("Creating workspace"), card.label) }
+            if argument == "-fixture-slow-create" { XCTAssertTrue(card.label.contains("Creating the workspace…"), card.label) }
             // As on the board, the card is open on the message that wasn't sent.
-            if argument == "-fixture-create-unreachable", app.buttons["retry-create"].waitForExistence(timeout: 10) {
+            if argument == "-fixture-create-unreachable" {
+                XCTAssertTrue(app.buttons["retry-create"].waitForExistence(timeout: 10))
+                XCTAssertTrue(card.label.contains("Not sure if it was made"))
                 card.tap()
             }
             shoot(app, name, settled: card)

@@ -78,7 +78,10 @@ struct SessionScreen: View {
                 ToolbarItem(placement: .topBarTrailing) { SessionMoreMenu(model: model) }
             }
             .sessionWorkspace(model)
-            .sheet(item: $model.sheet, onDismiss: model.closedPill) { $0.content().sessionOver(model, inSheet: true) }
+            // A full-screen presentation can leave the presenting scroll view in the accessibility tree.
+            .accessibilityHidden(model.showsNewChat)
+            .sheet(item: $model.sheet, onDismiss: model.leftSheet) { $0.content().sessionOver(model, inSheet: true) }
+            .fullScreenCover(isPresented: $model.showsNewChat) { NewChatPage(model: model) }
             .sessionOver(model, inSheet: false)
             .navigationDestination(item: $model.pushed) { $0.content() }
             .environment(model)
@@ -107,6 +110,9 @@ struct SessionScreen: View {
                 if !working { refreshPlan() }
             }
             .task(id: store.key) {
+                #if DEBUG
+                NewChatFixtureStream.enter(model)
+                #endif
                 let workspaces = model.workspaces, workspace = model.workspace
                 let refresh = workspaces.agentOptions(workspace)?.loading == false && model.canWrite
                 async let options: Void = workspaces.loadAgentOptions(workspace, again: refresh)

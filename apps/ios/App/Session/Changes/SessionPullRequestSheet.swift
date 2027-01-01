@@ -194,25 +194,24 @@ struct SessionPullRequestSheet: View {
     }
 
     @ViewBuilder private func files(_ pull: PullRequestWork, compact: Bool) -> some View {
-        let work = model.work.changes.files(for: pull)
-        let count = work?.files.count ?? savedCount(pull)
-        let added = work?.knownAdditions
-        let removed = work?.knownDeletions
+        let totals = model.statusTotals(for: pull)
+        let lines = totals.lines
         NavigationLink(value: Route.files(pull.repository)) {
             LabeledContent("Files changed") {
-                if let count { Text(verbatim: String(count)) }
+                if let count = totals.files { Text(verbatim: String(count)) }
             }
         }
+        .accessibilityLabel("Files changed")
+        .accessibilityValue(Text(verbatim: totals.files.map(String.init) ?? ""))
         .accessibilityHint("Shows workspace changes")
         .accessibilityIdentifier("status-files")
-        if !compact, (added ?? 0) > 0 || (removed ?? 0) > 0 {
-            LabeledContent("Lines changed") { SessionLineCounts(added: added, removed: removed, rowStyle: true) }
+        if !compact, lines != .none {
+            LabeledContent("Lines changed") { SessionLineCounts(added: lines.added, removed: lines.removed, rowStyle: true) }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Lines changed")
+                .accessibilityValue(Text(verbatim: lines.spoken))
+                .accessibilityIdentifier("status-lines")
         }
-    }
-
-    private func savedCount(_ pull: PullRequestWork) -> Int? {
-        guard !model.isViewOnly, let counts = model.work.changes.counts, counts.comparison.checkout(of: pull.repository) != nil else { return nil }
-        return pull.repository.map { counts.files[$0, default: 0] } ?? counts.total
     }
 
     @ViewBuilder private func actions(_ pull: PullRequestWork, inline: Bool) -> some View {
@@ -359,7 +358,7 @@ struct SessionLineCounts: View {
         .fixedSize()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: spoken))
-        .accessibilityHidden((added ?? 0) + (removed ?? 0) == 0)
+        .accessibilityHidden((added ?? 0) == 0 && (removed ?? 0) == 0)
     }
 }
 

@@ -699,7 +699,7 @@ final class SessionFlowTests: SessionLaunchCase {
         let app = try open("Long session", in: Self.own, "-fixture-pull", "draft", "-fixture-opening-long")
         let pill = app.buttons["session-pull-request"], jump = app.buttons["jump-latest"]
         XCTAssertTrue(pill.waitForExistence(timeout: 15))
-        XCTAssertTrue(eventually(10) { pill.value as? String == "149 lines added, 105 lines removed" })
+        XCTAssertTrue(eventually(10) { pill.value as? String == "20 lines added, 4 lines removed" })
         XCTAssertTrue(words(app, "You said: Notebook entry 503").waitForExistence(timeout: 15))
         waitUntilStill(pill)
         XCTAssertFalse(app.buttons["session-pull-request-step"].exists)
@@ -884,7 +884,7 @@ final class SessionFlowTests: SessionLaunchCase {
             if name == "standard" {
                 // With the row to itself the same review can show the counts again.
                 XCTAssertTrue(eventually { status.exists && status.frame.width > squeezed + 30 })
-                XCTAssertEqual(status.value as? String, "180 lines added, 3 lines removed")
+                XCTAssertTrue(eventually { status.value as? String == "20 lines added, 4 lines removed" })
                 shoot(app, "dock-review-counts", settled: status)
             }
             app.terminate()
@@ -962,8 +962,10 @@ final class SessionFlowTests: SessionLaunchCase {
         let app = try open("Planning session")
         press(title(app))
         press(app.buttons["New chat"])
-        XCTAssertTrue(eventually { !((self.title(app).value as? String ?? "").contains("Planning session")) })
-        say("Start the parity run", app)
+        XCTAssertTrue(app.staticTexts["new-chat-title"].waitForExistence(timeout: 5))
+        XCTAssertFalse(title(app).exists)
+        type("Start the parity run", into: app.textViews["workspace-draft"])
+        press(app.buttons["create-workspace"])
         XCTAssertTrue(message(app, "Start the parity run").waitForExistence(timeout: 10))
         press(title(app))
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Planning session'")).firstMatch
@@ -1280,7 +1282,7 @@ final class SessionFlowTests: SessionLaunchCase {
         // At this size the menu loads the last chats only as they scroll into view.
         let menu = app.collectionViews.firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
-        let chat = menu.buttons["chat-chat-7"].firstMatch
+        let chat = menu.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Needs you'")).firstMatch
         for _ in 0..<6 where !chat.exists || !chat.isHittable { menu.swipeUp(velocity: .slow) }
         XCTAssertTrue(chat.label.hasPrefix("Needs you"))
         press(chat)

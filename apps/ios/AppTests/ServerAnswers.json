@@ -71,6 +71,7 @@
         "computerBuildId": "77777777-7777-4777-8777-777777777777",
         "errorCode": "boot_failed",
         "activeAt": "2026-01-01T00:00:00.000Z",
+        "personStoppedAt": "2026-01-01T00:00:00.000Z",
         "archivedAt": "2026-01-01T00:00:00.000Z",
         "createdAt": "2026-01-01T00:00:00.000Z",
         "updatedAt": "2026-01-01T00:00:00.000Z",
@@ -207,6 +208,7 @@
         "computerBuildId": "77777777-7777-4777-8777-777777777777",
         "errorCode": "boot_failed",
         "activeAt": "2026-01-01T00:00:00.000Z",
+        "personStoppedAt": "2026-01-01T00:00:00.000Z",
         "archivedAt": "2026-01-01T00:00:00.000Z",
         "createdAt": "2026-01-01T00:00:00.000Z",
         "updatedAt": "2026-01-01T00:00:00.000Z",
@@ -342,6 +344,7 @@
       "computerBuildId": "77777777-7777-4777-8777-777777777777",
       "errorCode": "boot_failed",
       "activeAt": "2026-01-01T00:00:00.000Z",
+      "personStoppedAt": "2026-01-01T00:00:00.000Z",
       "archivedAt": "2026-01-01T00:00:00.000Z",
       "createdAt": "2026-01-01T00:00:00.000Z",
       "updatedAt": "2026-01-01T00:00:00.000Z",
@@ -475,6 +478,7 @@
       "computerBuildId": "77777777-7777-4777-8777-777777777777",
       "errorCode": "boot_failed",
       "activeAt": "2026-01-01T00:00:00.000Z",
+      "personStoppedAt": "2026-01-01T00:00:00.000Z",
       "archivedAt": "2026-01-01T00:00:00.000Z",
       "createdAt": "2026-01-01T00:00:00.000Z",
       "updatedAt": "2026-01-01T00:00:00.000Z",
@@ -588,7 +592,8 @@
         "mcp": 1
       }
     },
-    "submoduleNotice": "Skipped lib."
+    "submoduleNotice": "Skipped lib.",
+    "unreadableSubmoduleCount": 1
   },
   "workspaces.agent-options": {
     "workspaceId": "44444444-4444-4444-8444-444444444444",
@@ -933,6 +938,7 @@
       "computerBuildId": "77777777-7777-4777-8777-777777777777",
       "errorCode": "boot_failed",
       "activeAt": "2026-01-01T00:00:00.000Z",
+      "personStoppedAt": "2026-01-01T00:00:00.000Z",
       "archivedAt": "2026-01-01T00:00:00.000Z",
       "createdAt": "2026-01-01T00:00:00.000Z",
       "updatedAt": "2026-01-01T00:00:00.000Z",

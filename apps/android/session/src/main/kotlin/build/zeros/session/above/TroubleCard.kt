@@ -65,10 +65,15 @@ public fun TroubleCard(
         WorkLostCard(trouble, onAction, modifier, clock, waitingWords(waitingCount))
         return
     }
-    val words = trouble.words(names, clock) ?: return
     // A tool holds nothing up for long, so it isn't red. It is the only one a person puts away.
     val isTool = trouble is Trouble.ToolSignIn
     val action = trouble.actions.firstOrNull { it != Action.Dismiss }
+    val words =
+        if (action == Action.NewChat && waitingCount > 0) {
+            TroubleWords(stringResource(R.string.chat_cannot_continue))
+        } else {
+            trouble.words(names, clock) ?: return
+        }
     val label =
         when {
             action == null -> {

@@ -12,14 +12,22 @@ extension SessionModel {
 
     /// The chat on screen. One that was only started here has no name and no date yet.
     var listedChat: WorkspaceChat {
-        workspaces.session(key)?.chat ?? WorkspaceChat(id: key.chatID, title: String(localized: "New chat"))
+        workspaces.session(key)?.chat ?? pendingChat(key)
+    }
+
+    private func pendingChat(_ key: ChatCacheKey) -> WorkspaceChat {
+        let queue = scope.chats.existing(key)?.sender.queue
+        let title = (queue?.delivered?.text ?? queue?.entries.first?.text).flatMap(ChatNaming.title)
+        return WorkspaceChat(id: key.chatID, title: title ?? String(localized: "New chat"))
     }
 
     /// The server lists it, so it can be renamed, closed and copied.
     var isListed: Bool { workspaces.session(key) != nil }
     var isClosed: Bool { workspaces.isClosed(key) }
 
-    var canStartChat: Bool { workspaces.canStartSession(in: workspace) }
+    var canStartChat: Bool {
+        scope.authorizes(.workspace(workspace)) && scope.organization()?.id == workspace.organizationID && scope.mayWrite(in: workspace)
+    }
     /// Names and closings are changed by people who may write here, where the server takes such changes.
     var canEditChats: Bool { canStartChat && (row?.chatEdits ?? 0) >= 1 }
 
@@ -28,7 +36,7 @@ extension SessionModel {
     var openChats: [WorkspaceChat] {
         let listed = workspaces.chats(in: workspace)
         let waiting = workspaces.waitingChats(in: workspace).filter { $0 != key.chatID }
-            .map { WorkspaceChat(id: $0, title: String(localized: "New chat")) }
+            .map { pendingChat(ChatCacheKey(workspace: workspace, chatID: $0)) }
         return (isListed ? [] : [listedChat]) + waiting + listed
     }
 

@@ -20,7 +20,8 @@ final class SessionDesk {
         /// Opens a waiting message in the field to change it. `ChatSender.editing` names it until it is kept or left.
         var edit: @MainActor (CloudPromptRequest) -> Void = { _ in }
         /// Opens a new chat of this workspace with this message sent in it. Nil where none can be started.
-        var newChat: (@MainActor (SendContent, SendOptions) -> Void)?
+        var continueInNewChat: @MainActor () -> Void = {}
+        var newChat: (@MainActor (SendContent, SendOptions, @escaping @MainActor () -> Void) -> Void)?
         var retryInNewChat: (@MainActor (SendContent, SendOptions) async -> Bool)?
         var sendEdit: @MainActor (AgentChoice) -> Void = { _ in }
         var moveToNewChat: (@MainActor (String, SendContent, SendOptions) async -> Void)?
@@ -420,13 +421,18 @@ final class SessionDesk {
         options.requested(store.picked ?? store.lastRun, keeping: store.savedAgent)
     }
 
+    var implementationOptions: SendOptions {
+        working.flatMap { SendOptions($0) } ?? options ?? SendOptions(continuing: store.metadata)
+    }
+
     /// Hands the plan to a new chat; nil where none can be started.
     var newChat: ((Plan) -> Void)? {
         guard let start = hooks.newChat else { return nil }
         return { [weak self] plan in
             guard let self, front == .plan(plan) else { return }
-            start(plan.plan.handoff(), working.flatMap { SendOptions($0) } ?? options ?? SendOptions(continuing: store.metadata))
-            if case .written(let id) = plan.source { store.planDecisions.keep(.handedOff, for: id) }
+            start(plan.plan.handoff(), implementationOptions) { [store] in
+                if case .written(let id) = plan.source { store.planDecisions.keep(.handedOff, for: id) }
+            }
         }
     }
 
@@ -757,6 +763,7 @@ final class SessionDesk {
                 let repositories = self.workspaces.document(self.key)?.toolRepositories ?? []
                 self.hooks.open(try await self.requests.toolSignIn(owner, server: server, repositories: repositories))
             }
+        case .newChat: hooks.continueInNewChat()
         case .gotIt:
             perform {
                 _ = try await self.requests.dismissLostWork(self.key)

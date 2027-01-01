@@ -64,7 +64,7 @@ internal class SessionField(
     val session: OpenSession,
     val composer: Composer,
     val look: ComposerLook,
-    private val chats: AddableChats,
+    val chats: AddableChats,
     val cards: SessionCards,
     val desk: DeskState,
     private val chat: OpenedChat,

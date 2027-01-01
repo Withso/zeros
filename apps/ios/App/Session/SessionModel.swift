@@ -30,6 +30,7 @@ struct SessionEditing: Equatable {
 @MainActor @Observable
 final class SessionModel {
     let store: ChatStore
+    let openedAfterSend: Bool
     let scope: OrganizationStores
     @ObservationIgnored private let select: (ChatCacheKey) -> Void
     @ObservationIgnored let showStatus: () -> Void
@@ -77,6 +78,10 @@ final class SessionModel {
     var sheet: SessionDestination? {
         didSet { if sheet != nil { pillReturn = nil } }
     }
+    var showsNewChat = false
+    var afterChats = false
+    var newContext: NewChatContext?
+    var startingPlan = false
     var pushed: SessionDestination?
     /// Pictures over the whole screen.
     var cover: SessionPictureShow?
@@ -97,6 +102,7 @@ final class SessionModel {
     init(store: ChatStore, scope: OrganizationStores, showStatus: @escaping () -> Void = {},
          select: @escaping (ChatCacheKey) -> Void = { _ in }) {
         self.store = store
+        openedAfterSend = store.openingAfterSend
         self.scope = scope
         self.showStatus = showStatus
         self.select = select

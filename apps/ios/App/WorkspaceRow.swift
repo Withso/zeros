@@ -176,7 +176,7 @@ struct WorkspaceRowLink: View {
 
 /// A row's start: a dot in its state's colour, the Mac's moving mark while an agent works, a small quiet dot otherwise.
 /// With Differentiate Without Colour each state has a shape of its own.
-private struct RowLead: View {
+struct RowLead: View {
     let id: String
     let state: RowState
     let shapes: Bool
@@ -290,5 +290,42 @@ struct WorkspaceGone: View {
     var body: some View {
         QuietScreen(line: "This workspace is no longer available", button: "Back to Home", action: leave)
             .background(ZerosColor.canvas)
+    }
+}
+
+struct StartingWorkspaceRow: View {
+    let item: WorkspaceStart
+    let scope: OrganizationStores
+    let showsRepository: Bool
+    let first: Bool
+    @ScaledMetric(relativeTo: .body) private var leadWidth = 20.0
+    @ScaledMetric(relativeTo: .body) private var leadHeight = 22.0
+
+    var body: some View {
+        let view = scope.workspaces.view
+        NavigationLink(value: Route.starting(scope.key, item.id)) {
+            HStack(alignment: view.compact ? .center : .top, spacing: 10) {
+                RowLead(id: item.id, state: .working, shapes: false).frame(width: leadWidth, height: leadHeight)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("New workspace").font(.body).foregroundStyle(ZerosColor.ink).boardLine(.body)
+                    if !view.compact {
+                        Text("Setting up…").font(.subheadline).foregroundStyle(ZerosColor.quiet).boardLine()
+                        if view.showProjectName {
+                            Text(verbatim: item.receipt.project?.name ?? item.repository.repositoryName)
+                                .font(.subheadline).foregroundStyle(ZerosColor.quiet).boardLine()
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if showsRepository { RepositoryLogo(repository: item.repository, side: 18) }
+            }
+            .padding(.leading, 14).padding(.trailing, 20).padding(.vertical, view.compact ? 0 : 9)
+            .frame(minHeight: 44).homeFirstRow(first).contentShape(.rect)
+        }
+        .navigationLinkIndicatorVisibility(.hidden)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(view.compact ? Text("Setting up…") : Text(""))
+        .accessibilityIdentifier("starting-" + item.id)
+        .listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(ZerosColor.canvas)
     }
 }

@@ -113,6 +113,8 @@ final class SessionDockFlowTests: SessionLaunchCase {
         press(agents)
         XCTAssertTrue(notes.waitForNonExistence(timeout: 5))
         XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertEqual(status.value as? String, value)
+        if review { XCTAssertEqual(status.label, "Waiting for review, number 12") }
         if !review && !large {
             press(agents)
             press(notes)
@@ -133,6 +135,8 @@ final class SessionDockFlowTests: SessionLaunchCase {
         press(status)
         XCTAssertTrue(app.navigationBars["Workspace status"].waitForExistence(timeout: 5))
         XCTAssertTrue(element(app, "pull-request-state").waitForExistence(timeout: 10))
+        captureStatusPair(app, "sleeping-draft")
+        checkStatusTotals(app, files: "4", lines: "149 lines added, 105 lines removed")
         press(app.buttons["Close"].firstMatch)
         XCTAssertTrue(wake.waitForExistence(timeout: 5))
         XCTAssertTrue((title(app).value as? String)?.contains("Asleep") == true)

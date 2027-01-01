@@ -31,6 +31,9 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import build.zeros.core.create.CreateState
+import build.zeros.core.create.pendingRows
+import build.zeros.core.create.withStarts
 import build.zeros.core.home.Connection
 import build.zeros.core.home.HomeContent
 import build.zeros.core.home.HomeMenu
@@ -70,11 +73,14 @@ internal fun HomeScreen(
     profile: Profile,
     onViewMenu: () -> Unit,
     onOpen: (HomeRow) -> Unit,
+    creating: CreateState?,
+    onPending: (String) -> Unit,
     draft: String,
     onCompose: (Boolean) -> Unit,
     onSearch: () -> Unit,
 ) {
-    val state = place.state
+    val starts = remember(place.state, creating) { place.state.pendingRows(creating) }
+    val state = remember(place.state, starts) { place.state.withStarts(starts) }
     val organization = place.organization
     val hasCloud = organization.workspaceCapabilities.cloud
     val names = rememberNames()
@@ -92,7 +98,7 @@ internal fun HomeScreen(
                 null
             }
 
-            HomeContent.Rows if groups.any { it.rows.isNotEmpty() } -> {
+            HomeContent.Rows if starts.isNotEmpty() || groups.any { it.rows.isNotEmpty() } -> {
                 null
             }
 
@@ -115,7 +121,11 @@ internal fun HomeScreen(
             }
 
             HomeContent.Empty, HomeContent.OnlyArchived -> {
-                Quiet(if (hasCloud) R.string.home_empty else R.string.home_cloud_off)
+                if (!hasCloud && creating != null) {
+                    null
+                } else {
+                    Quiet(if (hasCloud) R.string.home_empty else R.string.home_cloud_off)
+                }
             }
 
             HomeContent.Unavailable -> {
@@ -170,6 +180,8 @@ internal fun HomeScreen(
                     quiet == null -> {
                         WorkspaceList(
                             groups = groups,
+                            starts = starts,
+                            onPending = onPending,
                             view = state.view,
                             now = now,
                             list = list,
@@ -198,7 +210,11 @@ internal fun HomeScreen(
             }
         }
         // Only where the server lets this person start a workspace, and never under a list that couldn't be read.
-        if (hasCloud && !organization.isViewOnly && state.content != HomeContent.Unavailable) Composer(draft, onCompose)
+        if (!hasCloud && creating != null) {
+            DisabledComposer()
+        } else if (hasCloud && !organization.isViewOnly && state.content != HomeContent.Unavailable) {
+            Composer(draft, onCompose)
+        }
         BottomMenu(Page.Home, onHome = { scope.launch { list.animateScrollToItem(0) } }, onSearch)
     }
 }

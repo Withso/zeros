@@ -2895,6 +2895,10 @@ export class CloudV2Store {
           failure_reason=CASE WHEN state='building' THEN 'connection_removed' ELSE failure_reason END, updated_at=clock_timestamp()
         WHERE id IN (SELECT c.id FROM cloud_v2_ready_copies c JOIN cloud_v2_disconnected_projects d ON d.project_id=c.project_id
           WHERE c.state IN ('building','ready') ORDER BY c.id LIMIT $1 FOR UPDATE OF c SKIP LOCKED)`, [limit]);
+      // A failed build's machine kept for its next try holds the repository as well: cleanup deletes it now.
+      await tx.query(`UPDATE cloud_v2_ready_copies SET archive_snapshot=archive_snapshot-'disk', updated_at=clock_timestamp()
+        WHERE id IN (SELECT c.id FROM cloud_v2_ready_copies c JOIN cloud_v2_disconnected_projects d ON d.project_id=c.project_id
+          WHERE c.state='failed' AND c.archive_snapshot->'disk' IS NOT NULL ORDER BY c.id FOR UPDATE OF c SKIP LOCKED)`);
       await tx.query(`DELETE FROM cloud_v2_disconnected_projects d WHERE NOT EXISTS (SELECT 1 FROM cloud_v2_ready_copies c
         WHERE c.project_id=d.project_id AND c.state IN ('building','ready'))`);
       return retired.rowCount ?? 0;

@@ -11,6 +11,12 @@ import ZerosCore
         private(set) var told: [String] = []
         private var refusals: [CloudRefusal] = []
         private var offline = false
+        private(set) var posted: [CloudPromptRequest] = []
+        private var stopCount: String?
+        private var holdNextRange = false
+        private(set) var holdingRange = false
+        func interruptNextRange() { holdNextRange = true }
+        func observe(_ count: String) { stopCount = count }
 
         init(_ sample: SessionSample) { base = SessionSampleTransport(sample, base: FixtureTransport()) }
 
@@ -50,7 +56,13 @@ import ZerosCore
         func members(_ owner: OrganizationKey) async throws -> [CloudMember] { try await base.members(owner) }
         func sentMessages(_ key: ChatCacheKey) async throws -> [CloudSentMessage] { try await base.sentMessages(key) }
         func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange> {
-            try await base.range(key, request: request)
+            if holdNextRange {
+                holdNextRange = false
+                holdingRange = true
+                defer { holdingRange = false }
+                try await Task.sleep(for: .seconds(60))
+            }
+            return try await base.range(key, request: request)
         }
         func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult> {
             try await base.since(key, revision: revision)
@@ -62,9 +74,16 @@ import ZerosCore
             try await base.workspaces(owner, query: query)
         }
         func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) async throws -> CloudPromptListResponse {
-            try await base.prompts(key, query: query)
+            if let stopCount, !posted.contains(where: { $0.chatId == key.chatID }) {
+                let json = #"{"epoch":"0","items":[],"nextAfter":null,"queueRevision":0,"stopCount":"\#(stopCount)"}"#
+                return try JSONDecoder().decode(CloudPromptListResponse.self, from: Data(json.utf8))
+            }
+            return try await base.prompts(key, query: query)
         }
-        func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome { await base.send(key, body: body) }
+        func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome {
+            if let prompt = try? JSONDecoder().decode(CloudPromptRequest.self, from: body) { posted.append(prompt) }
+            return await base.send(key, body: body)
+        }
         func agentOptions(_ key: ChatCacheKey.Workspace) async throws -> CloudAgentOptions? { try await base.agentOptions(key) }
     }
 
@@ -103,6 +122,470 @@ import ZerosCore
         }
         var open: [String] { model.openChats.map(\.id) }
         var told: [String] { get async { await server.told } }
+    }
+
+    @Test func anExistingChatCannotRedirectAnUnsentMessage() async throws {
+        let place = try await Place("chats-idle"), model = place.model
+        await model.composer.load()
+        await model.workspaces.loadAgentOptions(model.workspace)
+        let draft = model.newDraft
+        await draft.load()
+        let privateChoice = AgentChoice(agent: "codex", model: "gpt-5.5", effort: "high", permissionMode: "plan")
+        draft.remember(privateChoice)
+        draft.text = ComposerText("Check these margins")
+        let photo = PromptAttachment(id: "image", name: "photo.jpg", content: .image(Data([1, 2]), mimeType: "image/jpeg"))
+        draft.attachments = [DraftAttachment(id: photo.id, name: photo.name, state: .ready(photo))]
+        await draft.settled()
+        model.choose(.mode("bypass"))
+        #expect(model.agentMenu?.now.agent == "claude")
+        model.composer.text = ComposerText("A separate reply")
+        model.send()
+        try await sessionWait { await place.server.posted.count == 1 }
+        await draft.settled()
+        #expect(model.newChatMenu?.now == privateChoice)
+        let restored = NewChatDraft(workspace: model.workspace, cache: place.scope.cache)
+        await restored.load()
+        #expect(restored.text == draft.text && restored.attachments == draft.attachments)
+        #expect(restored.choice == privateChoice)
+        draft.discard()
+        #expect(model.newChatMenu?.now == model.agentMenu?.now)
+    }
+
+    @Test func stopCountAdoptionRequiresTheExactReservedChat() async throws {
+        let place = try await Place("chats-idle"), key = place.model.key
+        let sender = place.model.store.sender
+        let elsewhere = ChatCacheKey(workspace: place.scope.key.workspace("other"), chatID: key.chatID)
+        let sibling = ChatCacheKey(workspace: key.workspace, chatID: "bottom-bar")
+        sender.adoptStopCountIfUnknown("0.1.0", for: elsewhere)
+        sender.adoptStopCountIfUnknown("0.2.0", for: sibling)
+        sender.adoptStopCountIfUnknown("", for: key)
+        #expect(sender.lastStopCount == nil)
+        sender.adoptStopCountIfUnknown("0.3.0", for: key)
+        sender.adoptStopCountIfUnknown("0.1.0", for: key)
+        #expect(sender.lastStopCount == "0.3.0")
+    }
+
+    @Test(arguments: ["same", "changed", "unknown", "newer"])
+    func anOfflineFollowUpKeepsTheObservationAtItsOwnTap(_ scenario: String) async throws {
+        let place = try await Place("chats-idle"), model = place.model
+        let draft = model.newDraft
+        await draft.load()
+        await place.server.observe("0.4.0")
+        if scenario != "unknown" { await draft.readStopCount(model) }
+        if scenario == "newer" {
+            let reserved = ChatCacheKey(workspace: model.workspace, chatID: draft.generation.uuidString.lowercased())
+            let newer = try #require(place.scope.chats.store(for: reserved))
+            await place.server.observe("0.5.0")
+            _ = await newer.sender.readStopCount()
+        }
+        place.scope.chats.connectivity(online: false)
+        draft.text = ComposerText("First")
+        let pick = AgentChoice(agent: "claude", model: "claude-opus-5-5", permissionMode: "bypass")
+        let destination = await draft.send(from: model, using: pick)
+        let key = try #require(destination)
+        let sender = try #require(place.scope.chats.existing(key)?.sender)
+        try await sender.send("Second", options: SendOptions())
+        await sender.posting?.value
+        let rows = try await place.scope.cache.sendQueue(key).entries
+        #expect(rows.map(\.text) == ["First", "Second"])
+        let observed: String? = scenario == "unknown" ? nil : "0.4.0"
+        #expect(rows.first?.expectedStopCount == observed)
+        #expect(rows.last?.expectedStopCount == (scenario == "newer" ? "0.5.0" : observed))
+        if scenario == "changed" { await place.server.observe("0.5.0") }
+        place.scope.chats.connectivity(online: true)
+        try await sessionWait { sender.queue.pausedAfterStop || sender.newest != nil }
+        if scenario == "same" {
+            #expect(!sender.queue.pausedAfterStop)
+            await sender.receiptsChanged()
+            await sender.drain()
+            try await sessionWait { await place.server.posted.count == 2 }
+            let posts = await place.server.posted
+            #expect(posts.map(\.userMessageId) == rows.map(\.id))
+            #expect(posts.map { PromptAttachment.recover($0).text } == ["First", "Second"])
+        } else {
+            #expect(sender.queue.pausedAfterStop)
+            #expect(await place.server.posted.isEmpty)
+        }
+    }
+
+    @Test func retryingBeforeThePlanDecisionIsSavedDoesNotStartAnotherChat() async throws {
+        let id = UUID().uuidString
+        let place = try await Place("chats-idle") { sample in
+            sample.chat["agentId"] = "codex"
+            sample.chat["model"] = "gpt-5.5"
+            sample.chat["permissionMode"] = "plan"
+            sample.workspace["teamWriting"] = 0
+            sample.messages = [.user("Plan it"), .agent("Steps", id: id, ["codexPlanReady": true])]
+        }
+        let model = place.model
+        model.store.isVisible = true
+        await model.store.open()
+        await model.workspaces.loadAgentOptions(model.workspace)
+        guard case .plan(let plan) = model.desk.front else {
+            Issue.record("Expected a written plan")
+            return
+        }
+        // Keep the queue, but interrupt the source callback that would normally mark the plan as handed off.
+        place.scope.chats.connectivity(online: false)
+        model.implement(plan.plan.handoff(), options: model.desk.implementationOptions) {}
+        try await sessionWait { !model.startingPlan }
+        try #require(place.gone.count == 1)
+        let destination = ChatCacheKey(workspace: model.workspace, chatID: place.gone[0])
+        let saved = try await place.scope.cache.sendQueue(destination)
+        let row = try #require(saved.entries.first)
+        let prompt = try JSONDecoder().decode(CloudPromptRequest.self, from: row.plainBody)
+        #expect(prompt.chatId == destination.chatID && prompt.userMessageId == row.id)
+        #expect(prompt.agentId == .codex && prompt.permissionMode == .bypass)
+        #expect(PromptAttachment.recover(prompt).attachments.first?.content == .text("Steps"))
+        #expect(!model.store.planDecisions.closed(id))
+        let send = try #require(model.desk.newChat)
+        send(plan)
+        try await sessionWait { !model.startingPlan }
+        #expect(model.store.planDecisions.closed(id))
+        #expect(place.gone == [destination.chatID])
+        #expect(try await place.scope.cache.chatsWithSends(destination.workspace.account) == [destination])
+        #expect(try await place.scope.cache.sendQueue(destination).entries.map(\.id) == [row.id])
+        #expect(await place.server.posted.isEmpty)
+    }
+
+    @Test func aCommittedHandoffClosesOnlyItsWrittenPlanBeforeReview() async throws {
+        let id = UUID().uuidString
+        let place = try await Place("chats-idle") { sample in
+            sample.chat["agentId"] = "codex"
+            sample.messages = [.user("Plan it"), .agent("Steps", id: id, ["codexPlanReady": true])]
+        }
+        let model = place.model, key = model.key
+        let owner = key.workspace.account
+        let scope = SavedReadScope.workspace(organizationID: key.workspace.organizationID, workspaceID: key.workspace.workspaceID)
+        let saved = try JSONEncoder().encode([id: ["chatID": "new", "messageID": "first"]])
+        let marker = SavedReadChange("newChat.handoffs.v1." + key.chatID, in: scope, value: saved)
+        try await place.scope.cache.save([marker], of: owner, at: Date())
+        #expect(!model.store.planDecisions.closed(id))
+        await model.store.open()
+        #expect(SessionPlan.written(in: model.page?.read.snapshot)?.id == id)
+        #expect(model.store.planDecisions.closed(id))
+        #expect(!model.store.planDecisions.closed("unrelated"))
+        #expect(model.desk.front == nil && model.desk.waitingPlanID == nil)
+        #expect(await place.server.posted.isEmpty)
+    }
+
+    @Test(arguments: [true, false], [true, false])
+    func aSavedContextResumesAgainstTheSourceFromAnotherChat(_ answer: Bool, _ changed: Bool) async throws {
+        let place = try await Place("chats-idle") { sample in
+            sample.messages = [.user("First source words", id: "begin")]
+            for index in 1...505 { sample.messages.append(.user("Source \(index)", id: "row-\(index)")) }
+            sample.messages.append(.agent("Chosen answer", id: "chosen"))
+            sample.messages.append(.user("After the cutoff", id: "later"))
+        }
+        let source = place.model
+        source.store.isVisible = true
+        await source.store.open()
+        let following = Task { await source.chat.follow(source) }
+        defer { following.cancel() }
+        try await sessionWait { source.chat.page?.items.contains(where: { $0.id == "chosen" }) == true }
+        try #require(source.page?.read.nextRangeRequest != nil)
+        source.openSideChat(from: answer ? "chosen" : nil)
+        try await sessionWait { source.newContext != nil }
+        let tile = try #require(source.newContext)
+        let draft = source.newDraft
+        await draft.load()
+        draft.context = tile
+        await place.server.interruptNextRange()
+        let read = Task { await source.earlierContext(tile) }
+        try await sessionWait { await place.server.holdingRange }
+        draft.text = ComposerText("What changed?")
+        read.cancel()
+        await read.value
+        await draft.settled()
+        source.newContext = nil
+        source.showsNewChat = false
+        source.store.isVisible = false
+        let stored = NewChatDraft(workspace: source.workspace, cache: place.scope.cache)
+        await stored.load()
+        let restored = try #require(stored.context)
+        #expect(!restored.preamble.text.contains("First source words"))
+        let other = ChatCacheKey(workspace: source.workspace, chatID: "bottom-bar")
+        let chat = try #require(place.scope.chats.store(for: other))
+        let reopened = SessionModel(store: chat, scope: place.scope, select: { _ in })
+        reopened.composeChat()
+        draft.context = restored
+        if changed {
+            let cache = place.scope.cache
+            let original = try await cache.read(source.key)
+            let held = try #require(original.snapshot)
+            let newer = TranscriptSnapshot(revision: held.revision + 1, messageCount: held.messageCount,
+                                           rows: held.rows, historyState: held.historyState)
+            let commit = try await cache.commit(newer, replacing: original)
+            try #require(commit == .committed)
+        }
+        await reopened.earlierContext(restored)
+        if changed {
+            #expect(draft.context == restored)
+            #expect(!draft.ready(in: reopened))
+            draft.context = nil
+            #expect(draft.ready(in: reopened))
+            return
+        }
+        #expect(draft.ready(in: reopened))
+        let complete = try #require(draft.context?.preamble.text)
+        #expect(complete.contains("First source words") && complete.contains("Chosen answer"))
+        #expect(complete.contains("After the cutoff") == !answer)
+        #expect(draft.text.string == "What changed?" && chat.composer.isEmpty)
+    }
+
+    @Test func newChatNeedsFreshActivityFromThisWorkspaceAndChat() async throws {
+        let place = try await Place("chats"), model = place.model
+        let id = model.workspace.workspaceID.lowercased()
+        place.scope.chats.provesLive = { $0 == id }
+        func update(_ live: [String: [String: AccountStreamLiveState]]) {
+            place.scope.apply(.live(live), visibleChat: nil)
+        }
+        update([id: [model.key.chatID: .working]])
+        #expect(model.workingChatName == model.listedChat.name)
+        update([:])
+        #expect(model.workingChatName == nil)
+        update([id: ["unknown": .working, model.key.chatID: .stopping]])
+        #expect(model.workingChatName == nil)
+        update([id: [:], "another": [model.key.chatID: .working]])
+        #expect(model.workingChatName == nil)
+        update([id: [model.key.chatID: .working]])
+        place.scope.chats.provesLive = { _ in false }
+        place.scope.apply(.coverageChanged, visibleChat: nil)
+        #expect(model.workingChatName == nil)
+        place.scope.chats.provesLive = { $0 == id }
+        place.scope.apply(.coverageChanged, visibleChat: nil)
+        #expect(model.workingChatName == model.listedChat.name)
+        await place.server.goOffline()
+        await model.workspaces.loadSessions(in: model.workspace, fresh: true)
+        #expect(model.workspaces.sessions(in: model.workspace)?.missed == true)
+        #expect(model.workingChatName == nil)
+    }
+
+    @Test func newChatKeepsItsOwnerAndChoiceWhenAccessChanges() async throws {
+        let place = try await Place("chats-idle"), model = place.model
+        let draft = model.newDraft
+        await draft.load()
+        let choice = AgentChoice(agent: "codex", model: "gpt-5.5", effort: "high", permissionMode: "plan")
+        draft.remember(choice)
+        draft.text = ComposerText("Look at the bottom bar")
+        await draft.settled()
+        let saved = NewChatDraft(workspace: model.workspace, cache: model.scope.cache)
+        await saved.load()
+        #expect(saved.text == draft.text && saved.choice == choice)
+        let another = NewChatDraft(workspace: place.scope.key.workspace("another"), cache: model.scope.cache)
+        await another.load()
+        #expect(another.loaded && !another.hasDraft && another.choice == nil)
+        let list = place.open
+        model.composeChat()
+        #expect(model.showsNewChat && place.gone.isEmpty && place.open == list)
+        place.scope.organization = { nil }
+        #expect(!model.canStartChat)
+        #expect(await draft.send(from: model, using: choice) == nil)
+        #expect(place.open == list && draft.hasDraft && model.store.picked == nil)
+        place.scope.invalidate()
+        #expect(!draft.valid)
+        #expect(await draft.send(from: model, using: choice) == nil)
+        #expect(place.gone.isEmpty)
+    }
+
+    @Test(arguments: ["available", "empty", "revoked"])
+    func firstMessageJoinsTheCurrentWorkspaceRead(_ result: String) async throws {
+        let place = try await Place("chats-idle"), model = place.model
+        await model.workspaces.loadAgentOptions(model.workspace)
+        let resource = try #require(model.workspaces.agentOptions(model.workspace))
+        resource.forget()
+        let draft = model.newDraft
+        await draft.load()
+        draft.text = ComposerText("Keep the toolbar visible")
+        let selection = AgentChoice(agent: "claude", model: "", permissionMode: "plan")
+        draft.remember(selection)
+        await draft.settled()
+        let answer = try FixtureTransport.fieldOptions(model.workspace.workspaceID, scenario: result)
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let flight = resource.start {
+            for await _ in gate { break }
+            return .options(answer)
+        }
+        let read = try #require(flight)
+        let original = place.open
+        let send = Task { await draft.send(from: model, using: selection) }
+        try await sessionWait { draft.sending }
+        #expect(place.open == original)
+        #expect(await place.server.posted.isEmpty)
+        if result == "revoked" { place.scope.organization = { nil } }
+        release.finish()
+        await read.value
+        let destination = await send.value
+        if result != "available" {
+            #expect(destination == nil)
+            #expect(await place.server.posted.isEmpty)
+            #expect(place.open == original && draft.hasDraft)
+            let saved = NewChatDraft(workspace: model.workspace, cache: model.scope.cache)
+            await saved.load()
+            #expect(saved.text.string == "Keep the toolbar visible")
+            return
+        }
+        let key = try #require(destination)
+        let store = try #require(place.scope.chats.existing(key))
+        await store.sender.posting?.value
+        let posts = await place.server.posted
+        #expect(posts.count == 1)
+        let prompt = try #require(posts.first)
+        #expect(prompt.chatId == key.chatID && prompt.chatId != model.key.chatID)
+        #expect(prompt.agentId == .claude && prompt.model == "claude-opus-5-5")
+        #expect(prompt.effort == "medium" && prompt.permissionMode == .plan && prompt.speed != .fast)
+        #expect(PromptAttachment.recover(prompt).text == "Keep the toolbar visible")
+        #expect(!draft.hasDraft)
+    }
+
+    @Test func offlineFirstSendKeepsExactlyOneChatAndOneMessage() async throws {
+        let place = try await Place("chats-idle"), model = place.model
+        place.scope.chats.connectivity(online: false)
+        let draft = model.newDraft
+        await draft.load()
+        draft.text = ComposerText("Look at the bottom bar")
+        let choice = AgentChoice(agent: "codex", model: "gpt-5.5", permissionMode: "plan")
+        let original = model.store.picked
+        let send = Task { await draft.send(from: model, using: choice) }
+        let again = Task { await draft.send(from: model, using: choice) }
+        let keys = await [send.value, again.value].compactMap { $0 }
+        #expect(keys.count == 1)
+        let key = try #require(keys.first)
+        let queue = try await place.scope.cache.sendQueue(key)
+        #expect(queue.entries.map(\.text) == ["Look at the bottom bar"])
+        #expect(model.workspaces.waitingChats(in: model.workspace) == [key.chatID])
+        #expect(model.store.picked == original && model.store.sender.queue.entries.isEmpty)
+        let sent = try #require(place.scope.chats.existing(key))
+        #expect(sent.savedAgent == "codex")
+        let reopened = NewChatDraft(workspace: model.workspace, cache: place.scope.cache)
+        await reopened.load()
+        #expect(!reopened.hasDraft && reopened.choice == choice)
+    }
+
+    @Test func aFileOnlyFirstSendMovesTheBytesAndIdentityToTheQueue() async throws {
+        let place = try await Place("chats-idle"), model = place.model
+        place.scope.chats.connectivity(online: false)
+        let draft = model.newDraft
+        await draft.load()
+        let file = PromptAttachment(id: "note", name: "note.txt", content: .text("An example"))
+        draft.attachments = [DraftAttachment(id: file.id, name: file.name, state: .ready(file))]
+        await draft.settled()
+        let generation = draft.generation
+        let pick = AgentChoice(agent: "claude", model: "claude-opus-5-5", permissionMode: "bypass")
+        let destination = await draft.send(from: model, using: pick)
+        let key = try #require(destination)
+        #expect(key.chatID == generation.uuidString.lowercased())
+        let queue = try await place.scope.cache.sendQueue(key)
+        let first = try #require(queue.entries.first)
+        #expect(queue.entries.count == 1 && first.id == first.upload?.id)
+        #expect(first.upload?.items.map(\.name) == ["note.txt"])
+        let fileURL = try #require(place.scope.cache.attachments.url(file.id, in: key))
+        #expect(try Data(contentsOf: fileURL) == Data("An example".utf8))
+        #expect(!draft.hasDraft && draft.generation != generation)
+        let scope = SavedReadScope.workspace(organizationID: model.workspace.organizationID, workspaceID: model.workspace.workspaceID)
+        #expect(try await place.scope.cache.savedRead("newChat.files.v1", in: scope, of: model.workspace.account) == nil)
+        #expect(await place.server.posted.isEmpty)
+    }
+
+    @Test(arguments: [true, false])
+    func firstFilesReachOneReceiptAndTheSameHistoryRow(_ withWords: Bool) async throws {
+        let transport = FixtureTransport()
+        await transport.useListExample("new-chat-files")
+        let app = AppDependencies(transport: transport, credentials: { FixtureTransport.account },
+                                  cache: GRDBChatCache.inMemory(), now: { .now }, uuid: UUID.init)
+        await app.session.open()
+        let scope = try #require(app.session.scope)
+        let workspace = scope.key.workspace(FixtureTransport.writableID)
+        await scope.workspaces.load()
+        await scope.workspaces.openWorkspace(workspace)
+        let original = ChatCacheKey(workspace: workspace, chatID: "chat-1")
+        let source = try #require(scope.chats.store(for: original))
+        let model = SessionModel(store: source, scope: scope, select: { _ in })
+        let draft = model.newDraft
+        await draft.load()
+        await draft.readStopCount(model)
+        let words = withWords ? "Keep these words" : ""
+        let picture = PromptAttachment(id: "photo", name: "photo.jpg", content: .image(Data([1, 2, 3]), mimeType: "image/jpeg"))
+        let note = PromptAttachment(id: "notes", name: "note.txt", content: .text("Some notes"))
+        let files = withWords ? [picture, note] : [note]
+        draft.text = ComposerText(words)
+        draft.attachments = files.map { DraftAttachment(id: $0.id, name: $0.name, state: .ready($0)) }
+        await draft.settled()
+        try #require(draft.ready(in: model))
+        let reserved = draft.generation.uuidString.lowercased()
+        let pick = AgentChoice(agent: "claude", model: "claude-opus-5-5", permissionMode: "bypass")
+        let destination = await draft.send(from: model, using: pick)
+        let key = try #require(destination)
+        try #require(key == ChatCacheKey(workspace: workspace, chatID: reserved))
+        let target = try #require(scope.chats.existing(key))
+        try await sessionWait { target.created }
+        await target.summaryLookup?.value
+        let receipt = try await transport.prompts(key, query: CloudPromptListQuery(chatId: reserved))
+        try #require(receipt.items.count == 1)
+        #expect(receipt.items[0].state == .known(.completed))
+        #expect(receipt.items[0].receipt.userMessageId == target.sender.newest)
+        #expect(receipt.items[0].receipt.chatId == reserved)
+        #expect(receipt.stopCount == "0.0.0")
+        #expect(await transport.sentAttachments == [files.map(\.name)])
+        await target.open()
+        let row = try #require(target.transcript.value?.read.snapshot?.rows[0])
+        #expect(row.msgId == receipt.items[0].receipt.userMessageId)
+        let message = SessionTurnReader.message(SessionRow(id: row.msgId, kind: row.kind, payload: row.payload, createdAt: row.createdAt))
+        #expect(message.text == words)
+        #expect(message.attachments.map(\.id) == files.map(\.id))
+        #expect(message.attachments.map(\.name) == files.map(\.name))
+        #expect(message.attachments.compactMap(\.bytes) == files.map(\.size))
+        #expect(message.attachments.compactMap(\.path) == files.map { AttachmentPolicy.path(id: $0.id, name: $0.name) })
+        let reader = SessionFileReader(requests: model.bridge)
+        for attachment in message.attachments {
+            let path = try #require(attachment.path)
+            let content = try await reader.read(path, attachment: attachment.id)
+            if attachment.id == picture.id { #expect(content == .picture(Data([1, 2, 3]), version: nil)) }
+            else { #expect(content == .text("Some notes")) }
+        }
+        if withWords { #expect(scope.workspaces.session(key)?.chat.title == words) }
+        await target.sender.receiptsChanged()
+        #expect(target.sender.queue.entries.isEmpty && !draft.hasDraft && source.sender.queue.entries.isEmpty)
+    }
+
+    @Test func aLegacyUploadKeepsItsOwnerAndNeverRedirectsNewChat() async throws {
+        let place = try await Place("chats-idle"), model = place.model
+        let owner = try #require(model.workspaces.startSession(in: model.workspace, fresh: true))
+        let old = try #require(model.scope.chats.store(for: owner))
+        await old.composer.load()
+        let tile = ComposerItem(id: "old", kind: .file, name: "notes.txt", detail: "", mimeType: "text/plain",
+                                size: 12, state: .failed)
+        #expect(old.composer.hold(tile))
+        old.composer.text = ComposerText("Keep this file")
+        await old.composer.settled()
+        let original = place.open
+        model.composeChat()
+        await model.restoreNewChat()
+        #expect(model.showsNewChat && place.gone.isEmpty && place.open == original)
+        #expect(old.composer.items == [tile] && old.composer.text.string == "Keep this file")
+        #expect(!model.newDraft.hasDraft)
+        #expect(await model.earlierDraft() == owner)
+    }
+
+    @Test func aPrivateFileAndSideContextSurviveUntilDiscarded() async throws {
+        let place = try await Place("chats-idle"), model = place.model
+        let draft = model.newDraft
+        await draft.load()
+        let file = PromptAttachment(id: "note", name: "note.txt", content: .text("A note"))
+        draft.context = NewChatContext(title: "Original", preamble: .saved("Up to the answer"), answer: "answer")
+        draft.attachments = [DraftAttachment(id: file.id, name: file.name, state: .ready(file))]
+        await draft.settled()
+        #expect(!model.workspaces.hasDraft(model.key))
+        #expect(model.workspaces.waitingChats(in: model.workspace).isEmpty)
+        let reopened = NewChatDraft(workspace: model.workspace, cache: place.scope.cache)
+        await reopened.load()
+        #expect(reopened.hasDraft && reopened.context == draft.context && reopened.attachments == draft.attachments)
+        reopened.discard()
+        reopened.imported(DraftAttachment(id: file.id, name: file.name, state: .ready(file)))
+        await reopened.settled()
+        let empty = NewChatDraft(workspace: model.workspace, cache: place.scope.cache)
+        await empty.load()
+        #expect(!empty.hasDraft && empty.context == nil && empty.attachments.isEmpty)
     }
 
     // MARK: The list

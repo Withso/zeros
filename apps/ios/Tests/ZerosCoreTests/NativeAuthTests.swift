@@ -367,6 +367,27 @@ private final class LoginClock: @unchecked Sendable {
 }
 
 struct NativeAuthTests {
+    @Test func cancelledSubmissionCannotCrossPendingBearerRefresh() async throws {
+        let h = Harness(), clock = LoginClock(), attempts = Tally()
+        let session = h.actor(now: clock.now)
+        try await h.login(session)
+        clock.advance(3_650)
+        await h.script.holdGrants(true)
+        let sending = Task {
+            var request = URLRequest(url: NativeAuthConfig(channel: .alpha, version: "1.2.3", clientID: h.script.client).api
+                .appending(path: "v1/cloud-v2/workspaces"))
+            request.httpMethod = "POST"
+            return try await session.cloudRead(request, owner: .init(environment: "alpha", accountID: h.script.account),
+                                               route: .create, beforeSend: { attempts.add() })
+        }
+        try await waitUntil { await h.script.waitingGrants == 1 }
+        #expect(attempts.count == 0)
+        sending.cancel()
+        await h.script.releaseGrants()
+        await #expect(throws: CancellationError.self) { _ = try await sending.value }
+        #expect(attempts.count == 0)
+    }
+
     @Test func eventsUpgradeStopsAnAlreadyScheduledRefreshRetry() async throws {
         let h = Harness()
         let opened = AsyncStream<Void>.makeStream(), returnUpgrade = AsyncStream<Void>.makeStream()

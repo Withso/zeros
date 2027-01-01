@@ -234,6 +234,9 @@ importers:
       '@zeros/design-web':
         specifier: workspace:*
         version: link:packages/design-web
+      '@zeros/drive-machine':
+        specifier: workspace:*
+        version: link:packages/drive-machine
       '@zeros/protocol':
         specifier: workspace:*
         version: link:packages/protocol
@@ -589,6 +592,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: 5.20261210.1
         version: 5.20261210.1
+      '@zeros/drive-machine':
+        specifier: workspace:*
+        version: link:../../packages/drive-machine
       miniflare:
         specifier: 5.20261210.0
         version: 5.20261210.0(@types/node@20.19.39)
@@ -723,6 +729,22 @@ importers:
       typescript:
         specifier: ^5.7.3
         version: 5.9.3
+
+  packages/drive-machine:
+    dependencies:
+      '@zeros/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+      ws:
+        specifier: ^8.23.4
+        version: 8.23.4
+    devDependencies:
+      '@types/node':
+        specifier: ^20.19.39
+        version: 20.19.39
+      '@types/ws':
+        specifier: ^8.18.1
+        version: 8.18.1
 
   packages/protocol:
     dependencies:

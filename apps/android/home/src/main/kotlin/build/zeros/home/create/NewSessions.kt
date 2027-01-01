@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import build.zeros.composer.AgentLook
 import build.zeros.composer.Composers
 import build.zeros.composer.LocalField
@@ -20,11 +21,11 @@ import build.zeros.core.create.SavedCreates
 import build.zeros.core.create.WorkspaceCreates
 import build.zeros.core.home.AccountHome
 import build.zeros.core.home.AccountPlace
+import build.zeros.core.home.Connection
 import build.zeros.core.home.OrganizationHome
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -34,13 +35,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.cancel as cancelScope
 
 /** One editor for each organization of this account, including copies still arriving from a picker. */
 public class NewSessions(
     private val account: AccountHome,
-    private val composers: Composers,
+    internal val composers: Composers,
     private val saved: SavedCreates,
-    private val scope: CoroutineScope,
+    internal val scope: CoroutineScope,
+    internal val starts: WorkspaceStarts? = null,
+    private val confirmed: ConfirmedStart? = null,
     private val onSubmitted: (OrganizationHome, String) -> Unit = { _, _ -> },
     private val submit: suspend (WorkspaceCreates, CreateDraft, Boolean) -> String?,
 ) {
@@ -66,6 +70,7 @@ public class NewSessions(
                             saved,
                             scope + SupervisorJob(scope.coroutineContext.job),
                             id,
+                            confirmed,
                             onSubmitted,
                             submit,
                         )
@@ -90,9 +95,17 @@ internal class SessionEditor(
     private val saved: SavedCreates,
     private val scope: CoroutineScope,
     val id: String,
+    private val confirmed: ConfirmedStart?,
     val onSubmitted: (OrganizationHome, String) -> Unit,
     private val submit: suspend (WorkspaceCreates, CreateDraft, Boolean) -> String?,
 ) {
+    // Keep the name for the warning, never a usable selection or an offline confirmation.
+    private var blockedProject by mutableStateOf<CreateProject?>(null)
+    val blockedName: String? get() = if (draft.project == null && projects != null) blockedProject?.name else null
+    var deniedRepository: String? by mutableStateOf(null)
+        private set
+    private var offline by mutableStateOf(false)
+    private var allowed by mutableStateOf<String?>(null)
     private val lane = Mutex()
     private val membership = scope.coroutineContext.job
     private var dirty = false
@@ -119,6 +132,21 @@ internal class SessionEditor(
     private var visible = scope
     private var loading: Job? = null
     private var firstVisit = false
+    var openRequested by mutableStateOf(false)
+    var importing by mutableStateOf(false)
+    var storedDeliveries by mutableStateOf(emptyList<String>())
+        private set
+
+    fun admits(home: OrganizationHome): Boolean {
+        val active = place ?: return false
+        return active.home === home && !active.organization.isViewOnly &&
+            active.organization.workspaceCapabilities.cloud
+    }
+
+    fun retrySelection() {
+        place?.home?.let { refresh(it) }
+    }
+
     private val checks = mutableStateMapOf<ProjectTarget, Map<String, CreateProblem>>()
     private val checking = mutableSetOf<ProjectTarget>()
 
@@ -132,10 +160,28 @@ internal class SessionEditor(
             return if (fresh == selected) draft else draft.copy(project = fresh)
         }
 
+    private fun showProjects(list: CreateProjects) {
+        projects = list
+        if (list.needsComputer) {
+            // A null legacy installation supplies no names. Only a previous legacy choice can identify it.
+            blockedProject = (draft.project ?: blockedProject)?.takeIf { it.id == null }
+            deniedRepository = null
+        } else {
+            val target = blockedProject?.target ?: return
+            val fresh = list.projects.find { it.target == target && deniedRepository != null }
+            blockedProject = fresh
+            if (fresh == null) {
+                deniedRepository = null
+            } else if (access(fresh)[fresh.key] == CreateProblem.NoAccess) {
+                deniedRepository = fresh.name
+            }
+        }
+    }
+
     private fun owner(home: OrganizationHome) = home.creates(saved, composers.drafts)
 
     fun leave() {
-        scope.cancel()
+        scope.cancelScope()
     }
 
     suspend fun follow(home: OrganizationHome): Unit =
@@ -144,6 +190,31 @@ internal class SessionEditor(
             val owner = lane.withLock { owner(home) }
             launch {
                 owner.storageFailed.collect { if (field == null) storageFailed = it }
+            }
+            launch { account.connection.collect { offline = it == Connection.Offline } }
+            if (confirmed != null) {
+                launch {
+                    val organization = place?.organization ?: return@launch
+                    allowed = confirmed.read(id)
+                    snapshotFlow {
+                        val selected = draft.project
+                        when {
+                            organization.isViewOnly || !organization.workspaceCapabilities.cloud -> null
+                            state == null -> allowed
+                            selected == null -> null
+                            checks[selected.target]?.isNotEmpty() == true -> null
+                            problem(organization) !in listOf(null, CreateProblem.Building) -> null
+                            offered.options == null -> allowed
+                            checks[selected.target]?.isEmpty() == true -> draft.confirmation()
+                            else -> allowed
+                        }
+                    }.collect { next ->
+                        if (allowed != next) {
+                            allowed = next
+                            confirmed.save(id, next)
+                        }
+                    }
+                }
             }
             owner.state.collect { next ->
                 if (next == null || owner.state.value !== next) return@collect
@@ -168,6 +239,10 @@ internal class SessionEditor(
 
     fun edit(next: CreateDraft) {
         if (!membership.isActive || next == draft) return
+        if (next.project != null && blockedProject != null) {
+            blockedProject = null
+            deniedRepository = null
+        }
         draft = next
         dirty = true
         save()
@@ -191,6 +266,7 @@ internal class SessionEditor(
                         }
                         storageFailed = !ok
                         if (!ok) break
+                        storedDeliveries = snapshot.deliveries
                         if (snapshot === draft) dirty = false
                     }
                 }
@@ -207,12 +283,14 @@ internal class SessionEditor(
         ) {
             return CreateProblem.BranchGone
         }
+        if (draft.project == null && deniedRepository != null) return CreateProblem.NoAccess
         val list = projects ?: CreateProjects(listOfNotNull(draft.project))
         return list.problem(organization, draft, offered.options, draft.project?.let(::access).orEmpty())
     }
 
     fun canCreate(organization: Organization): Boolean =
-        !submitting && draft.project != null && draft.field.choice != null && offered.options != null &&
+        !submitting && !importing && draft.project != null && draft.field.choice != null &&
+            (offered.options != null || (offline && allowed != null && allowed == draft.confirmation())) &&
             !organization.isViewOnly && organization.workspaceCapabilities.cloud &&
             problem(organization).let { it == null || it == CreateProblem.Building }
 
@@ -252,7 +330,8 @@ internal class SessionEditor(
                     result = submit(owner, exact, withoutSending)
                     val confirmed = owner.state.value ?: return@withLock
                     state = confirmed
-                    storageFailed = owner.storageFailed.value
+                    storageFailed =
+                        owner.storageFailed.value || (result == null && this@SessionEditor.confirmed != null)
                     if (result != null && local.current == frozen.field) {
                         if (draft === frozen) {
                             draft = confirmed.draft
@@ -280,12 +359,24 @@ internal class SessionEditor(
             return AgentLook(offered, shown, showsMode = false, showsEffortValue = false)
         }
 
-    private fun deselect() {
+    private fun deselect(missing: Boolean) {
         firstVisit = false
-        edit(draft.copy(project = null, starts = emptyMap(), mergeInto = null))
+        val origin = draft.origin?.let { it.copy(pending = false, missing = missing && it.repository != null) }
+        edit(draft.copy(project = null, starts = emptyMap(), mergeInto = null, origin = origin))
     }
 
-    fun refresh(home: OrganizationHome) {
+    fun refresh(
+        home: OrganizationHome,
+        replace: Boolean = false,
+    ) {
+        if (replace) {
+            loading?.cancel()
+            loading = null
+            firstVisit = false
+            projects = null
+            blockedProject = null
+            deniedRepository = null
+        }
         if (loading?.isActive == true) return
         projectsFailed = false
         loading =
@@ -293,18 +384,28 @@ internal class SessionEditor(
                 try {
                     val list = home.createCatalog.projects()
                     if (place?.home !== home) return@launch
-                    projects = list
-                    val selected = draft.project
-                    if (selected != null) {
+                    if (!coroutineContext.job.isActive) return@launch
+                    val origin = draft.origin
+                    val selected = draft.project ?: blockedProject?.takeIf { origin?.repository != null }
+                    showProjects(list)
+                    if (origin?.pending == true) {
+                        edit(origin.resolve(list, draft))
+                    } else if (selected != null) {
                         val fresh = list.projects.find { it.key == selected.key }
-                        if (fresh?.target != selected.target) deselect()
-                    } else if (firstVisit) {
+                        if (fresh?.target != selected.target) deselect(missing = true)
+                    } else if (firstVisit && origin?.missing != true) {
                         list.projects.singleOrNull()?.let { edit(draft.choose(it)) }
                     }
                     firstVisit = false
-                    draft.project?.let { check(home, it) }
-                } catch (_: CloudFailure) {
-                    if (place?.home === home) projectsFailed = true
+                    val denied = blockedProject?.takeIf { deniedRepository != null }
+                    (draft.project ?: denied)?.let { check(home, it) }
+                } catch (failure: CloudFailure) {
+                    if (place?.home !== home) return@launch
+                    if (failure.status == 409 && failure.code == "cloud_computer_rebuild_required") {
+                        showProjects(CreateProjects(emptyList(), needsComputer = true))
+                    } else {
+                        projectsFailed = true
+                    }
                 }
             }
     }
@@ -346,7 +447,13 @@ internal class SessionEditor(
                 val selected = target == draft.project?.target
                 if (!selected && projects?.projects.orEmpty().none { it.target == target }) return@launch
                 checks[target] = result
-                if (selected && CreateProblem.NoAccess in result.values) deselect()
+                if (selected || target == blockedProject?.target) {
+                    val denied = result.entries.firstOrNull { it.value == CreateProblem.NoAccess }?.key
+                    val current = projects?.projects?.find { it.target == target } ?: project
+                    blockedProject = current.takeIf { denied != null }
+                    deniedRepository = if (denied == current.key) current.name else denied?.substringAfter('/')
+                    if (selected && denied != null) deselect(missing = false)
+                }
             } catch (_: CloudFailure) {
                 // An outage says nothing about access.
             } finally {

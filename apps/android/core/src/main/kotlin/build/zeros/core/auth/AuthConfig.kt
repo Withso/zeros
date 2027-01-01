@@ -12,7 +12,7 @@ public enum class Channel(
 
 /** What one build signs in with. [clientId] is the public application at the sign-in provider, not a secret. */
 public class AuthConfig(
-    channel: Channel,
+    public val channel: Channel,
     version: String,
     internal val clientId: String,
 ) {

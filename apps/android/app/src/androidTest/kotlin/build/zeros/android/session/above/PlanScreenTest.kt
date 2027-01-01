@@ -114,9 +114,13 @@ class PlanScreenTest {
         assertEquals(listOf(Answer.Reject(), Answer.Approve()), answers)
 
         compose.onNodeWithContentDescription("More choices").performClick()
-        assertShows("Implement in new chat")
-        compose.onNodeWithText("Approve").assertDoesNotExist()
+        assertShows("Approve", "Implement in new chat")
+        compose.onNodeWithText("Reject").assertDoesNotExist()
+        compose.onNodeWithContentDescription("More choices").assertDoesNotExist()
         picture("session-059-more")
+        button("Approve").performClick()
+        assertEquals(listOf(Answer.Reject(), Answer.Approve(), Answer.Approve()), answers)
+        compose.onNodeWithContentDescription("More choices").performClick()
         button("Implement in new chat").performClick()
         assertEquals(Answer.ImplementInNewChat, answers.last())
     }

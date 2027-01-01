@@ -41,6 +41,7 @@ import build.zeros.core.rooms.WrittenMessages
 import build.zeros.core.transcripts.TranscriptUse
 import build.zeros.design.ZerosBack
 import build.zeros.session.WhileStarted
+import build.zeros.session.newchat.LocalNewChats
 import build.zeros.session.otherName
 import kotlinx.coroutines.delay
 import java.time.ZonedDateTime
@@ -135,11 +136,12 @@ private fun WorkspaceDesk.Page(
 private fun WorkspaceDesk.SessionsPage(around: OpenWorkspace) {
     val found by around.search.state.collectAsState()
     val drafts by this.drafts.collectAsState(emptyMap())
+    val newChats = LocalNewChats.current
     val actions =
-        remember(this, around) {
+        remember(this, around, newChats) {
             ChatsActions(
-                onOpen = ::show,
-                onNew = ::start,
+                onOpen = newChats?.let { it::show } ?: ::show,
+                onNew = newChats?.let { it::start } ?: ::start,
                 onRefresh = { launch { rooms.refresh() } },
                 onSearch = around.search::ask,
                 onSearchAgain = around.search::again,
@@ -409,12 +411,13 @@ private class PageActions(
 
 @Composable
 private fun WorkspaceDesk.Menus() {
+    val newChats = LocalNewChats.current
     ChatsMenu(
         isOpen = opened.menu == DeskMenu.Sessions,
         state = sessions,
         onClose = { opened.menu = null },
-        onOpen = { show(it) },
-        onNew = ::start,
+        onOpen = { if (newChats != null) newChats.show(it) else show(it) },
+        onNew = newChats?.let { it::start } ?: ::start,
         onAll = { open(DeskPage.Sessions) },
     )
 
@@ -460,9 +463,10 @@ private fun WorkspaceDesk.Menus() {
     }
 }
 
+@Composable
 private fun WorkspaceDesk.menuActions(room: Room?) =
     ChatMenuActions(
-        onNew = ::start,
+        onNew = LocalNewChats.current?.let { it::start } ?: ::start,
         onMessages = if (requests.goTo == null) null else ({ open(DeskSheet.Messages) }),
         onChanges = if (rights?.isViewOnly == true) null else ({ openChanges() }),
         onPullRequest = if (around != null) ::openWorkspaceStatus else null,

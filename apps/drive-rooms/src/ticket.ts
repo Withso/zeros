@@ -42,6 +42,15 @@ type Wire = Omit<Ticket, "organization" | "org" | "limit"> & {
   access: Record<string, [string, number | null, boolean]>;
 };
 export function verify(key: string | undefined, value: string | null, drive: string, now: number): Ticket | undefined {
+  const ticket = verifyUpgrade(key, value, drive, now);
+  return ticket === "expired" ? undefined : ticket;
+}
+export function verifyUpgrade(
+  key: string | undefined,
+  value: string | null,
+  drive: string,
+  now: number,
+): Ticket | "expired" | undefined {
   const t = signed<Wire>(key, value, "drive-v1.");
   const scope = t?.access?.[drive];
   if (
@@ -54,7 +63,6 @@ export function verify(key: string | undefined, value: string | null, drive: str
     typeof t.write !== "boolean" ||
     typeof t.person !== "boolean" ||
     !Number.isSafeInteger(t.expires) ||
-    t.expires <= now ||
     t.expires > now + 65 * 60000
   )
     return;
@@ -65,6 +73,7 @@ export function verify(key: string | undefined, value: string | null, drive: str
     (limit !== null && (!Number.isSafeInteger(limit) || limit <= 0))
   )
     return;
+  if (t.expires <= now) return "expired";
   return {
     machine: t.machine,
     revision: t.revision,

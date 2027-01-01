@@ -8,7 +8,7 @@ import { CloudV2Computers } from "./computer.js";
 import { postgresNotificationSubscription } from "../postgres-notifications.js";
 import { CLOUD_V2_IDLE_STOP_MS, CLOUD_V2_LIFECYCLE_CHANNEL, CloudV2Lifecycle, cloudV2CheckpointRetryDueTerm, cloudV2HealDueTerm, cloudV2LeasesDueTerm,
   cloudV2LifecycleDue, cloudV2MaintenanceWakeDueTerm, cloudV2ProviderStopDueTerm, type CloudV2LifecycleDeps } from "./lifecycle.js";
-import { CloudV2ReadyCopies, READY_COPY_EXPIRY_MS, READY_COPY_RETRY_LIMIT } from "./ready-copies.js";
+import { CloudV2ReadyCopies, READY_COPY_EXPIRY_MS, READY_COPY_KEEP_MS, READY_COPY_RETRY_LIMIT } from "./ready-copies.js";
 import { CLOUD_V2_LIFECYCLE_NEXT_DUE_MS, CloudV2Store } from "./store.js";
 import { CloudV2SweepProbe, type CloudV2SweepCategory, type CloudV2SweepDue } from "./sweep-probe.js";
 import { sql } from "../sql-fragment.js";
@@ -373,6 +373,20 @@ suite("cloud sweep probe", () => {
     it("reports a queued generation to claim", async () => {
       await copy({ state: "building", machine_id: null, stopped_at: null });
       expect(await probe()).toEqual(only("readyCopies"));
+    });
+
+    it("reports a failed build's kept machine only once its time is over", async () => {
+      const now = Date.now();
+      await copy({ generation: 1 });
+      await copy({ generation: 2, state: "failed", stopped_at: null, finished_at: new Date(now), inputs: "a".repeat(64), manual_retry: false,
+        archive_snapshot: JSON.stringify({ attemptAt: null, status: null, disk: ["m", "h", "s"] }) });
+      expect(await probe(new Date(now))).toEqual(NONE);
+      // Its next try takes it over; until that one is queued, only the clock ends it.
+      await q("UPDATE cloud_v2_ready_copies SET state='ready', generation=3 WHERE generation=1");
+      expect(await probe(new Date(now))).toEqual(only("readyCopies"));
+      await q("UPDATE cloud_v2_ready_copies SET generation=1 WHERE generation=3");
+      expect((await copies.cleanupCandidates(new Date(now + READY_COPY_KEEP_MS - 60_000))).length).toBe(0);
+      expect((await copies.cleanupCandidates(new Date(now + READY_COPY_KEEP_MS + 60_000))).length).toBe(1);
     });
 
     it("reports a retired generation whose machine can go", async () => {

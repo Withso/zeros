@@ -85,7 +85,7 @@ class ServerFailureTest : AboveFlow() {
             }
         app.cloud.say(chat, SampleMessages.person("Compare the two previews", "first", "failed"), marked)
         open()
-        waitFor(hasText("This chat is too long"))
+        waitFor(hasText(if (shared) "This chat can’t go on" else "This chat is too long"))
         assertEquals(
             true,
             app.cloud.requests.any {

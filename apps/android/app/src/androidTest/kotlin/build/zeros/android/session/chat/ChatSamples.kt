@@ -164,6 +164,8 @@ internal object ChatSamples {
 
     /** Its first lines are above the screen where the person reads. */
     val LONG_ANSWER = said("There are three places where a loader shows today:", *THREE_PLACES)
+    private val PULL_TO_REFRESH =
+        said("It uses the run stream too, 20 points high and grey. It fades in while you pull.")
 
     val LONG =
         listOf(
@@ -171,7 +173,8 @@ internal object ChatSamples {
             end(LONG_ANSWER),
             asked("ok, and what about the pull to refresh?"),
             group(Activity.Explored to 3),
-            said("It uses the run stream too, 20 points high and grey. It fades in while you pull."),
+            PULL_TO_REFRESH,
+            end(PULL_TO_REFRESH),
         )
 
     val LONG_MESSAGE =

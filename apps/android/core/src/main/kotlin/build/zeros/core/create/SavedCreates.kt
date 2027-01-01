@@ -1,6 +1,5 @@
 package build.zeros.core.create
 
-import build.zeros.core.WireJson
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.composer.Draft
@@ -36,8 +35,8 @@ public interface SavedCreates {
 public suspend fun SavedCreates.retainedDrafts(account: AccountKey): List<Draft>? =
     try {
         withContext(Dispatchers.Default) {
-            creations(account).values.flatMap { saved ->
-                val state = WireJson.decodeFromString<CreateState>(saved.text)
+            creations(account).flatMap { (organization, saved) ->
+                val state = saved.stateFor(account, organization) ?: return@withContext null
                 listOf(state.draft.field) +
                     state.pending.values.flatMap { item ->
                         item.messages.map { it.field } + item.field

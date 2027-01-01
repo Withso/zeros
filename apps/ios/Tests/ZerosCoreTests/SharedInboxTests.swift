@@ -97,6 +97,19 @@ struct SharedInboxTests {
         #expect(try await files.open("att-one", in: chat).size == bytes.count)
     }
 
+    @Test func removedFilesCannotTravelWithAnAcceptedMessage() async throws {
+        defer { clean() }
+        let inbox = inbox(), chat = key("chat")
+        try await inbox.use(self.chat(chat))
+        let folder = root.appending(path: "intake")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("removed".utf8).write(to: folder.appending(path: "att-removed"))
+        let message = SharedMessage(id: "one", chat: chat, text: "look", items: [], sharedAt: start)
+        try await inbox.add(message, from: folder)
+        #expect(try await inbox.messages(of: person) == [message])
+        #expect(!everything().contains("Inbox/one/att-removed"))
+    }
+
     @Test func messagesComeInTheOrderYouSharedThem() async throws {
         defer { clean() }
         let inbox = inbox(), chat = key("chat")
@@ -220,5 +233,268 @@ struct SharedInboxTests {
         #expect(await inbox.chats().map(\.key.workspace.workspaceID) == ["b"])
         try await cache.purge(person)
         #expect(suggestions.forgotten.last == "all")
+    }
+}
+
+extension SharedInboxTests {
+    private var org: String { "22222222-2222-4222-8222-222222222222" }
+
+    private func options(_ account: ChatCacheKey.Account, model: String = "gpt-5.5") throws -> SharedSessionOptions {
+        let project = "77777777-0000-4000-8000-000000000002"
+        let rows = ["example/docs", "example/app"].map { name -> SharedSessionOptions.Source in
+            let scope = NewSessionStart.Scope(organizationID: org, projectID: project, repository: name, repositoryID: name)
+            return .init(start: .init(scope: scope, selected: "release"), defaultBranch: "main", branches: ["main", "release"])
+        }
+        let options = CloudAgentOptions(workspaceId: "private", agents: [
+            .init(id: "codex", name: "Codex", available: true, defaultModel: model,
+                  models: [.init(id: model, label: model, effortLevels: ["high"], defaultEffort: "high", supportsFast: nil)],
+                  usage: .init(provider: "private", windows: []))
+        ], permissionModes: [], defaultPermissionMode: "private")
+        return .init(account: account, organizationID: org, projects: [.init(id: project, name: "Example", sources: rows)],
+                     selected: project, options: options, preferred: nil)
+    }
+
+    private func request(_ options: SharedSessionOptions) throws -> SharedSession {
+        let project = try #require(options.projects.first)
+        let choice = try #require(options.preferred)
+        let file = ComposerItem(id: "att-file", kind: .file, name: "notes.pdf", detail: "", mimeType: "application/pdf",
+                                size: 4, file: "att-file", state: .waiting)
+        return try #require(SharedSession(id: UUID().uuidString, chatID: UUID().uuidString, promptID: UUID().uuidString,
+            options: options, project: project, starts: project.sources.map(\.start), choice: choice,
+            text: "  review  ", items: [file], sharedAt: start))
+    }
+
+    private func intake() throws -> URL {
+        let folder = root.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("file".utf8).write(to: folder.appending(path: "att-file"))
+        try Data("other".utf8).write(to: folder.appending(path: "removed"))
+        return folder
+    }
+
+    @Test func sessionsPreserveTheExactBodyFilesAndOwnerBesideOldChats() async throws {
+        defer { clean() }
+        let app = inbox(), sheet = inbox(), value = try options(person)
+        try await app.use(chat(key("old", organization: org)))
+        let old = try await share("old", into: key("old", organization: org), to: sheet)
+        try await app.publish(value)
+        let published = try #require(await sheet.options())
+        let index = try JSONEncoder().encode(published)
+        #expect(!String(decoding: index, as: UTF8.self).contains("private"))
+        let session = try request(published)
+        try await sheet.add(session, from: intake())
+        #expect(try await inbox().pending(person, organizationID: org) == [session])
+        #expect(try await inbox().pending(person, organizationID: "other").isEmpty)
+        #expect(try await inbox().pending(.init(environment: "other", accountID: person.accountID), organizationID: org).isEmpty)
+        #expect(try await app.messages(of: person) == [old])
+        #expect(session.intent.request?.repositories?.map(\.baseBranch) == ["release", "release"])
+        #expect(!everything().contains { $0.hasSuffix("/removed") })
+        let source = try await app.file(session.items[0], sessionID: session.id)
+        let files = files()
+        try await files.saveSharedFile(source, id: "att-file", account: person, organizationID: org)
+        try await app.remove(session)
+        let destination = key(session.chatID, organization: org)
+        try await files.stageSharedFile(session.items[0], in: destination)
+        #expect(try await files.open("att-file", in: destination).read(at: 0, count: 4) == Data("file".utf8))
+        #expect(try await app.messages(of: person) == [old])
+    }
+
+    @Test func staleChoicesAndASheetStillOpenAtSignOutCannotWrite() async throws {
+        defer { clean() }
+        let app = inbox(), sheet = inbox(), value = try options(person), session = try request(value)
+        try await app.publish(options(person, model: "gpt-5.4"))
+        await #expect(throws: SharedInboxError.unavailable) { try await sheet.add(session, from: intake()) }
+        try await app.publish(options(.init(environment: "other", accountID: person.accountID)))
+        await #expect(throws: SharedInboxError.unavailable) { try await sheet.add(session, from: intake()) }
+        try await app.publish(value)
+        try await sheet.add(session, from: intake())
+        try await app.purgeOrganizations(of: person, keeping: [])
+        #expect(await sheet.options() == nil)
+        #expect(try await app.pending(person, organizationID: org).isEmpty)
+        try await app.purgeOrganizations(of: person, keeping: [org])
+        try await app.publish(value)
+        try await sheet.add(session, from: intake())
+        try await app.purge(person)
+        #expect(await sheet.options() == nil)
+        #expect(try await app.pending(person, organizationID: org).isEmpty)
+        await #expect(throws: SharedInboxError.unavailable) { try await sheet.add(session, from: intake()) }
+        await #expect(throws: SharedInboxError.unavailable) { try await app.publish(value) }
+    }
+
+    @Test func addressesWithCredentialsOrSignedQueriesNeverReachTheInbox() {
+        #expect(SharedInbox.safeWords("see https://example.com/project"))
+        #expect(!SharedInbox.safeWords("file:///local/document"))
+        #expect(!SharedInbox.safeWords("https://name:example@example.com"))
+        #expect(!SharedInbox.safeWords("see https://example.com/document?signature=example"))
+    }
+}
+
+extension SharedInboxTests {
+    @Test func readOnlyRevokesBothDestinationsWithoutDiscardingAcceptedWork() async throws {
+        defer { clean() }
+        let app = inbox(), sheet = inbox(), value = try options(person)
+        let key = key("chat", organization: org)
+        try await app.use(chat(key))
+        try await app.publish(value)
+        let accepted = try request(value)
+        try await sheet.add(accepted, from: intake())
+        try await app.restrictSharing(to: [], of: person)
+        #expect(await sheet.chats().isEmpty)
+        #expect(await sheet.options() == nil)
+        await #expect(throws: SharedInboxError.unavailable) { try await app.publish(value) }
+        await #expect(throws: SharedInboxError.unavailable) { try await sheet.add(request(value), from: intake()) }
+        #expect(try await app.pending(person, organizationID: org) == [accepted])
+    }
+
+    @Test func concurrentRevocationAndDeliveryNeverLeaveAPostSignOutRequest() async throws {
+        defer { clean() }
+        let app = inbox(), sheet = inbox(), value = try options(person)
+        try await app.publish(value)
+        let message = try request(value), folder = try intake()
+        async let delivery: Void? = try? sheet.add(message, from: folder)
+        try await app.purge(person)
+        _ = await delivery
+        #expect(await sheet.options() == nil)
+        #expect(try await app.pending(person, organizationID: org).isEmpty)
+    }
+
+    @Test func preSessionQueueIsReadableWithoutAProjectIndex() async throws {
+        defer { clean() }
+        let folder = shared.appending(path: "Inbox/old")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let old = """
+        {"id":"old","text":"hello","items":[],"sharedAt":0,"chat":{"chatID":"chat","workspace":{
+        "organizationID":"Org","workspaceID":"Workspace","account":{"environment":"alpha","accountID":"person"}}}}
+        """
+        try Data(old.utf8).write(to: folder.appending(path: "message.json"))
+        let messages = try await inbox().messages(of: person)
+        #expect(messages.map(\.id) == ["old"] && messages.first?.chat == key("chat"))
+    }
+}
+
+extension SharedInboxTests {
+    @Test func privateLinksCannotEnterWordsOrCachedBranches() async throws {
+        defer { clean() }
+        let address = "https://example.com/view?session_key=opaque"
+        #expect(!SharedInbox.safeWords(address))
+        #expect(!SharedInbox.safeWords("https://example.com/#sessionKey=opaque"))
+        #expect(!SharedInbox.safeWords("https://example.com/view?session%5Fkey=opaque"))
+        #expect(SharedInbox.safeWords("https://example.com/view?page=2#section"))
+        let value = try options(person)
+        let scope = try #require(value.projects.first?.sources.first?.id)
+        let bad = NewSessionStart(scope: scope, selected: address).merging(into: address)
+        let source = SharedSessionOptions.Source(start: bad, defaultBranch: address, branches: [address, "main"])
+        let project = SharedSessionOptions.Project(id: try #require(scope.projectID), name: "Docs", sources: [source])
+        let index = SharedSessionOptions(account: person, organizationID: org, projects: [project], selected: project.id,
+                                         options: value.models, preferred: value.preferred)
+        try await inbox().publish(index)
+        let bytes = try Data(contentsOf: shared.appending(path: "options.json"))
+        #expect(!String(decoding: bytes, as: UTF8.self).contains("opaque"))
+        let read = try #require(await inbox().options()?.projects.first?.sources.first)
+        #expect(read.defaultBranch == nil && read.start.branch == nil && read.start.destination == nil)
+        #expect(read.branches == ["main"])
+    }
+
+    @Test func legacyRepositoryWithProjectPinsThatProjectInThePost() throws {
+        let value = try options(person)
+        let source = try #require(value.projects.first?.sources.first)
+        let project = SharedSessionOptions.Project(id: source.id.repository, name: "Docs", sources: [source], legacy: true)
+        let index = SharedSessionOptions(account: person, organizationID: org, projects: [project], selected: project.id,
+                                         options: value.models, preferred: value.preferred)
+        let queued = try request(index)
+        #expect(queued.intent.request?.projectId == source.id.projectID)
+        let body = try #require(queued.intent.body)
+        let post = try JSONDecoder().decode(CloudWorkspaceCreateRequest.self, from: body)
+        #expect(post.projectId == source.id.projectID)
+    }
+
+    @Test func cachedChoiceKeepsExplicitCapabilitiesWhenTheMenuChanges() throws {
+        let value = try options(person)
+        var pick = try #require(value.preferred)
+        pick.effort = "medium"
+        pick.speed = .fast
+        let index = SharedSessionOptions(account: person, organizationID: org, projects: value.projects,
+                                         selected: value.selected, options: value.models, preferred: pick)
+        #expect(index.preferred == pick)
+        let project = try #require(index.projects.first)
+        #expect(!index.permits(project, starts: project.sources.map(\.start), choice: pick))
+    }
+}
+
+extension SharedInboxTests {
+    // Use only generated placeholders. Assert on flags so diagnostics never include a protected value.
+    private var protectedSample: String {
+        ["z0", "d_", String(repeating: "x", count: 43)].joined()
+    }
+
+    @Test func protectedBranchChoicesStayOffDiskAlongsideOrdinaryBranches() async throws {
+        defer { clean() }
+        let sample = protectedSample
+        let control = try options(person)
+        let scope = try #require(control.projects.first?.sources.first?.id)
+        let reproduced = scope.accepts(sample) && ProviderText.withoutSecrets(sample) != sample
+        #expect(reproduced)
+        let pick = NewSessionStart(scope: scope, selected: sample).merging(into: sample).rejected(sample)
+        let source = SharedSessionOptions.Source(start: pick, defaultBranch: sample, branches: ["main", sample, "next"])
+        let project = SharedSessionOptions.Project(id: try #require(scope.projectID), name: "Docs", sources: [source])
+        let index = SharedSessionOptions(account: person, organizationID: org, projects: [project], selected: project.id,
+                                         options: control.models, preferred: control.preferred)
+        try await inbox().publish(index)
+        let bytes = try Data(contentsOf: shared.appending(path: "options.json"))
+        let cleanDisk = bytes.range(of: Data(sample.utf8)) == nil
+        #expect(cleanDisk)
+        let loaded = await inbox().options()?.projects.first?.sources.first
+        let retained = loaded?.branches == ["main", "next"] && loaded?.defaultBranch == nil &&
+            loaded?.start.branch == nil && loaded?.start.destination == nil && loaded?.start.missingBranch == nil
+        #expect(retained)
+    }
+
+    @Test func protectedDisplayChoicesAreRefusedOnPublishAndRemovedOnRead() async throws {
+        defer { clean() }
+        let app = inbox(), sheet = inbox(), control = try options(person)
+        let url = shared.appending(path: "options.json")
+        let original = String(decoding: try JSONEncoder().encode(control), as: UTF8.self)
+        for name in ["Example", "Codex", "gpt-5.5", "high", "example", "release", "main"] {
+            let encoded = name == "Codex" ? "%7A" + String(protectedSample.dropFirst()) : protectedSample
+            let text = original.replacingOccurrences(of: name, with: String(encoded))
+            let changed = text != original
+            try #require(changed)
+            let data = Data(text.utf8)
+            let value = try JSONDecoder().decode(SharedSessionOptions.self, from: data)
+            try await app.publish(control)
+            var refused = false
+            do { try await app.publish(value) } catch SharedInboxError.unavailable { refused = true }
+            let removed = !FileManager.default.fileExists(atPath: url.path)
+            #expect(refused && removed)
+            try data.write(to: url)
+            let hidden = await sheet.options() == nil
+            let purged = !FileManager.default.fileExists(atPath: url.path)
+            #expect(hidden && purged)
+        }
+        try await app.publish(control)
+        let restored = await sheet.options() == control
+        #expect(restored)
+    }
+
+    @Test func protectedChatLabelsAreOmittedWithoutReplacingOtherRecipients() async throws {
+        defer { clean() }
+        let app = inbox()
+        // Independent labels must not combine into an authorization header.
+        let other = SharedChat(key: key("other"), title: "Basic", repository: "docs",
+                               workspace: "Documentation", usedAt: start)
+        try await app.use(other)
+        for index in 0..<3 {
+            let row = SharedChat(key: key("target"), title: index == 0 ? protectedSample : "Notes",
+                                 repository: index == 1 ? protectedSample : "docs",
+                                 workspace: index == 2 ? protectedSample : "Draft", usedAt: start)
+            try await app.use(row)
+            let path = shared.appending(path: "chats.json")
+            let kept = try Data(contentsOf: path).range(of: Data(protectedSample.utf8)) == nil
+            #expect(kept)
+            try JSONEncoder().encode([row, other]).write(to: path)
+            let safe = await inbox().chats() == [other]
+            let cleaned = try Data(contentsOf: path).range(of: Data(protectedSample.utf8)) == nil
+            #expect(safe && cleaned)
+        }
     }
 }

@@ -25,8 +25,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.roundToIntRect
 
 /**
- * Where a [ZerosMenu] opens that belongs to one button. The menu stands above it, or below it where there is no room
- * above, and follows it when the keyboard comes or goes.
+ * Where a [ZerosMenu] opens that belongs to one button. It favors one side, moves to the other when there is
+ * more room there and it needs it, and follows its button when the keyboard comes or goes.
  */
 @Stable
 public class ZerosMenuAnchor(
@@ -35,6 +35,7 @@ public class ZerosMenuAnchor(
     internal val offsetX: Dp = 0.dp,
     /** A tile can be in the middle of a short window with too little room on either side. */
     internal val canCoverButton: Boolean = false,
+    internal val preferBelow: Boolean = false,
 ) {
     internal var button: Rect? by mutableStateOf(null)
     internal var clear: Rect? by mutableStateOf(null)
@@ -67,6 +68,7 @@ internal class MenuPlacing(
     private val gap: Int,
     private val offsetX: Int = 0,
     private val canCoverButton: Boolean = false,
+    private val preferBelow: Boolean = false,
 ) {
     private val roomAbove = button.top - gap - screen.top
     private val roomBelow = screen.bottom - button.bottom - gap
@@ -78,7 +80,11 @@ internal class MenuPlacing(
         // In the middle of the screen a wide menu may have no room before its button. It goes beyond it then.
         val isAtEnd = button.center.x > screen.center.x && button.right - menu.width >= screen.left
         val x = if (isAtEnd) button.right - menu.width else button.left
-        val isAbove = menu.height <= roomAbove || roomAbove >= roomBelow
+        val isAbove =
+            when {
+                preferBelow && menu.height <= roomBelow -> false
+                else -> menu.height <= roomAbove || roomAbove >= roomBelow
+            }
         val y =
             if (isAbove) {
                 val nearest = button.top - gap - menu.height
@@ -119,6 +125,7 @@ internal fun MenuPlace(
                 anchor.gap.roundToPx(),
                 anchor.offsetX.roundToPx(),
                 anchor.canCoverButton,
+                anchor.preferBelow,
             )
         // A closed menu is no child at all.
         val menu =
