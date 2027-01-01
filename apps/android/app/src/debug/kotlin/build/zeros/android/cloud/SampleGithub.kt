@@ -63,6 +63,16 @@ internal class SampleGithub(
                 },
             "gh.prSync" to
                 { workspace, request -> pulls[workspace.key(request.repository(workspace))]?.document() ?: JsonNull },
+            "gh.prCommits" to { workspace, request -> JsonArray(pull(workspace, request).commits) },
+            "gh.prReviewDiff" to { workspace, request ->
+                val pull = pull(workspace, request)
+                buildJsonObject {
+                    put("headSha", pull.head)
+                    put("baseSha", pull.base)
+                    put("patch", pull.patch)
+                }
+            },
+            "gh.prMarkReady" to ::ready,
             "gh.prGet" to { workspace, request -> pull(workspace, request).wholeDocument() },
             "gh.prChecks" to { workspace, request -> pull(workspace, request).checks(hidden) },
             "gh.prInlineReview" to { workspace, request -> pull(workspace, request).inlineReview() },
@@ -85,6 +95,11 @@ internal class SampleGithub(
     }
 
     /** The pull request of [workspace], which has to have one. */
+    fun remove(workspace: SampleWorkspace) {
+        pulls.remove(workspace.key())
+        workspace.fields["github"] = JsonNull
+    }
+
     fun of(workspace: SampleWorkspace): SamplePull = pulls.getValue(workspace.key())
 
     /** The branch of [workspace] has [pull] from now on, and the workspace knows it. */
@@ -257,6 +272,23 @@ internal class SampleGithub(
     )
 
     /** Nothing is merged that isn't exactly what the app has read. */
+    private fun ready(
+        workspace: SampleWorkspace,
+        request: JsonObject,
+    ): JsonElement {
+        val pull = pull(workspace, request)
+        if (request["expected"] != authority(workspace, request.repository(workspace))) {
+            throw SampleRefusal(CONFLICT, "github_authorization_changed")
+        }
+        if (request.parameters.text("headSha") != pull.head || request.parameters.text("baseSha") != pull.base ||
+            pull.closed || pull.mergedAt != null
+        ) {
+            throw SampleRefusal(CONFLICT, "github_pr_changed")
+        }
+        pull.draft = false
+        return pull.document()
+    }
+
     private fun merge(
         workspace: SampleWorkspace,
         request: JsonObject,
@@ -288,6 +320,9 @@ internal class SampleGithub(
         val PARAMETERS =
             mapOf(
                 "gh.prList" to setOf("state"),
+                "gh.prCommits" to setOf("prNumber"),
+                "gh.prReviewDiff" to setOf("prNumber"),
+                "gh.prMarkReady" to setOf("prNumber", "headSha", "baseSha"),
                 "gh.prGet" to setOf("prNumber"),
                 "gh.prChecks" to setOf("prNumber"),
                 "gh.prInlineReview" to setOf("prNumber"),
@@ -297,7 +332,7 @@ internal class SampleGithub(
             )
 
         /** What the server writes down with the workspace. */
-        val REMEMBERED = setOf("gh.prSync", "gh.prGet", "gh.prMerge")
+        val REMEMBERED = setOf("gh.prSync", "gh.prGet", "gh.prMerge", "gh.prMarkReady")
     }
 }
 
@@ -363,7 +398,7 @@ internal class SamplePull(
         private set
 
     val isReady: Boolean get() =
-        mergedAt == null && !hasConflicts &&
+        mergedAt == null && !draft && !closed && !hasConflicts &&
             checks.all { it.name in optional || it.conclusion == "success" } &&
             reviews.filter { it.kind == "review" && it.state != "commented" }.associateBy { it.author }.values.none {
                 it.state ==
@@ -380,6 +415,10 @@ internal class SamplePull(
     }
 
     /** The check ends after [time]. */
+    fun skip(name: String) {
+        end(name, Duration.ZERO, "skipped")
+    }
+
     fun pass(
         name: String,
         time: Duration,
@@ -549,7 +588,18 @@ internal class SamplePull(
             it.endedAt = it.startedAt + time
         }
 
-    private val state get() = if (mergedAt == null) "ready" else "merged"
+    var draft = false
+    var closed = false
+    var body = ""
+    var patch = ""
+    var commits = emptyList<JsonObject>()
+    private val state get() =
+        when {
+            mergedAt != null -> "merged"
+            closed -> "closed"
+            draft -> "draft"
+            else -> "ready"
+        }
 
     private val url get() = "$address/pull/$number"
 
@@ -573,7 +623,7 @@ internal class SamplePull(
             put("url", url)
             put("state", state)
             put("title", title)
-            put("body", "")
+            put("body", body)
             put("authorLogin", "ada")
             put("authorAvatarUrl", JsonNull)
             put("baseBranch", baseBranch)

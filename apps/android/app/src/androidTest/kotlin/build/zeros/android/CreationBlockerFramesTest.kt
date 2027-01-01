@@ -1,9 +1,15 @@
 package build.zeros.android
 
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleCreation
+import build.zeros.android.cloud.SampleProject
 import build.zeros.android.cloud.SampleRefusal
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -14,11 +20,14 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -84,30 +93,45 @@ class CreationBlockerFramesTest {
         }
 
     private fun CreationStage.withoutComputer(role: String) {
+        val installed = "GET ${SampleCreation.BASE}/computer/repositories"
         start {
             membership("role", JsonPrimitive(role))
             cloud.routes[SampleCreation.PROJECTS] = { throw SampleRefusal(404, "not_found") }
-            cloud.routes["GET ${SampleCreation.BASE}/computer/repositories"] = {
-                buildJsonObject { put("repositories", JsonNull) }
+            cloud.routes[installed] = {
+                buildJsonObject {
+                    putJsonArray("repositories") {
+                        addJsonObject {
+                            put("repository", cloud.running.repository)
+                            put("defaultBranch", "main")
+                        }
+                    }
+                }
             }
         }
         write()
+        ready()
+        button("Close").performClick()
+        see(words)
+        cloud.routes[installed] = { buildJsonObject { put("repositories", JsonNull) } }
+        tap(words)
     }
 
     @Test
-    fun adminCanBuild() =
+    fun adminCanBuild(): Unit =
         with(stage) {
             withoutComputer("admin")
             blocked("Build your Cloud Computer first, in Zeros on your Mac.")
             screenshot("new-044")
+            text("zeros").assertIsDisplayed()
         }
 
     @Test
-    fun memberNeedsAnAdmin() =
+    fun memberNeedsAnAdmin(): Unit =
         with(stage) {
             withoutComputer("member")
             blocked("No Cloud Computer yet. Ask an admin to build it.")
             screenshot("new-045")
+            text("zeros").assertIsDisplayed()
         }
 
     @Test
@@ -153,13 +177,39 @@ class CreationBlockerFramesTest {
         }
 
     @Test
-    fun repositoryAccessDenied() =
+    fun repositoryAccessDenied(): Unit =
         with(stage) {
             setup.denied = project.repos.single()
             start()
             write()
             blocked("Your GitHub access doesn’t include zeros.")
             screenshot("new-051")
+            text("zeros").assertIsDisplayed()
+            tap("zeros")
+            see("zeros, No access to zeros")
+            text("zeros, No access to zeros").assertIsNotEnabled()
+        }
+
+    @Test
+    fun aProjectWideDenialDoesNotOutliveTheProject(): Unit =
+        with(stage) {
+            setup.projects = listOf(SampleProject("Mobile", listOf("sample/app", "sample/api")))
+            start {
+                cloud.routes["POST ${SampleCreation.BASE}/cloud-projects/{id}/warm"] = {
+                    throw SampleRefusal(403, "github_cloud_access_denied")
+                }
+            }
+            write()
+            val notice = "Your GitHub access doesn’t include Mobile."
+            blocked(notice)
+            text("Mobile").assertIsDisplayed()
+            button("Close").performClick()
+            see(words)
+            setup.projects = listOf(project)
+            tap(words)
+            see("Choose project")
+            text(notice).assertDoesNotExist()
+            button("Send").assertIsNotEnabled()
         }
 
     @Test
@@ -171,10 +221,25 @@ class CreationBlockerFramesTest {
                 }
             }
             write()
-            blocked("Your GitHub connection ended. Connect it again in Zeros on your Mac.")
+            val notice = "Your GitHub connection ended. Connect it again in Zeros on your Mac."
+            blocked(notice)
+
+            fun layout(): TextLayoutResult {
+                val results = mutableListOf<TextLayoutResult>()
+                text(notice).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(results)) }
+                return results.single()
+            }
             screenshot("new-052")
+            val normal = layout()
             app.fontScale = 2f
             screenshot("new-052-large")
+            assertFalse(layout().hasVisualOverflow)
+            if (normal.lineCount > 1) {
+                assertEquals(2, normal.lineCount)
+                assertEquals(notice.indexOf("Connect"), normal.getLineStart(1))
+            }
+            app.fontScale = 0.6f
+            assertEquals(1, layout().lineCount)
         }
 
     @Test

@@ -250,7 +250,7 @@ class FieldMenuFlowTest : AboveFlow() {
     fun aFileReturnsWithoutACursor() = openWithoutCursor("@run-stream", "run-stream.tsx", "run-stream.tsx")
 
     @Test
-    fun aReviewReturnsWithoutACursor() = openWithoutCursor("#412", "#412", "run-stream into main")
+    fun aReviewReturnsWithoutACursor() = openWithoutCursor("#412", "#412", "Workspace status")
 
     @Test
     fun aFilm() {

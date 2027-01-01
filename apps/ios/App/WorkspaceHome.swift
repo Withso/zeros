@@ -19,9 +19,7 @@ struct WorkspaceHome: View {
     let scope: OrganizationStores
     @Bindable var state: HomeState
     @Binding var place: HomePlace
-    /// Opens the new workspace composer, a sheet over Home as on the board.
     var newWorkspace: () -> Void = {}
-    /// Opens the same sheet listening, from the composer's mic.
     var dictate: () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -213,7 +211,7 @@ struct WorkspaceHome: View {
         .safeAreaBar(edge: .bottom, spacing: 0) {
             VStack(spacing: ComposerSize.homeBarGap) {
                 // Over the fade behind the bar.
-                if composes { HomeComposer(action: newWorkspace, dictate: dictate).zIndex(1) }
+                if composes { HomeComposer(action: newWorkspace, dictate: dictate, draft: scope.newWorkspace).zIndex(1) }
                 PlaceBar(place: place, here: .home, covers: composes ? 40 : 0) { next in
                     if next == .home { state.toTop += 1 }
                     place = next
@@ -363,6 +361,14 @@ private struct GroupHeading: View {
 struct HomeComposer: View {
     let action: () -> Void
     var dictate: (() -> Void)? = nil
+    let draft: WorkspaceDraft
+
+    private var preview: String? {
+        guard draft.pending == nil else { return nil }
+        let words = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return words.isEmpty ? draft.attachments.first?.name : String(words.prefix(120))
+    }
+
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -385,7 +391,15 @@ struct HomeComposer: View {
                     // Shorter at the accessibility sizes, as on the Accessibility board, so it stays one line.
                     let prompt: LocalizedStringKey = typeSize.isAccessibilitySize ? "Plan, ask…" : "Plan, ask, build…"
                     // Secondary, not the board's quieter grey: on the glass the quieter grey fails the contrast audit.
-                    Text(prompt).foregroundStyle(ZerosColor.secondary)
+                    if let preview {
+                        if let bytes = draft.attachments.lazy.compactMap(\.preview).first, let image = UIImage(data: bytes) {
+                            Image(uiImage: image).resizable().scaledToFill().frame(width: 32, height: 32)
+                                .clipShape(.rect(cornerRadius: 8)).accessibilityHidden(true)
+                        }
+                        Text(verbatim: preview).lineLimit(1).foregroundStyle(ZerosColor.ink)
+                    } else {
+                        Text(prompt).foregroundStyle(ZerosColor.secondary)
+                    }
                     Spacer(minLength: 0)
                 }
                 .padding(.leading, folded ? ComposerSize.buttonGap - ComposerSize.touchInset : 0)
@@ -394,7 +408,14 @@ struct HomeComposer: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("New Workspace")
-            if !folded, let dictate {
+            .accessibilityValue(Text(verbatim: preview ?? ""))
+            if preview != nil {
+                Button(action: action) {
+                    ComposerAction(kind: .send, side: ComposerSize.fieldButton).dynamicTypeSize(.large)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Continue draft")
+            } else if !folded, let dictate {
                 ComposerRoundButton(image: "lucide-mic", label: "Dictate a new workspace",
                                     side: ComposerSize.fieldButton, action: dictate)
                     .frame(width: ComposerSize.touch)

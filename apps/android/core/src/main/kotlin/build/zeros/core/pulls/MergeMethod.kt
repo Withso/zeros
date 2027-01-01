@@ -8,6 +8,7 @@ import build.zeros.core.known
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonPrimitive
 import java.time.Clock
 
 /** The ways to merge, in the order in which the Mac prefers them. */
@@ -50,6 +51,9 @@ public data class PullRequestRevision(
     val baseBranch: String,
     val base: String,
     val connection: String?,
+    val contextRevision: String? = null,
+    val headBranch: String? = null,
+    val repositoryId: String? = null,
 )
 
 /** Why a pull request wasn't merged, or may not have been. */
@@ -91,7 +95,17 @@ internal fun mergeOffer(
 }
 
 internal val GithubReply<GithubPull>.revision: PullRequestRevision
-    get() = PullRequestRevision(result.number, result.headSha, result.baseBranch, result.baseSha, connection)
+    get() =
+        PullRequestRevision(
+            result.number,
+            result.headSha,
+            result.baseBranch,
+            result.baseSha,
+            connection,
+            (authority["contextRevision"] as? JsonPrimitive)?.content,
+            result.headBranch,
+            (authority["repositoryId"] as? JsonPrimitive)?.content,
+        )
 
 /** The way to merge that the person took last. The next pull request offers it first where its repository allows it. */
 internal class MergeChoice(

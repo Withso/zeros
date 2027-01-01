@@ -5,7 +5,7 @@ import Testing
 /// Dictation in the composer: settled words stay, the live guess is replaced, and the tick returns all of it.
 @MainActor
 struct VoiceInputTests {
-    private nonisolated final class ScriptedEngine: VoiceEngine, @unchecked Sendable {
+    nonisolated final class ScriptedEngine: VoiceEngine, @unchecked Sendable {
         var onEvent: (@MainActor @Sendable (VoiceEvent) -> Void)?
         var refusal: VoiceProblemKind?
         /// What the recognizer settles once listening stops.

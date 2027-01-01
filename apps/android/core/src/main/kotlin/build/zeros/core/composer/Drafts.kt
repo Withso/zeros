@@ -296,14 +296,15 @@ public class Drafts(
     ) {
         val address = workspace.lowercase()
         var last = emptySet<ChatAddress>()
-        combine(all, uploads.states, coming) { drafts, _, _ ->
-            drafts.filterKeys { it.workspace == address }
-        }.collect { drafts ->
+        combine(all, uploads.states, coming) { _, _, _ -> }.collect {
+            // Copy completion can overtake an earlier draft emission with the provider's size estimate.
+            val copying = coming.value
+            val drafts = all.value.filterKeys { it.workspace == address }
             // Register the new owner before releasing the old one, or an in-flight chunk is cancelled.
             for ((chat, draft) in drafts) {
                 uploads.keep(
                     chat.chatId,
-                    draft.tiles.filter { it.id !in coming.value },
+                    draft.tiles.filter { it.id !in copying },
                     restoredTiles,
                 )
             }

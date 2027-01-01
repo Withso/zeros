@@ -54,7 +54,7 @@ public struct ReviewComment: Codable, Identifiable, Sendable {
         public let author: Author
         public let body: String
         public let url: String?
-        let createdAt: Double
+        public let createdAt: Double
     }
 
     public let id: String

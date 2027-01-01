@@ -1074,6 +1074,164 @@
       }
     ]
   },
+  "gh.prGet": {
+    "authority": {
+      "repositoryId": "42",
+      "repository": "example/project",
+      "branch": "topic",
+      "baseBranch": "main",
+      "contextRevision": "1",
+      "connectionGeneration": "1"
+    },
+    "result": {
+      "number": 7,
+      "url": "https://github.com/example/project/pull/7",
+      "title": "Example",
+      "body": "Details",
+      "authorLogin": "example",
+      "authorAvatarUrl": "https://example.invalid/icon",
+      "state": "draft",
+      "baseBranch": "main",
+      "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "baseSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "mergeableState": "blocked",
+      "isMergeable": true,
+      "mergedAt": 1,
+      "additions": 1,
+      "deletions": 2,
+      "changedFiles": 1,
+      "canMerge": true,
+      "allowedMergeMethods": [
+        "squash"
+      ],
+      "reviewDecision": "approved",
+      "mergeQueue": {
+        "position": 1
+      },
+      "autoMerge": {}
+    }
+  },
+  "gh.prChecks": {
+    "authority": {
+      "repositoryId": "42",
+      "repository": "example/project",
+      "branch": "topic",
+      "baseBranch": "main",
+      "contextRevision": "1",
+      "connectionGeneration": "1"
+    },
+    "result": {
+      "checks": [
+        {
+          "name": "Build",
+          "checkRunId": 9,
+          "rerunnable": true,
+          "status": "completed",
+          "conclusion": "failure",
+          "detailsUrl": "https://example.invalid/check",
+          "startedAt": 1,
+          "completedAt": 2,
+          "required": true,
+          "reason": "Failed"
+        }
+      ],
+      "total": 1,
+      "failed": 1,
+      "pending": 0,
+      "expected": [
+        {
+          "name": "Test"
+        }
+      ],
+      "partial": {
+        "unseen": [
+          "Deploy"
+        ]
+      }
+    }
+  },
+  "gh.prCommits": {
+    "authority": {
+      "repositoryId": "42",
+      "repository": "example/project",
+      "branch": "topic",
+      "baseBranch": "main",
+      "contextRevision": "1",
+      "connectionGeneration": "1"
+    },
+    "result": [
+      {
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "message": "Update",
+        "date": 1
+      }
+    ]
+  },
+  "gh.prCheckAnnotations": {
+    "authority": {
+      "repositoryId": "42",
+      "repository": "example/project",
+      "branch": "topic",
+      "baseBranch": "main",
+      "contextRevision": "1",
+      "connectionGeneration": "1"
+    },
+    "result": {
+      "reason": "Failed"
+    }
+  },
+  "gh.prCheckLog": {
+    "authority": {
+      "repositoryId": "42",
+      "repository": "example/project",
+      "branch": "topic",
+      "baseBranch": "main",
+      "contextRevision": "1",
+      "connectionGeneration": "1"
+    },
+    "result": {
+      "log": "Failed",
+      "truncated": false
+    }
+  },
+  "gh.prMarkReady": {
+    "authorityCurrent": false,
+    "authority": {
+      "repositoryId": "42",
+      "repository": "example/project",
+      "branch": "topic",
+      "baseBranch": "main",
+      "contextRevision": "1",
+      "connectionGeneration": "1"
+    },
+    "result": {
+      "number": 7,
+      "url": "https://github.com/example/project/pull/7",
+      "title": "Example",
+      "body": "Details",
+      "authorLogin": "example",
+      "authorAvatarUrl": "https://example.invalid/icon",
+      "state": "ready",
+      "baseBranch": "main",
+      "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "baseSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "mergeableState": "blocked",
+      "isMergeable": true,
+      "mergedAt": 1,
+      "additions": 1,
+      "deletions": 2,
+      "changedFiles": 1,
+      "canMerge": true,
+      "allowedMergeMethods": [
+        "squash"
+      ],
+      "reviewDecision": "approved",
+      "mergeQueue": {
+        "position": 1
+      },
+      "autoMerge": {}
+    }
+  },
   "gh.prInlineReview": {
     "authority": {
       "repository": "example/project"

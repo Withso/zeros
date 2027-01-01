@@ -249,8 +249,10 @@ public class Uploads(
                 find(upload, hash)?.let { return it }
                 show(upload, TileState.Uploading(0))
             }
-        } else if (upload.mayBeComplete) {
-            find(upload)?.let { return it }
+        } else {
+            // A saved size can be an estimate from before the copy finished.
+            if (upload.text == null && files.read(upload.place, upload.size, 1) != null) return TileState.Failed
+            if (upload.mayBeComplete) find(upload)?.let { return it }
         }
         while (true) {
             val bytes =

@@ -50,6 +50,7 @@ internal class Attaching(
     private val imports: MutableMap<Job, ChatAddress> = mutableMapOf(),
 ) {
     var onInsert: () -> Unit = {}
+    var onReserve: () -> (Tile) -> Unit = { ::arrive }
 
     private val mutableNotice = MutableStateFlow<ComposerNotice?>(null)
     private val mutablePhotos = MutableStateFlow<Map<String, Uri>>(emptyMap())
@@ -153,33 +154,37 @@ internal class Attaching(
     }
 
     private suspend fun bring(sources: List<Source>) {
-        val fitting =
+        val (fitting, receive) =
             order.withLock {
+                val receive = onReserve()
                 val found = sources.map(intake::reserve)
                 val leftOut = attach(found.map { it.tile }).toSet()
                 found.filter { it.tile.id in leftOut }.forEach { intake.leaveOut(it) }
                 mutablePhotos.value += found.filter { it.source.isInPanel }.associate { it.tile.id to it.source.uri }
-                found.filter { it.tile.id !in leftOut }
+                found.filter { it.tile.id !in leftOut } to receive
             }
         coroutineScope {
-            for (one in fitting) launch { load(one) }
+            for (one in fitting) launch { load(one, receive) }
         }
     }
 
     // The provider may ignore cancellation. Its worker must not keep the field waiting for a reply.
-    private suspend fun load(pending: Found) {
+    private suspend fun load(
+        pending: Found,
+        receive: (Tile) -> Unit,
+    ) {
         var tile = pending.tile
         val worker =
             work.async {
                 val found = intake.inspect(pending)
                 tile = found.tile
-                arrive(tile)
-                intake.bring(found, ::arrive)
+                receive(tile)
+                intake.bring(found, receive)
             }
         if (withTimeoutOrNull(IMPORT_LIMIT) { worker.await() } != null) return
         worker.cancel()
         if (tile.id in intake.coming.value) {
-            arrive(tile.copy(state = TileState.NotFound, retryImport = true))
+            receive(tile.copy(state = TileState.NotFound, retryImport = true))
             intake.interrupt(pending)
             work.launch { intake.cancelCopy(tile.id) }
         }
@@ -188,18 +193,19 @@ internal class Attaching(
     fun retry(id: String) {
         val source = intake.retry(id) ?: return
         val held = intake.hold(listOf(source))
+        val receive = onReserve()
         val pending = intake.reserve(source)
         draft.replace(id, listOf(pending.tile))
         work
             .launch {
                 intake.forget(id)
-                load(pending)
+                load(pending, receive)
             }.importing()
             .invokeOnCompletion { held.close() }
     }
 
     /** One that was taken away in the meantime can still come back, and then as it is now. */
-    private fun arrive(tile: Tile) {
+    fun arrive(tile: Tile) {
         removed = removed?.let { if (it.tile.id == tile.id) it.copy(tile = tile) else it }
         draft.replace(tile.id, listOf(tile))
     }

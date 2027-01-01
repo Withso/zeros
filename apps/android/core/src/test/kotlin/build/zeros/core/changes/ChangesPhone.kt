@@ -62,6 +62,7 @@ internal class ChangesPhone(
     /** What the server answers, by the last part of the path. */
     val routes = mutableMapOf<String, suspend () -> String>()
     var beforeWorkspace: suspend () -> Unit = {}
+    var workspaceReply: Workspace? = null
     val posted = mutableListOf<Pair<String, String>>()
 
     /** Goes on with the time of the test. [skipped] is what passed while the phone slept. */
@@ -136,7 +137,7 @@ internal class ChangesPhone(
     private suspend fun send(request: HttpRequest): HttpResponse {
         if (request.method == "GET" && request.url.endsWith("/${workspace.value.id}")) {
             beforeWorkspace()
-            val body = WireJson.encodeToString(build.zeros.core.WorkspaceResponse(workspace.value))
+            val body = WireJson.encodeToString(build.zeros.core.WorkspaceResponse(workspaceReply ?: workspace.value))
             return HttpResponse(200, emptyMap(), body.encodeToByteArray())
         }
         val route = request.url.substringAfterLast('/')
