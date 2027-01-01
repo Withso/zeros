@@ -13,11 +13,14 @@ import { onClientUpgrade } from "./client-upgrade-signal";
 import { installedVersion } from "./installed-version";
 import { startUpdateRelaunchGuard } from "./relaunch-guard";
 import type { ChildProcess } from "node:child_process";
-import { accessSync, constants, readFileSync, rmSync, statSync } from "node:fs";
+import { accessSync, constants, readFileSync, rmSync, statfsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseUpdaterCacheDirName } from "./local-storage/updater-cache";
 import { keepEarlierDownload, loadOnlyChanges, type DownloadExecutor } from "./update-changes";
+import { hasPreparedUpdate, putPreparedUpdateAway } from "./prepared-update";
+import { noteRestart, readRestart } from "./restart-times";
+import { appIdentity } from "../src/engine/db/paths";
 
 let wired = false;
 let relaunchGuard: ChildProcess | null = null;
@@ -128,20 +131,26 @@ let replacementHeldSince: number | null = null;
 /** Set when the user clicks Install before the background download finishes —
  *  we then quitAndInstall the moment `update-downloaded` fires. */
 let installWhenReady = false;
-/** Set from the chosen Restart until the app quits or the install fails. On
- *  macOS Squirrel ingests the zip only after quitAndInstall (about 9 s on a real
- *  Mac), so its failure arrives later as an error event. */
+/** Set from the chosen Restart until the app quits or the install fails. When
+ *  Squirrel couldn't prepare the zip before, it ingests it only now (about 9 s on
+ *  a real Mac), and its failure arrives later as an error event. */
 type Install = {
   ownsGuard: boolean;
   timer: ReturnType<typeof setTimeout> | null;
   reopening?: true;
   /** A person pressed Restart, so it may still happen after another download. */
   pressed: boolean;
+  at: number;
   handedOverAgain?: true;
   downloading?: true;
   downloadedAgain?: true;
 };
 let installing: Install | null = null;
+/** Squirrel unpacks and verifies the staged download right after it arrived, so
+ * that a press only has to close the app. Settles in any case. */
+let preparing: Promise<void> | null = null;
+/** Unpacked, an update takes about three times its download. */
+const ROOM_TO_PREPARE = 4;
 /** How long the chosen install may take before the app gives up and keeps
  *  running; under the relaunch guard's 120 s wait for this process to exit. */
 export const INSTALL_WAIT_MS = 90_000;
@@ -584,17 +593,68 @@ function applyAndRelaunch(pressed = true): void {
   // A second Restart during the quit steps or Squirrel's ingest is the same
   // install: another quitAndInstall would start a second native fetch.
   if (installing) return;
-  installing = { ownsGuard: false, timer: null, pressed };
+  installing = { ownsGuard: false, timer: null, pressed, at: Date.now() };
   publish({ kind: "ready", version: stagedVersion });
   startInstall(installing);
 }
 
+/** Starts at most one native fetch: Squirrel refuses a second one while it runs. */
+function prepareInstall(): void {
+  const file = stagedFile;
+  // Squirrel would ask for an administrator's password out of nowhere.
+  if (installing || !file || needsAdministrator()) return;
+  try {
+    const { bavail, bsize } = statfsSync(dirname(file.path));
+    if (bavail * bsize < file.size * ROOM_TO_PREPARE) return console.log("[updater] too little disk space to prepare the update before Restart");
+  } catch { return; }
+  const before = preparing, mine = (async () => {
+    await before;
+    if (installing || stagedFile !== file) return;
+    const began = Date.now();
+    const failed = await new Promise<boolean>((resolve) => {
+      const done = () => end(false), error = () => end(true);
+      function end(value: boolean): void {
+        squirrel.removeListener("update-downloaded", done);
+        squirrel.removeListener("error", error);
+        resolve(value);
+      }
+      squirrel.on("update-downloaded", done);
+      squirrel.on("error", error);
+      try { squirrel.checkForUpdates(); } catch { end(true); }
+    });
+    // The error event has logged why. A press then hands the file over as if nothing had been tried.
+    if (failed) await new Promise((resolve) => setTimeout(resolve, HAND_OVER_AGAIN_MS));
+    else console.log(`[updater] prepared ${stagedVersion} in ${((Date.now() - began) / 1000).toFixed(1)} s`);
+  })().finally(() => { if (preparing === mine) preparing = null; });
+  preparing = mine;
+}
+
+const installerFolder = () => join(homedir(), "Library", "Caches", `${appIdentity()}.ShipIt`);
+/** electron-updater with its own note that quitAndInstall needs no hand-over any more. */
+const handedOver = () => autoUpdater as unknown as { squirrelDownloadedUpdate?: boolean };
+
+/** Whether Squirrel has the staged version unpacked, now that it is needed. */
+function isPrepared(): boolean {
+  const library = handedOver();
+  if (library.squirrelDownloadedUpdate && !hasPreparedUpdate(installerFolder())) library.squirrelDownloadedUpdate = false;
+  return library.squirrelDownloadedUpdate === true;
+}
+
 function startInstall(started: Install): void {
-  // First the quit steps (a refresh in flight stores its rotated refresh token), each bounded.
-  setImmediate(() => { void runQuitSteps().then(install); });
+  setImmediate(() => { void start(); });
+  async function start(): Promise<void> {
+    if (preparing) {
+      boundInstall(started);
+      await preparing;
+    }
+    if (installing !== started) return;
+    // First the quit steps (a refresh in flight stores its rotated refresh token), each bounded.
+    await runQuitSteps();
+    install();
+  }
   function install(): void {
     if (installing !== started || reopenNewerOnDisk(started)) return;
-    if (stagedFileLost()) {
+    if (!isPrepared() && stagedFileLost()) {
       downloadAgain(started);
       return;
     }
@@ -719,12 +779,18 @@ function abortInstall(message: string): void {
 /** The file name of the download kept for the next one, when this process kept it. */
 let earlierDownload: string | null = null;
 
-/** electron-updater empties its folder before a new download, right after it found one. */
-function keepEarlier(wanted: readonly string[]): void {
+/** electron-updater's own folder, one for each app. */
+function updatesFolder(): string | null {
   try {
     const name = parseUpdaterCacheDirName(readFileSync(join(process.resourcesPath, "app-update.yml"), "utf8"));
-    if (name) earlierDownload = keepEarlierDownload(join(homedir(), "Library", "Caches", name), wanted) ?? earlierDownload;
-  } catch { /* without it the whole file is downloaded */ }
+    return name && join(homedir(), "Library", "Caches", name);
+  } catch { return null; }
+}
+
+/** electron-updater empties its folder before a new download, right after it found one. */
+function keepEarlier(wanted: readonly string[]): void {
+  const folder = updatesFolder();
+  if (folder) earlierDownload = keepEarlierDownload(folder, wanted) ?? earlierDownload;
 }
 
 function reuseEarlierDownload(): void {
@@ -805,10 +871,21 @@ export function setupUpdater(): void {
   // update-changes.ts loads the changed parts in its place.
   autoUpdater.disableDifferentialDownload = true;
   reuseEarlierDownload();
-  // Squirrel.Mac installs whatever it has staged when the app quits, so an
-  // ordinary Cmd-Q must find nothing staged: with this off, electron-updater
-  // hands the verified zip to Squirrel only from quitAndInstall.
+  // An update is put in only after a chosen Restart. Squirrel.Mac would do it with
+  // whatever it has prepared when the app ends, so any other quit puts that away.
+  // electron-updater keeps out of it: prepareInstall decides when Squirrel gets the zip.
   autoUpdater.autoInstallOnAppQuit = false;
+  const folder = updatesFolder();
+  const restart = folder && readRestart(folder, app.getVersion());
+  if (restart) console.log(`[updater] ${restart}`);
+  app.on("will-quit", () => {
+    if (installing && !installing.reopening) {
+      if (folder) noteRestart(folder, { from: app.getVersion(), pressed: installing.at, ended: Date.now() });
+      return;
+    }
+    try { if (putPreparedUpdateAway(installerFolder())) console.log("[updater] quit without Restart: the update stays for the next time"); }
+    catch (error) { console.warn("[updater] the prepared update couldn't be put away:", error); }
+  });
 
   // Point the updater at THIS build's channel feed. Dev never reaches here (the
   // !IS_PACKAGED guard above returns first). The channel is seeded into
@@ -865,10 +942,13 @@ export function setupUpdater(): void {
   });
 
   // The zip is downloaded and its checksum verified. On macOS, Squirrel ingests
-  // it from electron-updater's loopback proxy only once Restart is chosen.
+  // it from electron-updater's loopback proxy.
   autoUpdater.on("update-downloaded", (info) => {
     stagedFile = fileOf(info?.downloadedFile);
+    // What Squirrel may have prepared is an earlier version.
+    handedOver().squirrelDownloadedUpdate = false;
     markUpdateStaged(info?.version ?? pendingVersion);
+    prepareInstall();
   });
 
   autoUpdater.on("error", (err) => {
@@ -876,6 +956,8 @@ export function setupUpdater(): void {
     // idle rather than flashing a red Retry pill the user can't act on. Common
     // causes: 404 before first release, offline, rate-limited.
     console.warn("[updater] error:", err?.message ?? err);
+    // Nothing depends on it yet, and a Restart that waits for it goes on without it.
+    if (preparing && updateDownloaded) return;
     if (installing) {
       if (installing.reopening || reopenNewerOnDisk(installing)) return;
       const message = isDiskFullError(err) ? DISK_FULL_MESSAGE : INSTALL_FAILED_MESSAGE;

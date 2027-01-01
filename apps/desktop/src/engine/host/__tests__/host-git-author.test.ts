@@ -48,6 +48,20 @@ it("refuses an email that Git makes up from the computer", async () => {
   expect(c.head()).toBe(c.base);
 });
 
+it("logs a new branch without the computer's name, which Git may ask the network for", async () => {
+  const c = await computer("");
+  const logged = async (name: string) => {
+    await c.change("git.createBranch", { name, expectedHead: c.base });
+    return c.git(c.repo, "reflog", "show", "--format=%ge", name);
+  };
+  vi.stubEnv("EMAIL", undefined);
+  expect(await logged("one")).toBe("host@zeros.local");
+  vi.stubEnv("EMAIL", "ann@example.invalid");
+  expect(await logged("two")).toBe("ann@example.invalid");
+  c.git(c.repo, "config", "user.email", "work@example.invalid");
+  expect(await logged("three")).toBe("work@example.invalid");
+});
+
 it("commits under the account's own name and email, which its host's own Git settings don't have", async () => {
   const c = await computer(NAMED);
   await c.change("git.commit", await staged(c));

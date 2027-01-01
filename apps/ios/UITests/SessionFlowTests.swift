@@ -321,8 +321,10 @@ final class SessionFlowTests: SessionLaunchCase {
         }
         return greys.map { $0 > 110 }
     }
+}
 
-    // MARK: Sending
+final class SessionSendingTests: SessionLaunchCase {
+    override func setUp() { continueAfterFailure = false }
 
     @MainActor func testTryAgainShowsTheRequestOnce() throws {
         try retry(missingModel: false)
@@ -1188,7 +1190,9 @@ final class SessionFlowTests: SessionLaunchCase {
         XCTAssertTrue(app.buttons["check-stop"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(words(app, "Stopping…").waitForExistence(timeout: 5))
     }
+}
 
+extension SessionFlowTests {
     // MARK: Answering
 
     @MainActor func testARedactedCommandCanOnlyBeAllowedOnceOrDenied() throws {

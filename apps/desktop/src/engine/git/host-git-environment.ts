@@ -126,6 +126,10 @@ export function withHostGitEnvironment(env: NodeJS.ProcessEnv, explicit: Explici
     ...kept,
     ...gitActorEnvironment(authorship.getStore()),
     ...(explicit.indexFile ? { GIT_INDEX_FILE: explicit.indexFile } : {}),
+    // Git logs who moved a branch. With no email it makes one from the computer's name, and asks the
+    // network when no local list has that name. EMAIL comes after every configured email, and
+    // user.useConfigOnly never takes it for an author.
+    EMAIL: kept.EMAIL || "host@zeros.local",
     HOME: hostGit.home,
     XDG_CONFIG_HOME: hostGit.xdgConfigHome,
     GIT_CONFIG_GLOBAL: hostGit.globalConfig,
