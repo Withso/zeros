@@ -90,14 +90,23 @@ it.each(["file", "ignored", "folder", "hard link"])("protects a reused rename so
   await refused(() => discard("old"));
 });
 
-it.each(["untracked", "ignored", "staged", "index only", "symlink"])("protects a parent (%s)", async kind => {
+it("protects an intent-to-add rename source and both editor drafts", async () => {
+  seed();
+  git("mv", "old", "new");
+  write("old");
+  git("add", "-N", "old");
+  await refused(() => discardPath(root, "new", { cwd: root, expectedNew: false }));
+});
+
+it.each(["untracked", "ignored", "staged", "index only", "intent to add", "symlink"])("protects a parent (%s)", async kind => {
   seed();
   rmSync(file("d"), { recursive: true });
   if (kind === "symlink") symlinkSync(dir, file("d"));
   else write("d");
   if (kind === "ignored") write(".git/info/exclude", "/d\n");
   if (kind === "staged" || kind === "index only") git("add", "d");
-  if (kind === "index only") rmSync(file("d"));
+  if (kind === "intent to add") git("add", "-N", "d");
+  if (kind === "index only" || kind === "intent to add") rmSync(file("d"));
   await refused(() => discard("selected", "d/b"));
 });
 
@@ -177,22 +186,70 @@ it.each([true, false])("discards a submodule pointer (staged %s) without changin
   expect(readFileSync(file("module/keep"), "utf8")).toBe("keep\n");
 });
 
-it.runIf(process.platform === "darwin").each([["File.ts", "file.ts"], ["café", "cafe\u0301"]])(
-  "discards a Mac alias rename from %s to %s", async (old, next) => {
-    git("config", "core.precomposeunicode", "false");
-    write(old, "original");
-    git("add", "--", old);
-    git("commit", "-qm", "base");
-    git("mv", old, "temp");
-    git("mv", "temp", next);
-    expect(existsSync(file(old))).toBe(true);
-    expect(git("ls-files", "-z")).toBe(next + "\0");
-    write(next, "later");
-    await discard(old, next);
-    expect(readFileSync(file(old), "utf8")).toBe("original");
-    expect(git("ls-files", "-z")).toBe(old + "\0");
-  },
-);
+it.each(["tracked", "untracked"])("discards a %s file below a linked workspace parent", async kind => {
+  seed();
+  symlinkSync(dir, join(dir, "link"));
+  root = join(dir, "link", "repo");
+  upsertRepoByRoot({ repoRoot: root, repoSlug: "linked" });
+  if (kind === "tracked") {
+    await discard("selected");
+    expect(readFileSync(file("selected"), "utf8")).toBe("selected\n");
+  } else {
+    write("d/untracked");
+    await clean({ workspaceId: root, paths: ["d/untracked"], confirm: true });
+    expect(existsSync(file("d/untracked"))).toBe(false);
+  }
+});
+
+it("keeps a nested repository and its draft when Git reports a trailing slash", async () => {
+  seed();
+  git("init", "-q", "nested");
+  write("nested/keep");
+  expect((await status(root, { includeTracking: false })).untracked).toContain("nested/");
+  await refused(() => discardPath(root, "nested/", { cwd: root, expectedNew: true }));
+  expect(existsSync(file("nested/.git/HEAD"))).toBe(true);
+});
+
+const aliases = [
+  ["File.ts", "file.ts"],
+  ["file.ts", "File.ts"],
+  ["café", "cafe\u0301"],
+  ["cafe\u0301", "café"],
+] as const;
+
+it.runIf(process.platform === "darwin").each(
+  aliases.flatMap(([old, next]) => [false, true].map(edited => ({ old, next, edited }))),
+)("discards a Mac alias rename from $old to $next (edited $edited)", async ({ old, next, edited }) => {
+  git("config", "core.precomposeunicode", "false");
+  write(old, "original");
+  git("add", "--", old);
+  git("commit", "-qm", "base");
+  git("mv", old, "temp");
+  git("mv", "temp", next);
+  expect(existsSync(file(old))).toBe(true);
+  expect(git("ls-files", "-z")).toBe(next + "\0");
+  if (edited) write(next, "later");
+  await discard(old, next);
+  expect(readFileSync(file(old), "utf8")).toBe("original");
+  expect(git("ls-files", "-z")).toBe(old + "\0");
+  expect(git("status", "--porcelain", "-uall")).toBe("");
+});
+
+it.runIf(process.platform === "darwin")("keeps later edits if interrupted during a Mac alias rename discard", async () => {
+  write("File.ts", "original");
+  git("add", "File.ts");
+  git("commit", "-qm", "base");
+  git("mv", "File.ts", "temp");
+  git("mv", "temp", "file.ts");
+  write("file.ts", "later");
+  let calls = 0;
+  await expect(discardFiles({ workspaceId: root, paths: ["File.ts", "file.ts"] }, () => {
+    if (++calls === 2) throw new Error("Interrupted");
+  })).rejects.toThrow();
+  expect(calls).toBe(2);
+  expect(git("diff", "--cached")).toBe("");
+  expect(readFileSync(file("file.ts"), "utf8")).toBe("later");
+});
 
 it("limits ordinary discard reads to the selection among many staged changes", async () => {
   seed();

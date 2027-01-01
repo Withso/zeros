@@ -57,7 +57,7 @@ export class CheckedFiles {
     } catch (error) { await handle.close(); throw error; }
   }
 
-  async directory(value: unknown = this.scope.root, create = false, links: "resolve" | "reject" = "resolve"): Promise<FileHandle> {
+  async directory(value: unknown = this.scope.root, create = false): Promise<FileHandle> {
     const target = this.scope.path(value, true);
     let handle = await open(await this.resolved(this.scope.root), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
     try {
@@ -65,7 +65,7 @@ export class CheckedFiles {
         await this.assertDescriptor(handle);
         const childPath = `${descriptorPath(handle)}/${part}`;
         if (create) await mkdir(childPath).catch((error: NodeJS.ErrnoException) => { if (error.code !== "EEXIST") throw error; });
-        const resolved = links === "reject" ? childPath : await this.resolved(childPath);
+        const resolved = await this.resolved(childPath);
         const next = await open(resolved, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
         await handle.close(); handle = next;
       }

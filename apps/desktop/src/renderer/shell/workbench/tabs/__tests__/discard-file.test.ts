@@ -109,12 +109,20 @@ describe("planDiscard", () => {
     });
   });
 
-  it("executes the planned operation and returns its path outcome", async () => {
+  it("discards a Local staged addition in one operation even without a dialog hint", async () => {
+    gitMocks.gitStatus.mockResolvedValue(status({ staged: [{ path: "new.ts", status: "added" }] }));
+    await expect(discardPath("workspace", "new.ts", { cwd: "/repo" })).resolves.toBe("removed");
+    expect(gitMocks.gitDiscard).toHaveBeenCalledExactlyOnceWith({ workspaceId: "workspace", paths: ["new.ts"] });
+    expect(gitMocks.gitUnstage).not.toHaveBeenCalled();
+    expect(gitMocks.gitClean).not.toHaveBeenCalled();
+  });
+
+  it("unstages then cleans a confirmed Cloud addition for older workers", async () => {
     gitMocks.gitStatus.mockResolvedValue(
       status({ staged: [{ path: "new.ts", status: "added" }] }),
     );
 
-    await expect(discardPath("workspace", "new.ts", { cwd: "/repo" })).resolves.toBe("removed");
+    await expect(discardPath("workspace", "new.ts", { cwd: "cloud://organization/a", expectedNew: true })).resolves.toBe("removed");
     expect(gitMocks.gitStatus).toHaveBeenCalledWith("workspace", {
       includeTracking: false,
     });

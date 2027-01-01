@@ -908,7 +908,17 @@ it("pushes a branch to the destination its remote's push mapping names", async (
   await expect(remote("rev-parse", "--verify", "--quiet", "refs/heads/topic")).rejects.toThrow();
 });
 
-it.each(["untracked", "staged", "index only", "ignored", "symlink"])("protects a parent before discard (%s)", async kind => {
+it("protects an intent-to-add rename source on discard", async () => {
+  const fixture = await repositoryFixture();
+  const { root, git } = fixture;
+  await git("mv", "readme.txt", "renamed.txt");
+  await writeFile(join(root, "readme.txt"), "keep");
+  await git("add", "-N", "readme.txt");
+  await expectRefusedDiscard(fixture, ["readme.txt", "renamed.txt"]);
+  expect(await readFile(join(root, "readme.txt"), "utf8")).toBe("keep");
+});
+
+it.each(["untracked", "staged", "index only", "intent to add", "ignored", "symlink"])("protects a parent before discard (%s)", async kind => {
   const fixture = await repositoryFixture();
   const { root, git, directory } = fixture;
   const parent = join(root, "d");
@@ -921,7 +931,8 @@ it.each(["untracked", "staged", "index only", "ignored", "symlink"])("protects a
   else await writeFile(parent, "keep");
   if (kind === "ignored") await writeFile(join(root, ".git/info/exclude"), "/d\n");
   if (kind === "staged" || kind === "index only") await git("add", "d");
-  if (kind === "index only") await rm(parent);
+  if (kind === "intent to add") await git("add", "-N", "d");
+  if (kind === "index only" || kind === "intent to add") await rm(parent);
   const index = join(root, ".git/index");
   const before = await readFile(index);
   await expect(new GitService(fixture.scope).handle("git.discard", { paths: ["readme.txt", "d/b"] })).rejects.toMatchObject({
@@ -929,5 +940,5 @@ it.each(["untracked", "staged", "index only", "ignored", "symlink"])("protects a
   });
   expect(await readFile(index)).toEqual(before);
   if (kind === "symlink") expect(await readlink(parent)).toBe(directory);
-  else if (kind !== "index only") expect(await readFile(parent, "utf8")).toBe("keep");
+  else if (kind !== "index only" && kind !== "intent to add") expect(await readFile(parent, "utf8")).toBe("keep");
 });

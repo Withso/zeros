@@ -1,11 +1,11 @@
 import { mergePreview } from "./merge-preview";
 import { createHash } from "node:crypto";
 import { access, lstat } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { boundedInteger, commandRunner, GitCommandError, safeRef, type CommandOptions, type CommandRunner } from "./commands";
 import { bucketPorcelain, parseNameStatus, parseNumstat, parseUnifiedDiff, type DiffFileSummary } from "./git-parsers";
 import { reqString, unsupported, WorkspaceError, type WorkspaceScope } from "./scope";
-import { CheckedFiles, descriptorPath } from "./checked-files";
+import { CheckedFiles } from "./checked-files";
 import { githubRemoteRepository } from "./github-remote";
 import { githubSshAliasUrl } from "@zeros/protocol/github-ssh-alias";
 import { changesHistorySchema } from "@zeros/protocol/changes-history";
@@ -584,22 +584,23 @@ export class GitService {
           const unsafe = new WorkspaceError("GIT_STATE_CHANGED", "Discarding could delete other files.");
           const present = new Set<string>();
           const parents = new Set<string>();
-          const checked = new CheckedFiles(this.scope);
           for (const path of paths) {
-            const folder = dirname(path);
-            for (let parent = folder; parent !== "."; parent = dirname(parent)) parents.add(parent);
-            // Even an in-workspace parent link would itself be replaced by restore.
-            const info = await (async () => {
-              if (folder === ".") return lstat(this.scope.path(path));
-              const handle = await checked.directory(folder, false, "reject");
-              try { return await lstat(join(descriptorPath(handle), basename(path))); }
-              finally { await handle.close(); }
-            })().catch(error => {
-              if (error.code === "ENOTDIR" || error.code === "ELOOP") throw unsafe;
-              if (error.code !== "ENOENT") throw error;
-            });
-            if (info?.isDirectory()) throw unsafe;
-            if (info) present.add(path);
+            const names = [path];
+            for (let parent = dirname(path); parent !== "."; parent = dirname(parent)) {
+              parents.add(parent);
+              names.push(parent);
+            }
+            for (const name of names.reverse()) {
+              const info = await lstat(this.scope.path(name)).catch(error => {
+                if (error.code === "ENOTDIR" || error.code === "ELOOP") throw unsafe;
+                if (error.code !== "ENOENT") throw error;
+              });
+              if (!info) break;
+              if (name === path) {
+                if (info.isDirectory()) throw unsafe;
+                present.add(path);
+              } else if (!info.isDirectory()) throw unsafe;
+            }
           }
           // A trailing slash matches indexed children even after the folder is gone.
           const folders = this.literal(paths.map(path => path + "/"));
@@ -613,6 +614,8 @@ export class GitService {
             if (file.status !== "deleted" && parents.has(file.path)) throw unsafe;
             untracked.delete(file.path);
           }
+          // A missing intent-to-add parent appears only as an unstaged deletion.
+          if (status.unstaged.some(file => parents.has(file.path))) throw unsafe;
           const tracked = paths.filter(path => !untracked.has(path));
           const clean = paths.filter(path => untracked.has(path));
           if (tracked.length) {
