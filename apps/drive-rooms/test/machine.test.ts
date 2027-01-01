@@ -26,6 +26,7 @@ beforeAll(async () => {
 });
 afterEach(async () => {
   await Promise.all(machines.splice(0).map((m) => m.stop()));
+  vi.useRealTimers();
 });
 afterAll(async () => {
   await h?.close();
@@ -42,6 +43,12 @@ async function open(drive: string, id: string, token = ticket(drive, id)) {
   machines.push(m);
   await m.start();
   return m;
+}
+/** With Bun, a Mac tells nothing when the folder itself is removed. Its look, every 30 seconds, comes at once here. */
+const fakeLook = () => vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+function removeRoot(folder: string) {
+  rmSync(folder, { recursive: true });
+  if (process.platform === "darwin") vi.advanceTimersByTime(30000);
 }
 const read = (file: string) => (existsSync(file) ? readFileSync(file, "utf8") : undefined);
 it("never infers deletion from an unfetched file, even after a rescan, restart and reset", async () => {
@@ -158,20 +165,27 @@ it("replays one queue on two machines with the same save id and immutable bytes"
   expect(left.pending + right.pending).toBe(0);
   expect((await h.inspect(d).stats()).counter).toBe(2);
 });
-it("restores a removed root, but sends a deliberate single-file deletion", async () => {
-  const d = "root",
-    folder = root(d, "reader");
-  const { c } = await seed(d, "one", "two");
-  const a = await open(d, "reader");
-  await expect.poll(() => read(join(folder, "two"))).toBe("initial");
-  rmSync(folder, { recursive: true });
-  await expect.poll(() => read(join(folder, "one"))).toBe("initial");
-  await expect.poll(() => read(join(folder, "two"))).toBe("initial");
-  rmSync(join(folder, "one"));
-  await expect.poll(() => a.list(d).map((f) => f.path)).toEqual(["two"]);
-  expect((await h.inspect(d).stats()).counter).toBe(3);
-  c.close();
-}, 20000);
+// Node can't clone a file on a Mac, so nothing tells there of its deletion. The app runs on Bun.
+const told = process.platform !== "darwin" || !!process.versions.bun;
+it.runIf(told)(
+  "restores a removed root, but sends a deliberate single-file deletion",
+  async () => {
+    fakeLook();
+    const d = "root",
+      folder = root(d, "reader");
+    const { c } = await seed(d, "one", "two");
+    const a = await open(d, "reader");
+    await expect.poll(() => read(join(folder, "two"))).toBe("initial");
+    removeRoot(folder);
+    await expect.poll(() => read(join(folder, "one"))).toBe("initial");
+    await expect.poll(() => read(join(folder, "two"))).toBe("initial");
+    rmSync(join(folder, "one"));
+    await expect.poll(() => a.list(d).map((f) => f.path)).toEqual(["two"]);
+    expect((await h.inspect(d).stats()).counter).toBe(3);
+    c.close();
+  },
+  20000,
+);
 it("keeps links, repositories and secrets out, and restores shared rules with a reason", async () => {
   const d = "protected",
     folder = root(d, "reader");
@@ -417,13 +431,16 @@ it("never sends the contents of an existing folder that becomes a repository", a
 });
 
 it("restores the root even when its first save was still in flight", async () => {
+  fakeLook();
   const d = "lost-with-queue",
     folder = root(d, "a");
   const a = await open(d, "a");
   writeFileSync(join(folder, "fresh"), "queued");
   await expect.poll(() => a.pending).toBe(1);
-  rmSync(folder, { recursive: true });
+  removeRoot(folder);
   await expect.poll(() => read(join(folder, "fresh")), { timeout: 3500 }).toBe("queued");
+  await expect.poll(() => a.pending, { timeout: 3500 }).toBe(0);
+  expect(read(join(folder, "fresh"))).toBe("queued");
   expect((await h.inspect(d).stats()).counter).toBe(1);
 });
 it("avoids capturing the empty intermediate state of a truncate then write", async () => {

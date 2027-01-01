@@ -34,6 +34,16 @@ hash on recovery. Folder watches are hints. The initial walk, reconnect and
 ten-minute walk cover missed events. Edits overwritten between observations
 cannot be reconstructed by a filesystem watcher.
 
+A started cloud machine puts its real home folder in the place of the one it
+showed while loading. No event tells of it, and every watch stays on the old
+folder. So on Linux a look at each top folder every three seconds compares
+its device and number with the watched one. A Mac looks every 30 seconds:
+with Bun, nothing tells there when the folder itself is removed. Another
+folder gets a full walk. A file missing in it was never deleted there and
+comes back. An unsent save is written into it. In the first hour an older
+version is no edit. Until that walk is over, nothing in it counts as an edit
+or a deletion.
+
 One-second batches slow to ten seconds above 200 saves in a rolling minute
 or on the room's signal. With eight simulated machines making 1,000 writes
 per minute, the 100-save threshold produced 9.78 s p95. At 200 it was 1.21 s.

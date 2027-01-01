@@ -37,6 +37,7 @@ export type Save = {
   base: string | null;
   file: string | null;
 };
+export type Pending = Pick<Save, "n" | "uuid" | "hash">;
 export function payload(head: Head) {
   if (head.text !== undefined) return Buffer.from(head.text);
   if (head.base64 !== undefined) return Buffer.from(head.base64, "base64");
@@ -77,6 +78,7 @@ export function journalUsage(directory: string, drive: string) {
 export class Journal {
   private readonly db;
   private readonly statements = new Map<string, Statement>();
+  private remembering?: NodeJS.Timeout;
   constructor(
     directory: string,
     drive: string,
@@ -118,6 +120,22 @@ export class Journal {
       CREATE INDEX IF NOT EXISTS matching ON copies(k,id);
       CREATE INDEX IF NOT EXISTS pending ON saves(place,k,n);
     `);
+    // What the files of a folder were before. The home folder that takes the
+    // place of a Cloud machine's first one can show that. It comes minutes
+    // after the start, so an hour is enough and the table can't grow for ever.
+    // The conflict rule of an upsert replaces one in its triggers, so they ask.
+    if (process.platform === "linux") {
+      const keep = `NOT EXISTS(SELECT 1 FROM earlier WHERE place=old.place AND k=old.k AND hash=old.hash)
+        BEGIN INSERT INTO earlier VALUES(old.place,old.k,old.id,old.file,old.hash,old.size); END;`;
+      this.db.exec(`
+      CREATE TEMP TABLE earlier(place TEXT,k TEXT,id TEXT,file TEXT,hash TEXT,size INTEGER,UNIQUE(place,k,hash));
+      CREATE TEMP TRIGGER changed AFTER UPDATE OF hash ON main.copies WHEN old.hash<>new.hash AND ${keep}
+      CREATE TEMP TRIGGER removed AFTER DELETE ON main.copies WHEN ${keep}`);
+      this.remembering = setTimeout(() => {
+        this.remembering = undefined;
+        this.db.exec("DROP TRIGGER temp.changed; DROP TRIGGER temp.removed; DROP TABLE temp.earlier;");
+      }, 3600000).unref();
+    }
     // Older journals kept a base on each copy. Leave their column readable
     // and move the bytes atomically, including after a downgrade.
     if ((this.sql("PRAGMA user_version").get() as { user_version: number }).user_version < 1) {
@@ -130,6 +148,7 @@ export class Journal {
     }
   }
   close() {
+    clearTimeout(this.remembering);
     this.db.close();
   }
   private sql(s: string) {
@@ -334,9 +353,32 @@ export class Journal {
       this.sql("INSERT OR IGNORE INTO detached SELECT uuid FROM saves WHERE place=?").run(place);
     });
   }
+  // A copy of the version a replaced folder shows: the one with these
+  // bytes, or else the oldest, which an edit there may have started from.
+  earlier(place: string, k: string, path: string, hash: string) {
+    if (!this.remembering) return;
+    const old = this.sql(
+      "SELECT id,file,hash,size FROM earlier WHERE place=? AND k=? ORDER BY hash=? DESC,rowid LIMIT 1",
+    ).get(place, k, hash) as Pick<Copy, "id" | "file" | "hash" | "size"> | undefined;
+    if (!old) return;
+    this.remember(place, k, path, old.id, old.file, old.hash, old.size, null);
+    return this.copy(place, k);
+  }
+  // Receipts for these saves prove nothing about the folder that took the
+  // place of ours, until each was found or put there.
+  detach(place: string) {
+    this.sql("INSERT OR IGNORE INTO detached SELECT uuid FROM saves WHERE place=?").run(place);
+    return this.sql("SELECT k,path FROM saves WHERE place=? ORDER BY n").all(place) as { k: string; path: string }[];
+  }
+  // An edit in the new folder goes out behind a save from the first one.
+  attach(uuid: string, edited = false) {
+    if (edited)
+      this.sql("INSERT OR IGNORE INTO sent SELECT uuid FROM saves WHERE uuid=? AND hash IS NOT NULL").run(uuid);
+    else this.sql("DELETE FROM detached WHERE uuid=?").run(uuid);
+  }
   latest(place: string, k: string) {
-    return this.sql("SELECT hash FROM saves WHERE place=? AND k=? ORDER BY n DESC LIMIT 1").get(place, k) as
-      | { hash: string | null }
+    return this.sql("SELECT n,uuid,hash FROM saves WHERE place=? AND k=? ORDER BY n DESC LIMIT 1").get(place, k) as
+      | Pending
       | undefined;
   }
   // Persist the send boundary before handing a frame to the socket. Even
@@ -402,7 +444,7 @@ export class Journal {
       WHERE NOT EXISTS (SELECT 1 FROM saves p WHERE p.place=s.place AND p.k=s.k AND p.n<s.n) ORDER BY n`,
     ).all() as Save[];
   }
-  bytes(save: Save) {
+  bytes(save: Pick<Save, "n" | "uuid">) {
     const row = this.sql("SELECT data FROM saves WHERE uuid=? AND n=?").get(save.uuid, save.n) as { data: Uint8Array };
     return Buffer.from(row.data);
   }

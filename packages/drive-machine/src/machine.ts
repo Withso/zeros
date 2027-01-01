@@ -6,6 +6,7 @@ import type { FinderSpace } from "./finder";
 export { journalUsage } from "./journal";
 export { FinderSpace } from "./finder";
 import { Folder } from "./folder";
+import { lookMs } from "./directory";
 import { Journal, payload, type Head, type Save } from "./journal";
 
 interface Options {
@@ -54,6 +55,7 @@ class Replica {
   private refreshMs = 60000;
   private fallback?: NodeJS.Timeout;
   private periodic?: NodeJS.Timeout;
+  private looking?: NodeJS.Timeout;
   private gather?: NodeJS.Timeout;
   private split: Head[][] = [];
   private failedReads = new Map<string, { timer?: NodeJS.Timeout; delay: number }>();
@@ -198,6 +200,10 @@ class Replica {
     for (const folder of this.folders) folder.touch(pathKey(path));
   }
   start() {
+    if (lookMs && !this.stopped)
+      this.looking ??= setInterval(() => {
+        for (const folder of this.folders) void folder.look();
+      }, lookMs).unref();
     if (this.stopped || this.expired || this.retry || (this.socket && !this.connecting)) return Promise.resolve();
     if (!this.ticket) {
       if (!this.options.keepOffline || !this.db.cursor()) return Promise.resolve();
@@ -666,6 +672,7 @@ class Replica {
     for (const f of this.folders) f.stop();
     clearInterval(this.periodic);
     clearInterval(this.fallback);
+    clearInterval(this.looking);
     clearTimeout(this.gather);
     clearTimeout(this.retry);
     clearTimeout(this.expiry);
