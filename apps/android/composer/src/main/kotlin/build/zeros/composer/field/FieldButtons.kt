@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -206,7 +205,7 @@ internal fun SendButton(
                 else -> R.string.composer_send
             },
         )
-    ZerosIconButton(label, onSend, Modifier.width(44.dp), isEnabled = !isOff) {
+    SendAction(label, onSend, isOff) {
         when {
             look == SendLook.Waits -> {
                 Circle(ZerosColors.bg4) { ZerosLoader(size = 17.dp, color = ZerosColors.fg1) }

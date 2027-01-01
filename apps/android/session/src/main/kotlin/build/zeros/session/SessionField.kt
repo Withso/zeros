@@ -93,12 +93,12 @@ internal class SessionField(
 
     @Composable
     fun Field() {
-        if (room.isNew) OpenOnce()
         ComposerField(look, composer.state, composer, composer.dictation, home = workspace?.namesHome.orEmpty())
     }
 
     @Composable
-    private fun OpenOnce() {
+    fun OpenOnce(covered: Boolean) {
+        if (!room.isNew) return
         // Turning the phone keeps the decision, leaving the chat gives the next visit its own.
         var decided by rememberSaveable { mutableStateOf(false) }
         val activity = LocalActivity.current
@@ -109,7 +109,7 @@ internal class SessionField(
         val send by session.desk.sender.state
             .collectAsState()
         val state = composer.state
-        val busy = LocalFieldCovered.current || state.isFocused || state.hasPhotos
+        val busy = covered || state.isFocused || state.hasPhotos
         if (!busy && (!send.isReady || workspace?.state?.known == WorkspaceState.Creating)) return
         SideEffect {
             decided = true

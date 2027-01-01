@@ -12,8 +12,10 @@ import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
@@ -811,11 +813,15 @@ class ChangesAppTest {
         val chat = running.chats.first()
         open()
         waitFor("Edited 5 files")
-        compose.onNode(hasText("Edited 5 files") and hasText("+149 −105")).assertIsDisplayed()
-        line("#412").assertDoesNotExist()
+        val inChat = hasAnyAncestor(hasScrollToIndexAction())
+        compose.onNode(inChat and hasText("Edited 5 files") and hasText("+149 −105")).assertIsDisplayed()
+        waitForLine("#412")
+        line("#412").assertIsDisplayed()
+        compose.onNode(inChat and hasText("#412", substring = true)).assertDoesNotExist()
         save("turn-in-chat")
         tap("Edited 5 files")
         waitFor("OldEasingTests.swift")
+        line("#412").assertDoesNotExist()
         tap("OldEasingTests.swift")
         waitForLine("final class OldEasingTests")
         compose.pressBack()

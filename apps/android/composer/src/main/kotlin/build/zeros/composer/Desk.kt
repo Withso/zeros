@@ -23,6 +23,7 @@ import build.zeros.core.composer.updated
 import build.zeros.core.link.LinkState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -55,6 +56,7 @@ internal class Desk(
     /** The app can learn more about the workspace while a chat is open. */
     val place = MutableStateFlow(place)
 
+    private val editUploads = mutableMapOf<String, Job>()
     private val agentsOfChats = mutableMapOf<Pair<String, String>, AgentOfChat>()
     val waiting = drafts.waitingUploads
 
@@ -110,22 +112,22 @@ internal class Desk(
                         }
                     onReady(ready, left)
                 }
-                val snapshots =
-                    draft
-                        .all(message.changed)
-                        .map snapshot@{ current ->
-                            val tiles = current?.tiles?.associateBy { it.id } ?: return@snapshot null
-                            // Once replaced, even an identical start belongs to the new sentence.
-                            if (!current.words.startsWith(tapped.words)) keptStart = false
-                            val completed =
-                                tapped.tiles.map {
-                                    val latest = tiles[it.id] ?: return@snapshot null
-                                    if (!it.state.isFaulty && latest.state.isFaulty) return@snapshot null
-                                    // A comment can be updated in place while a file travels.
-                                    if (it.state is TileState.Ready) it else latest
-                                }
-                            tapped.copy(tiles = completed)
+
+                fun snapshot(current: Draft?): Draft? {
+                    val tiles = current?.tiles?.associateBy { it.id } ?: return null
+                    // Once replaced, even an identical start belongs to the new sentence.
+                    if (!current.words.startsWith(tapped.words)) keptStart = false
+                    val completed =
+                        tapped.tiles.map {
+                            val latest = tiles[it.id] ?: return null
+                            if (!it.state.isFaulty && latest.state.isFaulty) return null
+                            // A comment can be updated in place while a file travels.
+                            if (it.state is TileState.Ready) it else latest
                         }
+                    return tapped.copy(tiles = completed)
+                }
+
+                val snapshots = draft.all(message.changed).map(::snapshot)
                 // A provider URI is temporary. Only hand off files once their phone copies are complete.
                 val ready =
                     combine(
@@ -133,8 +135,12 @@ internal class Desk(
                         intake.coming,
                         link.online ?: MutableStateFlow(true),
                         needsWake,
-                    ) { current, copying, online, wake ->
-                        current to ((!online || wake) && current?.tiles?.none { it.id in copying } == true)
+                    ) { current, _, online, wake ->
+                        // An offline handoff can also precede the next draft emission.
+                        val transfer = !online || wake
+                        val copying = intake.coming.value
+                        val latest = if (transfer) snapshot(draft.of(message.changed)) else current
+                        latest to (transfer && latest?.tiles?.none { it.id in copying } == true)
                     }.first { (current, transfer) -> transfer || current?.sendState != SendState.Waiting }.first
                 if (ready?.sendState == SendState.Waiting && ready.tiles.none { it.state.isFaulty }) {
                     watching.cancel()
@@ -178,16 +184,22 @@ internal class Desk(
     fun change(draft: OpenDraft) {
         val asked = draft.changing.value?.asked ?: return
         val name = "change:${asked.id}"
-        scope.launch {
-            combine(draft.changing, uploads.states, intake.coming, ::Triple)
-                .takeWhile { it.first != null && "change:${it.first?.asked?.id}" == name }
-                .collect { (changing, states, coming) ->
-                    val tiles = changing?.draft?.tiles.orEmpty()
-                    uploads.keep(name, tiles.filter { it.id !in coming })
-                    if (draft.now.updated(states) !== draft.now) draft.change { it.updated(states) }
-                }
-            uploads.keep(name, emptyList())
-        }
+        val job =
+            scope.launch(start = CoroutineStart.LAZY) {
+                combine(draft.changing, uploads.states, intake.coming) { _, _, _ ->
+                    intake.coming.value to draft.changing.value
+                }.takeWhile { it.second?.asked?.id == asked.id }
+                    .collect { (copying, changing) ->
+                        val tiles = changing?.draft?.tiles.orEmpty()
+                        uploads.keep(name, tiles.filter { it.id !in copying })
+                        val states = uploads.states.value
+                        if (draft.now.updated(states) !== draft.now) draft.change { it.updated(states) }
+                    }
+                if (editUploads.remove(name, coroutineContext.job)) uploads.keep(name, emptyList())
+            }
+        // A previous screen may still be letting go of an edit of this same message.
+        editUploads.put(name, job)?.cancel()
+        job.start()
     }
 
     init {

@@ -47,6 +47,9 @@ internal class ReadingPlace private constructor(
     var isFollowing by mutableStateOf(isFollowing)
         private set
 
+    var quotePadding by mutableIntStateOf(0)
+        private set
+
     /** Something came at the end while the person read further up. */
     var hasNews by mutableStateOf(false)
         private set
@@ -163,6 +166,7 @@ internal class ReadingPlace private constructor(
                 isFollowing = seen.toEnd <= near
             }
             last = seen
+            if (seen.isMoving || isFollowing || seen.toEnd > near) quotePadding = 0
             if (isFollowing) {
                 hasNews = false
                 if (!seen.isMoving && seen.toEnd > 0) list.requestScrollToItem(list.layoutInfo.totalItemsCount - 1, END)
@@ -190,6 +194,12 @@ internal class ReadingPlace private constructor(
             snapshotFlow { list.layoutInfo.totalItemsCount }.first { it > chat.size - start }
         }
         list.scrollToItem(line - start + 1)
+    }
+
+    /** The pills can disappear before the field grows, briefly letting the list scroll back to its end. */
+    fun stayForQuote() {
+        if (isFollowing && list.canScrollBackward) quotePadding = list.layoutInfo.afterContentPadding
+        stay()
     }
 
     /** The person wants to see this place, also if it is at the end. */

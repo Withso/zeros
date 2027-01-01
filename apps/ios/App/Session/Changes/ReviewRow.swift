@@ -7,6 +7,7 @@ nonisolated struct ReviewRow: Identifiable, Sendable {
     let reference: ReviewComment.Reference
     let revision: ReviewRevision?
     let preview: AttributedString
+    let version: String
 
     var id: String { comment.id }
     var author: String { comment.first.author.login }
@@ -29,6 +30,7 @@ nonisolated struct ReviewRow: Identifiable, Sendable {
     }
 
     init(comment: ReviewComment, reference: ReviewComment.Reference, revision: ReviewRevision? = nil) {
+        version = comment.document(repository: reference.repository, number: reference.number, reading: Self.visibleBody)
         self.revision = revision
         self.comment = comment
         self.reference = reference

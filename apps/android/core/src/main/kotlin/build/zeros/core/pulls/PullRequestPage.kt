@@ -270,9 +270,8 @@ public class PullRequestPage internal constructor(
                 rememberSummary(checkout, after, checks)
                 return when {
                     after.result.isOver -> null
-                    !CheckTally(checks).hasRunning -> EVERYTHING
-                    checks.partial != null -> PARTIAL_CHECKS
-                    else -> CHECKS
+                    checks.partial != null || !CheckTally(checks).hasRunning -> EVERYTHING
+                    else -> SUMMARY_CHECKS
                 }
             }
             clearSummary()
@@ -325,11 +324,19 @@ public class PullRequestPage internal constructor(
     public suspend fun refresh() {
         withContext(scope.coroutineContext.minusKey(Job)) {
             if (state.value.isViewOnly) return@withContext
-            val before = reading
+            var before = reading
             before?.join()
-            // Somebody else who waited can already have started the next one.
-            val next = reading?.takeIf { it !== before } ?: scope.launch { read() }.also { reading = it }
-            next.join()
+            while (!state.value.isViewOnly) {
+                val next = reading
+                if (next == null || next === before) {
+                    reading = launch { read() }
+                    break
+                }
+                // Joining also returns when the other caller stops, so survivors must share a replacement.
+                next.join()
+                if (!next.isCancelled) break
+                before = next
+            }
         }
     }
 
@@ -859,7 +866,8 @@ public class PullRequestPage internal constructor(
         const val GONE = "not_found"
         const val EARLY_READS = 3
 
-        /** All of these are the Mac's. */
+        val SUMMARY_CHECKS: Duration = 30.seconds
+
         val SOON: Duration = 5.seconds
         val CHECKS: Duration = 12.seconds
         val PARTIAL_CHECKS: Duration = 30.seconds

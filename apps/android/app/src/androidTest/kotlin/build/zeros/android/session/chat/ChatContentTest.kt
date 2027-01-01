@@ -22,6 +22,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -30,12 +31,14 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasStateDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -47,6 +50,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
@@ -527,7 +531,20 @@ class ChatContentTest {
         tap("Show more")
         screens.emulateSavedInstanceStateRestore()
         compose.waitForIdle()
-        compose.onNodeWithText("Show less").assertExists()
+        assertStill(open.height.value, text("The list on Home").getUnclippedBoundsInRoot().height.value)
+        foldExpandedMessage()
+        compose.onNodeWithText("Show more").assertIsDisplayed()
+    }
+
+    private fun foldExpandedMessage() {
+        // Expanding keeps the reading place, so the last line can be below the screen.
+        list.performScrollToNode(hasText("Show less"))
+        val fold = compose.onNodeWithText("Show less").assertIsDisplayed()
+        fold
+            .assertTextEquals("Show less")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+            .assert(hasClickAction())
+            .performSemanticsAction(SemanticsActions.OnClick)
     }
 
     @Test
@@ -833,7 +850,8 @@ class ChatContentTest {
         // All words are there, on more than one line.
         assertTrue(line.getUnclippedBoundsInRoot().height > 60.dp)
         tap("Show more")
-        compose.onNodeWithText("Show less").assertExists()
+        foldExpandedMessage()
+        compose.onNodeWithText("Show more").assertIsDisplayed()
         hold("question")
         for (row in listOf("Copy", "Select text", "Share")) compose.onNodeWithText(row).assertIsDisplayed()
     }

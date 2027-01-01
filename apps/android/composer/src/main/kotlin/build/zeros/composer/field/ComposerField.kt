@@ -135,7 +135,10 @@ private fun Field(
         ) { if (look.tiles.isNotEmpty()) TileRow(look, state, actions) }
         return
     }
-    val isOpen = state.isFocused || state.isWanted || state.hasPhotos || look.tiles.isNotEmpty() || look.isChanging
+    val isOpen =
+        actions is build.zeros.composer.LocalField || state.isFocused || state.isWanted || state.hasPhotos ||
+            look.tiles.isNotEmpty() ||
+            look.isChanging
     CloseWithTheKeyboard(state, look.photos)
     CloseBeforeTheChat(state, look.list != null, actions)
     LaunchedEffect(state.isWanted) {
@@ -338,6 +341,7 @@ private fun WordsPlace(
         val hidesWords = isAtRest && words.field.text.isNotEmpty()
         WordsField(
             words = words,
+            readOnly = (actions as? build.zeros.composer.LocalField)?.locked == true,
             hint = hint,
             home = home,
             touches = touches,
@@ -351,7 +355,7 @@ private fun WordsPlace(
                     .focusRequester(state.focus)
                     .then(if (state.hasPhotos) Modifier.leavePhotosOnTap(state) else Modifier)
                     .onFocusChanged { state.isFocused = it.isFocused }
-                    .zerosMenuGetsBack { state.isCovered },
+                    .zerosMenuGetsBack { actions !is build.zeros.composer.LocalField && state.isCovered },
         )
         if (state.over is Over.OnPill) {
             Box(
