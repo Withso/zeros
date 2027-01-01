@@ -1714,27 +1714,27 @@ extension OrganizationStores {
                                      defaultBranch: kind == .shared ? nil : selection.defaultBranch, selected: selection.start.branch,
                                      repositoryID: key.repositoryID, current: selection.start,
                                      allowPullRequests: kind == .source && (project?.repositories.count ?? 1) == 1,
-                                     allowTarget: kind != .shared, targetOnly: kind == .target, pick: pick)
+                                     allowTarget: kind != .shared, targetOnly: kind == .target,
+                                     requiresSource: kind == .source, pick: pick)
     }
 
     func apply(_ next: NewSessionStart, in scope: OrganizationStores) {
         let draft = scope.newWorkspace
         guard pending == nil, store === scope.workspaces, scope.authorizes(.createWorkspace(scope.key)),
               scope.canEditWorkspaceDraft, draft.pending == nil, next.scope == selection.scope,
-              draft.projects.entryID == entryID, !draft.projects.awaitingChoice, draft.receiptKey == receiptKey else { return }
-        if let project {
-            guard draft.projects.selected?.sameSources(as: project) == true else { return }
-        } else {
-            guard draft.projects.rows == nil, draft.repository?.startScope(scope.key) == selection.scope else { return }
-        }
+              draft.projects.entryID == entryID, draft.receiptKey == receiptKey else { return }
         if kind == .target {
-            guard draft.targetIssue == selection, case .target = draft.startNotice(in: store) else { return }
+            // A saved receipt can outlive the repository selected for the next draft.
+            guard receiptKey != nil, draft.confirmedWorkspace, draft.targetIssue == selection,
+                  case .target = draft.startNotice(in: store), let target = next.destination,
+                  next == selection.start.merging(into: target) else { return }
             draft.replaceTarget(next, in: scope)
-        } else {
-            guard draft.interrupted == nil, draft.selections.contains(selection) else { return }
-            if let project { draft.projects.pickStart(next, in: project) }
-            else { draft.pickStart(next, in: scope) }
+            return
         }
+        guard kind == .source, !draft.projects.awaitingChoice, draft.interrupted == nil,
+              draft.selections.contains(selection) else { return }
+        if let project { draft.projects.pickStart(next, in: project) }
+        else { draft.pickStart(next, in: scope) }
     }
 
     func matches(_ item: WorkspaceStart, in scope: OrganizationStores) -> Bool {
