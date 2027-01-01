@@ -30,11 +30,11 @@ class SessionUploadCase: SessionAsksCase {
         XCTAssertTrue(app.buttons["All chats"].waitForNonExistence(timeout: 5), "The menu stayed open")
     }
 
-    @MainActor func sendWithHeldFile(_ arguments: String...) -> XCUIApplication {
+    @MainActor func sendWithHeldFile(_ arguments: String..., realNoticeTiming: Bool = false) -> XCUIApplication {
         // Another chat looks up the selected workspace in Home's list.
         let app = XCUIApplication()
         app.launchArguments = ["-fixture-account", "-fixture-upload-after-next"] + arguments
-        app.launchForTest()
+        app.launchForTest(realNoticeTiming: realNoticeTiming)
         let workspace = app.buttons["workspace-" + Self.own]
         XCTAssertTrue(workspace.waitForExistence(timeout: 20))
         press(workspace)
@@ -442,7 +442,8 @@ final class SessionFlowTests: SessionLaunchCase {
     }
 
     @MainActor func testClosingDuringAnUploadKeepsADraftInThatChat() {
-        let app = sendWithHeldFile()
+        // The temporary Undo line must give way to the closed chat's own Open again action.
+        let app = sendWithHeldFile(realNoticeTiming: true)
         XCTAssertTrue(app.buttons["queue-card"].waitForExistence(timeout: 10))
         if app.keyboards.firstMatch.exists {
             app.swipeDown()
@@ -456,8 +457,10 @@ final class SessionFlowTests: SessionLaunchCase {
         press(app.buttons["All chats"])
         press(words(app, "Closed chats"))
         press(words(app, "Planning session"))
-        XCTAssertTrue(app.staticTexts["Closed"].firstMatch.waitForExistence(timeout: 5))
-        press(app.buttons["session-notice-action"])
+        XCTAssertTrue(app.staticTexts["Closed"].firstMatch.waitForExistence(timeout: 10))
+        let reopen = app.buttons["session-notice-action"]
+        XCTAssertEqual(reopen.label, "Open again")
+        press(reopen)
         XCTAssertTrue(element(app, "composer-tile").waitForExistence(timeout: 10))
         XCTAssertTrue(eventually { app.textViews["composer-text"].value as? String == "Check this" })
         XCTAssertFalse(app.buttons["queue-card"].exists)

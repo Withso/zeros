@@ -61,23 +61,33 @@ final class NewSessionEntryTests: SessionAsksCase {
         XCTAssertEqual(start.value as? String, words)
 
         let board = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        XCUIDevice.shared.press(.home)
-        XCTAssertTrue(eventually(10) { app.state == .runningBackground || app.state == .runningBackgroundSuspended })
-        XCTAssertTrue(board.icons.firstMatch.waitForExistence(timeout: 10))
-        let icon = board.icons["Zeros Alpha"]
-        // Home can return to a later page. Start the search from the first page if needed.
-        if !icon.waitForExistence(timeout: 1) || !icon.isHittable {
+        func holdIcon(for duration: TimeInterval) {
+            XCTAssertTrue(eventually { !app.showsKeyboard && start.isHittable })
             XCUIDevice.shared.press(.home)
+            // SpringBoard may miss Home while the sheet is closing. Only repeat it if the app is still in front.
+            if !board.icons.firstMatch.waitForExistence(timeout: 5), app.state == .runningForeground {
+                XCUIDevice.shared.press(.home)
+            }
+            XCTAssertTrue(eventually(10) {
+                let state = app.state
+                return state == .runningBackground || state == .runningBackgroundSuspended
+            })
+            XCTAssertTrue(board.icons.firstMatch.waitForExistence(timeout: 10))
+            let icon = board.icons["Zeros Alpha"]
+            // Home can return to a later page. Start the search from the first page if needed.
+            if !icon.waitForExistence(timeout: 1) || !icon.isHittable {
+                XCUIDevice.shared.press(.home)
+            }
+            for _ in 0..<3 {
+                if icon.waitForExistence(timeout: 1), icon.isHittable { break }
+                board.swipeLeft()
+            }
+            XCTAssertTrue(icon.waitForExistence(timeout: 5))
+            XCTAssertTrue(icon.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            waitUntilStill(icon)
+            // SpringBoard includes the caption in the icon's accessibility frame.
+            icon.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).press(forDuration: duration)
         }
-        for _ in 0..<3 {
-            if icon.waitForExistence(timeout: 1), icon.isHittable { break }
-            board.swipeLeft()
-        }
-        XCTAssertTrue(icon.waitForExistence(timeout: 5))
-        XCTAssertTrue(icon.wait(for: \.isHittable, toEqual: true, timeout: 5))
-        waitUntilStill(icon)
-        // SpringBoard includes the caption in the icon's accessibility frame.
-        icon.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).press(forDuration: 1.2)
 
         func action(_ title: String) -> XCUIElement {
             board.descendants(matching: .any).matching(NSPredicate(format: "label == %@", title)).firstMatch
@@ -89,6 +99,11 @@ final class NewSessionEntryTests: SessionAsksCase {
             add(shot)
         }
         let newSession = action("New session")
+        holdIcon(for: 1.2)
+        // On a slow simulator SpringBoard can register the hold as a tap and reopen the app.
+        if !newSession.waitForExistence(timeout: 5), app.state == .runningForeground {
+            holdIcon(for: 1.6)
+        }
         XCTAssertTrue(newSession.waitForExistence(timeout: 5))
         XCTAssertTrue(newSession.wait(for: \.isHittable, toEqual: true, timeout: 5))
         for (_, title) in recent {
@@ -265,8 +280,8 @@ final class NewSessionEntryTests: SessionAsksCase {
                 XCTAssertTrue(options.isEnabled && app.buttons["voice"].isEnabled && app.buttons["add-attachment"].isEnabled)
                 XCTAssertTrue(send.exists && !send.isEnabled)
                 shoot(app, "outside-" + scenario)
-                field.typeText(" again")
-                XCTAssertEqual(field.value as? String, "Check links again")
+                type(" again", into: field)
+                XCTAssertTrue(eventually { field.value as? String == "Check links again" })
                 XCTAssertFalse(send.isEnabled)
                 app.buttons["close-new-session"].tap()
                 XCTAssertTrue(field.waitForNonExistence(timeout: 5))

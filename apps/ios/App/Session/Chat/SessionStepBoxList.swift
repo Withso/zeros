@@ -108,7 +108,7 @@ private struct SessionStepBoxHead: View {
         .frame(minHeight: 26)
         .task(id: copied) {
             guard copied else { return }
-            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            do { try await Task.sleep(for: SessionNotice.duration(.seconds(2))) } catch { return }
             copied = false
         }
     }

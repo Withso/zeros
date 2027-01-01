@@ -232,7 +232,8 @@ final class SessionModel {
         said = notice
         AccessibilityNotification.Announcement(notice.spoken).post()
         saying = Task { [weak self] in
-            do { try await Task.sleep(for: time ?? .seconds(notice.action == nil ? 3 : 6)) } catch { return }
+            let duration = time ?? .seconds(notice.action == nil ? 3 : 6)
+            do { try await Task.sleep(for: SessionNotice.duration(duration)) } catch { return }
             guard let self, self.said?.id == notice.id else { return }
             self.said = nil
         }
