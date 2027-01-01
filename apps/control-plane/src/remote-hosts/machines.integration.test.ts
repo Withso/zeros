@@ -561,7 +561,7 @@ suite("computers people control from another device", () => {
       if (calls === 1) throw Error("offline");
       return { counterId: room.roomId, messages: 10, bytes: 200 };
     };
-    const now = Date.now();
+    const now = usageStart();
     await Promise.all([collectUsage(pool, read, now), collectUsage(pool, read, now)]);
     expect([calls, seen.size]).toEqual([200, 200]);
     await collectUsage(pool, read, now + 600_000);

@@ -36,7 +36,7 @@ function worker(plan: Plan) {
       {
         name: "ROOM_LIMIT",
         namespace_id: "41001",
-        simple: { limit: 30, period: 60 },
+        simple: { limit: 120, period: 60 },
       },
       {
         name: "PASS_LIMIT",

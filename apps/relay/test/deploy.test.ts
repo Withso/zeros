@@ -43,7 +43,7 @@ const keys = { issuer: key(), ticket: key() };
 it("is put up with public keys and no logs, and only with both keys", () => {
   expect(config("alpha", keys, true)).toMatchObject({
     name: "zeros-relay-alpha", preview_urls: false, observability: { enabled: false }, logpush: false, durable_objects: { code_update_strategy: { mode: "immediate" } },
-    vars: { ENVIRONMENT: "alpha", ENABLED: "1", SLOW_AFTER_DAILY: "0", MANY_DEVICES: "0", MANY_PASSES: "0", TICKET_PUBLIC_KEY: keys.ticket, ISSUER_KEY: keys.issuer },
+    vars: { ENVIRONMENT: "alpha", ENABLED: "1", TICKET_PUBLIC_KEY: keys.ticket, ISSUER_KEY: keys.issuer },
   });
   expect(config("alpha", keys, false).vars.ENABLED).toBe("0");
   for (const wrong of [{ issuer: "", ticket: "" }, { ...keys, ticket: "" }, { issuer: keys.issuer, ticket: keys.issuer }])
@@ -59,7 +59,7 @@ it("has the next secret's halves beside the present ones, each of them once", ()
 
 it("shares nothing between Alpha's and Production's: not the name, the limits or the kind of address", () => {
   const [alpha, production] = places.map(place => config(place, keys, true));
-  expect(production).toMatchObject({ name: "zeros-relay", workers_dev: false, preview_urls: false, observability: { enabled: false }, logpush: false, vars: { ENVIRONMENT: "production", ENABLED: "1", SLOW_AFTER_DAILY: "0", MANY_DEVICES: "0", MANY_PASSES: "0" } });
+  expect(production).toMatchObject({ name: "zeros-relay", workers_dev: false, preview_urls: false, observability: { enabled: false }, logpush: false, vars: { ENVIRONMENT: "production", ENABLED: "1" } });
   expect(alpha.workers_dev).toBe(true);
   expect(new Set([alpha, production].flatMap(({ ratelimits }) => ratelimits.map(limit => limit.namespace_id))).size).toBe(4);
   // Named, a domain would be asked for with a token that may change none.
@@ -171,15 +171,19 @@ it("puts Production's up at the address its app has built in, and does nothing w
   if (!file.origin) await expect(switchRelay("production", true, file as never, env, other.deps)).rejects.toThrow("production.json");
 });
 
-it.each(places)("sets the outer room rate together with the device switch in %s", place => {
+it.each(places)("sets the outer room rate and keeps only the Relay switch in %s", place => {
   for (const enabled of [false, true]) {
-    const deployed = config(place, keys, true, enabled);
-    expect(deployed.vars.MANY_DEVICES).toBe(enabled ? "1" : "0");
-    expect(deployed.ratelimits.find(binding => binding.name === "ROOM_LIMIT")?.simple).toEqual({ limit: enabled ? 120 : 30, period: 60 });
+    const deployed = config(place, keys, enabled);
+    expect(deployed.vars).toEqual({
+      ENVIRONMENT: place, ENABLED: enabled ? "1" : "0", TICKET_PUBLIC_KEY: keys.ticket, ISSUER_KEY: keys.issuer,
+    });
+    expect(deployed.ratelimits.find(binding => binding.name === "ROOM_LIMIT")?.simple).toEqual({ limit: 120, period: 60 });
   }
 });
 
-it.each(places)("keeps the larger pass list independent of connected devices in %s", place => {
-  expect(config(place, keys, true, false, true).vars).toMatchObject({ MANY_DEVICES: "0", MANY_PASSES: "1" });
-  expect(config(place, keys, true, true).vars.MANY_PASSES).toBe("0");
+it.each(places)("recognizes a Relay that still has the previous settings in %s", place => {
+  const bindings = Object.entries({
+    ...config(place, keys, true).vars, SLOW_AFTER_DAILY: "0", MANY_DEVICES: "1", MANY_PASSES: "0",
+  }).map(([name, text]) => ({ name, text, type: "plain_text" }));
+  expect(() => checkTarget(place, { bindings })).not.toThrow();
 });

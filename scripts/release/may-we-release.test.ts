@@ -40,7 +40,7 @@ function fixture() {
   for (const row of runs) replies[`/actions/workflows/${row.path.split("/").at(-1)}/runs?head_sha=${sha}&per_page=100`] =
     { total_count: 1, workflow_runs: [row] };
   for (const status of ["waiting", "requested", "pending", "in_progress", "queued"])
-    for (const file of ["release-alpha.yml", "release.yml", "release-promote.yml", "runtime-release.yml", "controlled-cutover.yml", "relay-production.yml"])
+    for (const file of ["release-alpha.yml", "release.yml", "runtime-release.yml", "controlled-cutover.yml", "relay-production.yml"])
       replies[`/actions/workflows/${file}/runs?status=${status}&per_page=100`] = { total_count: 0, workflow_runs: [] };
 
   const receipt = { release: identityPin(alpha).release!, fingerprint: "1".repeat(64) };
@@ -182,9 +182,9 @@ test("a queue that disagrees three times stays unreadable", async () => {
 });
 test("an incomplete status page and a waiting release both fail closed", async () => {
   const f = fixture();
-  const pending = { total_count: 1, workflow_runs: [{ id: 9, path: ".github/workflows/release-promote.yml", status: "waiting" }] };
-  f.replies["/actions/workflows/release-promote.yml/runs?status=waiting&per_page=100"] = pending;
-  expect((await f.check()).text).toMatch(/release-promote.yml[\s\S]*\nNO$/);
+  const pending = { total_count: 1, workflow_runs: [{ id: 9, path: ".github/workflows/release.yml", status: "waiting" }] };
+  f.replies["/actions/workflows/release.yml/runs?status=waiting&per_page=100"] = pending;
+  expect((await f.check()).text).toMatch(/release\.yml[\s\S]*\nNO$/);
   pending.workflow_runs = [];
   expect((await f.check()).text).toMatch(/couldn't be read[\s\S]*\nNO$/);
 });
