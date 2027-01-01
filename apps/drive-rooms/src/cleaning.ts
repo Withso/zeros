@@ -65,17 +65,17 @@ export class Cleaning {
   private async pack(scan: Scan, store: Storage, bucket: R2Bucket, drive: string) {
     // Live heads in change order share the same boundaries as a list.
     // Then walk the primary key for older versions and the bin.
-    type Row = { meta: string; n: number; local: number };
+    type Row = { meta: string; n: number; local: number; seq: number };
     const rows = (
       scan.heads
         ? this.sql.exec<Row>(
-            "SELECT v.meta,length(v.data) n,typeof(v.data)='blob' local FROM files f CROSS JOIN versions v ON v.file=f.file AND v.seq=f.seq WHERE f.seq>? AND f.seq<=? AND f.deleted_at IS NULL ORDER BY f.seq LIMIT ?",
+            "SELECT f.seq,v.meta,length(v.data) n,typeof(v.data)='blob' local FROM files f CROSS JOIN versions v ON v.file=f.file AND v.seq=coalesce(f.version_seq,f.seq) WHERE f.seq>? AND f.seq<=? AND f.deleted_at IS NULL ORDER BY f.seq LIMIT ?",
             scan.seq,
             scan.upper,
             pageSize,
           )
         : this.sql.exec<Row>(
-            "SELECT meta,length(data) n,typeof(data)='blob' local FROM versions WHERE (file,seq)>(?,?) ORDER BY file,seq LIMIT ?",
+            "SELECT seq,meta,length(data) n,typeof(data)='blob' local FROM versions WHERE (file,seq)>(?,?) ORDER BY file,seq LIMIT ?",
             scan.file,
             scan.seq,
             pageSize,
@@ -95,7 +95,7 @@ export class Cleaning {
         scan.size += v.bytes;
       } else if (row.local && v.bytes <= inline) scan.pending = true;
       scan.file = v.file_id;
-      scan.seq = v.change;
+      scan.seq = row.seq;
     }
     if (!done && scan.items.length < pageSize && scan.size + inline <= maxPack) return false;
     if (scan.items.length) {

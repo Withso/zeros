@@ -150,6 +150,7 @@ export class Room extends Real {
   async stats() {
     return {
       counter: this.store.counter,
+      aliases: this.ctx.storage.sql.exec("SELECT count(*) AS n FROM renames").one().n,
       keys: this.keys,
       reads: this.store.reads + this.uploads.reads,
       writes: this.writes + this.store.writes + this.uploads.writes,
@@ -318,7 +319,7 @@ export class Room extends Real {
           ...digest,
         };
         sql.exec("INSERT INTO versions VALUES(?,?,?,?,?,0,NULL)", file, n, 1, JSON.stringify(v), bytes);
-        sql.exec("INSERT INTO files VALUES(?,?,?,?,NULL,0)", file, path.toLowerCase(), path, n);
+        sql.exec("INSERT INTO files(file,k,path,seq,deleted_at,bulk) VALUES(?,?,?,?,NULL,0)", file, path.toLowerCase(), path, n);
       }
     });
     this.restart();

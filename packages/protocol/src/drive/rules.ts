@@ -47,7 +47,7 @@ export interface DriveView extends Names {
 export type Operation = { drive: string; writer: Writer; saveId: string } & (
   | { operation: "save"; path: string; base: string | null; content: Content; mode?: "explicit" | "before-delete" }
   | { operation: "add"; path: string; content: Content }
-  | { operation: "delete"; file: string; base: string }
+  | { operation: "delete"; file: string; base: string; groupId?: string; groupFolder?: string }
   | { operation: "restore"; id: string }
 );
 
@@ -101,16 +101,21 @@ function requestFor(op: Operation) {
     case "add":
       return JSON.stringify(["add", op.path, op.content.sha256]);
     case "delete":
-      return JSON.stringify(["delete", op.file, op.base]);
+      return JSON.stringify(
+        op.groupId ? ["delete", op.file, op.base, op.groupId, op.groupFolder] : ["delete", op.file, op.base],
+      );
     case "restore":
       return JSON.stringify(["restore", op.id]);
   }
 }
 
+export function isSaveId(id: string) {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id);
+}
+
 // The receipt identifies the original save. A retry also sees the current head.
-export function replay(view: DriveView, op: Operation, request: string): Answer | undefined {
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(op.saveId))
-    throw new TypeError("Use a random UUID for each save.");
+export function replay(view: DriveView, op: Pick<Operation, "saveId" | "drive">, request: string): Answer | undefined {
+  if (!isSaveId(op.saveId)) throw new TypeError("Use a random UUID for each save.");
   const done = view.save(op.saveId, request, op.drive);
   if (!done) return;
   if (done.drive_id !== op.drive || done.request !== request)
@@ -323,21 +328,27 @@ export function planRename(
   members: readonly { id: string; path: string }[],
   counter: number,
 ) {
+  const target = renameTarget(view, path, name, folder, members.length);
+  const moves = members.map((row) => target.move(row, ++counter));
+  return { path: target.path, moves, counter };
+}
+
+export function renameTarget(view: Names, path: string, name: string, folder: boolean, count: number) {
   const from = pathKey(checkPath(path));
   if (name.includes("/") || (!folder && ["memory.md", "agents.md"].includes(from)))
     throw new Refusal("name", "This name cannot be changed.");
   const to = checkPath(path.slice(0, path.lastIndexOf("/") + 1) + name);
   const key = pathKey(to);
-  if (!folder && !members.length) throw new Refusal("gone", "The file has moved.");
+  if (!folder && !count) throw new Refusal("gone", "The file has moved.");
   if (key !== from && view.taken(key, true)) throw new Refusal("taken", "Another file or folder uses this name.");
   const depth = path.split("/").length;
-  const moves = members.map((row) => {
+  function move(row: { id: string; path: string }, change: number) {
     const oldKey = pathKey(row.path);
     if (folder ? !oldKey.startsWith(from + "/") : oldKey !== from) throw new Refusal("gone", "The file has moved.");
     const next = folder ? checkPath(to + "/" + row.path.split("/").slice(depth).join("/")) : to;
-    return { file: row.id, oldKey, path: next, key: pathKey(next), change: ++counter };
-  });
-  return { path: to, moves, counter };
+    return { file: row.id, oldKey, path: next, key: pathKey(next), change };
+  }
+  return { path: to, move };
 }
 
 // Consume newest-first batches. A page boundary must never split a stretch
@@ -353,6 +364,7 @@ export function historyPage(limit: number) {
       newest &&
       typing(previous) &&
       typing(version) &&
+      previous.person === version.person &&
       previous.author === version.author &&
       previous.number === version.number + 1 &&
       previous.created_at - version.created_at < 600_000 &&

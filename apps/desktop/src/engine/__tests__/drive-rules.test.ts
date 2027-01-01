@@ -142,3 +142,13 @@ it("keeps restores, authors, chats and gaps in version numbers separate from per
   ]) expect(page.accept(row)).toBe(true);
   expect(page.rows.map(v => v.number)).toEqual([11, 9, 8, 7, 6, 5, 4, 2]);
 });
+
+it("keeps each person's typing separate even when neither version has a display name", () => {
+  const page = historyPage(50);
+  const a = crypto.randomUUID(), b = crypto.randomUUID();
+  for (const [index, person] of [a, a, b, a].entries()) {
+    const number = 4 - index;
+    page.accept({ number, created_at: number * 1000, kind: "saved", who: "person", author: null, person } as Version);
+  }
+  expect(page.rows.map(v => v.number)).toEqual([4, 2, 1]);
+});
