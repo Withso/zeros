@@ -75,6 +75,10 @@ database("a personal project's workspace on every team route", () => {
       const response = await call(route, f.viewer, method, body);
       expect([route, (await response.json()).error?.code]).toEqual([route, "private_workspace"]);
     }
+    // A refused handover must leave both the acting creator and the disk's
+    // private owner intact. The worker can retain a private Drive on that disk.
+    expect((await pool.query("SELECT creator_user_id, private_owner_user_id FROM cloud_v2_workspaces WHERE id=$1", [f.own.id])).rows[0])
+      .toEqual({ creator_user_id: f.viewer.id, private_owner_user_id: f.viewer.id });
     expect((await pool.query("SELECT count(*)::int AS n FROM audit_log WHERE org_id=$1", [f.organizationId])).rows[0].n).toBe(0);
   });
 

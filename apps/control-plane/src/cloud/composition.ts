@@ -862,7 +862,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const appAccessCache = roles.relay ? startAppAccessCache(v2.appAccessCache, listenerPool, pool,
     v2.workerSessionHeartbeatMs ? { heartbeatMs: v2.workerSessionHeartbeatMs } : {}) : undefined;
   const connections = roles.relay || roles.lifecycle ? new CloudV2Relay({
-    starts,
+    driveEnabled: !!config.drive, starts,
     apiConfiguration, execution, ...(providerStop ? { providerStop: providerStopRoute } : {}), ...(deployDrain ? { drain: deployDrain } : {}),
     localCommandsEnabled: id => localCommands.enabled(id), commandOffers: id => localCommands.offers(id), handoversOffered: async id => await agentHandovers?.offered(id) ?? false, historyBatch: true, turnEvents: v2.promptOutbox === true,
     liveWaiting: v2.promptOutbox === true && v2.accountStreamLive === true, checkoutUpstream: v2.checkoutUpstream === true, directGithub: v2.directGithub === true,

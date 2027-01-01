@@ -1,3 +1,4 @@
+import { DRIVE_FEATURE, driveConfig } from "./drive-config.js";
 import { DriveRequest, type DriveTickets } from "../drive/tickets.js";
 import type { InstalledRuntime } from "./installed-runtime.js";
 import { CLOUD_V2_HISTORY_GZIP_MAX_RATIO, DEV_FIXTURE_GIT_FEATURE, GITHUB_TOKEN_HOLD_FEATURE, GITHUB_TOKEN_LONG_HOLD_FEATURE, HISTORY_CADENCE_FEATURE, HISTORY_GZIP_FEATURE, MCP_KEEP_RUNNING_FEATURE, MCP_OFF_HERE_FEATURE, MCP_TOOL_PERMISSIONS_WORKER_FEATURE, REPOSITORY_RUN_ACTIONS_FEATURE, REVIEW_EFFORT_FEATURE, workerBehavior, type RuntimeMcpServer, MCP_MEMBER_TOOL_RULES_WORKER_FEATURE, MCP_ALWAYS_ALLOW_WORKER_FEATURE, MCP_TOOL_ACCOUNT_WORKER_FEATURE, AGENT_HANDOVERS_WORKER_FEATURE } from "./contract.js";
@@ -293,7 +294,7 @@ function supportsParent(features: ReadonlySet<string>, parent: NonNullable<Cloud
 
 /** `current`: the session this request has just read or bound (hello's bind, the config route's own session read), used as
  * the first attempt's snapshot instead of reading it again. */
-async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2WorkerSession, token: string, bootId: string, features: ReadonlySet<string>, mode: "admission" | "continuation" = "admission", handoff?: string, current?: CloudV2WorkerSession): Promise<ConfigFrame> {
+async function configuration(driveEnabled: boolean, deps: CloudV2WorkerRouteDeps, workspace: CloudV2WorkerSession, token: string, bootId: string, features: ReadonlySet<string>, mode: "admission" | "continuation" = "admission", handoff?: string, current?: CloudV2WorkerSession): Promise<ConfigFrame> {
   assertLegacyMaterial(workspace);
   const active = workspace.executionMode === "active";
   if (workspace.botParent && (active || !deps.botConversations || !supportsParent(features, workspace.botParent)))
@@ -331,7 +332,7 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
     if (!after || !sameMaterialAuthority(before, after)) throw unauthorized();
     const revision = active ? config.loginRevision ?? before.loginRevision : before.loginRevision;
     if (revision === after.loginRevision) {
-      const { api, agentLogins, agentModels, localCommands: _localCommands, localCommandReason: _localCommandReason, deviceCommands: _deviceCommands, notifyUser: _notifyUser, mcpServers, mcpKeepRunning, mcpOffHere, githubPullRequests, githubUserTokens, gitIdentity: _gitIdentity, gitIdentitySource: _gitIdentitySource, agentInteractions, codeReview, historyReplacement: _historyReplacement, historyDigest: _historyDigest, bootTimings: _bootTimings, environment, environmentReload: _environmentReload, runtimeUpdate: _runtimeUpdate, pushSignals, ...legacy } = config;
+      const { drive: _drive, api, agentLogins, agentModels, localCommands: _localCommands, localCommandReason: _localCommandReason, deviceCommands: _deviceCommands, notifyUser: _notifyUser, mcpServers, mcpKeepRunning, mcpOffHere, githubPullRequests, githubUserTokens, gitIdentity: _gitIdentity, gitIdentitySource: _gitIdentitySource, agentInteractions, codeReview, historyReplacement: _historyReplacement, historyDigest: _historyDigest, bootTimings: _bootTimings, environment, environmentReload: _environmentReload, runtimeUpdate: _runtimeUpdate, pushSignals, ...legacy } = config;
       if (environment && !features.has("workspace-environment-v1"))
         throw new HttpError(409, "cloud_environment_runtime_required", "Update the cloud runtime before opening this workspace.");
       if (config.workspace.devFixture && !features.has(DEV_FIXTURE_GIT_FEATURE))
@@ -375,6 +376,7 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
         ...(features.has(BOOT_TIMINGS_FEATURE) ? { bootTimings: 1 } : {}),
         ...(features.has(CHECKOUT_FAILURE_CAUSE_FEATURE) ? { checkoutFailureCause: 1 } : {}),
         ...(deps.checkoutUpstream && features.has(CHECKOUT_UPSTREAM_FEATURE) ? { checkoutUpstream: 1 } : {}),
+        ...driveConfig(before, driveEnabled && features.has(DRIVE_FEATURE)),
         ...(!before.botParent && !active && deps.directGithub && features.has(DIRECT_GITHUB_FEATURE) ? { directGithub: 1 } : {}),
         ...(!before.botParent?.projectless && features.has("runtime-update-v1") && deps.runtimeUpdates ? { runtimeUpdate: 1 } : {}),
         ...(features.has("push-signals-v1") && deps.promptOutbox && pushSignals === 1 ? { pushSignals } : {}),
@@ -685,7 +687,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps, tickets?
       if (!identity) throw unauthorized();
       credentialVerified(c);
       await transaction(tx => advertise(handoff, tx));
-      return c.json({ config: await configuration(deps, identity, token, input.bootId, workerFeatures(c), "admission", handoff) });
+      return c.json({ config: await configuration(!!tickets, deps, identity, token, input.bootId, workerFeatures(c), "admission", handoff) });
     }
     let runtimeSha256 = deps.runtimeSha256, channel = true, identity: CloudV2WorkerSession | null = null;
     if (deps.runtimeSha256ForWorkspace) {
@@ -735,7 +737,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps, tickets?
     const configStarted = Date.now();
     let config: ConfigFrame;
     try {
-      config = await configuration(deps, workspace, token, input.bootId, features, "admission", undefined, workspace);
+      config = await configuration(!!tickets, deps, workspace, token, input.bootId, features, "admission", undefined, workspace);
     } catch (error) {
       if (workspace.state === "creating" || workspace.state === "starting") {
         const failed = await deps.store.refuseWorkerConfiguration?.(workspace, token, input.bootId, error, previous && input.runtimeSha256 !== runtimeSha256);
@@ -1053,7 +1055,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps, tickets?
   });
   app.get(`${CLOUD_V2_WORKER_API}/config`, async c => {
     const auth = await session(c, deps, true);
-    return c.json({ config: await configuration(deps, auth.workspace, auth.token, auth.bootId, workerFeatures(c), "continuation", c.req.header("x-zeros-runtime-handoff"), auth.workspace) });
+    return c.json({ config: await configuration(!!tickets, deps, auth.workspace, auth.token, auth.bootId, workerFeatures(c), "continuation", c.req.header("x-zeros-runtime-handoff"), auth.workspace) });
   });
   app.post(`${CLOUD_V2_WORKER_API}/mcp/:id/authorization`, async c => {
     const auth = await session(c, deps), input = await body(c, z.object({ force: z.boolean().optional(), contextId: z.uuid().optional() }).strict());
