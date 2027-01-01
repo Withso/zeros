@@ -128,14 +128,20 @@ class OriginalRequestTest : AboveFlow() {
             reply
         }
         press("Send")
-        compose.mainClock.advanceTimeBy(4000)
+        waitFor(hasText("Editing queued message"))
+        compose.onNodeWithText("Chat changed since editing began").assertIsDisplayed()
+        compose.onNodeWithText("Edit").assertDoesNotExist()
+        Screenshots.save(compose.pictureWithDialogs(), "edit-history-changed")
         assertEquals(true, arrived)
         assertEquals(0, app.cloud.frames.count { it.text("op") == "messages.truncateFrom" })
         assertEquals(0, prompts.size)
-        assertEquals(true, "Written on Mac" in chat.range(0, 500).toString())
+        val saved = chat.range(0, 500).toString()
+        assertEquals(true, "Review the draft" in saved)
+        assertEquals(true, "Written on Mac" in saved)
         field.assertTextContains("Review both")
-        compose.onNodeWithText("Chat changed since editing began").assertIsDisplayed()
-        compose.onNodeWithText("Edit").assertDoesNotExist()
+        press("Stop changing")
+        compose.onNodeWithText("Try again").assertIsDisplayed()
+        compose.onNodeWithText("1 message waits").assertIsDisplayed()
     }
 
     @Test

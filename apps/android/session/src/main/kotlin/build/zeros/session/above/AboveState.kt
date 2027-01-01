@@ -173,6 +173,11 @@ internal fun DeskState.layoutAbove(
             // A person can inspect or change the waiting messages from the error itself.
             queueOpen && queued -> AboveCard.Queue
 
+            // While a refused edit is back in the field, explain why it could not replace the earlier turn.
+            send.editing != null && send.rows.any {
+                it.message.id == send.editing && it.message.problem == SendProblem.HistoryChanged
+            } -> AboveCard.Queue
+
             showTrouble && trouble !is Trouble.ToolSignIn -> AboveCard.Trouble
 
             failedSetup -> AboveCard.Setup
