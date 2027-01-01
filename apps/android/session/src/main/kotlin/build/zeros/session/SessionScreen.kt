@@ -70,6 +70,8 @@ import build.zeros.core.send.StopState
 import build.zeros.core.send.named
 import build.zeros.core.transcripts.sideChat
 import build.zeros.core.trouble.Stopped
+import build.zeros.core.trouble.TroubleFacts
+import build.zeros.core.trouble.trouble
 import build.zeros.core.turns.Asked
 import build.zeros.core.turns.Author
 import build.zeros.core.turns.Said
@@ -293,19 +295,26 @@ private fun WorkspaceSession(
         val unknown = if (shared) Author(stringResource(R.string.session_unknown_writer)) else null
         val reading = rights?.isViewOnly == true && !room.isClosed
         val otherPlan = known.asks.cards.any { !it.mayAnswer && it.ask is Plan }
-        val viewerAsk =
+        val viewer =
             if (reading || otherPlan) {
-                val asks =
-                    remember(chat, desk) {
+                val viewerWorkspace = workspace.takeIf { reading && !room.isAtWork }
+                val shown =
+                    remember(chat, desk, viewerWorkspace) {
                         val history = chat.state.map { it.transcript }.distinctUntilChanged()
                         combine(history, desk.hiddenPlans) { transcript, hidden ->
-                            transcript?.viewerAsk(hidden)
+                            // A viewer has no field to keep the desk following the transcript.
+                            val problem =
+                                viewerWorkspace?.let {
+                                    trouble(TroubleFacts(home.viewerId, transcript, workspace = it))
+                                }
+                            transcript?.viewerAsk(hidden) to problem.recovery?.turnId
                         }.flowOn(Dispatchers.Default)
                     }
-                asks.collectAsState(initial = null).value
+                shown.collectAsState(initial = null).value
             } else {
                 null
             }
+        val viewerAsk = viewer?.first
         val writers by remember(home, chat) { home.writers(chat) }.collectAsState(emptyMap())
         val live =
             rememberLiveChat(
@@ -334,7 +343,7 @@ private fun WorkspaceSession(
                         isStopping = sending.stop == StopState.Stopping,
                         reconnectingSince = known.reconnecting?.since?.toEpochMilli(),
                         planResults = known.planResults,
-                        recoveryTurn = known.recovery?.turnId,
+                        recoveryTurn = if (reading && viewer != null) viewer.second else known.trouble.recovery?.turnId,
                         viewerPlan = viewerAsk as? ViewerAsk.Review,
                         inCards =
                             if (reading) {

@@ -12,6 +12,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -565,6 +566,67 @@ class NewChatFlowTest : AboveFlow() {
             app.drafts.unsent.value
                 .isEmpty(),
         )
+    }
+
+    @Test
+    fun losingWriteAccessKeepsTheLatestAnswerAndItsButtons() {
+        val last = SampleMessages.person("Check again", turn = "failed")
+        val answer = "The checks passed."
+        val middle = "Checking the result."
+        val messages =
+            listOf(
+                SampleMessages.person("Run the checks", turn = "completed"),
+                SampleMessages.agent("Started."),
+                last,
+                SampleMessages.agent(middle),
+                SampleMessages.reading("checks.txt"),
+                SampleMessages.agent(answer),
+                SampleMessages.failure(last.id, "session-expired"),
+            )
+        val source = SampleChat(chat.id, chat.title, Instant.now(), messages)
+        workspace.chats = listOf(source) + workspace.chats.drop(1)
+        val revision = source.revision
+
+        fun checkAnswer() {
+            val latest = compose.onNodeWithText(answer)
+            waitFor(hasText(answer))
+            val bottom = latest.assertIsDisplayed().getUnclippedBoundsInRoot().bottom
+            for (label in listOf("Copy", "Share")) {
+                val button = compose.onNode(hasContentDescription(label)).assertIsDisplayed()
+                assertTrue(button.getUnclippedBoundsInRoot().top >= bottom)
+            }
+            assertEquals(revision, source.revision)
+        }
+
+        open()
+        waitFor(hasText("This chat can’t go on"))
+        compose.onNodeWithText("New chat").assertIsEnabled()
+        waitFor(hasText(middle))
+        press("More")
+        press("In-between messages")
+        try {
+            waitFor(hasText("Started."))
+            waitUntilGone(hasText(middle))
+            checkAnswer()
+            compose.runOnIdle {
+                workspace.canWrite = false
+                app.cloud.change(workspace)
+            }
+            waitFor(hasText("View only"))
+            compose.onNodeWithText("New chat").assertDoesNotExist()
+            field.assertDoesNotExist()
+            checkAnswer()
+
+            app.resetPhone()
+            press(workspace.name)
+            waitFor(hasText("View only"))
+            compose.onNodeWithText("New chat").assertDoesNotExist()
+            checkAnswer()
+            compose.onNodeWithText(middle).assertDoesNotExist()
+        } finally {
+            press("More")
+            press("In-between messages")
+        }
     }
 
     @Test
