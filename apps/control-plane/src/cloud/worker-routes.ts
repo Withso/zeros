@@ -23,7 +23,8 @@ import { requireWorkspaceCreator } from "./workspace-access.js";
 import type { Tx } from "../db.js";
 import { PLAN_USAGE_FEATURE, CLOUD_V2_MAX_FRAME_BYTES, CloudV2WorkerActivitySchema, CloudV2WorkerHelloSchema, CloudV2WorkerHistorySchema, CloudV2WorkerTimingRequestSchema, CloudV2RenewRequestSchema, CloudV2TurnLeaseRequestSchema, CloudV2TerminalLeaseRequestSchema, CloudV2ClientLeaseRequestSchema, CloudV2BootstrapLeaseRequestSchema, CloudV2RetiredRequestSchema, CloudV2BootCleanRequestSchema, CloudV2AuthorityRequestSchema, ACTING_USER_FEATURE, BOOT_TIMINGS_FEATURE, CHECKOUT_FAILURE_CAUSE_FEATURE, CHECKOUT_UPSTREAM_FEATURE, DIRECT_GITHUB_FEATURE, CloudV2CheckoutFailureSchema, CloudV2TurnFailureSchema, MESSAGE_AUTHORITY_FEATURE, HISTORY_DIGEST_FEATURE, HISTORY_DIGEST_DELETIONS_FEATURE, HISTORY_BATCH_FEATURE, BEGIN_LEASE_FEATURE, INTERACTION_RESULT_FEATURE, TURN_EVENTS_FEATURE, LIVE_WAITING_FEATURE, WORKSPACE_REPOSITORIES_FEATURE, WORKSPACE_SUBMODULES_FEATURE, CHECKOUT_SOURCE_FEATURE, CloudV2WorkerHistoryBatchSchema, type CloudV2TurnEvent, type CloudV2ControlFrame } from "./contract.js";
 import type { AuthorityPull } from "./execution/authority-pull.js";
-import { SHARED_TURN_CONTEXT_HEADER, SHARED_TURN_FOLLOW_UPS_FEATURE, STOPPED_BY_PERSON_HEADER } from "./contract.js";
+import { withoutNewerCodeSetup } from "./workspace-repositories.js";
+import { SETUP_NEWER_CODE_FEATURE, SHARED_TURN_CONTEXT_HEADER, SHARED_TURN_FOLLOW_UPS_FEATURE, STOPPED_BY_PERSON_HEADER } from "./contract.js";
 import { workerRuntimeMcpServers } from "../mcp/model.js";
 import { emitCloudV2Timing, type CloudV2TimingRecord } from "./lifecycle.js";
 import { HotPathMetrics } from "./hot-path-metrics.js";
@@ -337,7 +338,8 @@ async function configuration(driveEnabled: boolean, deps: CloudV2WorkerRouteDeps
         throw new HttpError(409, "cloud_environment_runtime_required", "Update the cloud runtime before opening this workspace.");
       if (config.workspace.devFixture && !features.has(DEV_FIXTURE_GIT_FEATURE))
         throw new HttpError(409, "worker_runtime_mismatch", "Dev fixture Git requires an updated cloud runtime.");
-      const { setup, setupScript, baseCommit, github, root, repositories, submodules, behavior, sourceExisting, ...workspaceConfig } = config.workspace;
+      const { setup, setupScript, baseCommit, github, root, repositories, submodules, behavior, sourceExisting, ...workspaceConfig } =
+        features.has(SETUP_NEWER_CODE_FEATURE) ? config.workspace : withoutNewerCodeSetup(config.workspace);
       const supports = { behavior: features.has("repository-behavior-v1"), reviewEffort: features.has(REVIEW_EFFORT_FEATURE),
         runActions: features.has(REPOSITORY_RUN_ACTIONS_FEATURE) };
       const primaryBehavior = workerBehavior(behavior, supports);

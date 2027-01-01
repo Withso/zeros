@@ -2521,7 +2521,7 @@ d("cloud v2 ready copies", () => {
     expect(await setupForCurrentSandbox(restoring.id)).toEqual({ setup: "pnpm install" });
 
     await stageCheckpoint(shared.id, sandboxes[0]!);
-    expect(await setupForCurrentSandbox()).toEqual({});
+    expect(await setupForCurrentSandbox()).toEqual({ setup: "pnpm install", builtCommit: "c".repeat(40) });
     const attempt = randomUUID();
     const restore = await store.beginRestore(shared.id, sandboxes[0]!, { attempt, name: "fixture-restore", env: {} });
     expect(restore).toMatchObject({ attempt });
@@ -2539,7 +2539,7 @@ d("cloud v2 ready copies", () => {
     for (const sandbox of sandboxes) expect(boat.machine(sandbox)!.state).toBe("running");
   });
 
-  it("runs the setup in a workspace made while the build is running, and not in one made from the finished build", async () => {
+  it("runs the setup in a workspace made while the build is running, and sends the build's commit to one made from the finished build", async () => {
     await liveBase();
     const store = new CloudV2Store(pool), base = (await copies.base(org))!;
     const make = async () => {
@@ -2560,7 +2560,7 @@ d("cloud v2 ready copies", () => {
     await pool.query("UPDATE cloud_v2_ready_copies SET started_at=NULL WHERE project_id=$1", [zeros]);
     await copyBuilder().tick();
     const after = await make();
-    expect(await firstSetup(after.made.id, (after.outcome as { sandboxId: string }).sandboxId)).toEqual({});
+    expect(await firstSetup(after.made.id, (after.outcome as { sandboxId: string }).sandboxId)).toEqual({ setup: "pnpm install", builtCommit: "c".repeat(40) });
   });
 
   it("stores a workspace of several repositories: each in its folder, every source bound, and only the project's set", async () => {

@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { z } from "zod";
 import { requiredWakeFeatures } from "./installed-runtime.js";
 import { randomUUID } from "node:crypto";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -366,6 +368,33 @@ it("requires exact repository setup support before hello readiness or refreshed 
     expect((await response.json()).config.workspace).toMatchObject({ setupScript: "fixture-setup/install.sh", setup: "echo inline" });
   }
   expect(f.deps.store.acceptWorkerHello).toHaveBeenCalledTimes(1);
+});
+it("sends a build's setup with its commit only to a worker that compares them, and neither to a released one", async () => {
+  const builtCommit = "b".repeat(40), f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
+  const repository = { checkoutPath: original.workspace.checkoutPath, branch: "zeros/app", baseBranch: "main" };
+  const repositories = [{ ...repository, repository: original.workspace.repository, setup: "make api", builtCommit },
+    { ...repository, repository: "withso/web", checkoutPath: "/home/user/zeros-app/web", setup: "make web", setupScript: "bin/setup.sh", builtCommit },
+    { ...repository, repository: "withso/new", checkoutPath: "/home/user/zeros-app/new", setup: "make new" }];
+  vi.mocked(f.deps.config).mockResolvedValue({ ...original, workspace: { ...original.workspace, setup: "make api", setupScript: "bin/setup.sh", builtCommit,
+    root: "/home/user/zeros-app", repositories } });
+  const folder = new URL("../client-contracts/released/", import.meta.url), released = readdirSync(folder).filter(name => name.startsWith("worker-"));
+  expect(released.length).toBeGreaterThan(0);
+  for (const name of released) {
+    const { headers, entries } = JSON.parse(readFileSync(new URL(name, folder), "utf8")) as { headers: Record<string, string>; entries: { id: string; response: never }[] };
+    const own = z.fromJSONSchema(entries.find(entry => entry.id === "worker.hello")!.response);
+    for (const [path, input] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+      const older = await (await f.request(path, input, headers)).json();
+      expect(own.safeParse(older).error, name).toBeUndefined();
+      for (const entry of [older.config.workspace, ...older.config.workspace.repositories.slice(0, 2)])
+        for (const field of ["setup", "setupScript", "builtCommit"]) expect(entry).not.toHaveProperty(field);
+      expect(older.config.workspace.repositories[2].setup).toBe("make new");
+
+      const current = await (await f.request(path, input, { "x-zeros-worker-features": `${headers["X-Zeros-Worker-Features"]},setup-newer-code-v1` })).json();
+      expect(own.safeParse(current).success, name).toBe(false);
+      expect(current.config.workspace).toMatchObject({ setup: "make api", setupScript: "bin/setup.sh", builtCommit });
+      expect(current.config.workspace.repositories.map((entry: { builtCommit?: string }) => entry.builtCommit)).toEqual([builtCommit, builtCommit, undefined]);
+    }
+  }
 });
 it("sends repository run actions only to a worker that layers them, on hello and refresh", async () => {
   const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);

@@ -1,4 +1,5 @@
-import { workerSupportsDevFixtureGit, workerSupportsHistoryCadence, workerSupportsHistoryGzip, workerSupportsReviewEffort } from "./worker-connection.js";
+import { withoutNewerCodeSetup } from "./workspace-repositories.js";
+import { workerSupportsSetupNewerCode, workerSupportsDevFixtureGit, workerSupportsHistoryCadence, workerSupportsHistoryGzip, workerSupportsReviewEffort } from "./worker-connection.js";
 // The app keeps its ordinary bridge and one-use connect ticket. Each control-
 // plane replica dials the worker's private Boat route; no worker rendezvous or
 // cross-replica app affinity is needed. Only app sockets are retained here.
@@ -1221,7 +1222,8 @@ export class CloudV2Relay implements PromptReceiptSink {
       const { drive: _drive, api: _api, agentLogins, agentModels, localCommands: _localCommands, localCommandReason: _localCommandReason, deviceCommands: _deviceCommands, notifyUser, mcpServers, mcpKeepRunning, mcpOffHere, githubPullRequests, githubUserTokens, gitIdentity: _gitIdentity, gitIdentitySource: _gitIdentitySource, agentInteractions, codeReview, historyReplacement: _historyReplacement, historyDigest: _historyDigest, historyBatch: _historyBatch, turnEvents: _turnEvents, interactionResults: _interactionResults, liveWaiting: _liveWaiting, bootTimings: _bootTimings, environment, environmentReload, runtimeUpdate, pushSignals, ...legacy } = config;
       if (environment && !workerSupportsEnvironment(ws)) throw new Error("Cloud environment runtime support is required.");
       if (config.workspace.devFixture && !workerSupportsDevFixtureGit(ws)) throw new Error("Dev fixture Git runtime support is required.");
-      const { setup, setupScript, baseCommit, github, behavior, repositories, sourceExisting, ...workspaceConfig } = config.workspace;
+      const { setup, setupScript, baseCommit, github, behavior, repositories, sourceExisting, ...workspaceConfig } =
+        workerSupportsSetupNewerCode(ws) ? config.workspace : withoutNewerCodeSetup(config.workspace);
       const supports = { behavior: workerSupportsRepositoryBehavior(ws), reviewEffort: workerSupportsReviewEffort(ws),
         runActions: workerSupportsRepositoryRunActions(ws) };
       const primaryBehavior = workerBehavior(behavior, supports);

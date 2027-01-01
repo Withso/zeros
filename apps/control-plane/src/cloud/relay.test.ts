@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { z } from "zod";
 import { createServer, type Server } from "node:http";
 import { createServer as createTcpServer, type Socket } from "node:net";
 import type { AddressInfo } from "node:net";
@@ -2424,6 +2426,24 @@ describe("cloud v2 relay", () => {
         }
       }
     });
+  it.each([false, true])("keeps a build's setup and its commit from a released worker over WebSocket (knows them=%s)", async knows => {
+    const folder = new URL("../client-contracts/released/", import.meta.url), name = readdirSync(folder).find(file => file.startsWith("worker-"))!;
+    const { headers, entries } = JSON.parse(readFileSync(new URL(name, folder), "utf8")) as { headers: Record<string, string>; entries: { id: string; response: never }[] };
+    const own = z.fromJSONSchema(entries.find(entry => entry.id === "worker.hello")!.response);
+    workerServer.on("headers", lines => { lines.push(`X-Zeros-Worker-Features: ${headers["X-Zeros-Worker-Features"]}${knows ? ",setup-newer-code-v1" : ""}`); });
+    const original = deps.config, newer = { setup: "make", setupScript: "bin/setup.sh", builtCommit: "b".repeat(40) };
+    deps.config = async ws => { const value = await original(ws), { repository, checkoutPath, branch, baseBranch } = value.workspace;
+      return { ...value, workspace: { ...value.workspace, ...newer, root: "/home/user/app",
+        repositories: ["one", "two"].map(name => ({ repository, checkoutPath: `${checkoutPath}-${name}`, branch, baseBranch, ...newer })) } }; };
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+    const config = frames.find(frame => frame.t === "config");
+    expect(own.safeParse({ config }).success).toBe(!knows);
+    for (const entry of [config.workspace, ...config.workspace.repositories])
+      if (knows) expect(entry).toMatchObject(newer); else for (const field of Object.keys(newer)) expect(entry).not.toHaveProperty(field);
+  });
   it.each([false, true])("negotiates repository behavior separately from Dev fixture Git over WebSocket (behavior=%s)", async supportsBehavior => {
     workerServer.on("headers", headers => {
       headers.push("X-Zeros-Worker-Features: dev-fixture-git-v1" + (supportsBehavior ? ",repository-behavior-v1" : ""));

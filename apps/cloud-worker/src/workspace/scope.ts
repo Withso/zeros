@@ -43,7 +43,8 @@ export class WorkspaceScope {
     const { root: _root, repositories, ...first } = workspace;
     this.repositories = repositories ?? [{ repository: first.repository, checkoutPath: first.checkoutPath, branch: first.branch, baseBranch: first.baseBranch,
       ...(first.behavior ? { behavior: first.behavior } : {}), ...(first.github ? { github: first.github } : {}), ...(first.baseCommit ? { baseCommit: first.baseCommit } : {}),
-      ...(first.setup !== undefined ? { setup: first.setup } : {}), ...(first.setupScript ? { setupScript: first.setupScript } : {}) }];
+      ...(first.setup !== undefined ? { setup: first.setup } : {}), ...(first.setupScript ? { setupScript: first.setupScript } : {}),
+      ...(first.builtCommit ? { builtCommit: first.builtCommit } : {}) }];
     const checkouts = this.repositories.map(entry => resolve(entry.checkoutPath));
     const validPrimary = projectless ? checkouts.length === 0
       : checkouts[0] === this.root && this.repositories[0]?.repository === workspace.repository;
@@ -60,17 +61,18 @@ export class WorkspaceScope {
   /** One repository's own scope: its checkout is the root. */
   forRepository(entry: WorkerRepository): WorkspaceScope {
     const { root: _root, repositories: _repositories, ...rest } = this.workspace;
-    const { github, baseCommit, setup, setupScript, behavior } = entry;
-    const { github: _github, baseCommit: _baseCommit, setup: _setup, setupScript: _setupScript, behavior: _behavior, ...shared } = rest;
+    const { github, baseCommit, setup, setupScript, builtCommit, behavior } = entry;
+    const { github: _github, baseCommit: _baseCommit, setup: _setup, setupScript: _setupScript, builtCommit: _builtCommit, behavior: _behavior, ...shared } = rest;
     return new WorkspaceScope({ ...shared, repository: entry.repository, checkoutPath: entry.checkoutPath, branch: entry.branch, baseBranch: entry.baseBranch,
-      ...(behavior ? { behavior } : {}), ...(github ? { github } : {}), ...(baseCommit ? { baseCommit } : {}), ...(setup !== undefined ? { setup } : {}), ...(setupScript ? { setupScript } : {}) });
+      ...(behavior ? { behavior } : {}), ...(github ? { github } : {}), ...(baseCommit ? { baseCommit } : {}), ...(setup !== undefined ? { setup } : {}), ...(setupScript ? { setupScript } : {}),
+      ...(builtCommit ? { builtCommit } : {}) });
   }
 
   /** The workspace root's scope, for agents, terminals and chats: paths are
    * relative to the project folder, and each repository's folder is accepted. */
   atRoot(): WorkspaceScope {
     if (this.workspaceRoot === this.root) return this;
-    const { root: _root, repositories: _repositories, github: _github, baseCommit: _baseCommit, setup: _setup, setupScript: _setupScript, behavior: _behavior, ...shared } = this.workspace;
+    const { root: _root, repositories: _repositories, github: _github, baseCommit: _baseCommit, setup: _setup, setupScript: _setupScript, builtCommit: _builtCommit, behavior: _behavior, ...shared } = this.workspace;
     return new WorkspaceScope({ ...shared, checkoutPath: this.workspaceRoot }, { within: this.repositories.map(entry => resolve(entry.checkoutPath)) });
   }
 
