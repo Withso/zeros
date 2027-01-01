@@ -1,5 +1,7 @@
 import Foundation
+import SwiftUI
 import Testing
+import ZerosCore
 @testable import Zeros
 
 /// Dictation in the composer: settled words stay, the live guess is replaced, and the tick returns all of it.
@@ -28,6 +30,17 @@ struct VoiceInputTests {
         func release() { held?.resume() }
 
         func cancel() async {}
+    }
+
+    @Test func onlyUnsettledSpeechIsGrayInsideADraft() {
+        let speech = ComposerSpeech("And keep our colours but", volatile: "make the",
+                                    in: ComposerText("match this layout, please"), at: NSRange(location: 18, length: 0))
+        let words = speech.inlineWords
+        let runs = Array(words.runs)
+        #expect(runs.map { String(words[$0.range].characters) } == [
+            "match this layout, and keep our colours but", " make the", " please"
+        ])
+        #expect(runs.map { $0.foregroundColor } == [ZerosColor.ink, ZerosColor.quiet, ZerosColor.ink])
     }
 
     @Test func settledWordsStayAndTheGuessAfterThemIsReplaced() async {

@@ -31,6 +31,7 @@ struct ComposerTextView: UIViewRepresentable {
     var overflows: (Bool) -> Void
     /// You changed the words. Not when the app does.
     var typed: (ComposerText, ComposerText) -> Void = { _, _ in }
+    var shouldBeginEditing: (UITextView) -> Bool = { _ in true }
 
     /// How far the words stand from the view's sides. It is inside the view, so that a tap beside the words counts and
     /// the selection's handles aren't cut off.
@@ -63,6 +64,8 @@ struct ComposerTextView: UIViewRepresentable {
         func textViewDidChange(_ textView: UITextView) { input.wordsChanged() }
 
         func textViewDidChangeSelection(_ textView: UITextView) { input.selectionChanged() }
+
+        func textViewShouldBeginEditing(_ textView: UITextView) -> Bool { input.shouldBeginEditing() }
 
         func textViewDidBeginEditing(_ textView: UITextView) { input.editingChanged(true) }
 
