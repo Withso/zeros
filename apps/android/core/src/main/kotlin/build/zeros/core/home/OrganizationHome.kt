@@ -366,7 +366,7 @@ public class OrganizationHome internal constructor(
         workspace(chat.address.workspace.workspaceId)
             .map { it?.following != null }
             .distinctUntilChanged()
-            .flatMapLatest { isShared -> if (isShared) writers.of(chat, includeViewer = true) else flowOf(emptyMap()) }
+            .flatMapLatest { isShared -> if (isShared) writers.of(chat) else flowOf(emptyMap()) }
 
     public fun stopperNames(ids: Set<String>): Flow<Map<String, Writer>> = flow { emit(writers.names(ids)) }
 

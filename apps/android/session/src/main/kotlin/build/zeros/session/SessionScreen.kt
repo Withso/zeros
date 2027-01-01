@@ -286,7 +286,7 @@ private fun WorkspaceSession(
         val changing = session.above.changing
         val canWrite = mayWrite && (!room.isClosed || sessions.rights.canEdit)
         val shared = workspace?.let { it.following != null } ?: true
-        val unknown = if (shared) Author(stringResource(R.string.session_unknown_writer)) else null
+        val pending = if (shared) Author(null) else null
         val reading = rights?.isViewOnly == true && !room.isClosed
         val viewer =
             if (reading) {
@@ -308,7 +308,7 @@ private fun WorkspaceSession(
                 null
             }
         val viewerAsk = viewer?.first
-        val writers by remember(home, chat) { home.writers(chat) }.collectAsState(emptyMap())
+        val writers by key(home, chat) { remember { home.writers(chat) }.collectAsState(emptyMap()) }
         val live =
             rememberLiveChat(
                 chat = chat,
@@ -328,7 +328,7 @@ private fun WorkspaceSession(
                         sentNames = sending.sentNames,
                         replaced = sending.outgoing.firstNotNullOfOrNull { it.replaces },
                         authors = authors(writers),
-                        unknownWriter = unknown,
+                        unknownWriter = pending,
                         changing = changing ?: sending.rows.firstNotNullOfOrNull { it.message.replaces },
                         canBranch = canWrite,
                         canChange = canWrite,
@@ -488,9 +488,16 @@ private fun SessionContent(
 @Composable
 private fun authors(writers: Map<String, Writer>): Map<String, Author?> {
     val former = stringResource(R.string.session_former_member)
-    return remember(writers, former) {
+    val unknown = stringResource(R.string.session_unknown_writer)
+    return remember(writers, former, unknown) {
         writers.mapValues { (_, writer) ->
-            if (writer.isViewer) null else Author(writer.name ?: former, writer.picture)
+            when (writer.kind) {
+                Writer.Kind.Viewer -> null
+                Writer.Kind.Member -> Author(writer.name ?: former, writer.picture)
+                Writer.Kind.PendingName -> Author(null)
+                Writer.Kind.UnavailableName -> Author(unknown)
+                Writer.Kind.NoReceipt -> Author(unknown, withoutReceipt = true)
+            }
         }
     }
 }

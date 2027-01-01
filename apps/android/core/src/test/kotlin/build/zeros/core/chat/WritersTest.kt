@@ -98,11 +98,17 @@ class WritersTest {
     @Test
     fun `the messages of others have their name, and one's own have none`() =
         shared { shared ->
-            shared.person(ME)
+            val mine = shared.person(ME)
             val hers = shared.person(ANN)
             shared.history.add(3)
             shared.open()
-            assertEquals(mapOf(hers to Writer("Ann Lee", "https://a.example/$ANN")), shared.shown)
+            assertEquals(
+                mapOf(
+                    mine to Writer(null, kind = Writer.Kind.Viewer),
+                    hers to Writer("Ann Lee", "https://a.example/$ANN"),
+                ),
+                shared.shown,
+            )
             // What the agent wrote is nobody's.
             assertEquals(2, shared.asked.single().size)
         }
@@ -141,9 +147,9 @@ class WritersTest {
     @Test
     fun `a message whose writer the server doesn't know stays without a name`() =
         shared { shared ->
-            shared.person(null)
+            val id = shared.person(null)
             shared.open()
-            assertEquals(emptyMap(), shared.shown)
+            assertEquals(mapOf(id to Writer(null, kind = Writer.Kind.NoReceipt)), shared.shown)
             shared.history.add()
             shared.refresh()
             assertEquals(1, shared.asked.size)
@@ -155,10 +161,10 @@ class WritersTest {
             val hers = shared.person(ANN)
             shared.isOnline = false
             shared.open()
-            assertEquals(null, shared.shown)
+            assertEquals(mapOf(hers to Writer(null, kind = Writer.Kind.NoReceipt)), shared.shown)
             shared.isOnline = true
             advanceTimeBy(31.seconds)
-            assertEquals(setOf(hers), shared.shown?.keys)
+            assertEquals(mapOf(hers to Writer("Ann Lee", "https://a.example/$ANN")), shared.shown)
         }
 
     @Test
@@ -203,7 +209,8 @@ class WritersTest {
             shared.refresh()
             val second = shared.person(BO)
             shared.refresh()
-            assertEquals(null, shared.shown?.get(first))
+            assertEquals(Writer(null, kind = Writer.Kind.PendingName), shared.shown?.get(first))
+            assertEquals(Writer(null, kind = Writer.Kind.PendingName), shared.shown?.get(second))
             reply.complete(Unit)
             runCurrent()
             assertEquals(2, shared.memberReads)
@@ -221,7 +228,7 @@ class WritersTest {
             shared.refresh()
             shared.person("gone")
             shared.refresh()
-            assertEquals(null, shared.shown?.get(first))
+            assertEquals(Writer(null, kind = Writer.Kind.UnavailableName), shared.shown?.get(first))
             assertEquals("Ann Lee", shared.shown?.get(ann)?.name)
             assertEquals(2, shared.memberReads)
             shared.membersAvailable = true

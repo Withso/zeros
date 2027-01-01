@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -104,9 +105,15 @@ internal fun AskedMessage(
         Alignment.End,
     ) {
         asked.author?.let { author ->
+            val name = author.name
+            if (name == null) {
+                // Reserve the single line so a late name cannot move the words being read.
+                Text("", Modifier.heightIn(min = PictureSize).clearAndSetSemantics {}, style = NameStyle)
+                return@let
+            }
             Row(Modifier.padding(end = 2.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
                 Text(
-                    author.name.withShortWords(),
+                    name.withShortWords(),
                     Modifier.weight(1f, fill = false),
                     ZerosColors.fg2,
                     overflow = TextOverflow.Ellipsis,
@@ -303,22 +310,22 @@ private fun AuthorPicture(
     author: Author,
     pictures: Pictures,
 ) {
-    val side = with(LocalDensity.current) { 20.dp.roundToPx() }
+    val side = with(LocalDensity.current) { PictureSize.roundToPx() }
     val image =
         author.picture?.let { address ->
             key(address) { (rememberDrawn(address, side, pictures).value as? Drawn.Ready)?.image }
         }
     if (image != null) {
-        Image(image, null, Modifier.size(20.dp).clip(CircleShape), contentScale = ContentScale.Crop)
+        Image(image, null, Modifier.size(PictureSize).clip(CircleShape), contentScale = ContentScale.Crop)
         return
     }
     val size = with(LocalDensity.current) { 10.dp.toSp() }
     Box(
-        Modifier.size(20.dp).background(ZerosColors.bg4, CircleShape).clearAndSetSemantics {},
+        Modifier.size(PictureSize).background(ZerosColors.bg4, CircleShape).clearAndSetSemantics {},
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            author.name.firstLetter(),
+            author.name.orEmpty().firstLetter(),
             color = ZerosColors.fg2,
             style = TextStyle(fontSize = size, fontWeight = FontWeight.Medium),
         )
@@ -331,6 +338,7 @@ private fun String.firstLetter(): String {
     return name.substring(0, name.offsetByCodePoints(0, 1)).uppercase()
 }
 
+private val PictureSize = 20.dp
 private val NameStyle = ZerosType.part.copy(lineHeight = 18.sp)
 private val OwnStyle = ZerosType.body.copy(textDirection = TextDirection.Content)
 private val LargeStyle = OwnStyle.copy(lineHeight = 22.sp)
