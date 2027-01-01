@@ -30,7 +30,7 @@ final class ComposerVoiceTests: XCTestCase {
         return condition()
     }
 
-    @MainActor func testTheBarAndTheCard() {
+    @MainActor func testTheInlineDictationField() {
         var app = launch("voice-76")
         let cancel = app.buttons["dictation-cancel"], done = app.buttons["dictation-done"]
         XCTAssertTrue(words(app).waitForExistence(timeout: 20))
@@ -38,9 +38,11 @@ final class ComposerVoiceTests: XCTestCase {
         XCTAssertTrue(cancel.isHittable && done.isHittable)
         XCTAssertGreaterThanOrEqual(cancel.frame.height, 44)
         XCTAssertGreaterThanOrEqual(done.frame.height, 44)
-        // Both are 40 wide in the drawing, 24 from the screen's sides.
-        XCTAssertEqual(cancel.frame.midX, 44, accuracy: 1)
-        XCTAssertEqual(done.frame.midX, app.frame.width - 44, accuracy: 1)
+        XCTAssertEqual(cancel.frame.midX, 40, accuracy: 1)
+        XCTAssertEqual(done.frame.midX, app.frame.width - 40, accuracy: 1)
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(composer.staticTexts["dictation-words"].exists)
+        XCTAssertTrue(composer.buttons["dictation-done"].exists)
         XCTAssertLessThan(words(app).frame.maxY, cancel.frame.minY)
         shoot("76-dictation")
 
@@ -62,15 +64,23 @@ final class ComposerVoiceTests: XCTestCase {
         let app = launch("voice-talk")
         XCTAssertTrue(field(app).waitForExistence(timeout: 20))
         let started = field(app).value as? String
+        XCTAssertEqual(started, "match this layout, please")
+        func startSpeaking() {
+            let mic = app.buttons["lab-speak"]
+            XCTAssertTrue(wait { field(app).isShown && mic.isShown && mic.isEnabled })
+            waitUntilStill(mic)
+            mic.tap()
+        }
 
-        app.buttons["lab-speak"].tap()
+        startSpeaking()
         XCTAssertTrue(wait { words(app).exists && words(app).label.contains("yes, switch") }, words(app).debugDescription)
         app.buttons["dictation-cancel"].tap()
         XCTAssertTrue(field(app).waitForExistence(timeout: 5))
         XCTAssertEqual(field(app).value as? String, started)
 
-        app.buttons["lab-speak"].tap()
+        startSpeaking()
         XCTAssertTrue(wait { words(app).exists && words(app).label.contains("yes, switch them, and make") })
+        XCTAssertTrue(words(app).label.hasPrefix("match this layout, yes, switch them, and make"))
         XCTAssertTrue(words(app).label.hasSuffix(" please"), words(app).label)
         shoot("78-speaking")
         app.buttons["dictation-done"].tap()

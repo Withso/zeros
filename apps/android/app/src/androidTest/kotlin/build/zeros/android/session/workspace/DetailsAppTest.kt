@@ -1314,8 +1314,9 @@ class DetailsAppTest {
         app.closeKeyboard()
         app.waitUntil { chat.state == LiveState.Working && app.cloud.isConnected(running) }
         app.cloud.routes[STOP] = { throw SampleRefusal(500, "internal") }
-        button("Stop the agent").performClick()
+        button("Stop the agent").assertIsEnabled().assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
         waitFor(NOT_STOPPED)
+        assertEquals(1, count("/prompts/stop"))
 
         // What the field says stands before ours.
         val history = app.cloud.routes.getValue(HISTORY)
