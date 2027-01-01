@@ -6,7 +6,7 @@ import { expect, it, vi } from "vitest";
 import { CloudWorker } from "../worker";
 import { commandRunner } from "../workspace/commands";
 import { repositoryFixture } from "../workspace/__tests__/repository-fixture";
-import { CLIENT_A, CLIENT_B, FakeRelay, browserFrame, config } from "./worker-fixtures";
+import { CLIENT_A, CLIENT_B, FakeRelay, NO_PROCESS, browserFrame, config } from "./worker-fixtures";
 
 const descriptor = vi.hoisted(() => ({ root: "" }));
 vi.mock("node:fs/promises", async importOriginal => {
@@ -21,7 +21,7 @@ vi.mock("node-pty", () => ({
   spawn: () => {
     let exit: ((result: { exitCode: number }) => void) | undefined;
     return {
-      pid: 100, write() {}, resize() {}, pause() {}, resume() {}, kill() { exit?.({ exitCode: 0 }); },
+      pid: NO_PROCESS, write() {}, resize() {}, pause() {}, resume() {}, kill() { exit?.({ exitCode: 0 }); },
       onData: () => ({ dispose() {} }),
       onExit: (listener: typeof exit) => {
         exit = listener;

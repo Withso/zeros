@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import type { BridgeMessage } from "@zeros/protocol/messages";
 import type { AppClient } from "../../agents";
-import { browserFrame } from "../../__tests__/worker-fixtures";
+import { NO_PROCESS, browserFrame } from "../../__tests__/worker-fixtures";
 import { repositoryFixture } from "../../workspace/__tests__/repository-fixture";
 import { Terminals, type TerminalPeople, type TerminalProcess, type TerminalSpawnOptions } from "../service";
 
@@ -16,7 +16,7 @@ function client(id: string, userId?: string) {
   return { client: value, frames };
 }
 class FakeProcess implements TerminalProcess {
-  pid = 4321; killed = false; written: string[] = [];
+  pid = NO_PROCESS; killed = false; written: string[] = [];
   private exit: (exit: { exitCode: number; signal?: number }) => void = () => {};
   onData() { return { dispose() {} }; }
   onExit(callback: (exit: { exitCode: number; signal?: number }) => void) { this.exit = callback; return { dispose() {} }; }
