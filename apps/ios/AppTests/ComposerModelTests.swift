@@ -1011,6 +1011,59 @@ import ZerosCore
         #expect(model.text == ComposerText("older\n\nnewer"))
     }
 
+    @Test func anotherAgentTakesTheHandedOverFileThatCouldNotBeWritten() async throws {
+        let old = model(), new = model("new")
+        await old.load()
+        old.add("go on", [DraftAttachment(id: "notes", name: "Notes", state: .preparing)])
+        await old.settled()
+        let target = try #require(files.url("notes", in: old.key))
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+        await old.finishImport(PromptAttachment(id: "notes", name: "notes.txt", content: .text("original")))
+        try FileManager.default.removeItem(at: target)
+        await new.takeOver(old)
+        #expect(old.isEmpty && new.text.string == "go on")
+        try #require(new.items.map(\.id) == ["notes"])
+        new.send { _ in Issue.record("Send was cancelled") }
+        new.stopWaiting()
+        await until("the file is saved in the new chat") { new.items.first?.file == "notes" }
+        let copy = try #require(files.url("notes", in: new.key))
+        #expect(try Data(contentsOf: copy) == Data("original".utf8))
+    }
+
+    @Test(arguments: [true, false])
+    func aHandedOverFileCannotRetryTheVisibleEdit(alreadyEditing: Bool) async throws {
+        let session = try await writing(), field = session.composer, sender = session.store.sender
+        let desk = session.desk
+        await field.load()
+        try await sender.send("original", options: SendOptions())
+        let id = try #require(sender.queue.entries.first?.id)
+        field.add("draft", [DraftAttachment(id: "notes", name: "Notes", state: .preparing)])
+        await field.settled()
+        let target = try #require(field.files.url("notes", in: field.key))
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+        let notes = PromptAttachment(id: "notes", name: "notes.txt", content: .text("original"))
+        if !alreadyEditing {
+            await field.finishImport(notes)
+            try #require(desk.trouble?.kind == .notSaved)
+        }
+        session.edit(queued: id, try #require(sender.edit(id)))
+        await until("editing") { field.text.string == "original" }
+        field.text = ComposerText("unrelated edit")
+        if alreadyEditing { await field.finishImport(notes) }
+        if let trouble = desk.trouble, trouble.kind == .notSaved { desk.act(.tryAgain, on: trouble) }
+        #expect(!field.isLeaving)
+        await field.settled()
+        #expect(sender.queue.entries.first?.text == "original")
+        #expect(field.isChanging && field.text.string == "unrelated edit" && field.items.isEmpty)
+        try FileManager.default.removeItem(at: target)
+        session.stopEditing()
+        #expect(field.text.string == "draft")
+        field.send { _ in Issue.record("Send was cancelled") }
+        field.stopWaiting()
+        await until("the original draft can retry") { field.items.first?.file == "notes" }
+        #expect(try Data(contentsOf: target) == Data("original".utf8))
+    }
+
     @Test func anotherAgentsChatTakesEverythingAlong() async throws {
         let old = model(), new = model("new")
         await old.load()

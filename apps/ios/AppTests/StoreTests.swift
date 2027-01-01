@@ -1188,6 +1188,7 @@ struct StoreTests {
         let disk = NewSessionStorage(cache: scope.cache, owner: scope.key)
         let url = try #require(composer.files.url("photo", in: chat))
         let record = url.deletingLastPathComponent().appending(path: "draft.json")
+        let previous = record.appendingPathExtension("previous")
         let png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFUlEQVR42mP4XxW5YfJTBiB26fwPADcvB+9mZ8Q6AAAAAElFTkSuQmCC"
         let image = try #require(Data(base64Encoded: png))
         let (photo, _) = try #require(AttachmentImport.image(image, name: "Photo", id: "photo"))
@@ -1205,7 +1206,7 @@ struct StoreTests {
                 #expect(duringSave?.attachments.isEmpty == true)
             }
         case .draftFailure:
-            try FileManager.default.removeItem(at: record)
+            try FileManager.default.moveItem(at: record, to: previous)
             try FileManager.default.createDirectory(at: record, withIntermediateDirectories: false)
         case .fileFailure:
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
@@ -1222,6 +1223,15 @@ struct StoreTests {
         if arrival == .draftFailure {
             #expect(composer.items.first?.file == "photo")
             try FileManager.default.removeItem(at: record)
+            try FileManager.default.moveItem(at: previous, to: record)
+            // Relaunch with the last successful draft, before a keystroke can repair it.
+            try await composer.files.sweep(chat.workspace.account, before: .distantFuture)
+            let restored = try #require(try await composer.files.draft(chat))
+            #expect(restored.text.string == "And the README")
+            let tile = try #require(restored.items.first)
+            #expect(tile.state == .waiting && tile.file == photo.id && tile.kind == .photo)
+            #expect(tile.name == photo.name && tile.mimeType == photo.mimeType && tile.size == bytes.count)
+            #expect(try Data(contentsOf: url) == bytes)
         }
         if arrival != .dictation { composer.add(spoken: "with the logs") }
         if arrival == .fileFailure {
@@ -1229,8 +1239,7 @@ struct StoreTests {
             try #require(composer.items.first?.state == .preparing)
             composer.send { _ in Issue.record("Send was cancelled") }
             composer.stopWaiting()
-            let deadline = ContinuousClock.now + .seconds(2)
-            while composer.items.first?.file == nil && ContinuousClock.now < deadline { await Task.yield() }
+            try await waitUntil { composer.items.first?.file == photo.id }
         }
         await composer.settled()
         #expect(composer.text.string == "And the README with the logs")
