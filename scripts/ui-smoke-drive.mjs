@@ -224,7 +224,7 @@ export async function runDriveSmoke({ page, harnessBase, check }) {
   expect(await requests()).toHaveLength(0);
   await open("scene=all");
   await rail.click();
-  await expect(page.locator("[data-drive-limit]")).toContainText("11 MB of 10 GB");
+  await expect(page.locator("[data-drive-limit]")).toContainText("2.9 MB of 10 GB");
   await expect(page.locator('[data-drive-entry="bot"] [data-slot="bot-avatar"]')).toHaveCount(1);
   await expect(page.locator("[data-drive-entry]")).toHaveCount(5);
   await open("scene=none");

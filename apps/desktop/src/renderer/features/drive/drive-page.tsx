@@ -37,7 +37,6 @@ export function useDriveTab(active: boolean, remote: boolean, personal: boolean 
     : !personal
       ? "Drives for organizations come later."
       : null;
-  const offline = !!useDrives().data?.offline;
   const known = remote || personal !== undefined;
   const open = active && enabled && known && !note && !!selection;
   return {
@@ -54,13 +53,20 @@ export function useDriveTab(active: boolean, remote: boolean, personal: boolean 
               </div>
             </>
           ) : (
-            <DriveOffline.Provider value={offline}>
-              <LocalDrives selection={selection} select={select} slot={slot} />
-            </DriveOffline.Provider>
+            <OpenDrives selection={selection} select={select} slot={slot} />
           )}
         </div>
       ) : null,
   };
+}
+
+/** Only the open tab asks, so a closed one stays quiet. */
+function OpenDrives(props: Parameters<typeof LocalDrives>[0]) {
+  return (
+    <DriveOffline.Provider value={!!useDrives().data?.offline}>
+      <LocalDrives {...props} />
+    </DriveOffline.Provider>
+  );
 }
 
 function LocalDrives({

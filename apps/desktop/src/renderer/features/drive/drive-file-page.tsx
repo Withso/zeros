@@ -395,10 +395,10 @@ export function FilePanel({
                     <span>
                       Deleted<span className="@max-lg/drive-file:hidden"> by</span>
                     </span>
-                  ) : null}
+                  ) : null}{" "}
                   <span className={cn("max-w-40 truncate", gone && "@max-lg/drive-file:hidden")}>
                     {gone && writers.name(writer) === "You" ? "you" : writers.name(writer)}
-                  </span>
+                  </span>{" "}
                   <span>· {waits ?? age}</span>
                 </span>
               </span>
