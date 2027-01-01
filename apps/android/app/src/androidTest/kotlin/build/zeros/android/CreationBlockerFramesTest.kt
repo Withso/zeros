@@ -6,6 +6,8 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleCreation
@@ -213,33 +215,82 @@ class CreationBlockerFramesTest {
         }
 
     @Test
-    fun connectionExpired() =
+    fun aProjectDenialUsesTheNewNameWhenRecheckingFails(): Unit =
         with(stage) {
-            start {
-                cloud.routes["POST ${SampleCreation.BASE}/cloud-projects/{id}/warm"] = {
-                    throw SampleRefusal(409, "github_authorization_expired")
-                }
-            }
+            val warm = "POST ${SampleCreation.BASE}/cloud-projects/{id}/warm"
+            setup.projects = listOf(SampleProject("Mobile", listOf("sample/app", "sample/api")))
+            start { cloud.routes[warm] = { throw SampleRefusal(403, "github_cloud_access_denied") } }
             write()
-            val notice = "Your GitHub connection ended. Connect it again in Zeros on your Mac."
-            blocked(notice)
-
-            fun layout(): TextLayoutResult {
-                val results = mutableListOf<TextLayoutResult>()
-                text(notice).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(results)) }
-                return results.single()
+            val old = "Your GitHub access doesn’t include Mobile."
+            blocked(old)
+            button("Close").performClick()
+            see(words)
+            val read = cloud.routes.getValue(SampleCreation.PROJECTS)
+            cloud.routes[SampleCreation.PROJECTS] = { request ->
+                val result = read(request)
+                val projects = result.getValue("projects").jsonArray
+                val current = projects.single().jsonObject
+                val renamed = JsonObject(current + ("name" to JsonPrimitive("Tablet")))
+                JsonObject(result + ("projects" to JsonArray(listOf(renamed))))
             }
+            var rechecked = false
+            cloud.routes[warm] = {
+                rechecked = true
+                throw SampleRefusal(503, "unavailable")
+            }
+            tap(words)
+            app.waitUntil { rechecked }
+            see("Tablet")
+            text(old).assertDoesNotExist()
+            text("Your GitHub access doesn’t include Tablet.").assertIsDisplayed()
+            button("Send").assertIsNotEnabled()
+        }
+
+    private fun CreationStage.expiredConnection() {
+        start {
+            cloud.routes["POST ${SampleCreation.BASE}/cloud-projects/{id}/warm"] = {
+                throw SampleRefusal(409, "github_authorization_expired")
+            }
+        }
+        write()
+        blocked(connectionNotice)
+    }
+
+    private val connectionNotice = "Your GitHub connection ended. Connect it again in Zeros on your Mac."
+
+    private fun CreationStage.noticeLayout(): TextLayoutResult {
+        val results = mutableListOf<TextLayoutResult>()
+        text(connectionNotice).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(results)) }
+        return results.single().also { assertFalse(it.hasVisualOverflow) }
+    }
+
+    @Test
+    fun connectionExpired(): Unit =
+        with(stage) {
+            expiredConnection()
             screenshot("new-052")
-            val normal = layout()
+            noticeLayout()
             app.fontScale = 2f
             screenshot("new-052-large")
-            assertFalse(layout().hasVisualOverflow)
-            if (normal.lineCount > 1) {
-                assertEquals(2, normal.lineCount)
-                assertEquals(notice.indexOf("Connect"), normal.getLineStart(1))
-            }
-            app.fontScale = 0.6f
-            assertEquals(1, layout().lineCount)
+            noticeLayout()
+        }
+
+    @Test
+    fun aNarrowNoticeBreaksBetweenSentences() =
+        with(stage) {
+            app.screenSize = DpSize(340.dp, 720.dp)
+            expiredConnection()
+            val layout = noticeLayout()
+            assertEquals(2, layout.lineCount)
+            assertEquals(connectionNotice.indexOf("Connect"), layout.getLineStart(1))
+        }
+
+    @Test
+    fun aWideNoticeFitsOnOneLine() =
+        with(stage) {
+            app.screenSize = DpSize(680.dp, 720.dp)
+            expiredConnection()
+            assertEquals(1, noticeLayout().lineCount)
         }
 
     @Test

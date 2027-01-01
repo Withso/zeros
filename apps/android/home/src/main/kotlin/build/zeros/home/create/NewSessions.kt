@@ -153,8 +153,13 @@ internal class SessionEditor(
             deniedRepository = null
         } else {
             val target = blockedProject?.target ?: return
-            blockedProject = list.projects.find { it.target == target && deniedRepository != null }
-            if (blockedProject == null) deniedRepository = null
+            val fresh = list.projects.find { it.target == target && deniedRepository != null }
+            blockedProject = fresh
+            if (fresh == null) {
+                deniedRepository = null
+            } else if (access(fresh)[fresh.key] == CreateProblem.NoAccess) {
+                deniedRepository = fresh.name
+            }
         }
     }
 
