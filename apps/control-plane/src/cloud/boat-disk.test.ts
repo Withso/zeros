@@ -1,6 +1,10 @@
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { FakeBoat } from "./__fixtures__/boat-fake.js";
-import { diskSettled, stopKeepingWrites } from "./boat-disk.js";
+import { diskSettled, homeDiskCommand, stopKeepingWrites } from "./boat-disk.js";
 
 /** A running machine on the fake, and the sleeps a helper asked for, in order. */
 async function running() {
@@ -132,5 +136,34 @@ describe("stopping a machine so its archive holds its writes", () => {
     const slow = await running();
     slow.boat.archivingReads = 90;
     await expect(stopKeepingWrites(slow.boat, slow.sandboxId, { ...slow.wait, reads: 15, archiveReads: 12, archiveIntervalMs: 5_000 })).rejects.toMatchObject({ code: "provider_stop_incomplete" });
+  });
+});
+
+describe("the command that waits for the real home folder, in a real shell", () => {
+  /** `stat` answers these in turn, the last one from then on ("" fails), and `sleep` takes no time. */
+  const run = (names: string[], seconds = 20) => {
+    const bin = mkdtempSync(path.join(tmpdir(), "zeros-home-disk-"));
+    try {
+      const tool = (name: string, body: string) => { writeFileSync(path.join(bin, name), `#!/bin/bash\n${body}\n`); chmodSync(path.join(bin, name), 0o755); };
+      names.forEach((name, index) => writeFileSync(path.join(bin, `answer${index}`), name));
+      tool("stat", `[ "$*" = "-f -c %T -- /home/user" ] && [ "$PWD" = / ] || exit 9
+n=$(cat ${bin}/asked 2>/dev/null || echo 0); echo $((n + 1)) > ${bin}/asked
+[ "$n" -lt ${names.length} ] || n=${names.length - 1}
+[ -s ${bin}/answer$n ] && cat ${bin}/answer$n`);
+      tool("sleep", ":");
+      const said = execFileSync("sh", ["-c", homeDiskCommand("/home/user", seconds)], { encoding: "utf8", cwd: tmpdir(), env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+      return said.replace(/ \d+\n$/, "");
+    } finally { rmSync(bin, { recursive: true, force: true }); }
+  };
+
+  it.each([
+    ["ends at the switch", ["fuseblk", "fuseblk", "ext2/ext3"], "real fuseblk ext2/ext3"],
+    ["ends at once when the real one is there", ["xfs"], "real xfs xfs"],
+    ["takes a name without a word for it", ["fuseblk", "UNKNOWN (0x2011bab0)"], "real fuseblk UNKNOWN_(0x2011bab0)"],
+    ["does not end between the two, with neither in its place", ["fuseblk", "overlayfs", "", "ext2/ext3"], "real fuseblk ext2/ext3"],
+  ])("%s", (_name, names, said) => { expect(run(names)).toBe(`zeros-home-disk ${said}`); });
+
+  it.each([["fuse.lazy", "fuse.lazy"], ["fuseblk", "fuseblk"], ["", "unread"]])("ends at its limit while it reads %j", (name, said) => {
+    expect(run([name], 0)).toBe(`zeros-home-disk loading ${said} ${said}`);
   });
 });

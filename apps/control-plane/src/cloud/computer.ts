@@ -12,6 +12,7 @@ import { sql, SqlFragment } from "../sql-fragment.js";
 import { anyRow } from "./sweep-probe.js";
 import { HttpError } from "../authz.js";
 import { deleteBoatMachine, type CloudV2Compute } from "./boat.js";
+import { homeOnRealDisk } from "./boat-disk.js";
 import { installRuntimeCommand, type CloudV2Runtime } from "./runtime.js";
 import { cloudV2SandboxName, cloudV2SharedSnapshotReference, cloudV2SnapshotName, type CloudV2ResourceOwner } from "./resource-names.js";
 import { CloudSourceTargetSchema, type CloudSourceTarget } from "./source-authority.js";
@@ -1455,6 +1456,8 @@ export type InstallBaseHooks = {
   assertHeld(): void;
   /** Computer builds record the runtime they installed (CloudV2Computers.setRuntime). */
   runtimeInstalled?(sha256: string): Promise<void>;
+  /** Where the wait for the real home folder is told (homeOnRealDisk), and what it calls this build. */
+  home?: { build: string; logger?: Pick<Console, "warn"> & Partial<Pick<Console, "info">> };
   /** Asked before the install script runs: false means the build was cancelled meanwhile. */
   running?(): Promise<boolean>;
 };
@@ -1483,6 +1486,8 @@ export async function installBase(compute: CloudV2Compute, sandboxId: string,
       : "[zeros] Design preview unavailable on this image. Check Chromium and sandbox support.\n");
   }
   if (input.installScript) {
+    hooks.assertHeld();
+    await homeOnRealDisk(compute, sandboxId, hooks.home?.build ?? "base", hooks.home?.logger);
     hooks.assertHeld();
     if (hooks.running && !await hooks.running()) return false;
     await hooks.log("[zeros] running the install script\n");
@@ -1636,7 +1641,7 @@ export class CloudV2ComputerBuilder {
      * fail it. Defaults to one scan interval. */
     refreshDelayMs?: number;
     now?: () => number;
-    logger?: Pick<Console, "warn"> & Partial<Pick<Console, "error">>;
+    logger?: Pick<Console, "warn"> & Partial<Pick<Console, "error" | "info">>;
     /** Ready copies: a base went live. Queues first copies and marks the rest stale. */
     onActivated?(build: { organizationId: string; reason: CloudV2BuildReason }): Promise<void>;
     /** The shared base's hooks (shared-base.ts CloudV2SharedBaseSweeper), each at its own cadence, beside admission. */
@@ -1923,7 +1928,7 @@ export class CloudV2ComputerBuilder {
     const base = await computers.buildBase(job.id);
     if (!await installBase(compute, sandboxId, { runtime: { sha256, url: await this.deps.runtime.url(sha256) },
       ...(this.deps.publicKeys ? { publicKeys: this.deps.publicKeys } : {}), workerWatchdog: this.deps.workerWatchdog === true, designPreview: this.deps.designPreview === true, installScript: base.installScript },
-      { log, assertHeld, runtimeInstalled: installed => computers.setRuntime(job.id, installed), running: () => computers.running(job.id) })) return;
+      { log, assertHeld, home: { build: `build=${job.id.slice(0, 8)}`, ...(this.deps.logger ? { logger: this.deps.logger } : {}) }, runtimeInstalled: installed => computers.setRuntime(job.id, installed), running: () => computers.running(job.id) })) return;
     const policy = await computers.sourcePolicy(job.id);
     const name = cloudV2SnapshotName(this.deps.channel, job.organizationId, job.version, this.deps.owner);
     const capture = async (): Promise<boolean> => {

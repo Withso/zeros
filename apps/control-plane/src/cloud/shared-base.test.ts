@@ -1,6 +1,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { FakeBoat } from "./__fixtures__/boat-fake.js";
+import type { CloudV2CommandResult } from "./boat.js";
 import { asZeros, DESIGN_BROWSER_INSTALL_COMMAND, GIT_LFS_INSTALL_COMMAND, type CloudV2Build } from "./computer.js";
 import { installRuntimeCommand } from "./runtime.js";
 import { CloudV2SharedBaseResolver, foldSharedRepoints, installBase, sharedBaseRetryDelay, sharedBaseState, type CloudV2SharedBases, type SharedBaseState } from "./shared-base.js";
@@ -17,7 +18,7 @@ describe("installBase", () => {
     boat.script = (_machine, command) => command === DESIGN_BROWSER_INSTALL_COMMAND ? { exitCode: 1, stdout: "private", timedOut: false } : undefined;
     const steps = hooks();
     expect(await installBase(boat, sandboxId, { runtime: { sha256, url }, designPreview: true, installScript: "true" }, steps)).toBe(true);
-    expect(boat.commands.at(-2)?.command).toBe(DESIGN_BROWSER_INSTALL_COMMAND);
+    expect(boat.commands.filter(({ command }) => !command.includes("zeros-home-disk")).at(-2)?.command).toBe(DESIGN_BROWSER_INSTALL_COMMAND);
     expect(DESIGN_BROWSER_INSTALL_COMMAND).toContain("chromiumSandbox: true");
     expect(steps.log).toHaveBeenCalledWith(expect.stringContaining("Design preview unavailable"));
     expect(JSON.stringify(steps.log.mock.calls)).not.toContain("private");
@@ -63,6 +64,48 @@ describe("installBase", () => {
     boat.script = null;
     // A build cancelled before its script stops there.
     expect(await installBase(boat, sandboxId, { runtime: { sha256, url }, installScript: "true" }, { ...hooks(), running: async () => false })).toBe(false);
+  });
+});
+
+describe("an install script and the home folder its machine replaces", () => {
+  const isWait = (command: string) => command.includes("zeros-home-disk");
+  const input = { runtime: { sha256, url }, installScript: "pipx install ruff" };
+  async function building(answer?: CloudV2CommandResult | Error) {
+    const boat = new FakeBoat(), lines: string[] = [], logger = { warn: (line: string) => { lines.push(line); } };
+    const { sandboxId } = await boat.create({ kind: "base-build", key: "k", name: "b", env: {} });
+    boat.script = (_machine, command) => {
+      if (!answer || !isWait(command)) return undefined;
+      if (answer instanceof Error) throw answer;
+      return answer;
+    };
+    return { boat, sandboxId, lines, home: { build: "build=00000000", logger }, ran: () => boat.commands.map(({ command }) => isWait(command) ? "wait" : command.includes("pipx") ? "script" : "other").filter(step => step !== "other") };
+  }
+
+  it("runs once the real folder is there, and the build's own log says nothing of it", async () => {
+    const { boat, sandboxId, lines, home, ran } = await building({ exitCode: 0, stdout: "zeros-home-disk real fuseblk ext2/ext3 110\n", timedOut: false });
+    const steps = hooks();
+    expect(await installBase(boat, sandboxId, input, { ...steps, home })).toBe(true);
+    expect(ran()).toEqual(["wait", "script"]);
+    expect(lines).toEqual(["[cloud-v2] home disk real build=00000000 disk=fuseblk>ext2/ext3 waited=110s"]);
+    expect(steps.log.mock.calls.map(([text]) => text).join("")).not.toContain("disk");
+  });
+
+  it.each([
+    ["the time is up", { exitCode: 0, stdout: "zeros-home-disk loading fuseblk fuseblk 900\n", timedOut: false }, "loading build=00000000 disk=fuseblk>fuseblk waited=900s"],
+    ["nothing is known", new Error("lost"), "unread build=00000000 code=failed"],
+  ])("runs all the same when %s", async (_name, answer, line) => {
+    const { boat, sandboxId, lines, home, ran } = await building(answer);
+    expect(await installBase(boat, sandboxId, input, { ...hooks(), home })).toBe(true);
+    expect(ran()).toEqual(["wait", "script"]);
+    expect(lines).toEqual([`[cloud-v2] home disk ${line}`]);
+  });
+
+  it("doesn't run in a build cancelled during the wait, and without a script nothing waits", async () => {
+    const { boat, sandboxId, ran } = await building();
+    expect(await installBase(boat, sandboxId, input, { ...hooks(), running: async () => !ran().includes("wait") })).toBe(false);
+    expect(ran()).toEqual(["wait"]);
+    expect(await installBase(boat, sandboxId, { runtime: input.runtime }, hooks())).toBe(true);
+    expect(ran()).toEqual(["wait"]);
   });
 });
 

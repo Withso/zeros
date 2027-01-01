@@ -220,7 +220,7 @@ d("cloud v2 ready copies", () => {
       expect(boat.machine(fork.sandboxId)!.files.get(checkout)).toBe("c".repeat(40));
       // What the provider said of the archive is kept on the row.
       expect((await pool.query("SELECT archive_snapshot FROM cloud_v2_ready_copies WHERE id=$1", [copy.id])).rows[0].archive_snapshot)
-        .toEqual({ attemptAt: expect.any(String), status: "completed" });
+        .toEqual({ attemptAt: expect.any(String), status: "completed", realDisk: true });
     });
 
     it("never makes a copy ready whose checkout reads another commit than the one it recorded", async () => {
@@ -873,6 +873,178 @@ d("cloud v2 ready copies", () => {
     // Not retried within the hour.
     await builder.maintain();
     expect(await copies.list(org)).toHaveLength(2);
+  });
+
+  describe("a setup and the home folder its machine replaces", () => {
+    const answer = (stdout: string) => ({ exitCode: 0, stdout, timedOut: false });
+    const waits = () => boat.commands.filter(command => command.command.includes("zeros-home-disk"));
+    const homeLines = () => warnings.filter(line => line.includes("[cloud-v2] home disk "));
+    /** Machines that load their home folder when they start, and what each says when it is asked to wait for the real
+     * one (`minutes`: after that long, or at the limit). Returns the setups that ran before it was there. */
+    const loading = (minutes = 2, reply?: () => ReturnType<typeof answer>) => {
+      const there = new Set<string>(), early: string[] = [];
+      boat.script = (machine, command) => {
+        if (command.includes("zeros-home-disk")) {
+          if (reply) return reply();
+          clock += Math.min(minutes, 15) * 60_000;
+          if (minutes < 15) there.add(machine.id);
+          return answer(minutes < 15 ? `zeros-home-disk real fuseblk ext2/ext3 ${minutes * 60}\n` : "zeros-home-disk loading fuseblk fuseblk 900\n");
+        }
+        const setup = /make (?:api|web)|pnpm install/.exec(command)?.[0];
+        if (setup && !there.has(machine.id)) early.push(setup);
+        return undefined;
+      };
+      return early;
+    };
+    const mark = async (generation: number, projectId = zeros) => (await pool.query<{ archive: Record<string, unknown> | null; base: string }>(
+      "SELECT archive_snapshot AS archive, built_from_base AS base FROM cloud_v2_ready_copies WHERE project_id=$1 AND generation=$2", [projectId, generation])).rows[0]!;
+    /** What a server from before this rule wrote, and an older one still writes. */
+    const withoutMark = (generation: number) => pool.query(
+      "UPDATE cloud_v2_ready_copies SET archive_snapshot=archive_snapshot-'realDisk' WHERE project_id=$1 AND generation=$2", [zeros, generation]);
+    /** Somebody asks for a build, and it runs. */
+    const rebuild = async (extra: Parameters<typeof copyBuilder>[0] = {}) => {
+      await pool.query("UPDATE cloud_v2_ready_copies SET created_at=created_at - interval '1 hour' WHERE trigger='manual'");
+      await copyBuilder(extra).buildNow(org, zeros, admin);
+      await copyBuilder(extra).tick();
+    };
+
+    it("starts no setup of a project before the real folder is there, and asks once for all its repositories", async () => {
+      const both = await project([{ repository: "withso/api", setup: "make api" }, { repository: "withso/web", setup: "make web" }], { name: "both" });
+      await liveBase();
+      await pool.query("DELETE FROM cloud_v2_ready_copies WHERE project_id=$1", [zeros]);
+      const early = loading();
+      await copyBuilder().tick();
+      expect(await row(1, both)).toMatchObject({ state: "ready" });
+      expect(early).toEqual([]);
+      expect(waits()).toHaveLength(1);
+      const own = boat.commands.map(command => command.command), at = (needle: string) => own.findIndex(command => command.includes(needle));
+      expect(Math.max(...own.flatMap((command, index) => command.includes(" clone ") ? [index] : []))).toBeLessThan(at("zeros-home-disk"));
+      expect(at("zeros-home-disk")).toBeLessThan(at("make api"));
+      expect((await mark(1, both)).archive).toMatchObject({ realDisk: true, status: "completed" });
+      expect(homeLines()).toEqual([expect.stringMatching(/home disk real copy=[0-9a-f]{8} disk=fuseblk>ext2\/ext3 waited=120s$/)]);
+    });
+
+    it("goes on after 15 minutes, says so, and the next build begins from the Cloud Computer, the one after it from a copy", async () => {
+      await liveBase();
+      loading(15);
+      await copyBuilder().tick();
+      expect(await row(1)).toMatchObject({ state: "ready" });
+      expect(homeLines()).toEqual([expect.stringMatching(/home disk loading copy=[0-9a-f]{8} disk=fuseblk>fuseblk waited=900s$/)]);
+      expect((await mark(1)).archive).not.toHaveProperty("realDisk");
+      loading();
+      await rebuild();
+      expect(await row(2)).toMatchObject({ state: "ready", builtFromBase: expect.stringMatching(/^snapshot:/) });
+      await rebuild();
+      expect(await row(3)).toMatchObject({ state: "ready", builtFromBase: `copy:${(await row(2)).id}` });
+      expect((await mark(3)).archive).toMatchObject({ realDisk: true });
+    });
+
+    it.each([
+      ["fails", "exit_127", () => ({ exitCode: 127, stdout: "", timedOut: false })],
+      ["ends at its limit", "timed_out", () => ({ exitCode: -1, stdout: "zeros-home-disk real fuseblk ext2/ext3 9\n", timedOut: true })],
+      ["answers nothing", "exit_0", () => answer("")],
+      ["is lost", "provider_request_failed", () => { throw new CloudProviderError("provider_request_failed", "Boat API request did not succeed", true); }],
+    ])("never fails a build when the question %s: it goes on, unmarked", async (_name, code, reply) => {
+      await liveBase();
+      loading(2, reply);
+      await copyBuilder().tick();
+      expect(await row(1)).toMatchObject({ state: "ready" });
+      expect(waits()).toHaveLength(1);
+      expect(homeLines()).toEqual([expect.stringMatching(new RegExp(`home disk unread copy=[0-9a-f]{8} code=${code}$`))]);
+      expect((await mark(1)).archive).not.toHaveProperty("realDisk");
+    });
+
+    it("doesn't wait without a setup, and its build is a copy again after one from the Cloud Computer", async () => {
+      await pool.query("UPDATE cloud_project_repositories SET setup=NULL WHERE project_id=$1", [zeros]);
+      await liveBase();
+      await copyBuilder().tick();
+      await withoutMark(1);
+      await rebuild(); await rebuild();
+      expect(waits()).toEqual([]);
+      expect((await mark(2)).base).toMatch(/^snapshot:/);
+      expect((await mark(3)).base).toBe(`copy:${(await row(2)).id}`);
+    });
+
+    it.each([
+      ["a save", () => pool.query("UPDATE cloud_project_repositories SET setup='pnpm install && make' WHERE project_id=$1", [zeros]), () => copyBuilder().reconcile(org, zeros, "setup_changed")],
+      ["Retry now", () => {}, () => copyBuilder().retryNow(org, zeros)],
+      ["the weekly update", () => { clock += 7 * DAY + 60_000; }, () => copyBuilder().maintain()],
+    ])("begins %s from the Cloud Computer after a build of an older server, and from the copy after a marked one", async (_name, before, ask) => {
+      await liveBase();
+      await copyBuilder().tick();
+      const serving = await row(1);
+      await before();
+      await withoutMark(1);
+      await ask();
+      expect((await mark(2)).base).toMatch(/^snapshot:/);
+      await pool.query("DELETE FROM cloud_v2_ready_copies WHERE project_id=$1 AND generation=2", [zeros]);
+      await pool.query(`UPDATE cloud_v2_ready_copies SET archive_snapshot=archive_snapshot || '{"realDisk":true}' WHERE id=$1`, [serving.id]);
+      await ask();
+      expect((await mark(2)).base).toBe(`copy:${serving.id}`);
+    });
+
+    it("doesn't mark a copy of an unmarked build, as one an older server queued: what that one holds is in it", async () => {
+      await liveBase();
+      await copyBuilder().tick();
+      const first = await row(1), base = (await copies.base(org))!;
+      await withoutMark(1);
+      await copies.request({ organizationId: org, projectId: zeros, createdBy: admin, computerBuildId: base.buildId, builtFromBase: `copy:${first.id}`, refresh: true });
+      await copyBuilder().tick();
+      expect(await row(2)).toMatchObject({ state: "ready", builtFromBase: `copy:${first.id}` });
+      expect((await mark(2)).archive).not.toHaveProperty("realDisk");
+    });
+
+    describe("across a save that failed", () => {
+      const saved = async (unmarked: boolean) => {
+        await liveBase();
+        const ends = unmarked ? loading(15) : loading();
+        expect(ends).toEqual([]);
+        const script = boat.script!;
+        boat.script = (machine, command, input) => {
+          if (command.includes("pnpm install")) boat.machine(machine.id)!.hydrateReads = Number.POSITIVE_INFINITY;
+          return script(machine, command, input);
+        };
+        const slow = { sleep: async (ms: number) => { clock += ms; } };
+        await copyBuilder(slow).tick();
+        expect(await row(1)).toMatchObject({ state: "failed", failureStep: "stop" });
+        boat.script = null;
+        clock += 61 * 60_000;
+        return slow;
+      };
+
+      it.each([["marked", false], ["unmarked", true]] as const)("the next try saves a kept machine %s, as its setups ran", async (_name, unmarked) => {
+        const slow = await saved(unmarked), machine = (await row(1)).machineId;
+        // What an older server reads of it is as it was.
+        expect((await mark(1)).archive).toMatchObject({ attemptAt: null, status: null, disk: [expect.any(String), expect.any(String), expect.any(String)] });
+        await copyBuilder(slow).tick();
+        expect(await row(2)).toMatchObject({ state: "ready", machineId: machine });
+        expect((await mark(2)).archive?.realDisk).toBe(unmarked ? undefined : true);
+        expect((await mark(2)).archive).not.toHaveProperty("disk");
+      });
+
+      it("takes a machine an older server kept as unmarked", async () => {
+        const slow = await saved(false), machine = (await row(1)).machineId;
+        await withoutMark(1);
+        await copyBuilder(slow).tick();
+        expect(await row(2)).toMatchObject({ state: "ready", machineId: machine });
+        expect((await mark(2)).archive).not.toHaveProperty("realDisk");
+      });
+    });
+
+    it.each([["marked", false], ["unmarked, as an older server left it", true]] as const)("keeps a build whose check was postponed %s", async (_name, older) => {
+      await liveBase();
+      await copyBuilder().tick();
+      clock += 7 * DAY + 60_000;
+      boat.freeStarts = { allow: vi.fn(async () => true).mockResolvedValueOnce(true).mockResolvedValueOnce(false) };
+      const builder = copyBuilder({ verifyArchiveByFork: true });
+      await builder.tick();
+      expect(await row(2)).toMatchObject({ state: "building", startedAt: null });
+      expect((await mark(2)).archive).toMatchObject({ realDisk: true, status: "completed", attemptAt: expect.any(String) });
+      if (older) await withoutMark(2);
+      await builder.tick();
+      expect(await row(2)).toMatchObject({ state: "ready" });
+      expect((await mark(2)).archive?.realDisk).toBe(older ? undefined : true);
+    });
   });
 
   it("has a sweep that did not probe read ready copies' due work once, and do nothing more when there is none", async () => {

@@ -49,6 +49,7 @@ export const BOAT_FAKE_ASSUMPTIONS = [
   { verified: "2026-11-23", assumption: "a fork copies its source's archive" },
   { verified: false, assumption: "documented: Boat snapshots a running machine every minute, and once more at its stop" },
   { verified: false, assumption: "documented: every start restores the disk in the background, hydrated stays false meanwhile, and hydration says how far it is" },
+  { verified: "2027-01-01", assumption: "after a start the home folder is a fuseblk file system for some minutes, then the real folder takes its place, without a file event" },
   { verified: false, assumption: "documented: a stop whose save fails is refused, the machine runs on, stop.status is failing while Boat tries again and failed after 5 minutes" },
 ] as const;
 
@@ -344,6 +345,8 @@ export class FakeBoat implements CloudV2Compute {
     }
     const scripted = await this.script?.(machine, command, input);
     if (scripted) return scripted;
+    // The wait for the real home folder (boat-disk.ts homeDiskCommand): it is there unless the test says otherwise.
+    if (command.includes("zeros-home-disk")) return { exitCode: 0, stdout: "zeros-home-disk real ext2/ext3 ext2/ext3 1\n", timedOut: false };
     // A planned submodule's fetch (cloud/submodules.ts submoduleFetchLines): its work tree's .git and its module
     // directory, with the gitlink commit checked out; refused when either is already there.
     if (command.includes("zeros-submodule-fetched")) {

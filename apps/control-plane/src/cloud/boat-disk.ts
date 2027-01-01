@@ -6,6 +6,45 @@
 // written just before. So a stop waits until the machine is hydrated with no attempt in progress, and a failed attempt
 // reported during the stop is never called a good archive (ready-copies and retention integration tests).
 import type { BoatInspection, CloudV2Compute } from "./boat.js";
+import { CLOUD_V2_HOME_PATH } from "./workspace-layout.js";
+
+/** How long a build waits for its home folder to be the real one: minutes, longer on a busy machine. */
+const HOME_DISK_SECONDS = 15 * 60;
+/** Says once a second what lies under the home folder, until that is no FUSE file system, or the time is up. The same name
+ * twice in a row: between the two there is a moment with neither in its place. */
+export const homeDiskCommand = (home: string = CLOUD_V2_HOME_PATH, seconds: number = HOME_DISK_SECONDS) => `cd / && bash -c '
+first= last=
+while :; do
+  now=$(stat -f -c %T -- "$1" 2>/dev/null); now=\${now// /_}; now=\${now:-unread}; first=\${first:-$now}
+  case $now in
+    fuse*|unread) ;;
+    "$last") echo "zeros-home-disk real $first $now $SECONDS"; exit ;;
+  esac
+  [ "$SECONDS" -lt "$2" ] || { echo "zeros-home-disk loading $first $now $SECONDS"; exit; }
+  last=$now
+  sleep 1
+done' zeros ${home} ${seconds}`;
+
+/** Waits until a machine's home folder is the real one. Boat first shows it through a file system that loads it, then
+ * puts the real folder in its place; whatever runs across that moment keeps the old one and may write its path, which no
+ * later machine has, into what it installs. False when that is not known: the build goes on all the same, never failed by
+ * this. `build` names it in the log line. */
+export async function homeOnRealDisk(compute: Pick<CloudV2Compute, "execLong">, sandboxId: string, build: string,
+  logger?: Pick<Console, "warn"> & Partial<Pick<Console, "info">>): Promise<boolean> {
+  let unread = "";
+  const answer = await compute.execLong(sandboxId, homeDiskCommand(), HOME_DISK_SECONDS + 60).catch((error: unknown) => {
+    const code = (error as { code?: unknown } | null)?.code;
+    unread = typeof code === "string" ? code : "failed";
+    return null;
+  });
+  const read = answer?.exitCode === 0 && !answer.timedOut
+    ? /^zeros-home-disk (real|loading) ([\w/().-]{1,40}) ([\w/().-]{1,40}) (\d{1,5})$/m.exec(answer.stdout) : null;
+  const real = read?.[1] === "real";
+  const line = `[cloud-v2] home disk ${read ? `${read[1]} ${build} disk=${read[2]}>${read[3]} waited=${read[4]}s`
+    : `unread ${build} code=${unread || (answer?.timedOut ? "timed_out" : `exit_${answer?.exitCode}`)}`}`;
+  if (real) (logger?.info ?? logger?.warn)?.call(logger, line); else logger?.warn(line);
+  return real;
+}
 
 /** How long to wait, and how to sleep. Reads are Boat inspect calls. */
 export type BoatDiskWait = { sleep(ms: number): Promise<void>; reads?: number; intervalMs?: number;
