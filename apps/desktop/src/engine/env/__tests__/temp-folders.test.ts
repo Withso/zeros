@@ -33,7 +33,7 @@ const PLACES: Record<string, [uses: number, reason: string]> = {
   "src/engine/design/recording-batch.ts": [1, "Reads the recorder's drawings."],
   "src/engine/env/launcher-env.ts": [1, "A comment."],
   "src/engine/files/attachment-temporary-directory.ts": [2, "Attachments on their way to an agent, which has to read them."],
-  "src/engine/files/bounded-read-sync.ts": [1, "Knows macOS' second name for the folder."],
+  "../../packages/drive-machine/src/directory.ts": [1, "Knows macOS' second name for the folder."],
   "src/engine/git/cleanup.ts": [5, "Folders on their way out, such as node_modules. Nothing there is run."],
   "src/engine/local-orchestration/dropbox.ts": [1, "Where agents leave requests for Zeros, so they have to write there."],
 };
@@ -51,7 +51,7 @@ function* sources(directory: string): Generator<string> {
 
 it("names a temp folder only where somebody decided so", () => {
   const found: Record<string, number> = {};
-  for (const root of ["src/engine", "electron", "shared"]) for (const file of sources(path.join(desktop, root))) {
+  for (const root of ["src/engine", "electron", "shared", "../../packages/drive-machine/src"]) for (const file of sources(path.join(desktop, root))) {
     const uses = readFileSync(file, "utf8").split("\n").filter(line => TEMP.test(line)).length;
     if (uses) found[path.relative(desktop, file).split(path.sep).join("/")] = uses;
   }

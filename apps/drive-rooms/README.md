@@ -2,7 +2,8 @@
 
 This package has no deployment configuration. The tests bind Miniflare to loopback,
 make a fresh signing key, and remove the SQLite directory after each run. The
-desktop and cloud runtimes do not connect to it.
+desktop and cloud runtimes do not connect to it. The local
+[folder client](../../packages/drive-machine/README.md) runs against the same harness.
 
 From the repository root, run `pnpm test:git apps/drive-rooms` for the shared rules,
 room tests and 30-second simulation. Run `pnpm exec tsx apps/drive-rooms/load/manual.ts`
@@ -47,7 +48,13 @@ A machine that must compare lists from scratch records the initial welcome
 counter, walks the pages, then sends hello again with that counter and the new
 sign. Changes during the walk then arrive through the normal stream. A cursor
 is a high-water mark over newest files. Earlier versions superseded in the
-same interval remain in history. Only acknowledge a page after applying it.
+same interval remain in history. Acknowledge a page after durably recording
+its entries and cursor together. A machine can then recover unfinished
+downloads from its list without blocking later pages on object storage.
+
+For inline files, use `text` for lossless UTF-8 including any leading BOM.
+A save, missing base, read or list entry may instead carry `base64` for
+arbitrary bytes. Size, key checks and SHA-256 apply to the decoded bytes.
 
 Each save, addition, deletion or restore gets a fresh UUID. Keep the UUID and
 the original operation on retry. A need result asks for the missing starting
@@ -87,7 +94,7 @@ in bytes (100,000,000), text merge limit (1,000,000) and inline limit
    `GET /<drive>/content/<versionId>`. Use a single bytes range for a
    partial read. The room checks the retained version and revocation.
    Responses are downloads with no sniffing, caching or active content.
-   Verify the full digest before acknowledging the page.
+   Verify the full digest before publishing a file or recording a local copy.
 
 ### Object operations
 

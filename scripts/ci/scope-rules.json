@@ -304,6 +304,11 @@
       ]
     },
     {
+      "id": "drive-machine",
+      "include": ["packages/drive-machine/**"],
+      "lanes": ["desktop-engine", "cloud-runtime", "protocol", "repository-contracts"]
+    },
+    {
       "id": "drive-rooms-worker",
       "include": ["apps/drive-rooms/**"],
       "lanes": ["protocol", "repository-contracts"]

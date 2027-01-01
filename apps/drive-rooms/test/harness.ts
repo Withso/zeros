@@ -10,7 +10,7 @@ import { encode, type Ticket } from "../src/ticket";
 import type { Entry, Version } from "@zeros/protocol/drive/decide";
 
 export const key = ed25519.keygen();
-export function ticket(drive: string, machine = "mac", options: Partial<Ticket> = {}) {
+export function ticket(drive: string | string[], machine = "mac", options: Partial<Ticket> = {}) {
   const data: Ticket = {
     org: "local",
     limit: null,
@@ -24,7 +24,10 @@ export function ticket(drive: string, machine = "mac", options: Partial<Ticket> 
   };
   const body = encode(
     new TextEncoder().encode(
-      JSON.stringify({ ...data, access: { [drive]: [data.org, data.limit, data.organization] } }),
+      JSON.stringify({
+        ...data,
+        access: Object.fromEntries([drive].flat().map((id) => [id, [data.org, data.limit, data.organization]])),
+      }),
     ),
   );
   return body + "." + encode(ed25519.sign(new TextEncoder().encode("drive-v1." + body), key.secretKey));
