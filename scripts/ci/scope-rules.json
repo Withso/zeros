@@ -1098,6 +1098,7 @@
       },
       "execution_group": "source-sync-macos",
       "commands": [
+        "pnpm exec vitest run apps/desktop/src/engine/__tests__/drive-",
         "pnpm exec vitest run apps/desktop/electron/ipc/commands/__tests__/code-fonts.test.ts",
         "pnpm check:runtime-pins",
         "pnpm agents:smoke:offline",
