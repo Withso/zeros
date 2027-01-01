@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import type { CommandRunner } from "./commands";
 import type { WorkspaceScope } from "./scope";
 
-/** How often one scan sets a watch anew whose folder was replaced while it did. */
+/** How often one scan reads its folders while it finds one replaced. */
 const WATCH_ROUNDS = 3;
 
 /** Watch only directories Git exposes to the UI, bounded independently of
@@ -85,16 +85,20 @@ export class CheckoutWatch {
     // Order 3: Git ignores .context, but a syncing Mac mirrors it; watch it only then.
     if (this.options.watchContext?.()) for (const path of await contextDirectories(join(this.scope.root, ".context"))) paths.add(path);
     for (const [path, { watcher }] of this.watchers) if (!paths.has(path)) { watcher?.close(); this.watchers.delete(path); }
-    let replaced = false, open = [...paths];
-    for (let round = 0; open.length && round < WATCH_ROUNDS; round++) {
-      const folders = await Promise.all(open.map(folderAt));
+    const all = [...paths];
+    let replaced = false;
+    // The folders are read side by side: when one shows a replacement, another may have been read just before it. Only
+    // what is read after that surely shows the new folders, so the next round reads all of them again.
+    for (let round = 0, again = true; again && round < WATCH_ROUNDS; round++) {
+      again = false;
+      const folders = await Promise.all(all.map(folderAt));
       if (this.disposed) return false;
-      const set = open.filter((path, index) => {
+      const set = all.filter((path, index) => {
         const folder = folders[index]!, held = this.watchers.get(path);
         if (held?.folder === folder && (held.watcher || !folder)) return false;
         // Away for now: its watch still hears the old folder, and the look finds the next one.
         if (!folder && held && this.own(path)) return false;
-        if (held?.folder && place(held.folder) !== place(folder) && this.own(path)) replaced = true;
+        if (held?.folder && place(held.folder) !== place(folder) && this.own(path)) replaced = again = true;
         held?.watcher?.close();
         this.watchers.set(path, { folder, watcher: folder ? this.watch(path) : undefined });
         return !!folder;
@@ -102,7 +106,7 @@ export class CheckoutWatch {
       // A folder replaced while its watch was being set: the watch may hang on either.
       const after = await Promise.all(set.map(folderAt));
       if (this.disposed) return false;
-      open = set.filter((path, index) => after[index] !== this.watchers.get(path)?.folder);
+      if (set.some((path, index) => after[index] !== this.watchers.get(path)?.folder)) again = true;
     }
     return replaced;
   }

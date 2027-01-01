@@ -14,11 +14,21 @@ vi.mock("node:fs", async original => {
   const fs = await original<typeof import("node:fs")>();
   return { ...fs, watch: (...args: Parameters<typeof fs.watch>) => { const watcher = fs.watch(...args); afterWatch?.(String(args[0])); return watcher; } };
 });
+// Runs before a folder is read, to decide the order of readings that are made side by side.
+let beforeStat: ((path: string) => Promise<void> | void) | undefined;
+vi.mock("node:fs/promises", async original => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return { ...fs, stat: async (...args: Parameters<typeof fs.stat>) => {
+    const after = beforeStat?.(String(args[0]));
+    if (after) await after;
+    return fs.stat(...args);
+  } };
+});
 
 const LOOK_MS = 3_000;
 const disposals: (() => Promise<void>)[] = [];
 beforeEach(() => { vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] }); });
-afterEach(async () => { afterWatch = undefined; for (const dispose of disposals.splice(0)) await dispose(); vi.useRealTimers(); });
+afterEach(async () => { afterWatch = undefined; beforeStat = undefined; for (const dispose of disposals.splice(0)) await dispose(); vi.useRealTimers(); });
 /** In steps, so that a busy computer still reads the waiting events in between. */
 const pause = async (ms: number) => { for (let left = ms; left > 0; left -= 50) await new Promise(resolve => setTimeout(resolve, 50)); };
 
@@ -41,7 +51,7 @@ async function watching() {
   /** Replaces the checkout without one event reaching the watch, as a mount does. */
   const replaceUnheard = async () => { state.allowed = false; replace(fixture.root); await pause(250); await watch.flush(); state.allowed = true; activity.mockClear(); };
   const look = async () => { vi.advanceTimersByTime(LOOK_MS); await watch.flush(); };
-  return { ...fixture, watch, messages, lossy, activity, settle, replaceUnheard, look };
+  return { ...fixture, watch, state, messages, lossy, activity, settle, replaceUnheard, look };
 }
 
 describe("a checkout whose folder is replaced under it", () => {
@@ -92,6 +102,30 @@ describe("a checkout whose folder is replaced under it", () => {
     await writeFile(join(f.root, "new.txt"), "1\n");
     await expect.poll(() => f.messages.at(-1)).toContain("new.txt");
   });
+
+  // The readings of one scan are made side by side: the checkout can show its new folder when one below it was read
+  // before the replacement. The next look compares only the checkout and Git's folder, so this scan has to notice.
+  it.each([["compares its folders", 1], ["checks the watches it has set", 2]] as const)(
+    "hears a file below a checkout that is replaced while a scan %s", async (_name, reading) => {
+      const f = await watching(), below = join(f.root, "src"), read = new Map<string, number>();
+      if (reading === 1) { await f.watch.start(); await f.settle(); }
+      let belowRead!: () => void;
+      // Its reading is on its way to the old folder; 50 ms later it is there, and only then the checkout is replaced.
+      const replacement = new Promise<void>(resolve => { belowRead = resolve; }).then(() => { f.state.allowed = false; replace(f.root); });
+      beforeStat = path => {
+        const count = (read.get(path) ?? 0) + 1; read.set(path, count);
+        if (count !== reading) return;
+        if (path === below) setTimeout(belowRead, 50);
+        // The next look compares these two: both already show the new folders.
+        if (path === f.root || path === join(f.root, ".git")) return replacement;
+      };
+      if (reading === 1) { f.watch.schedule(true); await f.watch.flush(); } else await f.watch.start();
+      // What the old folders still tell of the replacement is not heard, as with a mount.
+      await pause(250); await f.watch.flush(); beforeStat = undefined; f.state.allowed = true;
+      await f.look(); f.messages.length = 0;
+      await writeFile(join(f.root, "src/below.txt"), "1\n");
+      await expect.poll(() => f.messages.at(-1)).toContain("below.txt");
+    });
 
   it("watches the replaced Git folder again", async () => {
     const f = await watching(); await f.watch.start(); await f.settle();
