@@ -243,12 +243,16 @@ xcrun simctl install booted Zeros.app
 xcrun simctl launch booted build.zeros.ios.alpha
 ```
 
-The full workflow runs on eight runners after each change to the app on `main` and before a TestFlight upload.
-Each runner uses one simulator so keyboard and clipboard tests can run in isolation.
-The `chat-flows` runner runs `SessionFlowTests` on its own.
-The `new-session` runner covers New session and New chat and uploads `ios-screenshots-new-session`.
-The `new-start` runner covers project selection, starting a session and external entry and uploads `ios-screenshots-new-start`.
-The `rest` runner covers all tests outside `composer`, `chat`, `questions`, `chat-flows`, `flows`, `new-session` and `new-start` and builds both release channels.
+The full workflow uses eleven runners for app changes on `main` and before a TestFlight upload.
+The `builds` runner runs the Swift package and app unit tests, builds both release channels and uploads `ZerosAlpha-Simulator`.
+Each of the ten UI runners uses its own simulator for keyboard and clipboard isolation and uploads `ios-screenshots-<part>`.
+
+- `composer` covers the message field and New chat. `session-composer` covers composing in a chat, menus and field choices.
+- `chat`, `questions` and `flows` cover chat screens, questions and navigation.
+- `chat-flows` covers reading and answering in a session, context and trouble cards. `sending` covers sending, queueing and stopping.
+- `new-session` covers New session. `new-start` covers project selection, starting a session and external entry.
+- `rest` picks up every UI suite outside those nine lists, including new suites.
+
 Before merging, run the same steps on a Mac or start the workflow on the branch. To run selected tests on one runner, use
 
 ```sh

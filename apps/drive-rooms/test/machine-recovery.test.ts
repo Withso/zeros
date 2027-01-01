@@ -20,6 +20,7 @@ import { connect, entry, start, ticket, type Harness } from "./harness";
 
 afterEach(async () => {
   await Promise.all(machines.splice(0).map((m) => m.stop()));
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -252,6 +253,7 @@ it("updates a fetched large file when another machine replaces it", async () => 
 
 // A slow rm -rf: the mark goes last.
 it("restores a root removed slowly without deleting anything from the room", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   const d = "slowrm",
     a = await open(d, "a"),
     f = root(d, "a");
@@ -262,6 +264,8 @@ it("restores a root removed slowly without deleting anything from the room", asy
     await delay(200);
   }
   rmSync(f, { recursive: true, force: true });
+  // With Bun, a Mac tells nothing when the folder itself is removed. Its look finds it.
+  if (process.platform === "darwin") vi.advanceTimersByTime(30000);
   await delay(9000);
   expect(a.list(d)).toHaveLength(40);
   expect(readdirSync(f)).toHaveLength(41);
@@ -320,7 +324,9 @@ it("recognizes room expiry even with a slow local clock", async () => {
   expect(existsSync(join(root(d, "a"), ".zeros-drive"))).toBe(true);
 });
 
-it("bounds the quiet period for each deletion even when other files keep disappearing", async () => {
+// Node can't clone a file on a Mac, so nothing tells there of its deletion. The app runs on Bun.
+const told = process.platform !== "darwin" || !!process.versions.bun;
+it.runIf(told)("bounds the quiet period for each deletion even when other files keep disappearing", async () => {
   const d = "locks",
     a = await open(d, "a"),
     f = root(d, "a");

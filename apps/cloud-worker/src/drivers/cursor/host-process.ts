@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { OwnGroup } from "../../resources/own-process";
 import type { HostEvent } from "./native-types";
 import { nativeFailureFields, turnFailureOf, withTurnFailure, type TurnFailureDiagnostics } from "../shared/turn-failure-reason";
 
@@ -24,6 +25,7 @@ const DISCONNECT_EXIT_GRACE_MS = 250;
  * in both directions; the complete native process group dies with its host. */
 export class CursorProcess {
   private readonly child: ChildProcess;
+  private readonly group: OwnGroup;
   private readonly pending = new Map<number, Pending>();
   private readonly exited: Promise<void>;
   private nextId = 0;
@@ -37,6 +39,7 @@ export class CursorProcess {
   constructor(private readonly options: Options) {
     this.child = spawn(process.execPath, [options.path], { cwd: options.cwd, env: options.env,
       stdio: ["ignore", "ignore", options.onStderr ? "pipe" : "ignore", "ipc"], detached: true, windowsHide: true });
+    this.group = new OwnGroup(this.child);
     if (options.onStderr) this.forwardStderr(options.onStderr);
     this.exited = new Promise(resolve => this.child.once("close", (exitCode, signal) => {
       this.fail(marked("Cursor host exited before the session closed.", { reason: "host_exited", ...exit(exitCode, signal) })); resolve();
@@ -92,10 +95,10 @@ export class CursorProcess {
     if (this.disposing) return this.disposing;
     this.disposing = Promise.resolve().then(async () => {
       this.fail(marked("Cursor host was disposed.", { reason: "host_disposed" }));
-      this.signal("SIGTERM");
+      this.group.signal("SIGTERM");
       let timer: ReturnType<typeof setTimeout> | undefined;
       try { await Promise.race([this.exited, new Promise<void>(resolve => { timer = setTimeout(resolve, 500); })]); }
-      finally { clearTimeout(timer); this.signal("SIGKILL"); }
+      finally { clearTimeout(timer); this.group.signal("SIGKILL"); }
       await this.exited;
     });
     return this.disposing;
@@ -129,10 +132,6 @@ export class CursorProcess {
     this.child.stderr?.on("end", () => { if (buffer) emit(buffer); buffer = ""; });
   }
 
-  private signal(signal: NodeJS.Signals): void {
-    if (!this.child.pid) return;
-    try { process.kill(-this.child.pid, signal); } catch { /* Already reaped. */ }
-  }
   private take(id: number): Pending | undefined {
     const pending = this.pending.get(id);
     if (pending) { this.pending.delete(id); pending.clean(); }

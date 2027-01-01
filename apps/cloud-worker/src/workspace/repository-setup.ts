@@ -4,6 +4,7 @@ import { open, type FileHandle } from "node:fs/promises";
 import { resolve } from "node:path";
 import { RepositorySetupPathSchema, REPOSITORY_SETUP_MAX_BYTES } from "@zeros/protocol/cloud-v2-relay";
 import { workerChildEnvironment } from "../drivers/shared/agent-environment";
+import { OwnGroup } from "../resources/own-process";
 
 export class RepositorySetupError extends Error {
   constructor(readonly reason: "script_refused" | "source_changed" = "script_refused") {
@@ -19,10 +20,10 @@ function readGit(cwd: string, environment: NodeJS.ProcessEnv, signal: AbortSigna
       { cwd, env, detached: true, stdio: ["ignore", "pipe", "ignore"] });
     let failed = false, bytes = 0, escalation: ReturnType<typeof setTimeout> | undefined;
     const chunks: Buffer[] = [];
-    const kill = (value: NodeJS.Signals) => { if (child.pid) { try { process.kill(-child.pid, value); } catch { /* Already exited. */ } } };
+    const group = new OwnGroup(child);
     const cancel = () => {
-      failed = true; kill("SIGTERM");
-      escalation ??= setTimeout(() => kill("SIGKILL"), 2000); escalation.unref();
+      failed = true; group.signal("SIGTERM");
+      escalation ??= setTimeout(() => group.signal("SIGKILL"), 2000); escalation.unref();
     };
     const deadline = setTimeout(cancel, 5000); deadline.unref();
     signal.addEventListener("abort", cancel, { once: true });
@@ -34,7 +35,7 @@ function readGit(cwd: string, environment: NodeJS.ProcessEnv, signal: AbortSigna
     });
     child.once("error", () => { failed = true; });
     child.once("close", code => {
-      if (failed) kill("SIGKILL");
+      if (failed) group.signal("SIGKILL");
       clearTimeout(deadline); clearTimeout(escalation); signal.removeEventListener("abort", cancel);
       if (failed || code !== 0 || signal.aborted) reject(new RepositorySetupError());
       else resolve(Buffer.concat(chunks));

@@ -11,10 +11,13 @@ import { CheckedFiles, descriptorPath } from "../workspace/checked-files";
 import type { WorkspaceScope } from "../workspace/scope";
 import { TerminalMirror } from "./mirror";
 import { endTerminalProcesses } from "./processes";
+import { OwnProcess } from "../resources/own-process";
 import { ClosedFailure, closedFailure, failingAs, failureLine } from "../sharing/closed-failure";
 
 export interface TerminalProcess {
   pid: number;
+  /** For signals. One that stands in for a shell has none, and gets none. */
+  own?: OwnProcess;
   write(data: string): void;
   resize(cols: number, rows: number): void;
   kill(): void;
@@ -143,7 +146,10 @@ const nativeSpawn = async ({ shell, args, cwd, cols, rows, env }: TerminalSpawnO
   const pty = await import("node-pty");
   // node-pty sets PWD to the spawn cwd, so env passes the shell its own.
   const [file, argv] = env.PWD ? ["/usr/bin/env", [`PWD=${env.PWD}`, shell, ...args]] : [shell, args];
-  return pty.spawn(file, argv, { cwd, cols, rows, env, name: "xterm-256color" });
+  const terminal = pty.spawn(file, argv, { cwd, cols, rows, env, name: "xterm-256color" }), own = new OwnProcess(terminal.pid), kill = terminal.kill.bind(terminal);
+  // The library's own takes the number as it is, also after the shell has ended.
+  terminal.kill = signal => { if (own.alive) kill(signal); };
+  return Object.assign(terminal, { own });
 };
 
 /** Shared shells survive app disconnects. Each shell has a serialized screen
@@ -296,10 +302,10 @@ export class Terminals {
 
   private stop(session: Session, why: true | "unattended" = true): void {
     if (session.started) stopTerminalCommand(session.started.command, {
-      signal: () => { try { (this.options.terminate ?? (pid => process.kill(pid, TERMINAL_COMMAND_STOP_SIGNAL)))(session.native.pid); } catch { /* It is over. */ } },
+      signal: () => { try { (this.options.terminate ?? (() => session.native.own?.signal(TERMINAL_COMMAND_STOP_SIGNAL)))(session.native.pid); } catch { /* It is over. */ } },
       write: data => { try { session.native.write(data); } catch { /* It is over. */ } },
       read: () => session.tail,
-      rest: before => (this.options.rest ?? endCommandPrograms)(session.native.pid, before),
+      rest: before => (this.options.rest ?? ((pid, last) => { if (session.native.own?.alive) endCommandPrograms(pid, last); }))(session.native.pid, before),
       kill: () => this.end(session),
     }, why);
   }
@@ -312,7 +318,7 @@ export class Terminals {
   }
 
   private endPrograms(session: Session): void {
-    if (!session.emptied) (this.options.end ?? endTerminalProcesses)(session.native.pid);
+    if (!session.emptied) (this.options.end ?? (() => { if (session.native.own) endTerminalProcesses(session.native.own); }))(session.native.pid);
     session.emptied = true;
   }
 

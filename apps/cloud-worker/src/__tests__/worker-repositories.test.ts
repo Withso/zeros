@@ -12,7 +12,7 @@ import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BridgeMessage } from "@zeros/protocol/messages";
 import { CloudWorker } from "../worker";
-import { CLIENT_A, FakeRelay, WORKSPACE_KEY, browserFrame, config } from "./worker-fixtures";
+import { CLIENT_A, CLIENT_B, FakeRelay, WORKSPACE_KEY, browserFrame, config } from "./worker-fixtures";
 import type { DesignEngineHost } from "../inbound-bridge";
 import { configureDesignFonts, resetDesignFontsForTests } from "@zeros/design-engine/style-fonts";
 import { workerChildEnvironment } from "../drivers/shared/agent-environment";
@@ -580,6 +580,56 @@ it("reports an interrupted secondary rerun on first configuration and retains it
   expect(await f.request("workspace.rerunSetup", { repository: "withso/web", expectedStartedAt: 500 }))
     .toMatchObject({ result: { startedAt: 1000 } });
   expect(f.setupRunner).not.toHaveBeenCalled();
+});
+
+it("answers a direct read only from the repository it names, and leaves a file or Git read that names none to the relay", async () => {
+  const f = await fixture();
+  await writeFile(join(f.root, "api", "secret.txt"), "api only\n");
+  await symlink(join(f.root, "api", "secret.txt"), join(f.root, "web", "link.txt"));
+  await mkdir(join(f.root, ".context"));
+  await writeFile(join(f.root, ".context", "note.md"), "note\n");
+  await f.relay.receive({ t: "open", clientId: CLIENT_B, reader: true });
+  const direct = async (op: string, params: Record<string, unknown>) => {
+    const frame = browserFrame("WORKSPACE_REQUEST", { op, params });
+    await f.relay.request(CLIENT_B, frame);
+    return f.relay.response(frame.id) as Extract<BridgeMessage, { type: "WORKSPACE_RESPONSE" | "WORKSPACE_ERROR" }>;
+  };
+  // Every answer is the relay's own, refusals included.
+  const both = async (op: string, params: Record<string, unknown>) => {
+    const answer = ({ type, ...reply }: BridgeMessage) => ({ type, result: "result" in reply ? reply.result : undefined, code: "code" in reply ? reply.code : undefined });
+    const own = answer(await direct(op, params));
+    expect(own).toEqual(answer(await f.request(op, params)));
+    return own;
+  };
+  for (const name of ["api", "web"]) {
+    const repository = `withso/${name}`;
+    expect(await both("file.read", { repository, path: "readme.txt" })).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { content: `${name}\n` } });
+    expect(await both("git.status", { repository })).toMatchObject({ type: "WORKSPACE_RESPONSE" });
+    expect(await both("file.tree", { repository })).toMatchObject({ type: "WORKSPACE_RESPONSE" });
+  }
+  // By its folder, as a branch list names it; and the project folder's own notes.
+  expect(await both("git.branches", { repoRoot: join(f.root, "web") })).toMatchObject({ type: "WORKSPACE_RESPONSE" });
+  expect(await both("file.read", { project: true, path: ".context/note.md" })).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { content: "note\n" } });
+  for (const params of [{ path: "../api/secret.txt" }, { path: join(f.root, "api", "secret.txt") }, { path: "link.txt" }, { path: ".git/config" }]) {
+    const reply = await both("file.read", { repository: "withso/web", ...params });
+    expect(JSON.stringify(reply), params.path).not.toContain("api only");
+    expect(reply.result, params.path).not.toMatchObject({ content: expect.any(String) });
+  }
+  // No repository of this workspace (a name it never had, or a newer one), and another workspace.
+  for (const params of [{ repository: "elsewhere/web" }, { repository: "withso/web-renamed" }, { repository: 1 },
+    { repository: "withso/web", workspaceId: "99999999-9999-4999-8999-999999999999" }])
+    expect(await both("git.status", params)).toMatchObject({ type: "WORKSPACE_ERROR", code: "WORKSPACE_NOT_FOUND" });
+  for (const [op, params] of [["file.read", { path: "readme.txt" }], ["file.search", { workspaceId: config.workspace.id, query: "api", searcher: "window" }], ["fs.listDir", { path: "." }],
+    ["git.status", {}], ["git.status", { cwd: f.root }]] as const)
+    expect(await direct(op, params), op).toMatchObject({ type: "WORKSPACE_ERROR", code: "DIRECT_READ_REFUSED", op });
+});
+
+it("answers a direct read that names no repository when the workspace has one", async () => {
+  const f = await fixture({ single: true });
+  await f.relay.receive({ t: "open", clientId: CLIENT_B, reader: true });
+  const frame = browserFrame("WORKSPACE_REQUEST", { op: "file.read", params: { path: "readme.txt" } });
+  await f.relay.request(CLIENT_B, frame);
+  expect(f.relay.response(frame.id)).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { content: "api\n" } });
 });
 
 it("checks both preview commits in the named repository only", async () => {
