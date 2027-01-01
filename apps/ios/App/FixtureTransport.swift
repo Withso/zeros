@@ -24,6 +24,7 @@ actor FixtureTransport: ShellTransport {
 
     var projectScenario = FixtureTransport.projectExample
     var projectReads = 0
+    var projectWarms = 0
     private var legacyReads = 0
     var projectGate: AsyncStream<Void>?
     var projectAttempts: [(CloudWorkspaceCreateRequest, String)] = []
@@ -458,8 +459,8 @@ actor FixtureTransport: ShellTransport {
     }
 
     func startWorkspace(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
+        explicitStarts.append(key)
         if projectScenario == "idleAfterCreate", startCheckouts[key.workspaceID] != nil {
-            explicitStarts.append(key)
             return try await detail(key)
         }
         guard Self.asleep, !started, !Self.viewOnly, key.workspaceID == Self.writableID else { throw ShellError.missingFixture }
@@ -988,6 +989,7 @@ actor FixtureTransport: ShellTransport {
 
     private var stopCount: String?
     func stopsAt(_ count: String) { stopCount = count }
+    private(set) var promptAttempts: [(creates: Int, prompt: CloudPromptRequest)] = []
     private var sent: [CloudPromptReceipt] = []
     /// What you sent, which the chat's history keeps as the server's does.
     private nonisolated struct WrittenMessage: Encodable {
@@ -1011,6 +1013,9 @@ actor FixtureTransport: ShellTransport {
         if Self.waitsForWake, key.workspaceID == Self.writableID { attemptedBridge = true }
         guard key.account == Self.account, key.organizationID == organizationID, writable(key.workspaceID) else {
             throw CloudRefusal(status: 403, code: "forbidden")
+        }
+        if projectScenario == "linkedUpload", startCheckouts[key.workspaceID] != nil {
+            return SessionSampleBridge(SessionSample(uploads: uploads))
         }
         if key.workspaceID == Self.writableID, !FixtureDock.agents, let bridge = Self.pullBridge() { return bridge }
         if ["failed", "connecting", "live-empty"].contains(Self.toolsExample ?? "") || Self.toolsExample == "asleep" && started {
@@ -1141,6 +1146,7 @@ actor FixtureTransport: ShellTransport {
         if Self.openingDeleted, key.chatID == "chat-1" { return .neverLeft }
         guard ownsChat(key), let prompt = try? JSONDecoder().decode(CloudPromptRequest.self, from: body),
               prompt.chatId == key.chatID else { return .refused("mismatched_owner") }
+        promptAttempts.append((startAttempts.count, prompt))
         if Self.waitsForWake {
             guard Self.asleep, !started, !attemptedBridge, sent.isEmpty,
                   UUID(uuidString: key.chatID) != nil, key.workspace.workspaceID == Self.writableID,

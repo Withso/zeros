@@ -10,6 +10,7 @@ private actor SignInServer {
     private(set) var grants = 0, revokes = 0, reads = 0
     /// The account waits for its deletion.
     private(set) var deletion: String?
+    private var offline = false
     private var outdated = false, wantsNewSignIn = false, refusesRestore = false
 
     init(identity: Data, list: Data) {
@@ -18,12 +19,14 @@ private actor SignInServer {
     }
 
     func delete() { deletion = UUID().uuidString }
+    func disconnect() { offline = true }
     func outdate() { outdated = true }
     /// The account can be restored only with a sign-in made after now.
     func wantNewSignIn() { wantsNewSignIn = true }
     func refuseRestore(_ refuses: Bool) { refusesRestore = refuses }
 
     func respond(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
+        if offline { throw URLError(.notConnectedToInternet) }
         let url = try #require(request.url)
         var status = 200
         var body = Data("{}".utf8)
@@ -164,6 +167,40 @@ struct SignInFlowTests {
         for _ in 0..<200 where await server.revokes == 0 { try await Task.sleep(for: .milliseconds(10)) }
         #expect(await server.revokes == 1)
         #expect(await server.deletion != nil)
+    }
+
+    @Test func offlineWorkspaceDeliveryUsesTheSavedOwnerOnlyOnce() async throws {
+        let server = try makeServer(), vault = ScriptedVault(), cache = GRDBChatCache.inMemory()
+        let (first, signedIn) = launch(server, vault: vault, cache: cache)
+        await signedIn.restore()
+        await signedIn.login(using: browser)
+        try await cache.activate(.init(environment: "alpha", accountID: #require(signedIn.identity).user.id))
+        await first.open()
+        await first.identitySaved()
+        let scope = try #require(first.scope)
+        await scope.workspaces.load()
+        let id = try #require(scope.workspaces.documents.first?.id)
+        await scope.workspaces.savesSettled()
+        await server.disconnect()
+        let (session, account) = launch(server, vault: vault, cache: cache)
+        let bundle = AppChannel.alpha.rawValue
+        let url = try #require(URL(string: bundle + "://workspace/" + scope.key.organizationID + "/" + id))
+        session.entries.receive(try #require(AppDestination(url, bundle: bundle)), in: session)
+        await account.restore()
+        try #require(account.unverified)
+        await session.open()
+        let saved = try #require(session.scope)
+        #expect(session.entries.take(in: session, scope: saved) == .workspace(scope.key.workspace(id)))
+        await saved.workspaces.load()
+        #expect(saved.workspaces.document(scope.key.workspace(id)) != nil)
+        session.entries.verified()
+        #expect(session.entries.take(in: session, scope: saved) == nil)
+        session.entries.receive(.shortcut(saved.key, workspace: id), in: session)
+        #expect(session.entries.take(in: session, scope: saved) == nil)
+        session.select(session.organizations[1].id)
+        let other = try #require(session.scope)
+        session.entries.verified()
+        #expect(session.entries.take(in: session, scope: other) == nil)
     }
 
     @Test func aVersionThatStoppedWorkingOpensOnWhatItSaved() async throws {

@@ -21,6 +21,7 @@ struct WorkspaceHome: View {
     @Binding var place: HomePlace
     var newWorkspace: () -> Void = {}
     var dictate: () -> Void = {}
+    var startIn: (SessionEntry) -> Void = { _ in }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     /// Names the Recency groups, so they move at midnight with the ages in the rows.
@@ -276,7 +277,9 @@ struct WorkspaceHome: View {
     private func heading(_ group: RowGroup<WorkspaceStore.HomeEntry>, gap: CGFloat, first: Bool = false,
                          in store: WorkspaceStore) -> some View {
         let folded = store.view.folds(group.key)
-        return GroupHeading(group: group.key, count: group.rows.count, folded: folded, gap: gap, first: first) {
+        let target = scope.canStartWorkspace ? group.sessionEntry : nil
+        return GroupHeading(group: group.key, count: group.rows.count, folded: folded, gap: gap, first: first,
+                            start: target.map { target in { startIn(target) } }) {
             withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { store.change { $0.fold(group.key, !folded) } }
         }
         .id(group.key.id)
@@ -322,6 +325,22 @@ struct WorkspaceHome: View {
     }
 }
 
+@MainActor extension RowGroup where Row == WorkspaceStore.HomeEntry {
+    var sessionEntry: SessionEntry? {
+        let repository: String?
+        if case .part(let inner, _) = key { repository = inner.repository }
+        else { repository = key.repository }
+        guard let repository else { return nil }
+        let ids = Set(rows.compactMap { entry -> String? in
+            switch entry {
+            case .workspace(let row): row.projectId
+            case .start(let start): start.receipt.project?.id
+            }
+        })
+        return .heading(repository: repository, projectID: ids.count == 1 ? ids.first : nil)
+    }
+}
+
 /// A group of Home: its repository's logo, its name, how many it holds, and the chevron that folds it. A group inside
 /// another is smaller and stands in line with the names of the rows.
 private struct GroupHeading: View {
@@ -331,28 +350,48 @@ private struct GroupHeading: View {
     /// Above it.
     let gap: CGFloat
     let first: Bool
+    let start: (() -> Void)?
     let toggle: () -> Void
 
-    var body: some View {
+    private var label: some View {
         let part = if case .part = group { true } else { false }
-        Button(action: toggle) {
-            HStack(spacing: 10) {
-                if let repository = group.repository { RepositoryLogo(repository: repository) }
-                HStack(spacing: 7) {
-                    Text(verbatim: group.title).fontWeight(.medium)
-                        .foregroundStyle(group == .archived ? ZerosColor.quiet : ZerosColor.secondary)
-                    Text(count.formatted()).monospacedDigit().foregroundStyle(ZerosColor.quiet)
-                    Image(folded ? "lucide-chevron-right" : "lucide-chevron-down").boardFont(14)
-                        .foregroundStyle(ZerosColor.quiet)
-                }
-                Spacer(minLength: 0)
+        return HStack(spacing: 10) {
+            if let repository = group.repository { RepositoryLogo(repository: repository) }
+            HStack(spacing: 7) {
+                Text(verbatim: group.title).fontWeight(.medium)
+                    .foregroundStyle(group == .archived ? ZerosColor.quiet : ZerosColor.secondary)
+                Text(count.formatted()).monospacedDigit().foregroundStyle(ZerosColor.quiet)
+                Image(folded ? "lucide-chevron-right" : "lucide-chevron-down").boardFont(14)
+                    .foregroundStyle(ZerosColor.quiet)
             }
-            .boardFont(part ? 14 : 15)
-            .padding(.leading, part ? 44 : group.repository == nil ? 20 : 14).padding(.trailing, 20)
-            .frame(minHeight: part ? 34 : 44)
-            .contentShape(.rect)
+            Spacer(minLength: 0)
+        }
+        .boardFont(part ? 14 : 15)
+        .padding(.leading, part ? 44 : group.repository == nil ? 20 : 14).padding(.trailing, 20)
+        .frame(minHeight: part && start == nil ? 34 : 44)
+        .contentShape(.rect)
+    }
+
+    var body: some View {
+        Group {
+            if let start {
+                // One native control decides between a tap to fold and a hold for the menu.
+                Menu {
+                    Button("New session in \(group.title)", systemImage: "plus", action: start)
+                } label: {
+                    label
+                } primaryAction: {
+                    toggle()
+                }
+                .menuIndicator(.hidden)
+            } else {
+                Button(action: toggle) { label }
+            }
         }
         .buttonStyle(.plain)
+        .accessibilityActions {
+            if let start { Button("New session in \(group.title)", action: start) }
+        }
         .accessibilityLabel(Text(verbatim: group.title))
         .accessibilityValue(folded ? Text("^[\(count) workspace](inflect: true), collapsed")
                                    : Text("^[\(count) workspace](inflect: true), expanded"))

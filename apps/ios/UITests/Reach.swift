@@ -7,6 +7,14 @@ extension XCUIElement {
 }
 
 extension XCTestCase {
+    @MainActor func dismissTypingTutorial(in app: XCUIApplication) {
+        let tutorial = app.typingTutorial
+        if tutorial.exists {
+            app.buttons["Continue"].tap()
+            XCTAssertTrue(tutorial.waitForNonExistence(timeout: 5))
+        }
+    }
+
     /// Waits until the element's frame holds still across two reads, up to 5 s.
     @MainActor func waitUntilStill(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         var last = element.frame
@@ -21,6 +29,10 @@ extension XCTestCase {
 }
 
 extension XCUIApplication {
+    @MainActor var typingTutorial: XCUIElement {
+        staticTexts["Speed up your typing by sliding your finger across the letters to compose a word."]
+    }
+
     // A failed test may have left notes off. The chat reads this default once, so the toggle still works across chats.
     @MainActor func launchForTest() {
         let notes = "-session.inBetweenMessages"

@@ -44,6 +44,7 @@ import ZerosCore
     private var loading = false
     private var loaded = false
     private var editedText = false
+    private var mergePersonalEdits = false
     private var copied = Set<String>()
     private var latest: NewSessionSnapshot?
     private(set) var failed = false
@@ -51,6 +52,11 @@ import ZerosCore
     init(disk: NewSessionStorage, writes: NewSessionWrites) {
         self.disk = disk
         self.writes = writes
+    }
+
+    // Dismissing the page cancels the link, but edits made before this read still belong to its owner.
+    func preserveWordsOnRestore() {
+        if !loaded { mergePersonalEdits = true }
     }
 
     func load(_ draft: WorkspaceDraft) {
@@ -85,7 +91,7 @@ import ZerosCore
             }
             if let latest {
                 self.latest = latest.merging(saved, typed: editedText,
-                                             preserveWords: failed || !edits.isEmpty || unsaved != nil)
+                                             preserveWords: mergePersonalEdits || failed || !edits.isEmpty || unsaved != nil)
             } else if let saved, saved.needsCleanup || unsaved != nil || !edits.isEmpty {
                 latest = saved
             }
