@@ -35,13 +35,13 @@ internal fun <T> Map<String, T>.senderOf(
     unknown: T,
 ): T = getOrDefault(message, if (message in sentIds) viewer else unknown)
 
-/** A confirmed message writer. */
 public data class Writer(
-    /** Null for the viewer or a person who isn't in the organization any more. */
     val name: String?,
     val picture: String? = null,
-    val isViewer: Boolean = false,
-)
+    val kind: Kind = Kind.Member,
+) {
+    public enum class Kind { Member, Viewer, PendingName, UnavailableName, NoReceipt }
+}
 
 /**
  * Who wrote the messages in the shared workspaces of one organization. The messages themselves don't say it. Everything
@@ -69,9 +69,8 @@ internal class Writers(
 
     private val known = mutableMapOf<ChatAddress, Known>()
 
-    /** A nameless entry records a confirmed departure. No entry means the person is still unknown. */
+    /** Only a successful directory read can confirm that a member has left. */
     private val people = MutableStateFlow<Map<String, Writer>?>(null)
-    private val unconfirmed = mutableSetOf<String>()
     private var recent: Job? = null
     private var readingMembers: Job? = null
 
@@ -117,29 +116,20 @@ internal class Writers(
         }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun of(
-        chat: Chat,
-        includeViewer: Boolean = false,
-    ): Flow<Map<String, Writer>> =
+    fun of(chat: Chat): Flow<Map<String, Writer>> =
         byPerson(chat)
-            .mapNotNull { result ->
-                result.writers.takeUnless {
-                    it.isEmpty() &&
-                        (result.pending || result.failure != null)
-                }
-            }.distinctUntilChanged()
+            .map { it.writers }
+            .distinctUntilChanged()
             .transformLatest { receipts ->
                 // The receipt alone settles ownership, even while a name is unavailable.
                 emit(receipts)
                 readMembers(receipts.values.filterNotNull())
             }.combine(people) { receipts, members ->
-                buildMap {
-                    for ((message, id) in receipts) {
-                        if (id == viewerId) {
-                            if (includeViewer) put(message, Writer(null, isViewer = true))
-                        } else if (id != null) {
-                            members?.get(id)?.let { put(message, it) }
-                        }
+                receipts.mapValues { (_, id) ->
+                    when (id) {
+                        viewerId -> Writer(null, kind = Writer.Kind.Viewer)
+                        null -> Writer(null, kind = Writer.Kind.NoReceipt)
+                        else -> members?.get(id) ?: Writer(null, kind = Writer.Kind.PendingName)
                     }
                 }
             }.distinctUntilChanged()
@@ -201,7 +191,9 @@ internal class Writers(
                         reading.withLock { read(chat.address, this@follow, ids) }
                         break
                     } catch (failure: CloudFailure) {
-                        receipts.value = Receipts(writers.toMap(), failure)
+                        // Only the failed batch has an answer to display. Keep it out of the cache for retry.
+                        val failed = ids.filterNot(writers::containsKey).distinct().take(MOST)
+                        receipts.value = Receipts(writers + failed.associateWith { null }, failure)
                         delay(RETRY)
                     }
                 }
@@ -252,13 +244,14 @@ internal class Writers(
         val others = ids.filterNot { it == viewerId }
         if (others.isEmpty()) return
         while (true) {
-            val missing = others.filterNot(people.value.orEmpty()::containsKey)
+            val known = people.value.orEmpty()
+            val missing = others.filter { known[it]?.kind != Writer.Kind.Member }
             val last = recent
             val reading = readingMembers
             when {
                 last?.isActive == true && missing.isEmpty() -> return
                 reading?.isActive == true -> reading.join()
-                last?.isActive == true && missing.all { it in unconfirmed } -> last.join()
+                last?.isActive == true && missing.all(known::containsKey) -> last.join()
                 else -> updateMembers(missing).join()
             }
         }
@@ -272,13 +265,14 @@ internal class Writers(
                     val members = client.members(organizationId)
                     people.value =
                         buildMap {
-                            for (id in people.value.orEmpty().keys + missing + unconfirmed) put(id, Writer(null))
+                            for (id in people.value.orEmpty().keys + missing) put(id, Writer(null))
                             for (member in members) put(member.id, member.writer)
                         }
-                    unconfirmed.clear()
                 } catch (_: CloudFailure) {
                     // Keep the last names. An unavailable directory cannot establish that someone left.
-                    unconfirmed.addAll(missing)
+                    people.value =
+                        people.value.orEmpty() +
+                        missing.associateWith { Writer(null, kind = Writer.Kind.UnavailableName) }
                 }
                 recent?.cancel()
                 recent = scope.launch { delay(3.minutes) }

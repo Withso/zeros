@@ -333,7 +333,9 @@ class PeopleFlowTest : AboveFlow() {
         app.cloud.say(chat, other, agent("Done"))
         open()
         waitFor(hasText("A teammate wrote this"))
+        waitFor(hasText("Unknown sender"))
         compose.onNodeWithText("A teammate wrote this").performTouchInput { longClick() }
+        waitFor(hasText("Copy"))
         compose.onNodeWithText("Edit and send again").assertDoesNotExist()
     }
 
@@ -344,7 +346,9 @@ class PeopleFlowTest : AboveFlow() {
         app.cloud.say(chat, other, agent("Done"))
         open()
         waitFor(hasText("Another device"))
+        waitFor(hasText("Unknown sender"))
         compose.onNodeWithText("Another device").performTouchInput { longClick() }
+        waitFor(hasText("Copy"))
         compose.onNodeWithText("Edit and send again").assertDoesNotExist()
     }
 
@@ -360,8 +364,8 @@ class PeopleFlowTest : AboveFlow() {
             app.cloud.stream(chat, message)
         }
         waitFor(hasText("From device"))
-        waitUntilGone(hasText("Unknown sender"))
         menu("Your messages")
+        waitFor(hasText("From device"))
         waitFor(hasText("how does the run stream loader work on iOS?"))
         compose.onNodeWithText("From device").assertIsDisplayed()
         assertEquals(revision, chat.revision)
@@ -396,6 +400,7 @@ class PeopleFlowTest : AboveFlow() {
         try {
             waitFor(hasText("I just joined"))
             app.waitUntil { requested.isCompleted }
+            compose.onAllNodesWithText("Unknown sender").assertCountEquals(1)
             compose.onNodeWithText("Former member").assertDoesNotExist()
             assertEquals(1, reads)
         } finally {
@@ -460,6 +465,7 @@ class PeopleFlowTest : AboveFlow() {
         }
         compose.runOnIdle { app.cloud.say(chat, person("Who wrote this?")) }
         waitFor(hasText("Who wrote this?"))
+        app.waitUntil { compose.onAllNodesWithText("Unknown sender").fetchSemanticsNodes().size == 2 }
         menu("Your messages")
         compose.onNodeWithText("Just the rows").assertIsDisplayed()
         compose.onNodeWithText("Who wrote this?").assertDoesNotExist()

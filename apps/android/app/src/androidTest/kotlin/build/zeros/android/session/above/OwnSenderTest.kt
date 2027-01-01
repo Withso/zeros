@@ -19,11 +19,25 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class OwnSenderTest : AboveFlow() {
+    private val route = "POST /v1/cloud-v2/workspaces/{id}/history"
+
+    private fun openWithReceipts() {
+        val reply = app.cloud.routes.getValue(route)
+        val answered = CompletableDeferred<Unit>()
+        app.cloud.routes[route] = { request ->
+            reply(request).also {
+                if (request.body.text("op") == "messages.senders") answered.complete(Unit)
+            }
+        }
+        open()
+        app.waitUntil { answered.isCompleted }
+        app.cloud.routes[route] = reply
+        compose.onNodeWithText("Unknown sender").assertDoesNotExist()
+    }
+
     @Test
     fun ownMessageRemainsEditableWhenTheLookupFailsAndTheTurnEnds() {
-        open()
-        waitUntilGone(hasText("Unknown sender"))
-        val route = "POST /v1/cloud-v2/workspaces/{id}/history"
+        openWithReceipts()
         val reply = app.cloud.routes.getValue(route)
         val refused = CompletableDeferred<Unit>()
         app.cloud.routes[route] = { request ->
@@ -52,9 +66,7 @@ class OwnSenderTest : AboveFlow() {
 
     @Test
     fun localMessageKeepsItsAuthor() {
-        open()
-        waitUntilGone(hasText("Unknown sender"))
-        val route = "POST /v1/cloud-v2/workspaces/{id}/history"
+        openWithReceipts()
         val reply = app.cloud.routes.getValue(route)
         val hold = CompletableDeferred<Unit>()
         val requested = CompletableDeferred<Unit>()

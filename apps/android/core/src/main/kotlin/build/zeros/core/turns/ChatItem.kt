@@ -38,8 +38,10 @@ public data class Asked(
 ) : ChatItem
 
 public data class Author(
-    val name: String,
+    /** Null while the lookup is pending. A missing author instead means the viewer. */
+    val name: String?,
     val picture: String? = null,
+    val withoutReceipt: Boolean = false,
 )
 
 /** Everything the agent did between two of its messages. It stands in the chat as one line and opens as a sheet. */

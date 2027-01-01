@@ -489,34 +489,54 @@ class LiveRowsTest {
     }
 
     @Test
-    fun aSharedPromptCannotBeEditedBeforeItsWriterIsKnown() {
+    fun aSharedPromptCannotBeEditedBeforeItsWriterIsKnown() = heldWriter()
+
+    @Test
+    fun aSharedPromptKeepsItsPlaceAtLargeText() {
+        app.fontScale = 2f
+        heldWriter()
+    }
+
+    private fun heldWriter() {
         val route = "POST /v1/cloud-v2/workspaces/{id}/history"
         val answer = cloud.routes.getValue(route)
         val hold = CompletableDeferred<Unit>()
+        val requested = CompletableDeferred<Unit>()
         cloud.routes[route] = {
-            if (it.body.text("op") == "messages.senders" && "otherperson" in it.body.toString()) hold.await()
+            if (it.body.text("op") == "messages.senders" && "otherperson" in it.body.toString()) {
+                requested.complete(Unit)
+                hold.await()
+            }
             answer(it)
         }
         chat.senders["otherperson"] = SampleAccount.COLLEAGUE
         begin()
-        app.waitUntil { compose.onAllNodes(hasText("Unknown sender")).fetchSemanticsNodes().isEmpty() }
         val words = "A question from Maya"
-        cloud.stream(chat, person(words, "otherperson"))
-        shown(words)
-        compose.onNodeWithText("Unknown sender").assertIsDisplayed()
-        compose.onNodeWithText(words).performTouchInput { longClick() }
-        shown("Copy")
-        val offered = compose.onAllNodes(hasText("Edit and send again")).fetchSemanticsNodes().size
-        compose.pressBack()
         val revision = chat.revision
-        hold.complete(Unit)
-        shown("Maya")
+        cloud.stream(chat, person(words, "otherperson"))
+        val question = compose.onNodeWithText(words)
+        val top: Float
+        try {
+            shown(words)
+            app.waitUntil { requested.isCompleted }
+            question.assertIsDisplayed()
+            top = question.fetchSemanticsNode().boundsInRoot.top
+            compose.onNodeWithText("Maya").assertDoesNotExist()
+            compose.onNodeWithText("Unknown sender").assertDoesNotExist()
+            question.performTouchInput { longClick() }
+            shown("Copy")
+            compose.onNodeWithText("Edit and send again").assertDoesNotExist()
+            compose.pressBack()
+        } finally {
+            hold.complete(Unit)
+        }
+        app.waitUntil { compose.onNodeWithText("Maya").isDisplayed() }
+        assertEquals(top, question.fetchSemanticsNode().boundsInRoot.top)
         assertEquals(revision, chat.revision)
         cloud.say(chat)
         compose.onNodeWithText(words).performTouchInput { longClick() }
         shown("Copy")
         compose.onNodeWithText("Edit and send again").assertDoesNotExist()
-        assertEquals(0, offered)
     }
 
     @Test
