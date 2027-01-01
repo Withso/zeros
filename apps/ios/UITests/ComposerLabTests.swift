@@ -16,7 +16,23 @@ final class ComposerLabTests: XCTestCase {
         add(shot)
     }
 
-    @MainActor private func events(_ app: XCUIApplication) -> String { app.staticTexts["lab-events"].label }
+    @MainActor private func events(_ app: XCUIApplication) -> String {
+        let label = app.descendants(matching: .any)["lab-events"].firstMatch
+        return label.exists ? label.label : ""
+    }
+
+    @MainActor private func waitForEvent(_ event: String, in app: XCUIApplication, line: UInt = #line) -> String {
+        let end = Date().addingTimeInterval(15)
+        var last = ""
+        repeat {
+            let now = events(app)
+            if now.contains(event), now == last { return now }
+            last = now
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        } while Date() < end
+        XCTFail("Expected “\(event)” in the lab log. Saw “\(last)”", line: line)
+        return last
+    }
 
     @MainActor private func drag(_ app: XCUIApplication, from: CGPoint, to: CGPoint, hold: Double = 1.5) {
         let origin = app.coordinate(withNormalizedOffset: .zero)
@@ -26,26 +42,27 @@ final class ComposerLabTests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(2))
     }
 
-    @MainActor func testDraggingOutOfThePhotosPanel() {
+    @MainActor func testDraggingOutOfThePhotosPanel() throws {
         let app = launch("drop-photos")
-        XCTAssertTrue(app.buttons["photos-close"].waitForExistence(timeout: 20))
-        // Apple says once on every iPhone that the app sees only what you pick.
-        if app.buttons["OK"].waitForExistence(timeout: 4) { app.buttons["OK"].tap() }
-        RunLoop.current.run(until: Date().addingTimeInterval(4))
+        let pictures = try XCTUnwrap(pickerPhotos(app, below: app.buttons["lab-photos"]), "The photo grid didn't settle")
         shoot(app, "1-panel")
-        let height = app.frame.height
-        drag(app, from: CGPoint(x: 200, y: height - 270), to: CGPoint(x: 200, y: 330))
+        dragPhoto(pictures[1], in: app, to: 330)
+        let dropped = waitForEvent("landed", in: app)
         shoot(app, "2-dropped")
-        let log = XCTAttachment(string: events(app))
+        let log = XCTAttachment(string: dropped)
         log.name = "composer-lab-events"
         log.lifetime = .keepAlways
         add(log)
-        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 330, dy: height - 270)).tap()
+        guard dropped.contains("landed") else { return }
+        let next = pictures[2]
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: next.midX, dy: next.midY)).tap()
+        _ = waitForEvent("picked 1", in: app)
         shoot(app, "3-picked")
         app.buttons["photos-search"].tap()
         RunLoop.current.run(until: Date().addingTimeInterval(3))
         shoot(app, "4-search")
-        XCTAssertTrue(events(app).contains("landed") && events(app).contains("picked 1"), events(app))
+        let recorded = events(app)
+        XCTAssertTrue(recorded.contains("landed") && recorded.contains("picked 1"), recorded)
     }
 
     @MainActor func testDraggingWithinTheApp() {
