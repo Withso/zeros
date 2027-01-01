@@ -72,7 +72,7 @@ async function fixture() {
   const relayed = vi.fn(async (native: Record<string, unknown>) => {
     const frame = browserFrame("WORKSPACE_REQUEST", native);
     await relay.request(CLIENT_A, frame);
-    return relay.response(frame.id);
+    return relay.response(frame.id)!;
   });
   const read = async (op: string, params: Record<string, unknown>) => {
     relayed.mockClear();
