@@ -1,7 +1,7 @@
 import { mergePreview } from "./merge-preview";
 import { createHash } from "node:crypto";
 import { access, lstat } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { boundedInteger, commandRunner, GitCommandError, safeRef, type CommandOptions, type CommandRunner } from "./commands";
 import { bucketPorcelain, parseNameStatus, parseNumstat, parseUnifiedDiff, type DiffFileSummary } from "./git-parsers";
 import { reqString, unsupported, WorkspaceError, type WorkspaceScope } from "./scope";
@@ -583,12 +583,24 @@ export class GitService {
           // before restoring the index, replacing files or cleaning anything.
           const unsafe = new WorkspaceError("GIT_STATE_CHANGED", "Discarding could delete other files.");
           const present = new Set<string>();
+          const parents = new Set<string>();
           for (const path of paths) {
-            const info = await lstat(this.scope.path(path)).catch(error => {
-              if (error.code !== "ENOENT") throw error;
-            });
-            if (info?.isDirectory()) throw unsafe;
-            if (info) present.add(path);
+            const names = [path];
+            for (let parent = dirname(path); parent !== "."; parent = dirname(parent)) {
+              parents.add(parent);
+              names.push(parent);
+            }
+            for (const name of names.reverse()) {
+              const info = await lstat(this.scope.path(name)).catch(error => {
+                if (error.code === "ENOTDIR" || error.code === "ELOOP") throw unsafe;
+                if (error.code !== "ENOENT") throw error;
+              });
+              if (!info) break;
+              if (name === path) {
+                if (info.isDirectory()) throw unsafe;
+                present.add(path);
+              } else if (!info.isDirectory()) throw unsafe;
+            }
           }
           // A trailing slash matches indexed children even after the folder is gone.
           const folders = this.literal(paths.map(path => path + "/"));
@@ -599,8 +611,11 @@ export class GitService {
           const untracked = new Set(status.untracked);
           for (const file of status.staged) {
             if (file.oldPath && present.has(file.oldPath)) throw unsafe;
+            if (file.status !== "deleted" && parents.has(file.path)) throw unsafe;
             untracked.delete(file.path);
           }
+          // A missing intent-to-add parent appears only as an unstaged deletion.
+          if (status.unstaged.some(file => parents.has(file.path))) throw unsafe;
           const tracked = paths.filter(path => !untracked.has(path));
           const clean = paths.filter(path => untracked.has(path));
           if (tracked.length) {

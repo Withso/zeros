@@ -108,12 +108,16 @@ async function performDiscard(
       `${baseName(path)} changed since the confirmation opened; review its current Changes state and try again`,
     );
   }
-  switch (plan.operation) {
+  // Older Cloud workers restore from the index, so staged additions still need unstage then clean there.
+  const singleRestore = plan.operation === "unstage-clean" && !isCloudWorkspace(cwd);
+  switch (singleRestore ? "discard" : plan.operation) {
     case "clean":
       await gitClean({ workspaceId, paths: [path] });
       break;
     case "unstage-clean":
       await gitUnstage({ workspaceId, paths: [path] });
+      // A deleted addition has no file left to clean. A folder may now occupy its name.
+      if (status.unstaged.some(file => file.path === path && file.status === "deleted")) break;
       await gitClean({ workspaceId, paths: [path] });
       break;
     case "discard": {

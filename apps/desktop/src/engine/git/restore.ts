@@ -3,14 +3,16 @@
 // clean) require an explicit `confirm: true` so a mis-wired UI button
 // can't wipe work silently — the IPC layer surfaces the confirmation.
 
+import { lstatSync } from "node:fs";
+import { dirname, join, sep } from "node:path";
+import { activeDesignDirectoryNameFor } from "../design/directory-registry";
 import { resolveRepoForGitOp } from "./worktree";
-import { runGit } from "./git-exec";
-import { requireGitPaths, validateGitReset, gitResetArgs, gitRestoreArgs } from "@zeros/protocol/git-review-actions";
+import { runGit, runGitRead } from "./git-exec";
+import { validateGitReset, gitResetArgs, gitRestoreArgs } from "@zeros/protocol/git-review-actions";
 import { GitError } from "./errors";
 import { prepareDesignSafeIntegration } from "./design-draft-guard";
 
 const invalid = (message: string) => new GitError({ code: "VALIDATION_FAILED", message });
-const requirePaths = (paths: unknown, context: string) => requireGitPaths(paths, context, invalid);
 
 // ── reset ────────────────────────────────────────────────
 
@@ -51,22 +53,153 @@ export interface DiscardOptions {
   paths: string[];
 }
 
-/** Fully discard uncommitted changes to the given (tracked, in-HEAD) paths,
- *  reverting BOTH the index and the working tree to HEAD
- *  (`git restore --staged --worktree`). Handles staged, unstaged, and
- *  staged-and-edited files in one shot — the "Discard changes" affordance in
- *  the Changes tab. New files (untracked / staged-add) are not in HEAD, so
- *  they're deleted via clean() instead of restored here. */
+function filePaths(paths: string[], context: string): string[] {
+  // requireGitPaths rejects leading dashes, which are safe in literal pathspecs after --.
+  if (!Array.isArray(paths) || !paths.length) throw invalid(`${context} requires file paths.`);
+  return paths.map(value => {
+    const name = typeof value === "string" ? value.replace(/^\.\//, "") : "";
+    if (name.endsWith("/")) throw unsafe();
+    if (
+      name.includes("\0") || (sep === "\\" && (name.includes("\\") || /^[A-Za-z]:/.test(name))) ||
+      name.split("/").some(part => !part || part === "." || part === ".." || part === ".git")
+    )
+      throw invalid(`${context} requires exact repository-relative paths.`);
+    return name;
+  });
+}
+
+const literal = (name: string) => `:(literal)${name}`;
+const unsafe = () => new GitError({ code: "GIT_STATE_CHANGED", message: "Discarding could delete other files." });
+
+function inspectFile(root: string, name: string) {
+  // The workspace itself may be reached through a link. Stop at any link below it.
+  let path = root;
+  const parts = name.split("/");
+  for (const [i, part] of parts.entries()) {
+    path = join(path, part);
+    const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (!info || i === parts.length - 1) return info;
+    if (!info.isDirectory()) throw unsafe();
+  }
+}
+
+async function discardSource(root: string) {
+  try {
+    return (await runGitRead(root, ["rev-parse", "--verify", "--quiet", "HEAD"])).stdout.trim();
+  } catch (error) {
+    // Only an unborn HEAD permits discarding against the empty tree.
+    if (!(error instanceof GitError) || error.context?.exitCode !== 1) throw error;
+    return (await runGitRead(root, ["hash-object", "-t", "tree", "--stdin"], { input: "" })).stdout.trim();
+  }
+}
+
+async function checkDiscard(root: string, paths: string[], specs: string[]) {
+  const [source, index] = await Promise.all([
+    discardSource(root),
+    runGitRead(root, ["ls-files", "--stage", "-z", "--", ...specs]),
+  ]);
+  const selected = new Set(paths);
+  const modules = new Set<string>();
+  for (const entry of index.stdout.split("\0")) {
+    if (!entry) continue;
+    const name = entry.slice(entry.indexOf("\t") + 1);
+    if (!selected.has(name)) throw unsafe();
+    if (entry.startsWith("160000 ")) modules.add(name);
+  }
+  // ls-files includes intent-to-add placeholders even when the staged diff
+  // still shows a deletion at the source of a rename.
+  const [tree, deletions] = await Promise.all([
+    runGitRead(root, ["ls-tree", "-z", source, "--", ...specs]),
+    runGitRead(root, [
+      "diff", "--cached", "--no-renames", "--diff-filter=D", "--name-only", "-z", source, "--", ...specs,
+    ]),
+  ]);
+  const parents = new Set<string>();
+  const deleted = new Set(deletions.stdout.split("\0").filter(Boolean));
+  for (const entry of tree.stdout.split("\0")) {
+    if (!entry) continue;
+    const name = entry.slice(entry.indexOf("\t") + 1);
+    if (entry.startsWith("040000 ") || !selected.has(name)) throw unsafe();
+    if (entry.startsWith("160000 ")) modules.add(name);
+    else modules.delete(name);
+    if (!deleted.has(name)) continue;
+    for (let parent = dirname(name); parent !== "."; parent = dirname(parent)) parents.add(parent);
+  }
+  if (parents.size) {
+    // A staged file at a parent can be gone from disk but still displaced by restore.
+    const { stdout } = await runGitRead(root, [
+      "diff", "--cached", "--no-renames", "--ita-visible-in-index", "--diff-filter=A", "--name-only", "-z",
+      source, "--", ...Array.from(parents, literal),
+    ]);
+    if (stdout.split("\0").some(name => parents.has(name))) throw unsafe();
+  }
+
+  // Restrict the common case to the selected paths. Filtering by source alone
+  // hides renames, so only look across the index for occupied deletions.
+  const occupied = new Set([...deleted].filter(name => inspectFile(root, name)));
+  const aliases = new Map<string, string>();
+  if (occupied.size) {
+    const { stdout } = await runGitRead(root, [
+      "diff", "--cached", "--find-renames", "--diff-filter=R", "--name-status", "-z", source, "--",
+    ]);
+    const fields = stdout.split("\0");
+    for (let i = 0; i + 2 < fields.length; i += 3) {
+      const old = fields[i + 1]!;
+      if (occupied.has(old)) aliases.set(old, fields[i + 2]!);
+    }
+  }
+  function checkDisk() {
+    for (const name of paths) {
+      const info = inspectFile(root, name);
+      if (!info) {
+        if (aliases.has(name)) throw unsafe();
+        continue;
+      }
+      if (info.isDirectory() && !modules.has(name)) throw unsafe();
+      if (deleted.has(name) && !occupied.has(name)) throw unsafe();
+      const destination = aliases.get(name);
+      if (!destination) continue;
+      // Case and Unicode aliases can name one directory entry. Hard links
+      // share an inode too, but removing either name would lose an entry.
+      const other = selected.has(destination) && inspectFile(root, destination);
+      if (!other || info.nlink !== 1n || info.dev !== other.dev || info.ino !== other.ino) throw unsafe();
+    }
+  }
+  return { source, checkDisk, aliases };
+}
+
 export async function discardFiles(opts: DiscardOptions, beforeSpawn?: () => void): Promise<void> {
   const ws = await resolveRepoForGitOp(opts.workspaceId);
-  const paths = requirePaths(opts.paths, "discard");
-  await runGit(ws.path, [
-    "restore",
-    "--staged",
-    "--worktree",
-    "--",
-    ...paths.map((candidate) => `:(literal)${candidate}`),
-  ], { beforeSpawn });
+  let paths = filePaths(opts.paths, "discard");
+  // The active Design folder is also an explicit whole-document selection.
+  // Expand its tracked files so each still receives the file-level checks.
+  const design = activeDesignDirectoryNameFor(ws.path);
+  if (design && paths.includes(design) && inspectFile(ws.path, design)?.isDirectory()) {
+    const { stdout } = await runGitRead(ws.path, ["ls-files", "-z", "--with-tree=HEAD", "--", literal(design)]);
+    const files = stdout.split("\0").filter(Boolean);
+    if (!files.length || files.includes(design)) throw unsafe();
+    paths = filePaths([...new Set([...paths.filter(name => name !== design), ...files])], "discard");
+  }
+  let specs = paths.map(literal);
+  const { source, checkDisk, aliases } = await checkDiscard(ws.path, paths, specs);
+  const checked = () => { checkDisk(); beforeSpawn?.(); };
+  const restore = ["restore", `--source=${source}`, "--no-recurse-submodules"];
+  if (aliases.size) {
+    // Checking out both spellings can unlink the file Git just restored.
+    // Write only the original name, leaving staging intact until the index step succeeds.
+    const pairNames = new Set([...aliases].flat());
+    await runGit(ws.path, [
+      ...restore, "--worktree", "--", ...Array.from(aliases.keys(), literal),
+    ], { beforeSpawn: checked });
+    // Another writer may be staging a newer edit while holding the lock.
+    await runGit(ws.path, [
+      ...restore, "--staged", "--", ...Array.from(pairNames, literal),
+    ], { beforeSpawn: checked, retryLock: false });
+    specs = paths.filter(name => !pairNames.has(name)).map(literal);
+  }
+  if (specs.length) {
+    await runGit(ws.path, [...restore, "--staged", "--worktree", "--", ...specs], { beforeSpawn: checked });
+  }
 }
 
 // ── restore from a source ref ────────────────────────────
@@ -111,15 +244,14 @@ export async function clean(opts: CleanOptions, beforeSpawn?: () => void): Promi
   }
   const args = ["clean", "-f"];
   if (opts.directories !== false) args.push("-d");
-  if (opts.paths && opts.paths.length > 0) {
-    args.push(
-      "--",
-      ...requirePaths(opts.paths, "clean").map(
-        (candidate) => `:(literal)${candidate}`,
-      ),
-    );
-  }
-  const { stdout } = await runGit(ws.path, args, { beforeSpawn });
+  const paths = opts.paths?.length ? filePaths(opts.paths, "clean") : [];
+  if (paths.length) args.push("--", ...paths.map(literal));
+  const { stdout } = await runGit(ws.path, args, {
+    beforeSpawn: () => {
+      for (const name of paths) if (inspectFile(ws.path, name)?.isDirectory()) throw unsafe();
+      beforeSpawn?.();
+    },
+  });
   // `git clean -f` prints "Removing <path>" per entry.
   const removed = stdout
     .split("\n")
