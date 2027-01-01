@@ -1,6 +1,7 @@
 package build.zeros.android.session.above
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.SemanticsActions
@@ -9,11 +10,13 @@ import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -22,10 +25,12 @@ import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleApp
+import build.zeros.android.cloud.SampleContent
 import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.cloud.SamplePull
 import build.zeros.android.cloud.SampleScenes
@@ -47,6 +52,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -431,6 +437,68 @@ class SessionPillTest {
         app.waitUntil { compose.onNodeWithContentDescription("New activity").isDisplayed() }
         label.assertDoesNotExist()
         shot("clutter-008$suffix")
+    }
+
+    @Test
+    fun onlyDragsInTheGapsAroundThePillScrollTheChat() {
+        files(4, 149, 105)
+        app.cloud.say(
+            chat,
+            *SampleScenes.history(20),
+            SampleMessages.person("Where is the guide?"),
+            SampleMessages.agent("See [the rules](${SampleContent.RULES}).\n\nThe last section explains the menu."),
+        )
+        open()
+        val pill = text("4 files")
+        val link = compose.onNodeWithText("See the rules.", useUnmergedTree = true)
+        app.waitUntil { pill.isDisplayed() && link.isDisplayed() }
+        val screen = compose.onAllNodes(isRoot())[0]
+        val target = pill.fetchSemanticsNode().boundsInRoot
+        val field = compose.onNode(hasSetTextAction()).fetchSemanticsNode().boundsInRoot
+        val dp = compose.density.density
+
+        fun line() = link.fetchSemanticsNode().boundsInRoot.center.y
+
+        val x = link.fetchSemanticsNode().boundsInRoot.left + 50 * dp
+        val beside = Offset(x, target.center.y)
+        assertTrue(x < target.left)
+        val distance = line() - beside.y
+        compose.onNode(hasScrollToIndexAction()).performSemanticsAction(SemanticsActions.ScrollBy) { scroll ->
+            check(scroll(0f, distance))
+        }
+        assertEquals(beside.y, line(), 1f)
+        val scrolls = compose.onAllNodes(hasScrollAction(), useUnmergedTree = true).fetchSemanticsNodes()
+        assertEquals(1, scrolls.count { it.boundsInRoot.contains(beside) })
+        shot("link-beside-pill")
+        screen.performTouchInput { click(beside) }
+        text("menu-rules.md").assertDoesNotExist()
+        screen.performTouchInput { longClick(beside) }
+        text("Select text").assertDoesNotExist()
+        for (start in listOf(target.center, field.center)) {
+            screen.performTouchInput { swipe(start, start - Offset(0f, 64 * dp)) }
+            assertEquals(beside.y, line(), 1f)
+        }
+
+        screen.performTouchInput {
+            down(beside)
+            repeat(4) { moveBy(Offset(0f, -12 * dp)) }
+        }
+        val dragged = line()
+        assertTrue("The link should move up with the finger", dragged < beside.y - 24 * dp)
+        screen.performTouchInput { up() }
+        val released = line()
+        assertTrue("The list should fling after release", released < dragged)
+        screen.performTouchInput { click(Offset(x, released)) }
+        app.waitUntil { text("menu-rules.md").isDisplayed() }
+        compose.pressBack()
+        app.waitUntil { pill.isDisplayed() }
+        val before = line()
+        screen.performTouchInput {
+            down(Offset(target.center.x, target.bottom + 2 * dp))
+            repeat(4) { moveBy(Offset(0f, 12 * dp)) }
+        }
+        assertTrue("The gap below the pill should scroll down", line() > before + 24 * dp)
+        screen.performTouchInput { up() }
     }
 
     @Test
