@@ -159,7 +159,11 @@ class WholeScreensTest {
         compose.onNodeWithText("1 queued message").performClick()
         waitFor(hasText("1 queued") and hasClickAction())
         compose.onNodeWithText("And compare both phones").assertDoesNotExist()
-        assertEquals(listOf("Make the loader faster"), app.cloud.prompts.sent.map { it.text })
+        assertEquals(
+            listOf("Make the loader faster"),
+            app.cloud.prompts.sent
+                .map { it.text },
+        )
     }
 
     @Test
@@ -198,7 +202,11 @@ class WholeScreensTest {
         compose.runOnIdle { app.cloud.answerElsewhere(chat) }
         openPill("1 queued")
         check("after-question", hasText("And compare both phones") and !hasSetTextAction())
-        assertEquals(listOf("Make the loader faster"), app.cloud.prompts.sent.map { it.text })
+        assertEquals(
+            listOf("Make the loader faster"),
+            app.cloud.prompts.sent
+                .map { it.text },
+        )
     }
 
     @Test

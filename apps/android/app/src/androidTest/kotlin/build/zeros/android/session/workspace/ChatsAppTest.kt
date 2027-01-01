@@ -646,7 +646,12 @@ class ChatsAppTest {
         assertEquals(LiveState.Idle, rows.state)
         assertTrue(isStopAsked())
         assertEquals(1, app.cloud.prompts.sent.size)
-        assertEquals("First", app.cloud.prompts.sent.single().text)
+        assertEquals(
+            "First",
+            app.cloud.prompts.sent
+                .single()
+                .text,
+        )
     }
 
     @Test
@@ -807,7 +812,12 @@ class ChatsAppTest {
                 .isNotEmpty()
         }
         compose.mainClock.advanceTimeBy(A_WHILE)
-        assertEquals("Look at the loader", app.cloud.prompts.sent.single().text)
+        assertEquals(
+            "Look at the loader",
+            app.cloud.prompts.sent
+                .single()
+                .text,
+        )
         checkQueued("And at the rows")
     }
 
