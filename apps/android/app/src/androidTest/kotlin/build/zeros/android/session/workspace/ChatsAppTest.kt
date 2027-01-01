@@ -635,7 +635,9 @@ class ChatsAppTest {
         app.waitUntil { rows.state == LiveState.Working }
         submit("Second")
         checkQueued("Second")
-        tap("1 queued message")
+        text("1 queued message").performSemanticsAction(SemanticsActions.OnClick)
+        text("1 queued").assertIsDisplayed()
+        text("Second").assertDoesNotExist()
         tapMore("Close chat")
         tap("Stop and close")
         waitForChat(snapshots.title)
