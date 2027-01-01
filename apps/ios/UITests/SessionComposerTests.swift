@@ -377,7 +377,7 @@ final class SessionComposerTests: SessionUploadCase {
         // It stays there while you write, also with the list of "@" above it.
         let full = composer(app).frame
         app.typeText(" and ")
-        XCTAssertEqual(words(app), draft + " and ")
+        waitFor("the added words reach the end of the draft") { words(app) == draft + " and " }
         XCTAssertEqual(composer(app).frame, full)
         app.typeText("@act")
         XCTAssertTrue(app.descendants(matching: .any)["composer-list"].firstMatch.waitForExistence(timeout: 10))
@@ -386,7 +386,7 @@ final class SessionComposerTests: SessionUploadCase {
         XCTAssertEqual(composer(app).frame.maxY, full.maxY, accuracy: 1)
         for _ in 0..<9 { app.typeText(XCUIKeyboardKey.delete.rawValue) }
         waitFor("the field has the whole room again") { abs(composer(app).frame.minY - full.minY) < 1 }
-        XCTAssertEqual(words(app), draft)
+        waitFor("deleting the added words restores the draft") { words(app) == draft }
         size.tap()
         waitFor("and six lines again") { abs(composer(app).frame.height - small.height) < 1 }
     }
