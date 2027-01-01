@@ -116,3 +116,15 @@ describe("zeros_workspace agent tools", () => {
     await expect(tools.callTool("code_review_list", {}, new AbortController().signal)).rejects.toThrow();
   });
 });
+
+it("exposes the Drive argument list through the workspace grant only when configured", async () => {
+  const f = fixture(false);
+  expect(f.tools.listTools().some((t) => t.name === "zeros_local")).toBe(false);
+  const drive = vi.fn(async () => ({ files: [] }));
+  const tools = new WorkspaceAgentTools({ assertCurrent: () => {}, terminalOutput: f.output, diff: f.diff, drive });
+  const client = await connect(await f.mcp.admit(randomUUID(), tools));
+  expect((await client.listTools()).tools.some((t) => t.name === "zeros_local")).toBe(true);
+  const result = await client.callTool({ name: "zeros_local", arguments: { args: ["drive", "list"] } });
+  expect(JSON.parse(text(result))).toEqual({ files: [] });
+  expect(drive).toHaveBeenCalledWith(["drive", "list"], expect.any(AbortSignal));
+});

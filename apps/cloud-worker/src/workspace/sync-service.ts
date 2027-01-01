@@ -9,7 +9,7 @@ import type { CommandRunner } from "./commands";
 import { WorkspaceError, type WorkspaceScope } from "./scope";
 import type { SyncBudget } from "./sync-budget";
 import { SyncTracker, type SyncUsage } from "./sync-tracker";
-import { listContextFiles, type ContextLimits } from "./sync-context";
+import { managedDrive, listContextFiles, type ContextLimits } from "./sync-context";
 
 /** Order 3's worker half: `sync.snapshot` and `sync.read` for a Mac mirroring
  * this checkout. The tracker exists only once a Mac asks; content changes
@@ -71,7 +71,12 @@ export class SyncService {
       ...(shared ? { allowance: () => shared.budget.allowance(shared.position), onMeasured: () => shared.budget.measured(shared.position) } : {}),
       list: async () => {
       const { stdout } = await this.run("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], { readOnly: true });
-      return stdout.split("\0").filter(Boolean);
+      const paths = stdout.split("\0").filter(Boolean);
+      const base = join(this.scope.root, ".context");
+      const excluded = new Set<string>();
+      for (const name of ["drive", "drive-private"])
+        if (paths.some(path => path.startsWith(".context/" + name + "/")) && await managedDrive(base, name)) excluded.add(name);
+      return excluded.size ? paths.filter(path => !path.startsWith(".context/") || !excluded.has(path.split("/")[1])) : paths;
     }, listContext: () => listContextFiles(this.scope.root, this.run, this.options.contextLimits) });
   }
 

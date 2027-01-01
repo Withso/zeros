@@ -1,3 +1,5 @@
+import { command, type Caller } from "./commands";
+import { setTimeout as wait } from "node:timers/promises";
 import { checkPath, pathKey } from "@zeros/protocol/drive/names";
 import { Connection, batch, body, type Answer } from "./connection";
 import { Folder } from "./folder";
@@ -29,6 +31,9 @@ class Replica {
   private gather?: NodeJS.Timeout;
   private split: Head[][] = [];
   private failedReads = new Map<string, { timer?: NodeJS.Timeout; delay: number }>();
+  // Issuance grants one hour. A resumed or copied grant may have less
+  // time left, in which case the room ends it with 401 or 4003.
+  private deadline = performance.now() + 3600000;
   private expiry?: NodeJS.Timeout;
   private expired = false;
   private work = Promise.resolve();
@@ -41,6 +46,7 @@ class Replica {
   private brake = 0;
   private failures = new Map<string, { until: number; delay: number }>();
   private full = false;
+  openingKnown = false;
   private resumed = false;
   private connecting?: Promise<void>;
   constructor(
@@ -133,7 +139,7 @@ class Replica {
     this.options.report?.(this.drive, "expired");
   }
   private remaining() {
-    return JSON.parse(Buffer.from(this.ticket.split(".")[0], "base64url").toString()).expires - Date.now();
+    return this.deadline - performance.now();
   }
   private watchExpiry() {
     clearTimeout(this.expiry);
@@ -141,6 +147,7 @@ class Replica {
   }
   private async connect() {
     if (this.remaining() <= 0) return this.expire();
+    this.openingKnown = false;
     this.paused = true;
     const socket = new Connection(
       this.options.origin,
@@ -215,6 +222,7 @@ class Replica {
           });
           this.pull();
         }
+        this.openingKnown = true;
         let after: number | null = 0;
         do {
           const page = await socket.request("list", { after });
@@ -240,6 +248,7 @@ class Replica {
           };
         });
       if (this.stopped || this.socket !== socket) return;
+      this.openingKnown = true;
       await this.scan();
       if (this.stopped || this.socket !== socket) return;
       // A VM snapshot can resume twice. Replay the persisted batch before
@@ -436,6 +445,30 @@ class Replica {
       }
     });
   }
+  async command(args: string[], caller: Caller) {
+    if (!this.socket || this.paused || this.stopped) throw Error("Drive unavailable");
+    const folder = this.folders[0];
+    return command(
+      this.db,
+      folder,
+      this.socket,
+      args,
+      caller,
+      (path) => this.fetch(path),
+      (k) => this.serial(() => folder.apply(k)),
+    );
+  }
+  async drain(signal?: AbortSignal) {
+    if (this.stopped || this.expired) return;
+    await this.scan();
+    while (
+      !this.stopped &&
+      !this.expired &&
+      (this.pumping || this.db.pending || this.folders.some((f) => f.unsettled))
+    ) {
+      await wait(40, undefined, { signal });
+    }
+  }
   async fetch(path: string) {
     const k = pathKey(checkPath(path)),
       file = this.db.head(k);
@@ -455,6 +488,7 @@ class Replica {
     }
     if (this.stopped) return;
     this.ticket = ticket;
+    this.deadline = performance.now() + 3600000;
     this.failures.clear();
     if (this.expired) {
       this.expired = false;
@@ -518,8 +552,20 @@ export class DriveMachine {
   renew(ticket: string | null) {
     return this.all((r) => r.renew(ticket));
   }
+  openingKnown(drive: string) {
+    return !!this.replicas.get(drive)?.openingKnown;
+  }
+  has(drive: string, path: string) {
+    return !!this.replicas.get(drive)?.db.head(pathKey(path));
+  }
   list(drive: string) {
     return this.replicas.get(drive)!.db.list();
+  }
+  drain(signal?: AbortSignal) {
+    return this.all((r) => r.drain(signal));
+  }
+  async command(drive: string, args: string[], caller: Caller) {
+    return this.replicas.get(drive)!.command(args, caller);
   }
   fetch(drive: string, path: string) {
     return this.replicas.get(drive)!.fetch(path);

@@ -23,6 +23,7 @@
     "@zeros/design-core": "workspace:*",
     "@zeros/design-runtime": "workspace:*",
     "@zeros/design-web": "workspace:*",
+    "@zeros/drive-machine": "workspace:*",
     "@zeros/protocol": "workspace:*",
     "chokidar": "^4.0.3",
     "diff": "^9.0.0",

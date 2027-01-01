@@ -530,6 +530,9 @@ importers:
       '@zeros/design-web':
         specifier: workspace:*
         version: link:../../packages/design-web
+      '@zeros/drive-machine':
+        specifier: workspace:*
+        version: link:../../packages/drive-machine
       '@zeros/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol

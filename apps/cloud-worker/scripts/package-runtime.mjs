@@ -9,7 +9,7 @@ import { parseArgs } from "node:util";
 
 const root = resolve(import.meta.dirname, "../../..");
 const ROOT_INPUTS = new Set(["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "tsconfig.json", "tsconfig.build.json", "LICENSE", "THIRD-PARTY-NOTICES.md", "THIRD-PARTY-LICENSES.txt"]);
-const SOURCE_ROOTS = ["apps/cloud-worker/src/", "apps/cloud-worker/bin/", "apps/cloud-worker/scripts/", "packages/protocol/src/",
+const SOURCE_ROOTS = ["apps/cloud-worker/src/", "apps/cloud-worker/bin/", "apps/cloud-worker/scripts/", "packages/protocol/src/", "packages/drive-machine/src/",
   "packages/design-core/src/", "packages/design-web/src/", "packages/design-runtime/src/", "catalogs/", "patches/"];
 /** The desktop Design engine the worker bundles (scripts/design-engine.mjs), without its tests, and its one dependency-free leaf. */
 const DESIGN_ENGINE_SOURCE = /^apps\/desktop\/src\/engine\/design\/(?!(?:.*\/)?__tests__\/)[^]+\.ts$/;
