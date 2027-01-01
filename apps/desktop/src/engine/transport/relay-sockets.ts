@@ -152,6 +152,9 @@ export class HostRelaySockets {
       handler?.closed();
     });
     const consume = records(socket, packet => {
+      // This side has ended. A device writes on until the connector reads that, and destroying the
+      // socket for it would break the connector's side with the last records still unsent there.
+      if (info && socket.writableEnded) return;
       if (!info) {
         if (packet.length > 512 || control !== this.control || control.socket.destroyed) throw offline();
         const { kind: _kind, token, ...metadata } = dataHello.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(packet)));
@@ -198,7 +201,7 @@ export class HostRelaySockets {
         });
         return;
       }
-      if (!handler || control !== this.control || socket.writableEnded || keyOf(packetRoute(packet)) !== keyOf(info)) throw offline();
+      if (!handler || control !== this.control || keyOf(packetRoute(packet)) !== keyOf(info)) throw offline();
       handler.packet(packet);
     });
     socket.on("data", consume);
