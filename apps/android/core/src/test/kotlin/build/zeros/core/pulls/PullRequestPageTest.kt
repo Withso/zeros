@@ -1055,6 +1055,46 @@ class PullRequestPageTest {
         }
 
     @Test
+    fun survivingCallersShareOneReplacementWhenTheRefreshOwnerStops() =
+        runTest {
+            for (survivors in 0..2) {
+                github.pull = pull()
+                val page = github.page(backgroundScope)
+                val first = CompletableDeferred<Unit>()
+                github.holds["gh.prChecks"] = first
+                val earlier = launch { page.refresh() }
+                runCurrent()
+                val owner = launch { page.refresh() }
+                val others = List(maxOf(1, survivors)) { launch { page.refresh() } }
+                runCurrent()
+                assertEquals(firstReads, github.news())
+
+                val next = CompletableDeferred<Unit>()
+                github.holds["gh.prChecks"] = next
+                first.complete(Unit)
+                runCurrent()
+                assertTrue(earlier.isCompleted)
+                assertEquals(everything, github.news())
+                assertTrue(owner.isActive && others.all { it.isActive })
+
+                github.pull = pull(""""headSha":"$NEW_HEAD"""")
+                if (survivors == 0) others.single().cancel()
+                owner.cancel()
+                runCurrent()
+                assertTrue(owner.isCancelled)
+                if (survivors > 0) {
+                    assertTrue(others.all { it.isActive })
+                    assertEquals(firstReads, github.news())
+                }
+                next.complete(Unit)
+                runCurrent()
+                assertEquals(if (survivors == 0) nothing else mapOf("gh.prGet" to 1), github.news())
+                assertTrue(others.all { it.isCompleted && it.isCancelled == (survivors == 0) })
+                if (survivors > 0) assertEquals(NEW_HEAD, page.pull.revision?.head)
+            }
+        }
+
+    @Test
     fun `reads never overlap and nobody gets an older one`() =
         runTest {
             val page = github.page(backgroundScope)

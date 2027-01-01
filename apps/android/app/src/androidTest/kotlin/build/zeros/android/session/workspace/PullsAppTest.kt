@@ -973,8 +973,9 @@ class PullsAppTest {
         tap(label)
         waitFor(HEADING)
         waitFor("Checks")
-        val popup = reviewReads()
         val full = pillReads + listOf("gh.prCommits", "gh.prReviews", "gh.prInlineReview")
+        app.waitUntil { reviewReads().size >= initial.size + full.size }
+        val popup = reviewReads()
         assertEquals(full.sorted(), popup.drop(initial.size).sorted())
         letTimePass(61)
         val minute = reviewReads()
@@ -984,14 +985,17 @@ class PullsAppTest {
         letTimePass(61)
         assertEquals(minute, reviewReads())
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        app.waitUntil { reviewReads().size >= minute.size + full.size }
         waitFor(HEADING)
         val resumed = reviewReads()
         assertEquals(full.sorted(), resumed.drop(minute.size).sorted())
         compose.pressBack()
         waitWithout(HEADING)
+        val returning = pillReads + "merged-pulls"
+        app.waitUntil { reviewReads().size >= resumed.size + returning.size }
         waitFor(label)
         val returned = reviewReads()
-        assertEquals((pillReads + "merged-pulls").sorted(), returned.drop(resumed.size).sorted())
+        assertEquals(returning.sorted(), returned.drop(resumed.size).sorted())
         letTimePass(31)
         assertEquals(pillReads, reviewReads().drop(returned.size))
     }

@@ -324,11 +324,19 @@ public class PullRequestPage internal constructor(
     public suspend fun refresh() {
         withContext(scope.coroutineContext.minusKey(Job)) {
             if (state.value.isViewOnly) return@withContext
-            val before = reading
+            var before = reading
             before?.join()
-            // Somebody else who waited can already have started the next one.
-            val next = reading?.takeIf { it !== before } ?: launch { read() }.also { reading = it }
-            next.join()
+            while (!state.value.isViewOnly) {
+                val next = reading
+                if (next == null || next === before) {
+                    reading = launch { read() }
+                    break
+                }
+                // Joining also returns when the other caller stops, so survivors must share a replacement.
+                next.join()
+                if (!next.isCancelled) break
+                before = next
+            }
         }
     }
 
