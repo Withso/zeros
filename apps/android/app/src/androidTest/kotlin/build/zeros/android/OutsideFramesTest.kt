@@ -194,21 +194,23 @@ class OutsideFramesTest {
         val context = compose.activity
         val phone = WholePhone()
 
-        fun unavailable(reason: String): Nothing {
+        fun unavailable(
+            reason: String,
+            missingIcon: Boolean = false,
+        ): Nothing {
             phone.save("launcher-unavailable")
-            if (Build.VERSION.SDK_INT == Build.VERSION_CODES.CINNAMON_BUN) throw AssumptionViolatedException(reason)
+            // Quickstep can stay on Home or hide the icon. launcherShortcuts checks every target independently.
+            if (missingIcon || Build.VERSION.SDK_INT == Build.VERSION_CODES.CINNAMON_BUN) {
+                throw AssumptionViolatedException(reason)
+            }
             throw AssertionError(reason)
         }
 
         try {
             val label = context.applicationInfo.loadLabel(context.packageManager).toString()
             val screen = context.windowManager.currentWindowMetrics.bounds
-            val x = screen.centerX()
-            phone.press("KEYCODE_HOME")
-            phone.waitWithout("Filter workspaces")
-            // A second swipe can close All Apps.
-            phone.run("input swipe $x ${screen.height() * 4 / 5} $x ${screen.height() / 5} 300")
-            val icon = phone.launcherItem(label) ?: phone.searchApps(label) ?: unavailable("All Apps hid the app icon")
+            val icon =
+                phone.launcherIcon(label, screen) ?: unavailable("The launcher exposed no app icon", missingIcon = true)
             phone.hold(icon)
             phone.launcherItem("New session") ?: unavailable("The launcher did not show the New session shortcut")
             phone.save("new-072")
