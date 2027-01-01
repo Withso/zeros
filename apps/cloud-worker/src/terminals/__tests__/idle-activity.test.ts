@@ -53,6 +53,9 @@ vi.mock("node-pty", () => ({
   },
 }));
 
+// Its shells are made up, and so is the number that the end of one would signal.
+vi.mock("../processes", () => ({ endTerminalProcesses: () => {} }));
+
 const workers: CloudWorker[] = [];
 afterEach(async () => {
   for (const worker of workers.splice(0)) await worker.dispose();

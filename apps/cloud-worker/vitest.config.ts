@@ -14,6 +14,7 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["src/**/*.test.ts"],
+    setupFiles: ["src/__tests__/own-processes.ts"],
     maxWorkers: 1,
     testTimeout: 10_000,
     // A busy computer needs more than the usual second until a fixture answers.

@@ -7,6 +7,8 @@ import type { Transport, TransportHandlers } from "../transport";
 
 export const CLIENT_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 export const CLIENT_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+/** The number of a shell that a test makes up: beyond the highest that any computer gives, so nothing can have it. */
+export const NO_PROCESS = 5_000_000;
 export const WORKSPACE_ID = "22222222-2222-4222-8222-222222222222";
 export const WORKSPACE_KEY = `cloud://11111111-1111-4111-8111-111111111111/${WORKSPACE_ID}`;
 export const config: Extract<CloudV2ControlFrame, { t: "config" }> = {

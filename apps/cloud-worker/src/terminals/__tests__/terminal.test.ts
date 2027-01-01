@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { runSessionId } from "@zeros/protocol/run-actions";
 import type { BridgeMessage, PtyCreatedMessage } from "@zeros/protocol/messages";
 import type { AppClient } from "../../agents";
-import { browserFrame } from "../../__tests__/worker-fixtures";
+import { NO_PROCESS, browserFrame } from "../../__tests__/worker-fixtures";
 import { repositoryFixture } from "../../workspace/__tests__/repository-fixture";
 import { Terminals, terminalName, type TerminalProcess, type TerminalSpawnOptions } from "../service";
 import { TerminalMirror } from "../mirror";
@@ -22,7 +22,7 @@ function client(id: string) {
   return { client, frames };
 }
 class FakeProcess implements TerminalProcess {
-  pid = 1234; killed = false; paused = false; written: string[] = []; dimensions: number[] = [];
+  pid = NO_PROCESS; killed = false; paused = false; written: string[] = []; dimensions: number[] = [];
   private data: (data: string) => void = () => {};
   private exit: (exit: { exitCode: number; signal?: number }) => void = () => {};
   onData(callback: (data: string) => void) { this.data = callback; return { dispose() {} }; }
@@ -101,13 +101,13 @@ it("shares one shell, survives detach, and reattaches with a screen snapshot", a
   const a = client("a"), b = client("b");
   await Promise.all([service.handle(a.client, frame("PTY_CREATE", { sessionId: "shared" })), service.handle(b.client, frame("PTY_CREATE", { sessionId: "shared" }))]);
   expect(spawns).toBe(1); expect(service.runtimeBusy).toBe(true);
-  expect(b.frames.find(message => message.type === "PTY_CREATED")).toMatchObject({ reattached: true, pid: 1234, cwd: scope.root });
+  expect(b.frames.find(message => message.type === "PTY_CREATED")).toMatchObject({ reattached: true, pid: NO_PROCESS, cwd: scope.root });
   native.emit("old frame\r\n\x1b[1A\x1b[2K\rnew frame\r\n"); await service.flush();
   service.detach(a.client); const before = a.frames.length;
   native.emit("while detached\r\n"); await service.flush(); expect(a.frames).toHaveLength(before);
   const again = client("a"); await service.handle(again.client, frame("PTY_CREATE", { sessionId: "shared", cols: 120, rows: 40 }));
   const created = again.frames.find(message => message.type === "PTY_CREATED");
-  expect(created).toMatchObject({ reattached: true, pid: 1234, cols: 120, rows: 40, replay: expect.stringContaining("while detached") });
+  expect(created).toMatchObject({ reattached: true, pid: NO_PROCESS, cols: 120, rows: 40, replay: expect.stringContaining("while detached") });
   if (created?.type !== "PTY_CREATED") throw new Error("Missing create reply");
   expect(created.replay).not.toContain("old frame"); expect(spawns).toBe(1); expect(notices.some(message => message.type === "PTY_TERMINALS_CHANGED")).toBe(true);
   await service.handle(again.client, frame("PTY_WRITE", { sessionId: "shared", data: "pwd\n" })); expect(native.written).toEqual(["pwd\n"]);

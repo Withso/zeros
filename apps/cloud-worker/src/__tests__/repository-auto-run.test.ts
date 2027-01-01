@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { runSessionId } from "@zeros/protocol/run-actions";
 import { CloudWorker } from "../worker";
-import { CLIENT_A, FakeRelay, browserFrame, config } from "./worker-fixtures";
+import { CLIENT_A, FakeRelay, NO_PROCESS, browserFrame, config } from "./worker-fixtures";
 import { repositoryFixture } from "../workspace/__tests__/repository-fixture";
 
 const native = vi.hoisted(() => ({
@@ -17,7 +17,7 @@ it("starts the repository's configured Run after setup and exposes it to the cre
   await writeFile(join(root, ".zeros/settings.toml"), [
     "[[scripts.run_actions]]", 'id = "dev"', 'name = "Dev"', 'command = "npm run dev"', "default = true",
   ].join("\n"));
-  native.spawn.mockReturnValue({ pid: 1234, onData: () => ({ dispose() {} }), onExit: () => ({ dispose() {} }),
+  native.spawn.mockReturnValue({ pid: NO_PROCESS, onData: () => ({ dispose() {} }), onExit: () => ({ dispose() {} }),
     resize() {}, kill: native.kill });
   const relay = new FakeRelay();
   const setupRunner = vi.fn(async () => 0);
@@ -54,7 +54,7 @@ it.each([["after setup", "true"], ["without a setup", undefined]])("starts the p
   await writeFile(join(root, ".zeros/settings.toml"), [
     "[[scripts.run_actions]]", 'id = "dev"', 'name = "Dev"', 'command = "npm run dev"', "default = true",
   ].join("\n"));
-  native.spawn.mockReturnValue({ pid: 1234, onData: () => ({ dispose() {} }), onExit: () => ({ dispose() {} }),
+  native.spawn.mockReturnValue({ pid: NO_PROCESS, onData: () => ({ dispose() {} }), onExit: () => ({ dispose() {} }),
     resize() {}, kill: native.kill });
   const relay = new FakeRelay();
   const worker = new CloudWorker({ directory: state, homeDirectory: state, transport: relay, drivers: {}, workspaceServices: { watch: false },
