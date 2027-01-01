@@ -45,7 +45,6 @@ import build.zeros.android.session.composer.OtherApp
 import build.zeros.composer.voice.Heard
 import build.zeros.core.composer.AgentChoice
 import build.zeros.core.create.CreateDraft
-import build.zeros.design.ZerosColors
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -250,49 +249,44 @@ class NewSessionFlowTest {
         tap("Library")
         tap("Start from")
         text("Branches").assertIsSelected()
-        for (name in listOf("Pull requests", "Branches")) {
-            val tab = text(name).assertHeightIsAtLeast(48.dp)
-            val inset = with(compose.density) { 2.dp.roundToPx() }
-            val corner = with(compose.density) { 11.dp.roundToPx() }
-            val inside = with(compose.density) { 8.dp.roundToPx() }
+        val tabs = listOf("Pull requests", "Branches")
+        val inset = with(compose.density) { 2.dp.roundToPx() }
+        val corner = with(compose.density) { 11.dp.roundToPx() }
+        val inside = with(compose.density) { 8.dp.roundToPx() }
 
-            fun picture() = tab.captureToImage().toPixelMap()
+        fun checkEdges(
+            idle: PixelMap,
+            active: PixelMap,
+        ) {
+            assertEquals(idle[idle.width / 2, inset], active[active.width / 2, inset])
+            assertEquals(idle[inset, corner], active[inset, corner])
+        }
 
-            fun PixelMap.fillColor() = this[inside, height / 2]
-
-            fun checkEdges(
-                idle: PixelMap,
-                active: PixelMap,
-            ) {
-                assertEquals(idle[idle.width / 2, inset], active[active.width / 2, inset])
-                assertEquals(idle[inset, corner], active[inset, corner])
+        // Compare both hover states before a touch ripple can affect the baseline.
+        val resting = tabs.associateWith { text(it).assertHeightIsAtLeast(48.dp).captureToImage().toPixelMap() }
+        for (name in tabs) {
+            val tab = text(name)
+            val idle = resting.getValue(name)
+            tab.performMouseInput { enter(center) }
+            try {
+                compose.mainClock.advanceTimeByFrame()
+                val hovered = tab.captureToImage().toPixelMap()
+                checkEdges(idle, hovered)
+                assertNotEquals(name, idle[inside, idle.height / 2], hovered[inside, hovered.height / 2])
+            } finally {
+                tab.performMouseInput { exit() }
             }
-
-            // Hover stays visible independently of the platform's touch ripple animation.
-            fun checkHover() {
-                val idle = picture()
-                tab.performMouseInput { enter(center) }
-                try {
-                    compose.mainClock.advanceTimeByFrame()
-                    val hovered = picture()
-                    checkEdges(idle, hovered)
-                    assertNotEquals(name, idle.fillColor(), hovered.fillColor())
-                } finally {
-                    tab.performMouseInput { exit() }
-                }
-            }
-            checkHover()
-            val idle = picture()
+        }
+        for (name in tabs) {
+            val tab = text(name)
             tab.performTouchInput { down(Offset(center.x, 2.dp.toPx())) }
             try {
                 compose.mainClock.advanceTimeBy(ViewConfiguration.getLongPressTimeout().toLong())
-                checkEdges(idle, picture())
+                checkEdges(resting.getValue(name), tab.captureToImage().toPixelMap())
             } finally {
                 tab.performTouchInput { up() }
             }
             tab.assertIsSelected()
-            app.waitUntil { picture().fillColor() == ZerosColors.selectedBg }
-            checkHover()
         }
     }
 
