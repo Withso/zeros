@@ -57,7 +57,7 @@ final class ChatStore {
     /// The agent, model, effort and mode picked in this chat's composer, until the chat closes.
     var picked: AgentChoice?
     var newChatPlan: NewChatPlan?
-    /// Only the first appearance of the field after sending from New chat continues that visit.
+    /// The first appearance after sending from New chat or New session continues that visit.
     @ObservationIgnored var openingAfterSend = false
     /// The words in `composer`, which alone changes them: whatever you write for this chat goes there.
     private(set) var draft = "" { didSet { if draft != oldValue { drafted(draft, hasFiles) } } }

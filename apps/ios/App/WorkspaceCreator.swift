@@ -1633,6 +1633,9 @@ final class WorkspaceDraft: AttachmentComposer {
     func retire(_ item: WorkspaceStart, store: ChatStore) {
         guard valid else { return }
         if finished.count >= 16, let first = finished.keys.first { finished[first] = nil }
+        // Only a visible start continues straight into the chat. A later visit
+        // from Home should still offer a picture copied while the user was away.
+        if item.presented, item.progress.admitted == true { store.openingAfterSend = true }
         finished[item.id] = (store.key, item.focused)
         starts.removeAll { $0 === item }
         changed()

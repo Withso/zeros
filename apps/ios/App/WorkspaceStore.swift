@@ -805,6 +805,7 @@ final class WorkspaceStore {
         let account = owner.account.accountID
         func yours(_ row: CloudWorkspaceDocument) -> Bool {
             row.archivedAt == nil && row.creatorUserId == account && row.access(for: account).allowsExecution
+                && (row.state != .known(.failed) || !abandonedStart(row.id))
         }
         let listed = confirmed.values.filter { yours($0.document) }.max { $0.activity < $1.activity }?.document
         let opened = details.keys.sorted { $0.workspaceID < $1.workspaceID }.compactMap(document)
