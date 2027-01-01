@@ -113,6 +113,23 @@ class OutsideFlowTest {
     }
 
     @Test
+    fun aLinkWithADirectionMarkLeavesHomeAndTheDraftUntouched() {
+        start()
+        link("sample/library&branch=next&prompt=Review%E2%80%8F+this")
+        text("New session").assertDoesNotExist()
+        text(placeholder).assertIsDisplayed().performClick()
+        app.waitUntil { field.isDisplayed() }
+        field.assertTextContains("")
+        send.assertIsNotEnabled()
+        assertTrue(
+            app.cloud.requests.none {
+                it.route == "POST /v1/cloud-v2/workspaces" ||
+                    it.route.endsWith("/prompt") || it.route.endsWith("/start")
+            },
+        )
+    }
+
+    @Test
     fun anOldIntentCannotOpenTheDraftAgain() {
         start()
         val address = Uri.parse("zeros-alpha://create?repo=sample/library&prompt=Read")

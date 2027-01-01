@@ -7,6 +7,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class CreateLinkTest {
+    private val repository = "zeros://create?repo=acme/web"
+
     @Test
     fun channelAndDecodedFields() {
         for ((channel, scheme) in listOf(Channel.Alpha to "zeros-alpha", Channel.Production to "zeros")) {
@@ -29,6 +31,46 @@ class CreateLinkTest {
             assertTrue(channel.createLink(prefix + "repo=acme/web&branch=main")?.branch == "main")
             val other = if (channel == Channel.Alpha) Channel.Production else Channel.Alpha
             assertNull(other.createLink(prefix + "repo=acme/web"))
+        }
+    }
+
+    @Test
+    fun decodedControlsInvalidateTheWholeLink() {
+        for (control in listOf("%00", "%08", "%0B", "%0D", "%1F", "%7F", "%C2%80", "%C2%85", "%C2%9F")) {
+            assertNull(Channel.Production.createLink("$repository&branch=main&prompt=read$control"))
+            assertNull(Channel.Production.createLink("$repository&prompt=read&branch=main$control"))
+        }
+        assertNull(Channel.Production.createLink("$repository&branch=ma%09in"))
+    }
+
+    @Test
+    fun rawControlsCannotDisappearDuringUrlCleanup() {
+        for (field in listOf("branch", "prompt")) {
+            for (value in listOf("a\rb", "a\r", "a\u0000", "a\u001F  ", "a\u0085")) {
+                assertNull(Channel.Production.createLink("$repository&$field=$value"))
+            }
+        }
+    }
+
+    @Test
+    fun bidiControlsAndTagsInvalidateEitherField() {
+        val bidi = listOf("\u202A", "%E2%80%AE", "\u2066", "\u2069", "\u200E", "\u200F", "\u061C")
+        val tags = listOf("%F3%A0%80%80", "%F3%A0%81%A1", "%F3%A0%81%BF")
+        for (control in bidi + tags) {
+            assertNull(Channel.Production.createLink("$repository&prompt=read&branch=ma${control}in"))
+            assertNull(Channel.Production.createLink("$repository&branch=main&prompt=re${control}ad"))
+        }
+    }
+
+    @Test
+    fun visibleTextAndEncodedLayoutSurviveOneDecode() {
+        val text = "日本語-👨‍👩‍👧‍👦-✈️"
+        val link = assertNotNull(Channel.Production.createLink("$repository&branch=$text&prompt=$text%0A%09%250D"))
+        assertTrue(link.branch == text)
+        assertTrue(link.prompt == "$text\n\t%0D")
+        for (point in listOf(0x2029, 0x202F, 0x2065, 0x206A, 0xDFFFF, 0xE0080)) {
+            val value = "a" + String(Character.toChars(point)) + "b"
+            assertTrue(Channel.Production.createLink("$repository&prompt=$value")?.prompt == value)
         }
     }
 
