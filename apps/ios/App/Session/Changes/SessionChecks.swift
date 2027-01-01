@@ -217,11 +217,13 @@ private struct CheckLogView: View {
 
 private struct CheckLogLines: View {
     let output: CheckOutput
+    let failed: Bool
     @State private var position: ScrollPosition
     @State private var widestLine: CGFloat = 0
 
     init(output: CheckOutput, failed: Bool) {
         self.output = output
+        self.failed = failed
         _position = State(initialValue: ScrollPosition(edge: failed ? .bottom : .top))
     }
 
@@ -260,6 +262,7 @@ private struct CheckLogLines: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollPosition($position)
+        .defaultScrollAnchor(failed && !position.isPositionedByUser ? .bottom : .top, for: .sizeChanges)
         .defaultScrollAnchor(.topLeading, for: .alignment)
         .accessibilityIdentifier("check-log")
     }
