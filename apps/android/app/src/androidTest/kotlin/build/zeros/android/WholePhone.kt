@@ -74,34 +74,46 @@ internal class WholePhone {
 
     fun isThere(words: String): Boolean = places(Regex(words)).isNotEmpty()
 
-    /** Launchers differ in what they show. Wait briefly for an icon or a shortcut to stand still. */
-    fun launcherItem(label: String): Rect? {
-        val end = SystemClock.uptimeMillis() + ANSWER
+    /** Wait for an icon or a shortcut to stand still. Never hold the search field itself. */
+    fun launcherItem(
+        label: String,
+        scroll: Boolean = false,
+    ): Rect? {
+        val start = SystemClock.uptimeMillis()
+        var nextPage = start + SETTLED
         var before: Rect? = null
-        while (SystemClock.uptimeMillis() < end) {
+        while (SystemClock.uptimeMillis() - start < LAUNCHER_WAIT) {
             val now =
                 shown()
-                    .firstOrNull { !it.isEditable && label in it.words }
-                    ?.place
-            if (now != null && !now.isEmpty && now == before) return now
+                    .filter { !it.isEditable && label in it.words }
+                    .map { it.place }
+                    .firstOrNull { !it.isEmpty }
+            if (now != null && now == before) return now
             before = now
+            if (scroll && now == null && SystemClock.uptimeMillis() >= nextPage) {
+                // Move only the app list, and only while it offers another page.
+                val apps = shown().firstOrNull { it.collectionInfo != null && ACTION_SCROLL_FORWARD in it.actionList }
+                apps?.performAction(ACTION_SCROLL_FORWARD.id)
+                nextPage = SystemClock.uptimeMillis() + SETTLED
+            }
             SystemClock.sleep(PAUSE)
         }
         return null
     }
 
-    /** All Apps can have more rows than fit. Never hold the search field itself. */
+    /** A launcher can accept a search without finding the app. Restore the list before scrolling it. */
     fun searchApps(label: String): Rect? {
         val search = shown().firstOrNull { it.isEditable }
         if (search != null) {
             tap(search.place)
             val text = Bundle().apply { putCharSequence(ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, label) }
-            if (search.refresh() && search.performAction(ACTION_SET_TEXT, text)) return launcherItem(label)
+            if (search.refresh() && search.performAction(ACTION_SET_TEXT, text)) {
+                launcherItem(label)?.let { return it }
+                text.putCharSequence(ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+                shown().firstOrNull { it.isEditable }?.performAction(ACTION_SET_TEXT, text)
+            }
         }
-        // Scroll only the app list. A swipe over the drawer itself can dismiss it.
-        val apps = shown().firstOrNull { it.isScrollable && it.collectionInfo != null } ?: return null
-        if (!apps.performAction(ACTION_SCROLL_FORWARD.id)) return null
-        return launcherItem(label)
+        return launcherItem(label, scroll = true)
     }
 
     /** Where [words], a pattern for all of a text or a description, stand still. */
@@ -250,6 +262,7 @@ internal class WholePhone {
     private companion object {
         /** In milliseconds. */
         const val LONGEST_WAIT = 40_000L
+        const val LAUNCHER_WAIT = 8_000L
         const val PAUSE = 250L
         const val SETTLED = 1_000L
         const val ANSWER = 2_000L

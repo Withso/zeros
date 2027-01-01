@@ -31,6 +31,7 @@ import build.zeros.android.session.composer.OtherApp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
+import org.junit.AssumptionViolatedException
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.RuleChain
@@ -139,19 +140,9 @@ class OutsideFramesTest {
         screenshot("new-072-opened")
     }
 
-    @Test
-    fun launcherMenu() {
-        val arguments = InstrumentationRegistry.getArguments()
-        assumeTrue(
-            Build.FINGERPRINT != "robolectric" &&
-                Build.HARDWARE in setOf("ranchu", "goldfish") &&
-                arguments.containsKey("numShards") &&
-                arguments.containsKey("additionalTestOutputDir"),
-        )
+    private fun withRecentWorkspaces(check: (ShortcutManager) -> Unit) {
         start()
-        val context = compose.activity
-        val manager = context.getSystemService(ShortcutManager::class.java)
-        val phone = WholePhone()
+        val manager = compose.activity.getSystemService(ShortcutManager::class.java)
         try {
             for (workspace in listOf(app.cloud.asleep, app.cloud.running)) {
                 text(workspace.name).performClick()
@@ -160,6 +151,16 @@ class OutsideFramesTest {
                 app.waitUntil { text("Plan, ask, build…").isDisplayed() }
             }
             app.waitUntil { manager.dynamicShortcuts.size == 3 }
+            check(manager)
+        } finally {
+            manager.removeAllDynamicShortcuts()
+        }
+    }
+
+    @Test
+    fun launcherShortcuts() {
+        withRecentWorkspaces { manager ->
+            val context = compose.activity
             val shortcuts = manager.dynamicShortcuts.sortedBy { it.rank }
             assertEquals(listOf(0, 1, 2), shortcuts.map { it.rank })
             val names = listOf("New session", app.cloud.running.name, app.cloud.asleep.name)
@@ -173,22 +174,47 @@ class OutsideFramesTest {
                 assertEquals(Intent.ACTION_MAIN, intent.action)
                 assertEquals(shortcut.id, intent.getStringExtra(Intent.EXTRA_SHORTCUT_ID))
             }
+        }
+    }
 
+    @Test
+    fun launcherMenu() {
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(
+            "The launcher is captured only on managed Android phones",
+            Build.FINGERPRINT != "robolectric" &&
+                Build.HARDWARE in setOf("ranchu", "goldfish") &&
+                arguments.containsKey("numShards") &&
+                arguments.containsKey("additionalTestOutputDir"),
+        )
+        withRecentWorkspaces { captureLauncherMenu() }
+    }
+
+    private fun captureLauncherMenu() {
+        val context = compose.activity
+        val phone = WholePhone()
+
+        fun unavailable(reason: String): Nothing {
+            phone.save("launcher-unavailable")
+            if (Build.VERSION.SDK_INT == Build.VERSION_CODES.CINNAMON_BUN) throw AssumptionViolatedException(reason)
+            throw AssertionError(reason)
+        }
+
+        try {
             val label = context.applicationInfo.loadLabel(context.packageManager).toString()
             val screen = context.windowManager.currentWindowMetrics.bounds
             val x = screen.centerX()
             phone.press("KEYCODE_HOME")
             phone.waitWithout("Filter workspaces")
-            // A second swipe can close All Apps. Some launchers expose only the shortcuts checked above.
+            // A second swipe can close All Apps.
             phone.run("input swipe $x ${screen.height() * 4 / 5} $x ${screen.height() / 5} 300")
-            val icon = phone.launcherItem(label) ?: phone.searchApps(label) ?: return
+            val icon = phone.launcherItem(label) ?: phone.searchApps(label) ?: unavailable("All Apps hid the app icon")
             phone.hold(icon)
-            phone.launcherItem(names.first()) ?: return
+            phone.launcherItem("New session") ?: unavailable("The launcher did not show the New session shortcut")
             phone.save("new-072")
         } finally {
             phone.press("KEYCODE_BACK")
             phone.press("KEYCODE_HOME")
-            manager.removeAllDynamicShortcuts()
         }
     }
 
