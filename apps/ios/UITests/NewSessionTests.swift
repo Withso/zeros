@@ -42,10 +42,10 @@ final class NewSessionTests: SessionCase {
         XCTAssertTrue(project.waitForExistence(timeout: 5))
         project.tap()
         app.buttons["voice"].tap()
-        let speech = app.descendants(matching: .any)["voice-transcript"].firstMatch
+        let speech = app.descendants(matching: .any)["dictation-words"].firstMatch
         XCTAssertTrue(speech.waitForExistence(timeout: 5))
         XCTAssertTrue(speech.wait(for: \.label, toEqual: "Yes, switch them, and make the timing match the desktop", timeout: 8))
-        app.buttons["voice-done"].tap()
+        app.buttons["dictation-done"].tap()
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         XCTAssertEqual(field.value as? String, "Yes, switch them, and make the timing match the desktop")
         XCTAssertTrue(app.buttons["create-workspace"].isEnabled)
@@ -60,7 +60,8 @@ final class NewSessionTests: SessionCase {
         XCTAssertTrue(app.buttons["create-workspace"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
         entry.tap()
         entry.typeText("reply.")
-        XCTAssertEqual(entry.value as? String, "reply.")
+        let typed = expectation(for: NSPredicate(format: "value == %@", "reply."), evaluatedWith: entry)
+        wait(for: [typed], timeout: 5)
 
         func selection() throws -> NSRange {
             let measure = app.buttons["new-session-measure"]
@@ -85,7 +86,8 @@ final class NewSessionTests: SessionCase {
             throw Failure.invalidMeasurement
         }
         entry.typeText(" here")
-        XCTAssertEqual(entry.value as? String, "reply here.")
+        let inserted = expectation(for: NSPredicate(format: "value == %@", "reply here."), evaluatedWith: entry)
+        wait(for: [inserted], timeout: 5)
         XCTAssertEqual(try selection(), NSRange(location: 10, length: 0))
         XCTAssertEqual(tile.value as? String, "Photo")
         return tile
@@ -96,19 +98,93 @@ final class NewSessionTests: SessionCase {
         let entry = open(app)
         let tile = try prepareDictation(app, entry: entry)
         app.buttons["voice"].tap()
-        let speech = app.descendants(matching: .any)["voice-transcript"].firstMatch
-        let phrase = "Yes, switch them, and make the timing match the desktop"
+        let speech = app.staticTexts["dictation-words"]
         let preview = "reply here yes, switch them, and make the timing match the desktop."
         XCTAssertTrue(speech.waitForExistence(timeout: 5))
-        XCTAssertTrue(speech.wait(for: \.label, toEqual: phrase, timeout: 8))
-        XCTAssertTrue(app.buttons["voice-done"].isHittable)
+        XCTAssertTrue(speech.wait(for: \.label, toEqual: preview, timeout: 8))
+        XCTAssertTrue(app.buttons["dictation-done"].isHittable && tile.exists)
+        XCTAssertEqual(tile.value as? String, "Photo")
         close(app)
         let saved = app.buttons.matching(NSPredicate(format: "label == %@ AND value == %@", "New Workspace", preview))
         XCTAssertTrue(saved.firstMatch.waitForExistence(timeout: 5))
         try checkEditor(app, open(app), preview)
         XCTAssertTrue(tile.exists)
         XCTAssertEqual(tile.value as? String, "Photo")
-        XCTAssertFalse(app.buttons["voice-cancel"].exists)
+        XCTAssertFalse(app.buttons["dictation-cancel"].exists)
+    }
+
+    @MainActor func testInlineDictationAtTheCaretWithAPhoto() throws {
+        let app = home(["-fixture-voice", "-fixture-new-attachments", "-fixture-new-typing"])
+        let mic = app.buttons["home-voice"]
+        XCTAssertTrue(mic.waitForExistence(timeout: 10))
+        mic.tap()
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        let speech = composer.staticTexts["dictation-words"]
+        let cancel = composer.buttons["dictation-cancel"], done = composer.buttons["dictation-done"]
+        let phrase = "Yes, switch them, and make the timing match the desktop"
+        XCTAssertTrue(speech.waitForExistence(timeout: 5))
+        XCTAssertTrue(speech.wait(for: \.label, toEqual: phrase, timeout: 8))
+        cancel.tap()
+        let entry = app.descendants(matching: .any)["workspace-draft"].firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        XCTAssertEqual(entry.value as? String, "")
+        let tile = try prepareDictation(app, entry: entry)
+        let send = app.buttons["create-workspace"]
+        let preview = "reply here yes, switch them, and make the timing match the desktop."
+
+        func checkSpeech(_ words: String, shot: String) {
+            XCTAssertTrue(speech.waitForExistence(timeout: 5))
+            XCTAssertTrue(speech.wait(for: \.label, toEqual: words, timeout: 8))
+            XCTAssertFalse(app.descendants(matching: .any)["voice-transcript"].firstMatch.exists)
+            XCTAssertTrue(composer.descendants(matching: .any)["attachment"].firstMatch.exists)
+            XCTAssertEqual(tile.value as? String, "Photo")
+            XCTAssertTrue(composer.staticTexts["dictation-time"].exists)
+            XCTAssertFalse(send.exists)
+            for button in [cancel, done] {
+                XCTAssertTrue(button.isHittable)
+                XCTAssertGreaterThanOrEqual(button.frame.width, 44)
+                XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+            }
+            shoot(app, shot, settled: composer)
+        }
+
+        app.buttons["voice"].tap()
+        checkSpeech(preview, shot: "new-inline-speaking")
+        XCTAssertLessThan(speech.frame.maxY, cancel.frame.minY)
+        cancel.tap()
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        XCTAssertEqual(entry.value as? String, "reply here.")
+        XCTAssertTrue(tile.exists)
+        app.buttons["voice"].tap()
+        XCTAssertTrue(speech.waitForExistence(timeout: 5))
+        XCTAssertTrue(speech.wait(for: \.label, toEqual: preview, timeout: 8))
+        done.tap()
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        XCTAssertEqual(entry.value as? String, preview)
+        XCTAssertTrue(send.isEnabled && tile.exists)
+        XCTAssertEqual(tile.value as? String, "Photo")
+        entry.typeText(" today")
+        let saved = "reply here yes, switch them, and make the timing match the desktop today."
+        XCTAssertEqual(entry.value as? String, saved)
+        close(app)
+        XCTAssertEqual(app.buttons["New Workspace"].value as? String, saved)
+        app.terminate()
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launchForTest()
+        let menu = app.buttons["home-plus-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Continue draft"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["New Workspace"].value as? String, saved)
+        menu.tap()
+        app.buttons["Dictate a new workspace"].tap()
+        checkSpeech(saved + " " + phrase, shot: "new-inline-speaking-largest")
+        cancel.tap()
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        try checkEditor(app, entry, saved)
+        XCTAssertTrue(tile.exists)
+        XCTAssertEqual(tile.value as? String, "Photo")
+        entry.typeText(" More")
+        XCTAssertEqual(entry.value as? String, saved + " More")
     }
 
     @MainActor private func chooseProject(_ app: XCUIApplication) {
@@ -259,15 +335,25 @@ final class NewSessionTests: SessionCase {
         send.tap()
         let pick = app.buttons["Pick another"]
         XCTAssertTrue(pick.waitForExistence(timeout: 15))
-        XCTAssertTrue(app.staticTexts["Codex isn’t set up for Example organization."].exists)
-        XCTAssertEqual(field.value as? String, "keep my choice")
-        XCTAssertFalse(send.isEnabled)
+        let card = app.buttons["pending-card"]
+        XCTAssertEqual(card.label, "keep my choice, Codex isn’t set up for Example organization.")
+        XCTAssertEqual(app.buttons.matching(identifier: "pending-card").count, 1)
+        XCTAssertFalse(app.staticTexts["Waiting for a model"].exists)
+        XCTAssertFalse(send.exists)
+        XCTAssertFalse(app.buttons["retry-create"].exists)
         shoot(app, "new-unavailable-agent", settled: pick)
         pick.tap()
         row(app, "Claude Code").tap()
-        XCTAssertTrue(options.label.contains("Claude Code"))
-        XCTAssertTrue(send.isEnabled)
-        send.tap()
+        let check = app.buttons["retry-create"]
+        XCTAssertTrue(check.waitForExistence(timeout: 5))
+        XCTAssertTrue(check.isEnabled)
+        XCTAssertTrue(card.label.contains("keep my choice"))
+        XCTAssertTrue(app.staticTexts["Claude Code"].exists)
+        XCTAssertFalse(pick.exists)
+        XCTAssertFalse(card.label.contains("Codex") || card.label.contains("branch"))
+        XCTAssertFalse(app.buttons["session-title"].exists)
+        shoot(app, "after-agent-selected", settled: check)
+        check.tap()
         XCTAssertTrue(app.buttons["session-title"].waitForExistence(timeout: 15))
         expectSent("keep my choice", in: app)
     }
@@ -379,7 +465,7 @@ final class NewSessionTests: SessionCase {
             app.typeKey("c", modifierFlags: .command)
         }) else { return }
         guard press(from: "focused 0 16 copied", to: "focused 16 0 copied", {
-            app.typeKey(.rightArrow, modifierFlags: [])
+            field.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
         }) else { return }
         app.typeKey("v", modifierFlags: .command)
         XCTAssertEqual(field.value as? String, "keep these wordskeep these words")
@@ -434,7 +520,7 @@ final class NewSessionTests: SessionCase {
         let app = home(["-fixture-voice"])
         XCTAssertTrue(app.buttons["home-voice"].waitForExistence(timeout: 10))
         app.buttons["home-voice"].tap()
-        let cancel = app.buttons["voice-cancel"]
+        let cancel = app.buttons["dictation-cancel"]
         XCTAssertTrue(cancel.waitForExistence(timeout: 5))
         cancel.tap()
         let entry = app.descendants(matching: .any)["workspace-draft"].firstMatch
@@ -715,5 +801,538 @@ extension NewSessionTests {
             XCTAssertTrue(expand.wait(for: \.label, toEqual: "Expand message", timeout: 5))
         }
         close(app)
+    }
+}
+
+extension NewSessionTests {
+    @MainActor private func begin(_ app: XCUIApplication, words: String, photo: Bool = false, hold: Bool = false) {
+        let field = open(app)
+        if app.buttons["repository-chip"].exists { chooseProject(app) }
+        if !words.isEmpty {
+            field.tap()
+            field.typeText(words)
+            let complete = NSPredicate(format: "identifier == 'workspace-draft' AND value == %@", words)
+            XCTAssertTrue(app.descendants(matching: .any).matching(complete).firstMatch.waitForExistence(timeout: 5))
+            XCTAssertEqual(field.value as? String, words)
+        }
+        let send = app.buttons["create-workspace"]
+        if photo {
+            app.buttons["add-attachment"].tap()
+            app.buttons["Photos"].tap()
+            XCTAssertTrue(app.buttons["remove-attachment"].waitForExistence(timeout: 5))
+        }
+        if words.isEmpty && !photo { XCTAssertFalse(send.isEnabled) }
+        else { XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: true, timeout: 5)) }
+        if hold {
+            send.press(forDuration: 1)
+            let create = app.buttons["Create without sending"]
+            XCTAssertTrue(create.waitForExistence(timeout: 5))
+            shoot(app, words.isEmpty ? "after-hold-empty" : "after-hold-draft")
+            create.tap()
+        } else { send.tap() }
+    }
+
+    @MainActor func testHeldUploadKeepsTypingAndSelectionThroughReleaseAndRelaunch() throws {
+        let app = home(["-fixture-new-attachments", "-fixture-start-upload"])
+        begin(app, words: "Check this photo", photo: true)
+        let gate = app.buttons["start-upload"]
+        XCTAssertTrue(gate.wait(for: \.label, toEqual: "held", timeout: 15))
+        XCTAssertTrue(app.buttons["session-title"].waitForExistence(timeout: 10))
+        if app.buttons["composer-field"].exists { app.buttons["composer-field"].tap() }
+        let entry = app.textViews["composer-text"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        let measure = app.buttons["start-selection"]
+        let words = String(repeating: "read the whole file ", count: 9) + "review every change."
+        XCTAssertEqual(words.count, 200)
+        entry.typeText(words)
+        XCTAssertEqual(gate.label, "held")
+        for reading in 1...2 {
+            XCTAssertEqual(entry.value as? String, words)
+            XCTAssertTrue(entry.value(forKey: "hasKeyboardFocus") as? Bool == true)
+            measure.tap()
+            XCTAssertTrue(measure.wait(for: \.label, toEqual: "\(reading) 200 0 200 200 true", timeout: 5))
+            shoot(app, reading == 1 ? "after-photo-held" : "after-photo-sent")
+            if reading == 1 {
+                gate.tap()
+                XCTAssertTrue(gate.wait(for: \.label, toEqual: "released", timeout: 5))
+                expectSent("Check this photo", in: app)
+            }
+        }
+        let saved = try XCTUnwrap(measure.value as? String)
+        let id = String(saved.prefix(36))
+        XCTAssertNotNil(UUID(uuidString: id))
+        XCTAssertEqual(saved, id + " " + words)
+        app.terminate()
+        app.launchForTest()
+        XCTAssertTrue(measure.waitForExistence(timeout: 10))
+        XCTAssertEqual(measure.value as? String, saved)
+        XCTAssertNotEqual(app.buttons["New Workspace"].value as? String, words)
+        shoot(app, "after-photo-restored")
+    }
+
+    @MainActor func testEmptyStartReopenedBeforeFirstSendKeepsNotice() {
+        let app = home(["-fixture-create-notice"])
+        begin(app, words: "", hold: true)
+        XCTAssertTrue(app.buttons["session-title"].waitForExistence(timeout: 15))
+        app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
+        let row = app.buttons["workspace-99999999-aaaa-4999-8999-000000000001"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        XCTAssertTrue(app.buttons["session-title"].waitForExistence(timeout: 10))
+        if app.buttons["composer-field"].exists { app.buttons["composer-field"].tap() }
+        let field = app.textViews["composer-text"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("Read this project")
+        app.buttons["composer-send"].tap()
+        expectSent("Read this project", in: app)
+        let lines = app.staticTexts.matching(identifier: "skipped-submodules")
+        XCTAssertTrue(lines.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(lines.count, 1)
+        shoot(app, "after-reopened-notice")
+    }
+
+    @MainActor func testEmptyAndDraftOnlyStartsDoNotQueue() {
+        for words in ["", "Leave this here"] {
+            let app = home(["-fixture-new-attachments", "-fixture-slow-create"])
+            begin(app, words: words, photo: !words.isEmpty, hold: true)
+            let pill = app.descendants(matching: .any)["creating-pill"].firstMatch
+            XCTAssertTrue(pill.waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["pending-card"].exists)
+            XCTAssertFalse(app.staticTexts["message-text"].exists)
+            if !words.isEmpty {
+                XCTAssertEqual(app.textViews["pending-composer"].value as? String, words)
+                XCTAssertTrue(app.buttons["remove-attachment"].exists)
+            }
+            shoot(app, words.isEmpty ? "after-empty" : "after-draft-only")
+            app.terminate()
+        }
+    }
+
+    @MainActor func testEmptyDeniedStartKeepsCheckWhilePreparing() {
+        let app = home(["-fixture-start-denied"])
+        begin(app, words: "", hold: true)
+        let check = app.buttons["retry-create"]
+        XCTAssertTrue(check.waitForExistence(timeout: 10))
+        XCTAssertTrue(check.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        check.tap()
+        XCTAssertTrue(app.staticTexts["Preparing the Cloud Computer…"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons.matching(identifier: "retry-create").count, 1)
+        XCTAssertTrue(check.isEnabled)
+        XCTAssertFalse(app.buttons["pending-card"].exists)
+    }
+
+    @MainActor func testDeniedStartRequiresCheckAfterOfflineRelaunch() {
+        let app = home(["-fixture-start-denied"])
+        begin(app, words: "Wait for my check")
+        let check = app.buttons["retry-create"]
+        XCTAssertTrue(check.waitForExistence(timeout: 10))
+        app.terminate()
+        app.launchArguments = ["-fixture-account", "-fixture-opening-reconnect"]
+        app.launchForTest()
+        let start = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'starting-'")).firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        start.tap()
+        XCTAssertTrue(check.waitForExistence(timeout: 5))
+        XCTAssertFalse(check.isEnabled)
+        shoot(app, "after-denial-offline")
+        app.buttons["opening-event"].tap()
+        XCTAssertTrue(check.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertFalse(app.buttons["session-title"].exists)
+        shoot(app, "after-denial-reconnected")
+        check.tap()
+        expectSent("Wait for my check", in: app)
+    }
+
+    @MainActor func testOfflineStartsAndOrderedFollowUpsSurviveRelaunch() {
+        let app = home(["-fixture-opening-reconnect", "-fixture-new-paste"])
+        begin(app, words: "One")
+        let card = app.buttons["pending-card"]
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        XCTAssertTrue(card.label.contains("Waiting for connection"))
+        XCTAssertEqual(card.label, "One, Waiting for connection")
+        XCTAssertFalse(app.descendants(matching: .any)["Paste"].firstMatch.exists)
+        app.buttons["pending-composer"].tap()
+        app.textViews["pending-composer"].typeText("Next")
+        app.buttons["send"].tap()
+        XCTAssertTrue(card.label.hasPrefix("One, Next, "))
+        XCTAssertEqual(card.label, "One, Next, Waiting for connection")
+        shoot(app, "after-offline")
+        app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
+        begin(app, words: "Two")
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        XCTAssertTrue(card.label.hasPrefix("Two, "))
+        app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
+        let starts = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'starting-'"))
+        XCTAssertTrue(starts.element(boundBy: 1).waitForExistence(timeout: 5))
+        XCTAssertEqual(starts.count, 2)
+        let first = starts.element(boundBy: 1).identifier
+        shoot(app, "after-two-starts")
+        app.terminate()
+        app.launchArguments.removeAll { $0 == "-fixture-new-paste" }
+        app.launchForTest()
+        XCTAssertTrue(app.buttons[first].waitForExistence(timeout: 10))
+        app.buttons[first].tap()
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        XCTAssertTrue(card.label.hasPrefix("One, Next, Waiting for connection"))
+        shoot(app, "after-offline-restored")
+        app.buttons["opening-event"].tap()
+        XCTAssertTrue(app.buttons["session-title"].waitForExistence(timeout: 20))
+        expectSent("One", in: app)
+        XCTAssertFalse(app.descendants(matching: .any)["Paste"].firstMatch.exists)
+        app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
+        for number in 1...2 {
+            let row = app.buttons["workspace-99999999-aaaa-4999-8999-00000000000\(number)"]
+            XCTAssertTrue(row.waitForExistence(timeout: 20))
+        }
+        XCTAssertEqual(starts.count, 0)
+        shoot(app, "after-reconnected")
+    }
+
+    @MainActor func testUncertainStartShowsTheWholeMessageAndRetryAtLargestText() throws {
+        let app = home(["-fixture-create-unreachable", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        let words = "Plan the next change"
+        begin(app, words: words)
+        let card = app.buttons["pending-card"]
+        let retry = app.buttons["retry-create"]
+        XCTAssertTrue(card.wait(for: \.label, toEqual: words + ", Not sure if it was made", timeout: 10))
+        XCTAssertTrue(retry.wait(for: \.label, toEqual: "Check again", timeout: 5))
+        XCTAssertTrue(card.isHittable && retry.isHittable && retry.isEnabled)
+        XCTAssertGreaterThanOrEqual(retry.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(retry.frame.minY, card.frame.maxY)
+        XCTAssertLessThanOrEqual(retry.frame.maxY, app.buttons["pending-composer"].frame.minY)
+        shoot(app, "after-retry-largest", settled: retry)
+        // The button's combined label still contains every word when its preview is truncated.
+        try app.performAccessibilityAudit(for: .textClipped)
+        retry.tap()
+        expectSent(words, in: app)
+        XCTAssertFalse(card.exists || retry.exists)
+    }
+
+    @MainActor private func checkWaitingGap(_ app: XCUIApplication, card: XCUIElement) {
+        let field = app.buttons["pending-composer"]
+        XCTAssertTrue(field.isHittable && card.isHittable)
+        XCTAssertGreaterThanOrEqual(field.frame.height, 44)
+        // The closed field centers its touch target in a row at least 48 points high.
+        let top = field.frame.midY - max(48, field.frame.height) / 2
+        XCTAssertEqual(top - card.frame.maxY, 8, accuracy: 1)
+    }
+
+    @MainActor func testCreatingAtLargestTextKeepsTheCardAboveTheField() {
+        let app = home(["-fixture-slow-create", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        begin(app, words: "Read this project")
+        let card = app.buttons["pending-card"]
+        XCTAssertTrue(card.wait(for: \.label, toEqual: "Read this project, Creating the workspace…", timeout: 10))
+        checkWaitingGap(app, card: card)
+        shoot(app, "after-creating-largest", settled: card)
+    }
+
+    @MainActor func testPreparingSlowAndUnreadableSubmodules() {
+        for option in ["-fixture-create-preparing", "-fixture-create-notice", "-fixture-slow-create"] {
+            let app = home([option])
+            begin(app, words: "Read this project")
+            let card = app.buttons["pending-card"]
+            switch option {
+            case "-fixture-create-notice":
+                expectSent("Read this project", in: app)
+                let lines = app.staticTexts.matching(identifier: "skipped-submodules")
+                XCTAssertTrue(lines.firstMatch.waitForExistence(timeout: 5))
+                XCTAssertEqual(lines.count, 1)
+                XCTAssertEqual(lines.firstMatch.label, "Skipped 2 submodules it can’t read")
+                XCTAssertFalse(app.staticTexts["legacy notice"].exists)
+                XCTAssertFalse(card.exists)
+                shoot(app, "after-skipped-submodules")
+            case "-fixture-create-preparing":
+                XCTAssertTrue(card.wait(for: \.label, toEqual: "Read this project, Preparing the Cloud Computer…", timeout: 10))
+                shoot(app, "after-preparing")
+            default:
+                XCTAssertTrue(card.wait(for: \.label, toEqual: "Read this project, Creating the workspace…", timeout: 10))
+                XCTAssertTrue(app.buttons["stop"].isHittable)
+                shoot(app, "after-creating")
+                XCTAssertTrue(card.wait(for: \.label, toEqual: "Read this project, It takes longer than usual…", timeout: 95))
+                XCTAssertFalse(app.buttons["retry-create"].exists)
+                XCTAssertTrue(app.buttons["stop"].isHittable)
+                checkWaitingGap(app, card: card)
+                shoot(app, "after-long-wait")
+                app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
+                let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'starting-'")).firstMatch
+                XCTAssertTrue(row.waitForExistence(timeout: 5))
+                row.tap()
+                XCTAssertTrue(card.wait(for: \.label, toEqual: "Read this project, It takes longer than usual…", timeout: 5))
+                app.terminate()
+                app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+                app.launchForTest()
+                XCTAssertTrue(row.waitForExistence(timeout: 10))
+                row.tap()
+                XCTAssertTrue(card.wait(for: \.label, toEqual: "Read this project, It takes longer than usual…", timeout: 5))
+                XCTAssertTrue(card.isHittable)
+                checkWaitingGap(app, card: card)
+                shoot(app, "after-long-wait-largest", settled: card)
+            }
+            app.terminate()
+        }
+    }
+}
+
+extension NewSessionTests {
+    @MainActor private func checkPendingActions(_ app: XCUIApplication, _ left: String, _ right: String,
+                                                sendEnabled: Bool = true, line: UInt = #line) {
+        for id in ["voice", "stop", "send"] {
+            let button = app.buttons[id]
+            guard id == left || id == right else {
+                XCTAssertFalse(button.exists, id, line: line)
+                continue
+            }
+            XCTAssertTrue(button.waitForExistence(timeout: 5), id, line: line)
+            let enabled = id != "send" || sendEnabled
+            XCTAssertEqual(button.isEnabled, enabled, id, line: line)
+            if enabled { XCTAssertTrue(button.isHittable, id, line: line) }
+            XCTAssertGreaterThanOrEqual(button.frame.width, 44, id, line: line)
+            XCTAssertGreaterThanOrEqual(button.frame.height, 44, id, line: line)
+        }
+        XCTAssertLessThanOrEqual(app.buttons[left].frame.maxX, app.buttons[right].frame.minX, line: line)
+    }
+
+    @MainActor func testWaitingSpeechKeepsPhotoAndWordsOutOfTheQueue() {
+        let app = home(["-fixture-opening-reconnect", "-fixture-voice", "-fixture-new-attachments"])
+        begin(app, words: "First")
+        let card = app.buttons["pending-card"]
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        app.buttons["pending-composer"].tap()
+        let field = app.textViews["pending-composer"]
+        field.typeText("reply")
+        app.buttons["add-attachment"].tap()
+        app.buttons["Photos"].tap()
+        let tile = app.descendants(matching: .any)["attachment"].firstMatch
+        XCTAssertTrue(tile.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["send"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        checkPendingActions(app, "voice", "send")
+        let preview = "reply yes, switch them, and make the timing match the desktop"
+        for action in ["dictation-cancel", "dictation-done"] {
+            app.buttons["voice"].tap()
+            let speech = app.staticTexts["dictation-words"]
+            XCTAssertTrue(speech.waitForExistence(timeout: 5))
+            XCTAssertTrue(speech.wait(for: \.label, toEqual: preview, timeout: 8))
+            XCTAssertEqual(tile.value as? String, "Photo")
+            XCTAssertFalse(app.buttons["send"].exists)
+            if action == "dictation-done" { shoot(app, "after-dictation", settled: speech) }
+            app.buttons[action].tap()
+            let text = action == "dictation-cancel" ? "reply" : preview
+            let restored = expectation(for: NSPredicate(format: "value == %@", text), evaluatedWith: field)
+            wait(for: [restored], timeout: 5)
+            XCTAssertEqual(card.label, "First, Waiting for connection")
+        }
+        app.buttons["voice"].tap()
+        let speech = app.staticTexts["dictation-words"]
+        XCTAssertTrue(speech.waitForExistence(timeout: 5))
+        let kept = preview + " yes, switch them, and make the timing match the desktop"
+        XCTAssertTrue(speech.wait(for: \.label, toEqual: kept, timeout: 8))
+        app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'starting-'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, kept)
+        XCTAssertEqual(tile.value as? String, "Photo")
+        app.terminate()
+        app.launchForTest()
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, kept)
+        XCTAssertEqual(tile.value as? String, "Photo")
+        XCTAssertEqual(card.label, "First, Waiting for connection")
+        checkPendingActions(app, "voice", "send")
+        shoot(app, "after-dictation-restored", settled: field)
+    }
+}
+
+extension NewSessionTests {
+    @MainActor func testFirstMessageMovesIntoRunningSession() {
+        let app = home(["-fixture-working-after-send", "-fixture-stop-pending"])
+        begin(app, words: "Check this project")
+        expectSent("Check this project", in: app)
+        let running = app.descendants(matching: .any)["session-live"].firstMatch
+        XCTAssertTrue(running.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["queue-card"].exists || app.buttons["pending-card"].exists)
+        XCTAssertTrue(app.buttons["session-title"].exists)
+        let activity = running.label
+        XCTAssertTrue(activity.hasPrefix("Thinking") && activity.contains("second"), activity)
+        XCTAssertFalse(activity.contains("hour"), activity)
+        shoot(app, "after-agent-started", settled: running)
+    }
+
+    @MainActor func testShortFollowUpWhileCreatingAndTwoStartsOnHome() {
+        let app = home(["-fixture-slow-create"])
+        begin(app, words: "Check this project")
+        let card = app.buttons["pending-card"]
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        let more = app.buttons["More"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        XCTAssertTrue(app.buttons["In-between messages"].waitForExistence(timeout: 5))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)).tap()
+        app.buttons["pending-composer"].tap()
+        let entry = app.textViews["pending-composer"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        checkPendingActions(app, "voice", "stop")
+        entry.typeText("T")
+        checkPendingActions(app, "stop", "send")
+        shoot(app, "after-first-letter", settled: entry)
+        entry.typeText(XCUIKeyboardKey.delete.rawValue)
+        checkPendingActions(app, "voice", "stop")
+        entry.typeText("Then run tests")
+        XCTAssertEqual(entry.value as? String, "Then run tests")
+        XCTAssertTrue(app.buttons["stop"].isHittable && app.buttons["send"].isHittable)
+        checkPendingActions(app, "stop", "send")
+        shoot(app, "after-typing-follow-up", settled: entry)
+        app.buttons["send"].tap()
+        XCTAssertTrue(card.wait(for: \.label, toEqual: "Check this project, Then run tests, Creating the workspace…", timeout: 5))
+        checkPendingActions(app, "voice", "stop")
+        shoot(app, "after-short-follow-up", settled: card)
+        let back = app.navigationBars.firstMatch.buttons.element(boundBy: 0)
+        back.tap()
+        let starts = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'starting-'"))
+        XCTAssertTrue(starts.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(starts.count, 1)
+        shoot(app, "after-first-on-home", settled: starts.firstMatch)
+        begin(app, words: "A second project")
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        back.tap()
+        XCTAssertTrue(starts.element(boundBy: 1).waitForExistence(timeout: 5))
+        XCTAssertEqual(starts.count, 2)
+        shoot(app, "after-both-on-home", settled: starts.firstMatch)
+    }
+}
+
+extension NewSessionTests {
+    @MainActor func testStopDuringPreparationAndCreateAgain() {
+        let app = home(["-fixture-create-preparing", "-fixture-voice", "-fixture-new-attachments"])
+        begin(app, words: "First")
+        let card = app.buttons["pending-card"]
+        XCTAssertTrue(card.wait(for: \.label, toEqual: "First, Preparing the Cloud Computer…", timeout: 10))
+        checkPendingActions(app, "voice", "stop")
+        app.buttons["add-attachment"].tap()
+        app.buttons["Photos"].tap()
+        let tile = app.descendants(matching: .any)["attachment"].firstMatch
+        XCTAssertTrue(tile.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["send"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        checkPendingActions(app, "stop", "send")
+        shoot(app, "after-photo-follow-up", settled: tile)
+        app.buttons["remove-attachment"].tap()
+        XCTAssertTrue(tile.waitForNonExistence(timeout: 5))
+        checkPendingActions(app, "voice", "stop")
+        app.buttons["pending-composer"].tap()
+        app.textViews["pending-composer"].typeText("Later")
+        let stop = app.buttons["stop"]
+        XCTAssertTrue(stop.isHittable)
+        XCTAssertGreaterThanOrEqual(stop.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(stop.frame.height, 44)
+        checkPendingActions(app, "stop", "send")
+        XCTAssertLessThan(stop.frame.midX, app.buttons["send"].frame.midX)
+        shoot(app, "after-stop-beside-send")
+        app.buttons["stop"].tap()
+        XCTAssertTrue(card.wait(for: \.label, toEqual: "First, Stopped, nothing was made", timeout: 10))
+        XCTAssertEqual(app.textViews["pending-composer"].value as? String, "Later")
+        checkPendingActions(app, "voice", "send", sendEnabled: false)
+        shoot(app, "after-stopped-before-start")
+        app.buttons["add-attachment"].tap()
+        app.buttons["Photos"].tap()
+        XCTAssertTrue(tile.waitForExistence(timeout: 5))
+        checkPendingActions(app, "voice", "send", sendEnabled: false)
+        app.buttons["voice"].tap()
+        let speech = app.staticTexts["dictation-words"]
+        XCTAssertTrue(speech.wait(for: \.label, toEqual: "Later yes, switch them, and make the timing match the desktop", timeout: 8))
+        XCTAssertEqual(tile.value as? String, "Photo")
+        app.buttons["dictation-cancel"].tap()
+        XCTAssertTrue(app.textViews["pending-composer"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.textViews["pending-composer"].value as? String, "Later")
+        XCTAssertEqual(card.label, "First, Stopped, nothing was made")
+        app.buttons["remove-attachment"].tap()
+        XCTAssertTrue(tile.waitForNonExistence(timeout: 5))
+        app.buttons["Create again"].tap()
+        expectSent("First", in: app)
+    }
+
+    @MainActor func testStopThenTerminateBeforeReply() {
+        let app = home(["-fixture-create-preparing", "-fixture-hold-workspace-stop"])
+        begin(app, words: "Keep on this phone")
+        let card = app.buttons["pending-card"]
+        XCTAssertTrue(card.wait(for: \.label, toEqual: "Keep on this phone, Preparing the Cloud Computer…", timeout: 10))
+        app.buttons["stop"].tap()
+        app.terminate()
+        app.launchArguments = ["-fixture-account", "-fixture-resume-base"]
+        app.launchForTest()
+        _ = open(app)
+        XCTAssertTrue(app.buttons["Create again"].waitForExistence(timeout: 15))
+        XCTAssertTrue(card.label.contains("Keep on this phone"))
+        XCTAssertFalse(app.buttons["session-title"].exists)
+        shoot(app, "after-stopped-relaunch")
+        app.buttons["close-new-session"].tap()
+        XCTAssertFalse(app.buttons["workspace-99999999-aaaa-4999-8999-000000000001"].exists)
+    }
+
+    @MainActor func testFailureAfterLeavingRestoresWordsAndFiles() {
+        let app = home(["-fixture-create-preparing", "-fixture-new-attachments"])
+        begin(app, words: "Read this file", photo: true)
+        XCTAssertTrue(app.buttons["pending-card"].wait(for: \.label, toEqual: "Read this file, Preparing the Cloud Computer…", timeout: 10))
+        app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
+        app.terminate()
+        app.launchArguments = ["-fixture-account", "-fixture-resume-failed"]
+        app.launchForTest()
+        XCTAssertTrue(app.buttons["New Workspace"].waitForExistence(timeout: 10))
+        let starts = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'starting-'"))
+        XCTAssertTrue(starts.firstMatch.waitForNonExistence(timeout: 10))
+        let field = open(app)
+        XCTAssertTrue(app.staticTexts["The workspace couldn’t be made."].waitForExistence(timeout: 10))
+        XCTAssertEqual(field.value as? String, "Read this file")
+        XCTAssertTrue(app.buttons["remove-attachment"].exists)
+        XCTAssertTrue(app.buttons["create-workspace"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        shoot(app, "after-failure-returned")
+    }
+
+    @MainActor func testFailureInChatKeepsItsOwnCard() {
+        let app = home(["-fixture-start-terminal"])
+        begin(app, words: "Keep my words")
+        let card = app.buttons["pending-card"]
+        XCTAssertTrue(card.wait(for: \.label, toEqual: "Keep my words, The workspace couldn’t be made", timeout: 10))
+        XCTAssertFalse(app.buttons["stop"].exists)
+        shoot(app, "after-failure-in-chat")
+        app.buttons["Try again"].tap()
+        expectSent("Keep my words", in: app)
+    }
+}
+
+extension NewSessionTests {
+    @MainActor func testStopFromMoreKeepsOneQueueAndUnsentWords() {
+        let app = home(["-fixture-create-preparing"])
+        begin(app, words: "First")
+        let card = app.buttons["pending-card"]
+        XCTAssertTrue(card.wait(for: \.label, toEqual: "First, Preparing the Cloud Computer…", timeout: 10))
+        app.buttons["pending-composer"].tap()
+        app.textViews["pending-composer"].typeText("Second")
+        app.buttons["send"].tap()
+        XCTAssertTrue(card.wait(for: \.label, toEqual: "First, Second, Preparing the Cloud Computer…", timeout: 5))
+        app.buttons["pending-composer"].tap()
+        app.textViews["pending-composer"].typeText("Still writing")
+        app.buttons["More"].tap()
+        XCTAssertTrue(app.buttons["In-between messages"].waitForExistence(timeout: 5))
+        let stop = app.buttons["stop-workspace"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 5))
+        shoot(app, "after-stop-menu", settled: stop)
+        stop.tap()
+        XCTAssertTrue(card.wait(for: \.label, toEqual: "First, Second, Stopped, nothing was made", timeout: 10))
+        XCTAssertEqual(app.textViews["pending-composer"].value as? String, "Still writing")
+        XCTAssertFalse(app.buttons["stop"].exists || app.buttons["retry-create"].exists)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == 'Create again'")).count, 1)
+        card.tap()
+        let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'queued-'"))
+        XCTAssertTrue(rows.element(boundBy: 1).waitForExistence(timeout: 5))
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows.element(boundBy: 0).label, "First")
+        XCTAssertEqual(rows.element(boundBy: 1).label, "Second")
+        XCTAssertEqual(app.buttons.matching(identifier: "pending-card").count, 1)
+        XCTAssertFalse(card.label.contains("First"))
+        shoot(app, "after-stopped-queue", settled: card)
     }
 }

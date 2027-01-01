@@ -26,6 +26,17 @@ struct SessionMessageView: View {
         .animation(.easeOut(duration: 0.2), value: isOnItsWay)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(isOnItsWay ? "outgoing-message" : "message")
+        if let notice = model.store.startNotice, let line = notice.line,
+           (notice.firstID ?? firstMessage) == message.id {
+            Text(verbatim: line).boardFont(14).foregroundStyle(ZerosColor.secondary)
+                .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 2)
+                .accessibilityIdentifier("skipped-submodules")
+        }
+    }
+
+    private var firstMessage: String? {
+        guard let page = model.chat.page, page.startsHere else { return nil }
+        return page.items.first { if case .message = $0 { true } else { false } }?.id
     }
 
     private func bubble(isLarge: Bool) -> some View {

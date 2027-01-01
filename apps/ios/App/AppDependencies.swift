@@ -15,6 +15,7 @@ nonisolated enum Route: Hashable, Codable {
     case createWorkspace(OrganizationKey)
     /// A new workspace's session while the workspace is made (Decision 8).
     case creating(OrganizationKey)
+    case starting(OrganizationKey, String)
     case workspace(ChatCacheKey.Workspace)
     case chat(ChatCacheKey)
 }
@@ -37,6 +38,8 @@ protocol ShellTransport: RepositoryIconReads, SessionTroubleRequests, WorkspaceA
     /// Creates a cloud workspace. The same key answers with the workspace a lost earlier try already made.
     func createWorkspace(_ owner: OrganizationKey, _ request: CloudWorkspaceCreateRequest, key: String) async throws
         -> CloudWorkspaceCreateReply
+    func createWorkspace(_ owner: OrganizationKey, intent: CloudCreateIntent,
+                         beforePost: @Sendable () throws -> Void) async throws -> CloudWorkspaceCreateReply
     /// Opens the workspace's bridge for live questions and approvals, without waking it.
     func openBridge(_ key: ChatCacheKey.Workspace) async throws -> any BridgeSocket
 }
@@ -44,6 +47,13 @@ protocol ShellTransport: RepositoryIconReads, SessionTroubleRequests, WorkspaceA
 /// Reading scripts in tests that never create a workspace or show a repository's icon. `@concurrent`, because an actor
 /// that takes one of these from here crashes as it is called when Xcode 27.0 built it.
 extension ShellTransport {
+    @concurrent nonisolated func createWorkspace(_ owner: OrganizationKey, intent: CloudCreateIntent,
+                                                 beforePost: @Sendable () throws -> Void) async throws -> CloudWorkspaceCreateReply {
+        guard let request = intent.request, let key = intent.key else { throw ShellError.mismatchedOwner }
+        try beforePost()
+        return try await createWorkspace(owner, request, key: key)
+    }
+
     @concurrent nonisolated func repositoryIcons(_ owner: OrganizationKey) async throws -> RepositoryIconList {
         throw ShellError.missingFixture
     }
@@ -420,6 +430,12 @@ final class OrganizationStores {
     let recovery: any SessionTroubleRequests
     /// The new workspace being written on Home, for this organization only.
     let newWorkspace: WorkspaceDraft
+    var startsActive = true
+    /// Tests can move the scheduled check without changing foreground or manual checks.
+    var startCheckDelay: Duration?
+    func resumeStarts() {
+        for item in newWorkspace.starts { item.check(in: self, automatic: true) }
+    }
     var recheckMembership: @MainActor () async -> Void = {}
     /// The account's own store: what lies in it goes at sign-out, and with an organization or workspace you lose.
     let cache: any AppCache
@@ -434,6 +450,10 @@ final class OrganizationStores {
         self.generation = generation
         self.cache = cache
         recovery = transport
+        #if DEBUG
+        // Keep the uncertain card available through the accessibility audit.
+        if transport is FixtureTransport, FixtureTransport.createUnreachable { startCheckDelay = .seconds(3_600) }
+        #endif
         newWorkspace = WorkspaceDraft(journal: cache, owner: key, writes: draftWrites)
         newWorkspace.loadDraft()
         let copy = SavedCopy(journal: cache, owner: key)
@@ -457,6 +477,13 @@ final class OrganizationStores {
         chats.mayAllow = { [weak self] chat in
             guard let self, organization() != nil, authorizes(.chat(chat)) else { return false }
             return mayWrite(in: chat.workspace) && workspaces.hasConfirmedSession(chat) && !workspaces.isClosed(chat)
+        }
+        workspaces.abandonedStart = { [weak newWorkspace] in newWorkspace?.abandoned.contains($0) == true }
+        workspaces.startChanged = { [weak self] id in
+            guard let self else { return }
+            for item in newWorkspace.starts where item.receipt.workspace?.workspaceID.lowercased() == id {
+                item.check(in: self, automatic: true)
+            }
         }
         workspaces.writingEnded = { [weak chats] in chats?.allowances.forget($0) }
         workspaces.chatEnded = { [weak chats] in chats?.allowances.forget($0) }
@@ -493,6 +520,8 @@ final class OrganizationStores {
         guard valid else { return false }
         switch route {
         case .createWorkspace(let owner), .creating(let owner): return owner == key
+        case .starting(let owner, let id):
+            return owner == key && (newWorkspace.starts.contains { $0.id == id } || newWorkspace.finished[id] != nil)
         case .workspace(let workspace):
             return key.workspace(workspace.workspaceID) == workspace && !workspaces.isRevoked(workspace.workspaceID)
         case .chat(let chat): return workspaces.session(chat) != nil || workspaces.isStarted(chat)

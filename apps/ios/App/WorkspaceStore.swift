@@ -31,6 +31,7 @@ final class WorkspaceStore {
     }
     private var confirmed: [String: Record] = [:]
     private var order: UInt64 = 0
+    private var emptyStarts: [ChatCacheKey.Workspace: String] = [:]
     private var sessionLists: [ChatCacheKey.Workspace: Resource<CloudChatListResult>] = [:]
     private var details: [ChatCacheKey.Workspace: Resource<WorkspaceDetail>] = [:]
     let repositories = Resource<RepositoryAvailability>()
@@ -104,6 +105,8 @@ final class WorkspaceStore {
     /// Changes the server spoke of that aren't read yet, and how long a burst of them gathers.
     @ObservationIgnored private var hints: [WorkspaceHint] = []
     @ObservationIgnored private var hintRead: Task<Void, Never>?
+    @ObservationIgnored var abandonedStart: (String) -> Bool = { _ in false }
+    @ObservationIgnored var startChanged: (String) -> Void = { _ in }
     @ObservationIgnored var gathering = Duration.seconds(1)
     /// The account's saved View menu, read before Home's first read so that read asks for what it shows.
     @ObservationIgnored private var viewRead: Task<Void, Never>?
@@ -121,7 +124,12 @@ final class WorkspaceStore {
     var missed: Bool { page(activeFilter)?.missed == true || home == .unavailable }
 
     /// A list without the teammates' workspaces you don't follow. As on the Mac these stay off Home; Search finds them.
-    private func homeRows(_ filter: ListFilter) -> [CloudWorkspaceDocument] { documents(filter).filter { ownership(of: $0) != nil } }
+    private func homeRows(_ filter: ListFilter) -> [CloudWorkspaceDocument] {
+        documents(filter).filter { row in
+            guard ownership(of: row) != nil else { return false }
+            return row.state != .known(.failed) || row.creatorUserId != owner.account.accountID || !abandonedStart(row.id)
+        }
+    }
 
     /// Whose work a workspace is, as on the Mac; nil for a teammate's that you neither follow nor pinned.
     private func ownership(of row: CloudWorkspaceDocument) -> WorkspaceOwner? {
@@ -207,6 +215,40 @@ final class WorkspaceStore {
     /// Home's groups under the View menu's choices.
     func groups(now: Date) -> [RowGroup<CloudWorkspaceDocument>] {
         RowGroups.sections(homeRows(shownFilter), in: homeView, organization: owner.organizationID, facts: facts, now: now)
+    }
+
+    enum HomeEntry {
+        case workspace(CloudWorkspaceDocument)
+        case start(WorkspaceStart)
+
+        var id: String {
+            switch self {
+            case .workspace(let row): row.id
+            case .start(let item): item.receipt.workspace?.workspaceID ?? item.id
+            }
+        }
+    }
+
+    func groups(now: Date, starts: [WorkspaceStart]) -> [RowGroup<HomeEntry>] {
+        let starts = starts.filter { !$0.awaitingDecision }
+        let known = Set(starts.compactMap { $0.receipt.workspace?.workspaceID })
+        let rows = homeRows(shownFilter).filter { !known.contains($0.id) }
+        let entries = starts.map(HomeEntry.start) + rows.map(HomeEntry.workspace)
+        let groups = RowGroups.sections(entries, in: homeView, organization: owner.organizationID, facts: { entry in
+            switch entry {
+            case .workspace(let row): return self.facts(row)
+            case .start(let item):
+                return RowFacts(name: String(localized: "New workspace"), repository: item.repository,
+                                status: .working, archived: false, pullRequests: [],
+                                updated: item.progress.since, created: item.progress.since)
+            }
+        }, now: now)
+        func ordered(_ group: RowGroup<HomeEntry>) -> RowGroup<HomeEntry> {
+            let pending = group.rows.filter { if case .start = $0 { true } else { false } }
+            let ready = group.rows.filter { if case .workspace = $0 { true } else { false } }
+            return RowGroup(key: group.key, rows: pending + ready, parts: group.parts.map(ordered))
+        }
+        return starts.isEmpty ? groups : groups.map(ordered)
     }
 
     /// The groups to put in order or hide.
@@ -323,6 +365,7 @@ final class WorkspaceStore {
                 let burst = hints
                 hints = []
                 let named = Set(burst.map { $0.workspaceID.lowercased() })
+                defer { for id in named { startChanged(id) } }
                 // A list on its way may have left before the change: it is waited for, then read again.
                 let reading = page?.loading == true
                 if !reading, named.count == 1, let only = named.first, !burst.contains(where: \.deleted), await reread(only) { continue }
@@ -691,13 +734,39 @@ final class WorkspaceStore {
         }
     }
 
+    func submit(_ intent: CloudCreateIntent, beforePost: @Sendable () throws -> Void = {}) async throws -> CloudWorkspaceCreateReply {
+        guard valid, intent.request?.organizationId == owner.organizationID else { throw ShellError.mismatchedOwner }
+        let reply = try await transport.createWorkspace(owner, intent: intent, beforePost: beforePost)
+        guard let request = intent.request, reply.workspace.creatorUserId == owner.account.accountID else {
+            throw ShellError.mismatchedOwner
+        }
+        try validate(reply.workspace, for: request)
+        return reply
+    }
+
+    func registerCreated(_ chat: ChatCacheKey) -> Bool {
+        guard canStartSession(in: chat.workspace), !isClosed(chat),
+              sessions(in: chat.workspace)?.value?.chatDeletions.contains(chat.chatID) != true else { return false }
+        if session(chat) == nil, started[chat] == nil { started[chat] = .empty }
+        return true
+    }
+
     /// Creates a cloud workspace and keeps its document, so it opens before Home's next read lists it.
     func create(_ request: CloudWorkspaceCreateRequest, key: String) async throws -> CloudWorkspaceDocument {
         guard valid, request.organizationId == owner.organizationID else { throw ShellError.mismatchedOwner }
         let reply = try await transport.createWorkspace(owner, request, key: key)
         guard valid else { throw CancellationError() }
         let row = reply.workspace
-        guard row.organizationId == owner.organizationID, !row.id.isEmpty else { throw ShellError.mismatchedOwner }
+        try validate(row, for: request)
+        order += 1
+        let creation = CloudWorkspaceDocument.instant(row.createdAt) ?? now()
+        confirmed[row.id] = Record(order: order, document: row,
+                                   activity: CloudWorkspaceDocument.instant(row.activeAt) ?? creation, creation: creation)
+        return row
+    }
+
+    private func validate(_ row: CloudWorkspaceDocument, for request: CloudWorkspaceCreateRequest) throws {
+        guard valid, row.organizationId == owner.organizationID, !row.id.isEmpty else { throw ShellError.mismatchedOwner }
         if let expected = request.projectId, let actual = row.projectId, expected != actual {
             throw ShellError.mismatchedOwner
         }
@@ -706,11 +775,6 @@ final class WorkspaceStore {
                   row.creatorUserId == owner.account.accountID, row.branch == head, row.baseBranch == request.baseBranch,
                   row.sourceExisting != false, (row.repositories?.count ?? 1) == 1 else { throw ShellError.mismatchedOwner }
         }
-        order += 1
-        let creation = CloudWorkspaceDocument.instant(row.createdAt) ?? now()
-        confirmed[row.id] = Record(order: order, document: row,
-                                   activity: CloudWorkspaceDocument.instant(row.activeAt) ?? creation, creation: creation)
-        return row
     }
 
     /// The agents a new workspace will offer, read from the most recently active workspace you created here that you can
@@ -782,6 +846,12 @@ final class WorkspaceStore {
                 throw error
             }
             try Task.checkCancellation()
+            // A workspace made without a prompt has no server chat or draft yet.
+            if reply.result.chats.isEmpty, let copy = self.savedReads {
+                let notice = try await copy.startNotice(key.workspaceID)
+                guard self.valid, !Task.isCancelled, !self.isRevoked(key.workspaceID) else { throw CancellationError() }
+                self.emptyStarts[key] = notice?.firstID == nil ? notice?.chatID : nil
+            } else { self.emptyStarts[key] = nil }
             let known = self.savedSessions.remove(key) == nil ? resource.value?.chatDeletions : nil
             let result = reply.result.following(resource.value)
             self.keep(result, in: key, removed: Set(result.chatDeletions).subtracting(known ?? []))
@@ -992,6 +1062,10 @@ final class WorkspaceStore {
             let earlier = ChatCacheKey(workspace: key, chatID: left)
             // A deleted session takes no more messages: what you wrote there goes on in the new one.
             if list.chatDeletions.contains(left) { drafts.move(from: earlier, to: chat) } else { chat = earlier }
+        } else if !fresh, current == nil, !hasSavedSessions(in: key),
+                  let list = sessions(in: key)?.value, list.chats.isEmpty,
+                  let id = emptyStarts[key], UUID(uuidString: id) != nil, !list.chatDeletions.contains(id) {
+            chat = ChatCacheKey(workspace: key, chatID: id)
         }
         if started[chat] == nil { started[chat] = .empty }
         return chat

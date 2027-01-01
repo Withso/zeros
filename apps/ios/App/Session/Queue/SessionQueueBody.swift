@@ -12,6 +12,7 @@ struct SessionQueueBody: View {
     let small: Bool
     /// Something that needs you stands above it: only one line.
     var oneLine = false
+    var openingID: String?
     /// What "Choose an agent" opens; `act` hears of it once you chose.
     var agents: SessionModelChoice?
     /// When opened from an error, folding returns to that error.
@@ -28,12 +29,12 @@ struct SessionQueueBody: View {
         return oneLine ? .line : small ? .small : .closed
     }
 
-    private var words: SessionQueueWords { SessionQueueWords(face, why: why, isFull: isFull) }
+    private var words: SessionQueueWords { SessionQueueWords(face, why: why, isFull: isFull, openingID: openingID) }
     private var single: SessionQueuedMessage? { messages.count == 1 && form == .closed ? messages.first : nil }
 
     var body: some View {
         Group {
-            if words.isReason && !opened && !oneLine {
+            if words.isReason && !opened && (!oneLine || (openingID != nil && openingID == face.first)) {
                 SessionWaitingCard(messages: messages.map(\.words), reason: words.line, isError: words.isBad,
                                    moving: words.loads, id: "queue-card", open: toggle) {
                     recovery
@@ -138,7 +139,7 @@ struct SessionQueueBody: View {
 }
 
 /// The card's title, with what stands under it.
-private struct SessionQueueHead: View {
+struct SessionQueueHead: View {
     enum Form {
         /// Only one line, under a card that needs you.
         case line
@@ -169,6 +170,7 @@ private struct SessionQueueHead: View {
     let form: Form
     let detail: Detail
     let chevron: Bool
+    var since: Date? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -221,9 +223,13 @@ private struct SessionQueueHead: View {
 
     private var reason: some View {
         HStack(spacing: 7) {
-            if words.loads { SessionQueueLoader(side: 12) }
+            if let since, words.loads { RunStream(phase: 0, since: since, side: 12) }
+            else if words.loads { SessionQueueLoader(side: 12) }
             // Why a workspace didn't start can take more than the screen at the largest text sizes.
             if words.isBad, typeSize.isAccessibilitySize { SessionLargeWords { line } } else { line }
+            if let since {
+                Text(since, style: .timer).boardFont(14).monospacedDigit().fixedSize().foregroundStyle(ZerosColor.secondary)
+            }
         }
     }
 

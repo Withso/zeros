@@ -44,6 +44,9 @@ struct SessionTitleMenu: View {
     /// version of the app can't read the workspace.
     static func words(_ model: SessionModel) -> (title: String, place: String, detail: String) {
         let repository = model.row?.repository.repositoryName ?? "", chat = model.listedChat.name
+        if model.store.startNotice != nil, model.row?.title == nil {
+            return (String(localized: "New workspace"), repository, "")
+        }
         if title(model).isEmpty || SessionTimelineState.current(model) == .empty { return (chat, title(model), repository) }
         return (title(model), repository, model.isAsleep && !model.isArchived ? String(localized: "Asleep") : chat)
     }

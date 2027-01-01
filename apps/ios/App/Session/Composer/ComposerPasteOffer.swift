@@ -65,6 +65,13 @@ import Observation
         }
     }
 
+    /// A workspace send can precede the chat's first clipboard check. Count the
+    /// current picture as seen, including when that check is still in flight.
+    func sentFromWorkspace() {
+        close()
+        _ = ask { offer, now in offer.seen = now.count }
+    }
+
     func close() {
         closes += 1
         if pending != nil { pending = nil }

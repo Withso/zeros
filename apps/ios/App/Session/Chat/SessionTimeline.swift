@@ -39,6 +39,7 @@ struct SessionTimeline: View {
             let workspaces = model.workspaces, workspace = model.workspace
             Task { await workspaces.loadSessions(in: workspace) }
         }
+        .task(id: model.key) { await store.loadStart() }
         .task(id: model.key) { await model.chat.follow(model) }
     }
 
