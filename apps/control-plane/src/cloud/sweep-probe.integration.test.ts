@@ -8,7 +8,7 @@ import { CloudV2Computers } from "./computer.js";
 import { postgresNotificationSubscription } from "../postgres-notifications.js";
 import { CLOUD_V2_IDLE_STOP_MS, CLOUD_V2_LIFECYCLE_CHANNEL, CloudV2Lifecycle, cloudV2CheckpointRetryDueTerm, cloudV2HealDueTerm, cloudV2LeasesDueTerm,
   cloudV2LifecycleDue, cloudV2MaintenanceWakeDueTerm, cloudV2ProviderStopDueTerm, type CloudV2LifecycleDeps } from "./lifecycle.js";
-import { CloudV2ReadyCopies, READY_COPY_EXPIRY_MS } from "./ready-copies.js";
+import { CloudV2ReadyCopies, READY_COPY_EXPIRY_MS, READY_COPY_RETRY_LIMIT } from "./ready-copies.js";
 import { CLOUD_V2_LIFECYCLE_NEXT_DUE_MS, CloudV2Store } from "./store.js";
 import { CloudV2SweepProbe, type CloudV2SweepCategory, type CloudV2SweepDue } from "./sweep-probe.js";
 import { sql } from "../sql-fragment.js";
@@ -348,6 +348,20 @@ suite("cloud sweep probe", () => {
       await copy({ state: "failed", machine_id: null, machine_deleted_at: new Date(), finished_at: new Date() });
       expect(await probe()).toEqual(only("readyCopies"));
       expect((await copies.unrecovered()).length).toBe(1);
+    });
+
+    it("reports a failed update beside an older build once only the clock passes its first wait, and not once it stopped", async () => {
+      const now = Date.now();
+      const failed = (generation: number) => copy({ generation, state: "failed", machine_id: null, machine_deleted_at: new Date(), stopped_at: null, finished_at: new Date(now), inputs: "a".repeat(64) });
+      await copy({ generation: 1 });
+      await failed(2);
+      expect(await probe(new Date(now + 59 * 60_000))).toEqual(NONE);
+      expect(await probe(new Date(now + 61 * 60_000))).toEqual(only("readyCopies"));
+      expect((await copies.failedUpdates(new Date(now + 61 * 60_000))).length).toBe(1);
+      for (let generation = 3; generation <= 1 + READY_COPY_RETRY_LIMIT; generation++) await failed(generation);
+      expect(await probe(new Date(now + 61 * 60_000))).toEqual(NONE);
+      await q("UPDATE cloud_v2_ready_copies SET manual_retry=true WHERE generation=4");
+      expect(await probe(new Date(now + 61 * 60_000))).toEqual(only("readyCopies"));
     });
 
     it("reports a project still waiting for a base that is now live", async () => {

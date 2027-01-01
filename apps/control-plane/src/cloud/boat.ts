@@ -129,11 +129,17 @@ const Inspected = z.object({ sandbox: z.object({ name: z.string().max(256).nulla
   // Its disk: whether it is hydrated, and the latest snapshot attempt of it.
   hydrated: z.boolean().optional().catch(undefined),
   lastSnapshotAttemptAt: z.string().datetime({ offset: true }).nullable().optional().catch(undefined),
-  lastSnapshotStatus: z.string().max(32).nullable().optional().catch(undefined) }).passthrough() }).passthrough();
+  lastSnapshotStatus: z.string().max(32).nullable().optional().catch(undefined),
+  // How far its restore is, and its last stop. Both only explain: another shape is left out, never an error.
+  hydration: z.object({ phase: z.string().regex(/^[a-z_]{1,32}$/), percent: z.number().int() }).nullable().optional().catch(undefined),
+  stop: z.object({ status: z.string().regex(/^[a-z_]{1,32}$/), requestedAt: z.string().datetime({ offset: true }).nullable().optional().catch(null) })
+    .nullable().optional().catch(undefined) }).passthrough() }).passthrough();
 /** What Boat says of a machine. `hydrated`, `snapshotAttemptAt` and `snapshotStatus` describe its disk: absent when
- * Boat did not say (boat-disk.ts then cannot tell). */
+ * Boat did not say (boat-disk.ts then cannot tell). `hydration` is its restore's step and percentage, where Boat gives one. `stop` is its last
+ * stop: pending, failing (its save failed and Boat tries again), completed, superseded or failed; `requestedAt` is when
+ * Boat accepted it, by Boat's clock, null once it ended. */
 export type BoatInspection = { cpus?: number; name: string | null; state: string; stoppedAt?: Date | null; snapshotAvailable?: boolean; dataExpiredAt?: Date | null;
-  hydrated?: boolean; snapshotAttemptAt?: Date | null; snapshotStatus?: string | null };
+  hydrated?: boolean; snapshotAttemptAt?: Date | null; snapshotStatus?: string | null; hydration?: string; stop?: { status: string; requestedAt: Date | null } };
 // Only count evidence for the sandbox we asked about. Inconsistent or new
 // formats leave the period provisional and never invalidate a disk read.
 function reportedCpus(sandbox: Record<string, unknown>, id: string): number | undefined {
@@ -348,7 +354,9 @@ export class BoatCloudV2Compute implements CloudV2Compute {
       ...(sandbox.dataExpiredAt ? { dataExpiredAt: new Date(sandbox.dataExpiredAt) } : {}),
       ...(sandbox.hydrated !== undefined ? { hydrated: sandbox.hydrated } : {}),
       ...(sandbox.lastSnapshotAttemptAt !== undefined ? { snapshotAttemptAt: sandbox.lastSnapshotAttemptAt ? new Date(sandbox.lastSnapshotAttemptAt) : null } : {}),
-      ...(sandbox.lastSnapshotStatus !== undefined ? { snapshotStatus: sandbox.lastSnapshotStatus } : {}) };
+      ...(sandbox.lastSnapshotStatus !== undefined ? { snapshotStatus: sandbox.lastSnapshotStatus } : {}),
+      ...(sandbox.hydration ? { hydration: `${sandbox.hydration.phase}:${sandbox.hydration.percent}%` } : {}),
+      ...(sandbox.stop ? { stop: { status: sandbox.stop.status, requestedAt: sandbox.stop.requestedAt ? new Date(sandbox.stop.requestedAt) : null } } : {}) };
   }
 
   async resume(sandboxId: string, ttlSeconds: number = CLOUD_V2_LEASE_SECONDS, size?: "large" | "default"): Promise<void> {

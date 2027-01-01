@@ -48,4 +48,89 @@ describe("stopping a machine so its archive holds its writes", () => {
     expect(sleeps.length).toBeGreaterThan(0);
     expect(await diskSettled(boat, (await boat.create({ kind: "base-build", key: "k2", name: "m2", env: {} })).sandboxId, wait)).toBe("settled");
   });
+
+  describe("with patience (a build: nobody waits on it)", () => {
+    const MINUTE = 60_000, total = (sleeps: number[]) => sleeps.reduce((sum, ms) => sum + ms, 0);
+
+    it("waits on while an attempt is really in progress for minutes, and stops once it completed", async () => {
+      const { boat, sandboxId, wait, sleeps } = await running();
+      boat.beginSnapshotAttempt(sandboxId, 70);
+      expect(await diskSettled(boat, sandboxId, { ...wait, patience: { leftMs: 15 * MINUTE } })).toBe("settled");
+      expect(total(sleeps)).toBeGreaterThan(3 * MINUTE);
+      boat.beginSnapshotAttempt(sandboxId, 70);
+      expect(await stopKeepingWrites(boat, sandboxId, { ...wait, patience: { leftMs: 15 * MINUTE } })).toMatchObject({ holds: true, failed: false });
+    });
+
+    it("waits for a machine that is hydrated minutes later", async () => {
+      const { boat, sandboxId, wait, sleeps } = await running();
+      boat.machine(sandboxId)!.hydrateReads = 60;
+      expect(await diskSettled(boat, sandboxId, { ...wait, patience: { leftMs: 15 * MINUTE } })).toBe("settled");
+      expect(total(sleeps)).toBeGreaterThan(2 * MINUTE);
+    });
+
+    it("waits while the machine is archiving for minutes, and while it is archived before its attempt completed", async () => {
+      const { boat, sandboxId, wait } = await running();
+      boat.archivingReads = 90;
+      expect(await stopKeepingWrites(boat, sandboxId, { ...wait, patience: { leftMs: 15 * MINUTE } })).toMatchObject({ holds: true, newAttempts: 1 });
+      const at = (ms: number) => new Date(ms), reads = [{ state: "running", at: 1, status: "completed" }, { state: "archived", at: 2, status: "in_progress" },
+        { state: "archived", at: 2, status: "completed" }];
+      const inspect = async () => { const read = reads.shift()!; return { name: null, state: read.state, hydrated: true, snapshotAttemptAt: at(read.at), snapshotStatus: read.status }; };
+      expect(await stopKeepingWrites({ inspect, stop: async () => {} }, "m", { ...wait, patience: { leftMs: MINUTE } })).toMatchObject({ holds: true, status: "completed" });
+    });
+
+    it("gives up at its limit, which every wait of one save shares", async () => {
+      const { boat, sandboxId, wait, sleeps } = await running(), patience = { leftMs: 2 * MINUTE };
+      boat.beginSnapshotAttempt(sandboxId);
+      expect(await diskSettled(boat, sandboxId, { ...wait, patience })).toBe("timeout");
+      expect(patience.leftMs).toBe(0);
+      expect(total(sleeps)).toBeLessThanOrEqual(2 * MINUTE + 30_000);
+      const spent = sleeps.length;
+      expect(await stopKeepingWrites(boat, sandboxId, { ...wait, patience })).toMatchObject({ holds: false, failed: true });
+      expect(total(sleeps.slice(spent))).toBeLessThanOrEqual(33_000);
+    });
+
+    it("counts an attempt that is only queued as one under way", async () => {
+      const { wait } = await running(), statuses = ["queued", "in_progress", "completed"];
+      const inspect = async () => ({ name: null, state: "running", hydrated: true, snapshotAttemptAt: new Date(1), snapshotStatus: statuses.shift()! });
+      expect(await diskSettled({ inspect }, "m", { ...wait, patience: { leftMs: MINUTE } })).toBe("settled");
+      expect(statuses).toEqual([]);
+    });
+
+    it("waits while Boat refuses the stop and tries its save again, and never calls such a stop good", async () => {
+      const { boat, sandboxId, wait } = await running();
+      boat.refuseNextStop = { reads: 60, then: "stops" };
+      expect(await stopKeepingWrites(boat, sandboxId, { ...wait, patience: { leftMs: 15 * MINUTE } })).toMatchObject({ holds: false, failed: true });
+      await boat.resume(sandboxId);
+      boat.refuseNextStop = { reads: 60, then: "failed" };
+      await expect(stopKeepingWrites(boat, sandboxId, { ...wait, patience: { leftMs: 15 * MINUTE } })).rejects.toMatchObject({ code: "provider_stop_incomplete" });
+    });
+
+    it("tells what each read said, so a wait that gives up can be explained", async () => {
+      const { boat, sandboxId, wait } = await running(), seen: unknown[] = [];
+      boat.beginSnapshotAttempt(sandboxId);
+      await diskSettled(boat, sandboxId, { ...wait, reads: 2, seen: read => { seen.push(read.snapshotStatus); } });
+      expect(seen).toEqual(["in_progress", "in_progress"]);
+    });
+  });
+
+  it("takes a refused stop as before without patience: unconfirmed at once", async () => {
+    const { boat, sandboxId, wait, sleeps } = await running();
+    boat.refuseNextStop = { reads: 60, then: "stops" };
+    await expect(stopKeepingWrites(boat, sandboxId, wait)).rejects.toMatchObject({ code: "provider_stop_incomplete" });
+    expect(sleeps).toEqual([]);
+  });
+
+  it("waits no longer than before without patience: a person's sleep, a restore and a refused boot", async () => {
+    const { boat, sandboxId, wait, sleeps } = await running();
+    boat.beginSnapshotAttempt(sandboxId, 31);
+    expect(await diskSettled(boat, sandboxId, wait)).toBe("timeout");
+    expect(sleeps).toEqual(Array(29).fill(1_000));
+    sleeps.length = 0;
+    boat.beginSnapshotAttempt(sandboxId);
+    expect(await stopKeepingWrites(boat, sandboxId, { ...wait, reads: 15, archiveReads: 12, archiveIntervalMs: 5_000 })).toMatchObject({ holds: false, failed: true });
+    expect(sleeps.slice(0, 15)).toEqual([...Array(14).fill(1_000), 300]);
+    const slow = await running();
+    slow.boat.archivingReads = 90;
+    await expect(stopKeepingWrites(slow.boat, slow.sandboxId, { ...slow.wait, reads: 15, archiveReads: 12, archiveIntervalMs: 5_000 })).rejects.toMatchObject({ code: "provider_stop_incomplete" });
+  });
 });

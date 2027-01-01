@@ -8,24 +8,45 @@
 import type { BoatInspection, CloudV2Compute } from "./boat.js";
 
 /** How long to wait, and how to sleep. Reads are Boat inspect calls. */
-export type BoatDiskWait = { sleep(ms: number): Promise<void>; reads?: number; intervalMs?: number };
+export type BoatDiskWait = { sleep(ms: number): Promise<void>; reads?: number; intervalMs?: number;
+  /** Where nobody waits (a build): how much longer than the reads to go on while Boat still restores, snapshots or
+   * archives, which takes minutes after a heavy setup. Used up by every wait it is passed to, so it bounds them together.
+   * Absent for a person's sleep, which never gets slower. */
+  patience?: { leftMs: number };
+  /** Every read, as it comes. */
+  seen?(inspected: BoatInspection): void };
 const SETTLE_READS = 30, SETTLE_INTERVAL_MS = 1_000;
 const ARCHIVE_READS = 30, ARCHIVE_INTERVAL_MS = 2_000;
+const PATIENT_INTERVAL_MS = 5_000;
 
 /** Whether Boat said anything of this machine's disk. */
 const known = (inspected: BoatInspection) => inspected.hydrated !== undefined && inspected.snapshotStatus !== undefined;
+
+/** Whether a snapshot attempt is under way. One that is only queued counts where patience can wait for it. */
+const attempting = (inspected: BoatInspection, wait: BoatDiskWait) =>
+  inspected.snapshotStatus === "in_progress" || !!wait.patience && inspected.snapshotStatus === "queued";
+
+/** Sleeps before another read: after one of the usual reads, then while patience lasts. False when both are used up. */
+async function another(wait: BoatDiskWait, read: number, reads: number, intervalMs: number): Promise<boolean> {
+  if (read < reads) { await wait.sleep(intervalMs); return true; }
+  const ms = Math.min(PATIENT_INTERVAL_MS, wait.patience?.leftMs ?? 0);
+  if (ms <= 0) return false;
+  wait.patience!.leftMs -= ms;
+  await wait.sleep(ms);
+  return true;
+}
 
 /** Waits (bounded) until Boat reports the machine hydrated with no snapshot attempt in progress. "unknown" when Boat
  * does not report its disk; "timeout" when it never settled within the wait. */
 export async function diskSettled(compute: Pick<CloudV2Compute, "inspect">, sandboxId: string, wait: BoatDiskWait): Promise<"settled" | "timeout" | "unknown"> {
   const reads = wait.reads ?? SETTLE_READS;
-  for (let read = 1; read <= reads; read++) {
+  for (let read = 1; ; read++) {
     const inspected = await compute.inspect(sandboxId);
+    wait.seen?.(inspected);
     if (!known(inspected)) return "unknown";
-    if (inspected.hydrated && inspected.snapshotStatus !== "in_progress") return "settled";
-    if (read < reads) await wait.sleep(wait.intervalMs ?? SETTLE_INTERVAL_MS);
+    if (inspected.hydrated && !attempting(inspected, wait)) return "settled";
+    if (!await another(wait, read, reads, wait.intervalMs ?? SETTLE_INTERVAL_MS)) return "timeout";
   }
-  return "timeout";
 }
 
 /** A stop's outcome. `holds`: exactly one snapshot attempt began after the last read before the stop, it completed, and
@@ -54,32 +75,41 @@ export async function stopKeepingWrites(compute: Pick<CloudV2Compute, "inspect" 
   // Before the stop: hydrated, with no attempt in progress, so the stop's own attempt is the one that saves the disk.
   let before: BoatInspection | null = null;
   const reads = wait.reads ?? SETTLE_READS;
-  for (let read = 1; read <= reads; read++) {
+  for (let read = 1; ; read++) {
     before = await compute.inspect(sandboxId);
+    wait.seen?.(before);
     if (before.state !== "running" && before.state !== "idle") break;
-    if (before.snapshotStatus !== "in_progress" && before.hydrated !== false) break;
-    if (read < reads) await wait.sleep(wait.intervalMs ?? SETTLE_INTERVAL_MS);
+    if (!attempting(before, wait) && before.hydrated !== false) break;
+    if (!await another(wait, read, reads, wait.intervalMs ?? SETTLE_INTERVAL_MS)) break;
   }
   const live = before?.state === "running" || before?.state === "idle";
   const since = before?.snapshotAttemptAt?.getTime() ?? null;
   // Gave up waiting: the stop lands on an attempt in progress, or on a machine still being restored.
-  let failed = live && (before?.snapshotStatus === "in_progress" || before?.hydrated === false);
+  let failed = live && (!!before && attempting(before, wait) || before?.hydrated === false);
   await compute.stop(sandboxId);
   const attempts = new Set<number>();
   const archiveReads = (wait.archiveReads ?? ARCHIVE_READS) + STOP_FAST_READS;
-  for (let read = 1; read <= archiveReads; read++) {
+  for (let read = 1; ; read++) {
     const inspected = await compute.inspect(sandboxId);
+    wait.seen?.(inspected);
     if (inspected.snapshotStatus === "failed") failed = true;
     const attemptAt = inspected.snapshotAttemptAt?.getTime();
     if (attemptAt !== undefined && (since === null || attemptAt > since)) attempts.add(attemptAt);
+    const interval = read <= STOP_FAST_READS ? STOP_FAST_INTERVAL_MS : wait.archiveIntervalMs ?? ARCHIVE_INTERVAL_MS;
     if (inspected.state === "archived") {
+      // Archived while its attempt is still running: only patience waits for how that ends.
+      if (wait.patience && attempting(inspected, wait) && await another(wait, read, archiveReads, interval)) continue;
       const holds = !known(inspected) || !before || !known(before) ? null
         : !failed && attempts.size === 1 && inspected.snapshotStatus === "completed" && attemptAt !== undefined && attempts.has(attemptAt);
       return { stoppedAt: inspected.stoppedAt ?? null, holds, failed, attemptAt: inspected.snapshotAttemptAt ?? null, status: inspected.snapshotStatus ?? null,
         newAttempts: attempts.size };
     }
-    if (inspected.state !== "archiving") break;
-    if (read < archiveReads) await wait.sleep(read <= STOP_FAST_READS ? STOP_FAST_INTERVAL_MS : wait.archiveIntervalMs ?? ARCHIVE_INTERVAL_MS);
+    // A stop whose save failed is refused: the machine runs on with its data, and Boat tries the save and the stop again
+    // for some minutes. Only patience waits for how that ends, and such a stop is never one that holds.
+    const refused = !!wait.patience && inspected.stop?.status === "failing";
+    if (refused) failed = true;
+    if (inspected.state !== "archiving" && !refused && !(wait.patience && inspected.stop?.status === "pending")
+      || !await another(wait, read, archiveReads, interval)) break;
   }
   throw Object.assign(new Error("Boat has not stopped the VM"), { code: "provider_stop_incomplete" });
 }
