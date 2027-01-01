@@ -712,7 +712,7 @@ jobs:
 
       - name: Test the Drive on Bun
         # The shipped engine reads SQLite through Bun's own driver, the other test jobs through Node's.
-        run: bun --bun node_modules/vitest/vitest.mjs run apps/desktop/src/engine/__tests__/drive-
+        run: bun --bun node_modules/vitest/vitest.mjs run apps/desktop/src/engine/__tests__/drive- apps/drive-rooms/test/machine
 
       - name: Compile Electron main + preload (tsup)
         run: pnpm electron:compile

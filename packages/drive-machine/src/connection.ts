@@ -66,7 +66,8 @@ export class Connection {
     closed: (reason: "expired" | "removed" | "replaced" | "offline" | "unavailable") => void,
   ) {
     this.url = new URL("/" + drive, origin);
-    this.socket = new WebSocket(this.url, { headers: this.headers(), handshakeTimeout: 15000, maxPayload: 2_000_000 });
+    // Bun's ws changes the URL object it is given to ws:. Transfers still need the original.
+    this.socket = new WebSocket(this.url.href, { headers: this.headers(), handshakeTimeout: 15000, maxPayload: 2_000_000 });
     const ws = this.socket;
     let heartbeat: NodeJS.Timeout | undefined, deadline: NodeJS.Timeout | undefined;
     ws.on("pong", () => clearTimeout(deadline));
