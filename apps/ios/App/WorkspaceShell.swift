@@ -123,7 +123,7 @@ struct WorkspaceShell: View {
         .overlay(alignment: .topTrailing) { OpeningControl(online: scope.chats.online) }
         .overlay(alignment: .top) {
             if let probe = StartUploadProbe.shared { StartUploadControls(probe: probe, scope: scope) }
-            if let probe = (scope.recovery as? CreationReplies)?.probe, !probe.report.isEmpty {
+            if let probe = (scope.recovery as? CreationReplies)?.probe ?? FixtureTransport.shareProbe, !probe.report.isEmpty {
                 Text(verbatim: probe.report).font(.caption2).accessibilityIdentifier("new-session-transfer")
                     .allowsHitTesting(false)
             }
@@ -161,6 +161,12 @@ struct WorkspaceShell: View {
         .onChange(of: scenePhase == .active && hasPath && scope.newWorkspace.loadedDraft && scope.canStartWorkspace, initial: true) { _, active in
             scope.startsActive = active
             if active { scope.resumeStarts() }
+        }
+        .task(id: scope.shareOptions) { await scope.publishShareOptions() }
+        .task(id: scenePhase == .active && hasPath && scope.newWorkspace.loadedDraft && scope.canReceiveShares && scope.chats.online) {
+            guard scenePhase == .active, hasPath, scope.newWorkspace.loadedDraft, scope.canReceiveShares,
+                  scope.chats.online else { return }
+            await scope.watchSharedStarts()
         }
         .onChange(of: scope.chats.online) { scope.resumeStarts() }
         .onChange(of: path) { routed(from: $0, to: $1) }
@@ -350,7 +356,10 @@ extension WorkspaceShell {
                 }
             case .starting(_, let id):
                 if let item = scope.newWorkspace.starts.first(where: { $0.id == id }) {
-                    StartingSession(item: item, scope: scope)
+                    StartingSession(item: item, scope: scope) { next in
+                        guard path.last == route else { return }
+                        path[path.count - 1] = .starting(scope.key, next.id)
+                    }
                 }
             case .creating:
                 PendingSession(scope: scope) { chat in

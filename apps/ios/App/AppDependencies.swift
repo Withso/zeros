@@ -118,10 +118,13 @@ struct AppDependencies {
     static func fixture() -> Self {
         prepareSessionPaste()
         var counter: UInt32 = 0
-        let cache = FixtureTransport.openingCache == nil ? GRDBChatCache.inMemory() : GRDBChatCache(), fixture = FixtureTransport()
+        let inbox = ProcessInfo.processInfo.arguments.contains("-fixture-share")
+            ? Bundle.main.bundleIdentifier.flatMap(AppChannel.init(rawValue:)).flatMap { SharedInbox(channel: $0) } : nil
+        let cache = FixtureTransport.openingCache == nil ? GRDBChatCache.inMemory(shared: inbox) : GRDBChatCache(shared: inbox)
+        let fixture = FixtureTransport()
         let sample = SessionSample.chosen
         let transport: any ShellTransport
-        if let probe = TransferProbe() {
+        if FixtureTransport.shareProbe == nil, let probe = TransferProbe() {
             transport = CreationReplies(fixture, probe: probe)
         } else if ProcessInfo.processInfo.arguments.contains("-fixture-new-provider-gone") {
             transport = CreationReplies(fixture, removeOnCreate: true)
@@ -328,6 +331,10 @@ final class SessionStore {
             choices = choices.filter { writable.contains($0.key.organizationID) }
             if let scope, scope.organization()?.viewOnly != false || scope.isCloudOff { scope.chats.allowances.forgetAll() }
             if let scope, writable.contains(scope.key.organizationID) { scope.chats.writeAccessReturned() }
+            if let inbox = cache.shared {
+                try? await inbox.restrictSharing(to: writable, of: current)
+                guard identity === request, account == current else { return }
+            }
             let cache = cache, at = now()
             identitySaves.enqueue { await SavedIdentity.save(me, cache, current, at: at) }
         }
@@ -398,6 +405,11 @@ final class SessionStore {
         let next = OrganizationStores(key: key, generation: uuid(), transport: transport, cache: cache,
                                       isPersonal: organization.isPersonal, now: now, views: views, settings: settings,
                                       draftWrites: sessionDraftWrites)
+        next.shareIdentityConfirmed = { [weak self, weak next] in
+            guard let self, let next, self.scope === next, !self.identity.missed, !self.outdated else { return false }
+            if let native = self.native { return native.phase == .signedIn && !native.unverified }
+            return true
+        }
         next.organization = { [identity] in identity.value?.organizations.first { $0.id == id } }
         // Home resumes queues before any session screen exists. An unverified saved identity
         // can show Home but cannot authorize a post. A workspace outside the current page is unknown.
@@ -442,6 +454,7 @@ final class OrganizationStores {
     let icons: RepositoryIcons
     /// What you shared into this organization's chats; nil in a build without the share extension.
     let shared: SharedMessages?
+    var shareIdentityConfirmed: () -> Bool = { false }
     /// The organization as the account was last read: its name in links, and what it and you may do.
     var organization: @MainActor () -> CloudOrganizationSummary? = { nil }
     /// What the cards above a chat's message field ask of the server beside sending a message.

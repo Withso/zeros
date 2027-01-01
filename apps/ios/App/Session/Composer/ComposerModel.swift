@@ -918,6 +918,11 @@ final class ComposerModel {
     // The queue owns these copies directly. They never appear in the next draft.
     func stage(_ message: PendingMessage, options: SendOptions) async throws -> WaitingUpload {
         var staged: [ComposerItem] = []
+        for item in message.sharedFiles {
+            guard !ended else { throw SendError.notSaved }
+            try await files.stageSharedFile(item, in: key)
+            staged.append(item)
+        }
         for file in message.attachments {
             guard !ended, let held = inlineFile(file) else { throw SendError.notSaved }
             try await files.write(held.bytes, as: file.id, in: key)

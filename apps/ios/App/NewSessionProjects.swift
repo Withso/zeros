@@ -203,6 +203,8 @@ final class NewSessionProjects {
         return nil
     }
 
+    var shareDirectoryRead: Bool { directory.ended > 0 }
+    var confirmedForShare: Bool { shareDirectoryRead && !directory.missed }
     var failed: Bool {
         if entry?.lookup == .started && !directory.loading { return true }
         return directory.failed && (entry != nil || directory.value == nil)
