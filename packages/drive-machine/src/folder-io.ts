@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { constants, linkSync, lstatSync, renameSync, unlinkSync, type Stats } from "node:fs";
+import { constants, copyFileSync, linkSync, lstatSync, renameSync, unlinkSync, type Stats } from "node:fs";
 import { copyFile, lstat, open, readdir, unlink, rmdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { openBoundedDirectorySync } from "./directory";
@@ -56,9 +56,23 @@ export function checkFolders(root: string, path: string) {
   }
 }
 
-// Pin the parent through publication. A new file is linked into a free slot
-// atomically, so a concurrent creator always wins. A replacement must still
-// match the file inspected on intake, including inode and change time.
+// A Mac never tells of the deletion of a file that had two names, even for a
+// moment. A clone has only one: it's there whole and at once, and refuses a
+// name that's taken. Node can't clone on a Mac, nor can a disk without APFS.
+function clone(source: string, target: string) {
+  if (process.platform !== "darwin") return false;
+  try {
+    copyFileSync(source, target, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE_FORCE);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw error;
+    return false;
+  }
+}
+
+// Pin the parent through publication. A new file is cloned or linked into a
+// free slot atomically, so a concurrent creator always wins. A replacement
+// must still match the file inspected on intake, including inode and change time.
 export async function publish(
   root: string,
   path: string,
@@ -94,7 +108,7 @@ export async function publish(
     if (expected) renameSync(temp, target);
     else {
       try {
-        linkSync(temp, target);
+        if (!clone(temp, target)) linkSync(temp, target);
       } catch (error) {
         if (
           !["ENOTSUP", "EOPNOTSUPP", "EPERM", "ENOSYS", "EXDEV"].includes((error as NodeJS.ErrnoException).code ?? "")
@@ -102,6 +116,9 @@ export async function publish(
           throw error;
         await copyFile(temp, target, constants.COPYFILE_EXCL);
       }
+      // A clone or a copy is another file than the staged one.
+      const put = lstatSync(target);
+      if (put.ino !== lstatSync(temp).ino) beforePublish?.(put);
       unlinkSync(temp);
     }
     staged = false;

@@ -30,9 +30,12 @@ the latest heads and cursor together. On restart the client compares these
 heads with disk, so unavailable downloads remain recoverable. Only verified
 copies can initiate a deletion. A missing root invalidates that evidence.
 Publication records the staged inode before rename and verifies it and the
-hash on recovery. Folder watches are hints. The initial walk, reconnect and
-ten-minute walk cover missed events. Edits overwritten between observations
-cannot be reconstructed by a filesystem watcher.
+hash on recovery. On a Mac a new file is a clone of the staged one, because
+nothing tells there of the deletion of a file that had a second name. A
+clone's own inode is recorded as soon as it is there. Folder watches are
+hints. The initial walk, reconnect and ten-minute walk cover missed events.
+Edits overwritten between observations cannot be reconstructed by a filesystem
+watcher.
 
 One-second batches slow to ten seconds above 200 saves in a rolling minute
 or on the room's signal. With eight simulated machines making 1,000 writes

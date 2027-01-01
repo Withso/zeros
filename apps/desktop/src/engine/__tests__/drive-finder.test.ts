@@ -155,6 +155,14 @@ describe.runIf(process.platform === "darwin")("Drive with Finder", () => {
     expect(text(join(folder, "keep.md"))).toBe("original");
   }, 90000);
 
+  // Node can't clone a file on a Mac, so nothing tells there of its deletion. The app runs on Bun.
+  it.runIf(process.versions.bun)("notices a file that somebody removes without the Trash", async () => {
+    const original = file("keep.md")!;
+    await new Promise((done) => setTimeout(done, 1500));
+    rmSync(join(folder, "keep.md"));
+    await expect.poll(() => store().list(drive, true).map((f) => f.file_id), wait).toEqual([original.file_id]);
+  }, 60000);
+
   it("recovers the entire folder after Finder moves it to the Trash", async () => {
     await finder("delete " + alias(folder));
     await sync().poll();
