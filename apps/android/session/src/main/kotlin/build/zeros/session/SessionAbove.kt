@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -20,6 +21,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -146,7 +148,13 @@ internal fun SessionAbove(
         }
 
         AboveCard.Composer -> {
-            if (look != null && composer != null) ComposerAbove(look, composer, composer.dictation)
+            if (look != null && composer != null) {
+                Box {
+                    // ComposerAbove includes the gap below the card, where a drag still belongs to the chat.
+                    Spacer(Modifier.matchParentSize().padding(bottom = 6.dp).pointerInput(Unit) {})
+                    ComposerAbove(look, composer, composer.dictation)
+                }
+            }
         }
 
         AboveCard.Setup -> {
