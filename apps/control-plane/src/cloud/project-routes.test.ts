@@ -468,7 +468,7 @@ describe("GitHub connections and projects", () => {
 
     const member = routes(bob);
     const line = await (await member.send(`/cloud-projects/${P1}/ready-copy`)).json();
-    expect(line).toEqual({ status: { state: "ready", updatedAt: expect.any(String), nextUpdateAt: expect.any(String) } });
+    expect(line).toEqual({ status: { state: "update_failed", updatedAt: expect.any(String), nextUpdateAt: null } });
     expect(JSON.stringify(line)).not.toMatch(/setup|web|failure/);
     expect((await member.send(`/cloud-projects/${P1}/ready-copy/output?generation=3`)).status).toBe(404);
     for (const route of ["/ready-copy/build", "/ready-copy/retry"]) expect((await member.send(`/cloud-projects/${P1}${route}`, "POST")).status).toBe(403);

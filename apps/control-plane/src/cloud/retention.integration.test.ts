@@ -2979,6 +2979,24 @@ d("cloud v2 retention", () => {
         expect(await copies.mayQueueFirst(removed.project, new Date())).toBe(true);
         expect(await copies.mayQueueFirst(untouched.project, new Date())).toBe(false);
       });
+
+      it("lets a failed build's kept machine go with the connection: it holds the repository too", async () => {
+        const copies = new CloudV2ReadyCopies(pool), machines: string[] = [], installations: string[] = [];
+        for (const name of ["gone", "stays"]) {
+          const installation = randomUUID(), project = randomUUID();
+          installations.push(installation); machines.push(`bx_${name}`);
+          await pool.query("INSERT INTO cloud_github_installations (id, org_id, account_login, level) VALUES ($1,$2,$3,'organization')", [installation, org, `acme-${name}`]);
+          await pool.query("INSERT INTO cloud_projects (id, org_id, name, level, created_by) VALUES ($1,$2,$3,'organization',$4)", [project, org, `P-${name}`, user]);
+          await pool.query("INSERT INTO cloud_project_repositories (project_id, position, repository, repository_id, connection) VALUES ($1,0,'acme/app','42',$2)", [project, installation]);
+          await pool.query(`INSERT INTO cloud_v2_ready_copies (id, org_id, project_id, generation, state, idempotency_key, machine_id, finished_at, archive_snapshot)
+            VALUES ($1,$2,$3,1,'failed',$4,$5,now(),'{"attemptAt":null,"status":null,"disk":["m","h","s"]}')`, [randomUUID(), org, project, `kept-${name}`, `bx_${name}`]);
+        }
+        const cleanable = async () => (await copies.cleanupCandidates(new Date())).map(copy => copy.machineId).filter(machine => machines.includes(machine!));
+        expect(await cleanable()).toEqual([]);
+        await pool.query("DELETE FROM cloud_github_installations WHERE id=$1", [installations[0]]);
+        await new CloudV2Store(pool).retireDisconnectedCopies(10);
+        expect(await cleanable()).toEqual(["bx_gone"]);
+      });
     });
 
     describe("alerts", () => {
