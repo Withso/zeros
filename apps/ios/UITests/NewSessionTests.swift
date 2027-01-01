@@ -269,6 +269,7 @@ final class NewSessionTests: SessionCase {
         XCTAssertTrue(send.isEnabled)
         send.tap()
         XCTAssertTrue(app.buttons["session-title"].waitForExistence(timeout: 15))
+        expectSent("keep my choice", in: app)
     }
 
     @MainActor func testTransferredPromptStaysGoneAcrossTwoRelaunches() throws {

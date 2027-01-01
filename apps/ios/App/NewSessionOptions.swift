@@ -3,6 +3,8 @@ import UIKit
 import ZerosCore
 
 struct NewSessionOptions: View {
+    let projects: NewSessionProjects
+    let store: WorkspaceStore
     let project: String?
     let branch: String
     let suffix: String?
@@ -12,17 +14,23 @@ struct NewSessionOptions: View {
     let choose: (ComposerAgentMenu.Choice) -> Void
 
     var body: some View {
-        if let project {
-            word(project.repositoryName + (suffix.map { " · " + $0 } ?? ""))
-                .foregroundStyle(ZerosColor.secondary)
-                .accessibilityHidden(true)
-                .overlay {
-                    NewSessionMenu(project: project, branch: branch, models: models,
-                                   pickProject: pickProject, pickBranch: pickBranch, choose: choose)
-                }
-        } else {
+        if projects.rows?.isEmpty == true {
+            word(String(localized: "No project")).foregroundStyle(ZerosColor.secondary)
+        } else if project == nil && (projects.legacy != nil || projects.failed) {
             Button(action: pickProject) { word(String(localized: "Choose project")).foregroundStyle(ZerosColor.ink) }
                 .accessibilityLabel("Choose project").accessibilityIdentifier("repository-chip")
+        } else {
+            // Keep the same button when a cold menu gains its first choices.
+            let name = project.map { projects.legacy == nil ? $0 : $0.repositoryName }
+            let label = name.map { $0 + (suffix.map { " · " + $0 } ?? "") }
+            word(label ?? String(localized: "Choose project"))
+                .foregroundStyle(project == nil ? ZerosColor.ink : ZerosColor.secondary)
+                .accessibilityHidden(true)
+                .overlay {
+                    NewSessionMenu(projects: projects, recent: projects.cold ? nil : projects.recent(in: store),
+                                   project: project, branch: branch, models: models,
+                                   pickProject: pickProject, pickBranch: pickBranch, choose: choose)
+                }
         }
     }
 
@@ -37,17 +45,22 @@ struct NewSessionOptions: View {
 }
 
 struct NewSessionMenu: UIViewRepresentable {
-    let project: String
+    @Environment(RepositoryIcons.self) private var icons: RepositoryIcons?
+    let projects: NewSessionProjects
+    let recent: [CloudProject]?
+    let project: String?
     let branch: String
     let models: ComposerAgentMenu?
     let pickProject: () -> Void
     let pickBranch: () -> Void
     let choose: (ComposerAgentMenu.Choice) -> Void
 
-    // Only the rows and checkmarks shown here. Chat mode and loading state have no row.
+    // Include only visible choices. The root project picker hides branch and model settings.
     private struct Content: Equatable {
-        let project: String
-        let branch: String
+        let owner: ObjectIdentifier
+        let picker: NewSessionProjectsMenu?
+        let project: String?
+        let branch: String?
         let agent: String?
         let name: String?
         let models: [ComposerAgentMenu.Item]?
@@ -58,36 +71,72 @@ struct NewSessionMenu: UIViewRepresentable {
         let fast: Bool?
     }
 
-    private var content: Content {
-        Content(project: project, branch: branch, agent: models?.agentName, name: models?.name,
-                models: models?.models, selected: models?.now.model, others: models?.otherAgents,
-                efforts: models?.efforts, effort: models?.now.effort, fast: models?.fast)
+    private func content(icons: RepositoryIcons?, scale: CGFloat) -> Content {
+        let visible = project == nil ? nil : models
+        let picker = project != nil && projects.legacy != nil ? nil
+            : NewSessionProjectsMenu(projects: projects, recent: recent, icons: icons, scale: scale)
+        return Content(owner: ObjectIdentifier(projects), picker: picker, project: project,
+                       branch: project == nil ? nil : branch, agent: visible?.agentName, name: visible?.name,
+                       models: visible?.models, selected: visible?.now.model, others: visible?.otherAgents,
+                       efforts: visible?.efforts, effort: visible?.efforts.isEmpty == false ? visible?.now.effort : nil,
+                       fast: visible?.fast)
+    }
+
+    // An open menu can outlive the organization that supplied its actions.
+    @MainActor struct Actions {
+        weak var shown: Shown?
+        weak var owner: NewSessionProjects?
+
+        var latest: NewSessionMenu? {
+            guard let menu = shown?.latest, menu.projects === owner else { return nil }
+            return menu
+        }
     }
 
     @MainActor final class Shown {
-        private(set) var latest: NewSessionMenu
+        let images = NewSessionProjectImages()
+        private(set) var latest: NewSessionMenu?
+        private var next: Content?
         private var displayed: Content?
         private(set) var pending: Task<Void, Never>?
+        private var icons: RepositoryIcons?
 
         init(_ menu: NewSessionMenu) { latest = menu }
 
-        func update(_ menu: NewSessionMenu, on button: StayingMenuButton) {
+        func update(_ menu: NewSessionMenu, on button: StayingMenuButton,
+                    icons: RepositoryIcons? = nil, scale: CGFloat = 1) {
             latest = menu
-            guard pending == nil, displayed != menu.content else { return }
+            self.icons = icons
+            // Read access and artwork during SwiftUI observation, even when a task is pending.
+            let content = menu.content(icons: icons, scale: scale)
+            next = content
+            guard pending == nil, displayed != content else { return }
             // UIKit can trigger another SwiftUI update while presenting the menu.
             // Leave that update first, then apply only the last choices of this turn.
             pending = Task { [weak self, weak button] in
-                guard let self, let button else { return }
+                guard let self else { return }
                 pending = nil
-                let content = latest.content
-                guard displayed != content else { return }
-                displayed = content
-                latest.install(on: button, actions: self)
+                guard let button, let latest, let next, displayed != next else { return }
+                displayed = next
+                latest.install(on: button, picker: next.picker, images: images, icons: self.icons,
+                               actions: Actions(shown: self, owner: latest.projects))
             }
+        }
+
+        func invalidate() {
+            pending?.cancel()
+            pending = nil
+            latest = nil
+            next = nil
+            icons = nil
         }
     }
 
     func makeCoordinator() -> Shown { Shown(self) }
+
+    static func dismantleUIView(_ uiView: StayingMenuButton, coordinator: Shown) {
+        coordinator.invalidate()
+    }
 
     func makeUIView(context: Context) -> StayingMenuButton {
         let button = StayingMenuButton()
@@ -102,16 +151,32 @@ struct NewSessionMenu: UIViewRepresentable {
     }
 
     func updateUIView(_ button: StayingMenuButton, context: Context) {
-        context.coordinator.update(self, on: button)
+        context.coordinator.update(self, on: button, icons: icons, scale: context.environment.displayScale)
     }
 
-    private func install(on button: StayingMenuButton, actions: Shown) {
+    private func install(on button: StayingMenuButton, picker: NewSessionProjectsMenu?,
+                         images: NewSessionProjectImages, icons: RepositoryIcons?, actions: Actions) {
         let projectTitle = String(localized: "Project"), start = String(localized: "Start from")
+        let menu = picker?.make(title: projectTitle, subtitle: project, images: images, icons: icons, actions: actions)
+        guard let project else {
+            guard let menu else { return }
+            button.accessibilityIdentifier = "repository-chip"
+            button.accessibilityLabel = String(localized: "Choose project")
+            button.show(menu)
+            return
+        }
+        button.accessibilityIdentifier = "session-options"
+        let projectRow: UIMenuElement
+        if let menu {
+            projectRow = menu
+        } else {
+            projectRow = UIAction(title: projectTitle, subtitle: project.repositoryName, image: UIImage(named: "lucide-folder"),
+                                   identifier: .init("session.project")) { _ in actions.latest?.pickProject() }
+        }
         var rows: [UIMenuElement] = [
-            UIAction(title: projectTitle, subtitle: project.repositoryName, image: UIImage(named: "lucide-folder"),
-                     identifier: .init("session.project")) { _ in actions.latest.pickProject() },
+            projectRow,
             UIAction(title: start, subtitle: branch, image: UIImage(named: "lucide-git-branch"),
-                     identifier: .init("session.branch")) { _ in actions.latest.pickBranch() },
+                     identifier: .init("session.branch")) { _ in actions.latest?.pickBranch() },
         ]
         var spoken = [String(localized: "Session options"), projectTitle, project, start, branch]
         if let models {
@@ -125,10 +190,10 @@ struct NewSessionMenu: UIViewRepresentable {
         button.show(UIMenu(identifier: .init("session"), children: rows))
     }
 
-    private func modelRows(_ menu: ComposerAgentMenu, actions: Shown) -> [UIMenuElement] {
+    private func modelRows(_ menu: ComposerAgentMenu, actions: Actions) -> [UIMenuElement] {
         let models = menu.models.map { model in
             UIAction(title: model.name, identifier: .init("session.model.\(model.id)"),
-                     state: model.id == menu.now.model ? .on : .off) { _ in actions.latest.choose(.model(model.id)) }
+                     state: model.id == menu.now.model ? .on : .off) { _ in actions.latest?.choose(.model(model.id)) }
         }
         var rows: [UIMenuElement] = [
             UIMenu(title: menu.agentName, identifier: .init("models"), options: .displayInline, children: models)
@@ -137,7 +202,7 @@ struct NewSessionMenu: UIViewRepresentable {
             let agents = menu.otherAgents.map { agent in
                 UIAction(title: agent.name, subtitle: agent.standing == .notSetUp ? String(localized: "Not set up") : nil,
                          identifier: .init("session.agent.\(agent.id)"),
-                         attributes: agent.standing == .notSetUp ? .disabled : []) { _ in actions.latest.choose(.agent(agent.id)) }
+                         attributes: agent.standing == .notSetUp ? .disabled : []) { _ in actions.latest?.choose(.agent(agent.id)) }
             }
             rows.append(UIMenu(title: String(localized: "Other agents"), image: UIImage(named: "lucide-bot"),
                                identifier: .init("agents"), children: agents))
@@ -146,7 +211,7 @@ struct NewSessionMenu: UIViewRepresentable {
             let efforts = menu.efforts.map { effort in
                 UIAction(title: effort.name, identifier: .init("session.effort.\(effort.id)"),
                          attributes: .keepsMenuPresented,
-                         state: effort.id == menu.now.effort ? .on : .off) { _ in actions.latest.choose(.effort(effort.id)) }
+                         state: effort.id == menu.now.effort ? .on : .off) { _ in actions.latest?.choose(.effort(effort.id)) }
             }
             rows.append(UIMenu(title: String(localized: "Effort"), image: UIImage(named: "lucide-gauge"),
                                identifier: .init("effort"), children: efforts))
@@ -155,7 +220,7 @@ struct NewSessionMenu: UIViewRepresentable {
             let speeds = [false, true].map { on in
                 UIAction(title: on ? String(localized: "Fast") : String(localized: "Normal"),
                          identifier: .init("session.speed.\(on)"), attributes: .keepsMenuPresented,
-                         state: fast == on ? .on : .off) { _ in actions.latest.choose(.fast(on)) }
+                         state: fast == on ? .on : .off) { _ in actions.latest?.choose(.fast(on)) }
             }
             rows.append(UIMenu(title: String(localized: "Fast"), image: UIImage(named: "lucide-zap"),
                                identifier: .init("speed"), children: speeds))

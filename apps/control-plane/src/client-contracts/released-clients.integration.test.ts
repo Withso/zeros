@@ -12,7 +12,7 @@ import { z } from "zod";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cloudAgentModels } from "../agent-credentials/agent-models.js";
 import { executionFixture, type ExecutionFixture } from "../cloud/execution/test-fixture.js";
-import { migrateProjects } from "../cloud/projects.js";
+import { CloudProjects, migrateProjects } from "../cloud/projects.js";
 import { CloudV2Computers } from "../cloud/computer.js";
 import { createRoutes } from "../routes.js";
 
@@ -80,6 +80,14 @@ const rejected = (schema: Record<string, unknown>, body: unknown) => {
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 
 describe("kept client contracts", () => {
+  it("keeps the entire project while a pre-switch computer is active", () => {
+    const entries = clientContracts("ios")[0]!.contract.entries;
+    const multiple = entries.find(entry => entry.id === "projects.multiple");
+    expect(multiple?.body).toEqual({ organizationId: "{organizationId}", projectId: "{projectId}", repositories: [
+      { repository: "{repository}", baseBranch: "main" }, { repository: "example/snapshot", baseBranch: "main" },
+    ] });
+  });
+
   it.each(["desktop", "ios", "worker"] as const)("parse, and keep at most %s on main plus two releases", client => {
     const contracts = clientContracts(client);
     expect(contracts[0]!.name).toBe(`${client}-next`);
@@ -164,9 +172,9 @@ for (const { name, contract } of clientContracts("ios")) {
     let pool: pg.Pool, f: ExecutionFixture;
     const chatId = "contract-chat", repository = "example/project", model = cloudAgentModels("claude")[0]!;
     beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8, statement_timeout: 5000 }); });
-    beforeEach(async () => {
-      f = await executionFixture(pool, { releaseDefaults: true });
-      f.app.route("/", createRoutes(pool));
+    beforeEach(async context => {
+      f = await executionFixture(pool, { releaseDefaults: true, readyCopies: context.task.name.startsWith("projects.") });
+      f.app.route("/", createRoutes(pool, undefined, { cloudAgentCredentialKeys: f.keys }));
       const github = f.fetcher.getMockImplementation()!;
       f.fetcher.mockImplementation(async (value, init) => {
         const { pathname } = new URL(String(value)), head = { name: "main", commit: { sha: "a".repeat(40) } };
@@ -203,7 +211,17 @@ for (const { name, contract } of clientContracts("ios")) {
       if (entry.id === "prompts.recover") await pool.query(
         "UPDATE cloud_v2_workspaces SET state='failed', error_code='provider_request_failed', running_at=now() WHERE id=$1", [f.workspace.id]);
       if (entry.id === "prompts.list" || entry.id === "prompts.stop") expect((await f.send(f.prompt(undefined, { chatId }))).status).toBe(201);
-      const values = { organizationId: f.organizationId, workspaceId: f.workspace.id, chatId, repository, model, requestId: "77777777-7777-4777-8777-777777777777" };
+      let projectId = "";
+      if (entry.id.startsWith("projects.")) {
+        const projects = new CloudProjects(pool);
+        const [single] = await projects.list(f.organizationId, f.creator.id);
+        projectId = single!.id;
+        if (entry.id === "projects.multiple" || entry.id === "projects.warm") {
+          projectId = (await projects.create(f.organizationId, f.creator.id, { name: "Together", level: "organization",
+            repositories: [{ repository, repositoryId: "42" }, { repository: "example/snapshot", repositoryId: "43" }] })).id;
+        }
+      }
+      const values = { organizationId: f.organizationId, workspaceId: f.workspace.id, projectId, chatId, repository, model, requestId: "77777777-7777-4777-8777-777777777777" };
       const route = fill(entry.path, values, entry.id, encodeURI);
       const request = entry.body && fill(entry.body, values, entry.id);
       if (entry.id === "gh.prMarkReady" && request) {
@@ -215,6 +233,19 @@ for (const { name, contract } of clientContracts("ios")) {
       const response = await f.call(route, entry.method, request, f.creator, fill(entry.headers, values, entry.id));
       const body: unknown = await response.json().catch(() => null);
       expect(response.status, `${entry.id} answered ${JSON.stringify(body)}`).toBeLessThan(300);
+      if (entry.id === "projects.multiple" || entry.id === "projects.single") {
+        const replay = await f.call(fill(entry.path, values, entry.id, encodeURI), entry.method,
+          fill(entry.body, values, entry.id), f.creator, fill(entry.headers, values, entry.id));
+        expect(replay.status).toBe(201);
+        expect(await replay.json()).toEqual(body);
+        if (entry.id === "projects.multiple") {
+          expect(body).toMatchObject({ workspace: { projectId } });
+          // The receipt has no list of checkouts. Check what was committed while the old computer was active.
+          const checkouts = await pool.query(`SELECT r.repository, r.base_branch FROM cloud_v2_workspace_repositories r
+            JOIN cloud_v2_workspaces w ON w.id = r.workspace_id WHERE w.project_id = $1 ORDER BY r.position`, [projectId]);
+          expect(checkouts.rows).toEqual([{ repository, base_branch: "main" }, { repository: "example/snapshot", base_branch: "main" }]);
+        }
+      }
       expect(rejected(entry.response, body), `${name} would reject ${entry.id}`).toEqual([]);
       expect([...rowsSeen(entry.response, body)].filter(([, rows]) => !rows), `${entry.id} answered without rows`).toEqual([]);
     });

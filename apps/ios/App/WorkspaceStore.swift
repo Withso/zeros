@@ -34,6 +34,7 @@ final class WorkspaceStore {
     private var sessionLists: [ChatCacheKey.Workspace: Resource<CloudChatListResult>] = [:]
     private var details: [ChatCacheKey.Workspace: Resource<WorkspaceDetail>] = [:]
     let repositories = Resource<RepositoryAvailability>()
+    private(set) var repositoryAuthorizationExpired = false
     private var branchLists: [String: Resource<[CloudSourceBranches.Branch]>] = [:]
     let isPersonal: Bool
     private var valid = true
@@ -520,6 +521,11 @@ final class WorkspaceStore {
         }
     }
 
+    var usedProjectIDs: [String] {
+        confirmed.values.filter { $0.document.creatorUserId == owner.account.accountID && $0.document.archivedAt == nil }
+            .sorted { $0.activity > $1.activity }.compactMap(\.document.projectId)
+    }
+
     /// The repositories of the workspaces Search looks through, the one worked in last first.
     var usedRepositories: [String] { repositories(of: documents(shownFilter)) }
 
@@ -667,10 +673,16 @@ final class WorkspaceStore {
     func loadRepositories() async {
         guard valid else { return }
         await repositories.load { [owner, transport] in
-            do { return .listing(try await transport.repositories(owner)) }
-            catch let refusal as CloudRefusal where refusal.status == 409 {
+            do {
+                let listing = try await transport.repositories(owner)
+                self.repositoryAuthorizationExpired = false
+                return .listing(listing)
+            } catch let refusal as CloudRefusal where refusal.status == 409 {
                 switch refusal.code {
-                case "cloud_computer_rebuild_required": return .rebuildRequired
+                case "github_authorization_expired":
+                    self.repositoryAuthorizationExpired = true
+                    throw refusal
+                case "cloud_computer_build_required", "cloud_computer_rebuild_required": return .rebuildRequired
                 case "cloud_computer_preparing": return .preparing
                 default: throw refusal
                 }

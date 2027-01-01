@@ -1,0 +1,425 @@
+import XCTest
+
+final class NewSessionProjectsTests: SessionCase {
+    @MainActor private func home(_ example: String, arguments: [String] = []) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-fixture-account"] + arguments
+        app.launchEnvironment["OPENING_CACHE"] = UUID().uuidString
+        app.launchEnvironment["PROJECTS_EXAMPLE"] = example
+        app.launchForTest()
+        return app
+    }
+
+    @MainActor @discardableResult private func write(_ app: XCUIApplication, words: String = "Keep these words") -> XCUIElement {
+        let start = app.buttons["New Workspace"]
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        start.tap()
+        let field = app.descendants(matching: .any)["workspace-draft"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        if !words.isEmpty { field.tap(); field.typeText(words) }
+        return field
+    }
+
+    @MainActor private func row(_ app: XCUIApplication, _ name: String) -> XCUIElement {
+        let button = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 5), name)
+        return button
+    }
+
+    @MainActor private func projects(_ app: XCUIApplication) {
+        let menu = app.buttons["session-options"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
+        row(app, "Project").tap()
+    }
+
+    /// Sample the empty leading margin beside the last item and below it, away from text and glass.
+    @MainActor private func checkSheetGround(_ app: XCUIApplication, at item: XCUIElement, below: Bool = true,
+                                             line: UInt = #line) {
+        let frame = item.frame
+        guard let picture = app.screenshot().image.cgImage else { return XCTFail("Missing sheet", line: line) }
+        let scale = CGFloat(picture.width) / app.frame.width
+        for y in below ? [frame.midY, frame.maxY + 44] : [frame.midY] {
+            let rect = CGRect(x: 18 * scale, y: y * scale, width: 3 * scale, height: 3 * scale)
+            guard let patch = picture.cropping(to: rect) else { return XCTFail("Sheet outside screen", line: line) }
+            var rgba = [UInt8](repeating: 0, count: 4)
+            rgba.withUnsafeMutableBytes { bytes in
+                CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?
+                    .draw(patch, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            }
+            for (actual, expected) in zip(rgba, [28, 28, 30]) {
+                XCTAssertLessThanOrEqual(abs(Int(actual) - expected), 3, "Sheet at \(y) has \(rgba)", line: line)
+            }
+        }
+    }
+
+    @MainActor func testChooseSearchSwitchAndRestore() {
+        let app = home("many")
+        let field = write(app)
+        let send = app.buttons["create-workspace"]
+        XCTAssertFalse(send.isEnabled)
+        app.buttons["repository-chip"].tap()
+        row(app, "All projects").tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        shoot(app, "projects-all")
+        search.tap()
+        search.typeText("payments")
+        XCTAssertTrue(app.staticTexts["No project found."].waitForExistence(timeout: 5))
+        shoot(app, "projects-no-result")
+        checkSheetGround(app, at: app.staticTexts["No project found."])
+        search.buttons.firstMatch.tap()
+        row(app, "Mobile").tap()
+        let options = app.buttons["session-options"]
+        XCTAssertTrue(options.waitForExistence(timeout: 5))
+        XCTAssertTrue(options.label.contains("Mobile"))
+        options.tap()
+        let start = row(app, "Start from")
+        XCTAssertTrue(start.label.contains("3 repositories"))
+        shoot(app, "projects-options")
+        start.tap()
+        row(app, "mobile-api").tap()
+        let release = app.buttons["branch-release/2.0"]
+        XCTAssertTrue(release.waitForExistence(timeout: 5))
+        release.tap()
+        XCTAssertTrue(row(app, "mobile-api").label.contains("release/2.0"))
+        shoot(app, "projects-repositories")
+        checkSheetGround(app, at: row(app, "mobile-api"), below: false)
+        app.buttons["Close"].firstMatch.tap()
+        projects(app)
+        shoot(app, "projects-recent")
+        row(app, "All projects").tap()
+        row(app, "Docs").tap()
+        XCTAssertEqual(field.value as? String, "Keep these words")
+        projects(app)
+        row(app, "Mobile").tap()
+        XCTAssertTrue(options.label.contains("Mobile"))
+        app.buttons["close-new-session"].tap()
+        XCTAssertTrue(app.buttons["New Workspace"].waitForExistence(timeout: 5))
+        app.terminate()
+        app.launchForTest()
+        XCTAssertEqual(write(app, words: "").value as? String, "Keep these words")
+        XCTAssertTrue(options.waitForExistence(timeout: 5))
+        options.tap()
+        row(app, "Start from").tap()
+        XCTAssertTrue(row(app, "mobile-api").label.contains("release/2.0"))
+        app.buttons["Close"].firstMatch.tap()
+        XCTAssertTrue(send.isEnabled)
+        send.tap()
+        XCTAssertTrue(app.buttons["session-title"].waitForExistence(timeout: 15))
+    }
+
+    @MainActor private func checkRecentProjects(_ app: XCUIApplication, denied: Bool) {
+        projects(app)
+        let names = ["Docs", "Library", "Mobile", "Website", "All projects"]
+        let items = names.map { row(app, $0) }
+        XCTAssertFalse(app.buttons["Design tokens"].exists || app.buttons["Playground"].exists)
+        for (name, item) in zip(names, items) {
+            XCTAssertTrue(item.isHittable && item.isEnabled, name)
+            XCTAssertEqual(item.isSelected, name == "Docs", name)
+            XCTAssertEqual(item.label.contains("No access to mobile-api"), denied && name == "Mobile", name)
+        }
+        for (above, below) in zip(items, items.dropFirst()) {
+            XCTAssertLessThan(above.frame.midY, below.frame.midY, "\(above.label) before \(below.label)")
+        }
+    }
+
+    @MainActor func testRecentProjectsKeepOrderSelectionAndRepositoryAccess() {
+        let app = home("many")
+        write(app)
+        let options = app.buttons["session-options"]
+        // Build the history through the picker, then reopen the same draft with changed repository access.
+        for name in ["Website", "Mobile", "Library", "Docs"] {
+            if name == "Website" { app.buttons["repository-chip"].tap() } else { projects(app) }
+            row(app, "All projects").tap()
+            row(app, name).tap()
+            XCTAssertTrue(options.waitForExistence(timeout: 5))
+            XCTAssertTrue(options.label.contains(name))
+        }
+        app.buttons["close-new-session"].tap()
+        XCTAssertTrue(app.buttons["New Workspace"].waitForExistence(timeout: 5))
+        app.terminate()
+        app.launchEnvironment["PROJECTS_EXAMPLE"] = "denied"
+        app.launchForTest()
+        let field = write(app, words: "")
+        XCTAssertEqual(field.value as? String, "Keep these words")
+        XCTAssertTrue(options.waitForExistence(timeout: 5))
+        XCTAssertTrue(options.label.contains("Docs"))
+        let tutorial = app.staticTexts["Speed up your typing by sliding your finger across the letters to compose a word."]
+        if tutorial.exists {
+            app.buttons["Continue"].tap()
+            XCTAssertTrue(tutorial.waitForNonExistence(timeout: 5))
+        }
+        checkRecentProjects(app, denied: false)
+        XCTAssertFalse(tutorial.exists)
+        shoot(app, "projects-several-recent")
+
+        row(app, "All projects").tap()
+        XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(row(app, "Docs").isSelected)
+        let mobile = row(app, "Mobile")
+        XCTAssertFalse(mobile.isSelected)
+        shoot(app, "projects-all-selected")
+        checkSheetGround(app, at: row(app, "Playground"))
+        mobile.tap()
+        let denial = app.staticTexts["No access to mobile-api"]
+        XCTAssertTrue(denial.waitForExistence(timeout: 5))
+        let send = app.buttons["create-workspace"]
+        XCTAssertFalse(send.isEnabled)
+
+        for name in ["Library", "Docs"] {
+            projects(app)
+            row(app, name).tap()
+            XCTAssertTrue(denial.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(options.label.contains(name))
+            XCTAssertTrue(send.isEnabled)
+        }
+        XCTAssertEqual(field.value as? String, "Keep these words")
+        checkRecentProjects(app, denied: true)
+        XCTAssertFalse(tutorial.exists)
+        shoot(app, "projects-several-denied")
+    }
+
+    @MainActor func testFilesAndProjectStayWithTheirOrganization() {
+        let app = home("many", arguments: ["-fixture-new-attachments"])
+        let field = write(app)
+        app.buttons["add-attachment"].tap()
+        app.buttons["Files"].tap()
+        let file = app.buttons["remove-attachment"]
+        XCTAssertTrue(file.waitForExistence(timeout: 5))
+        app.buttons["repository-chip"].tap()
+        row(app, "All projects").tap()
+        row(app, "Docs").tap()
+        projects(app)
+        row(app, "All projects").tap()
+        row(app, "Mobile").tap()
+        XCTAssertTrue(file.exists)
+        XCTAssertEqual(field.value as? String, "Keep these words")
+        shoot(app, "projects-files")
+        app.buttons["close-new-session"].tap()
+        app.buttons["Organization"].tap()
+        app.buttons["Empty organization"].tap()
+        XCTAssertTrue(app.staticTexts["No workspaces yet"].waitForExistence(timeout: 10))
+        XCTAssertNotEqual(write(app, words: "").value as? String, "Keep these words")
+        XCTAssertFalse(file.exists)
+        XCTAssertTrue(app.buttons["repository-chip"].waitForExistence(timeout: 5))
+        app.buttons["close-new-session"].tap()
+        app.buttons["Organization"].tap()
+        app.buttons["Example organization"].tap()
+        XCTAssertTrue(app.buttons["workspace-44444444-4444-4444-8444-444444444444"].waitForExistence(timeout: 10))
+        XCTAssertEqual(write(app, words: "").value as? String, "Keep these words")
+        XCTAssertTrue(file.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["session-options"].label.contains("Mobile"))
+    }
+
+    @MainActor func testKnownProjectsSurviveAnOfflineRelaunch() {
+        let app = home("many")
+        write(app)
+        app.buttons["repository-chip"].tap()
+        row(app, "All projects").tap()
+        row(app, "Docs").tap()
+        XCTAssertTrue(app.buttons["session-options"].waitForExistence(timeout: 5))
+        app.buttons["close-new-session"].tap()
+        XCTAssertTrue(app.buttons["New Workspace"].waitForExistence(timeout: 5))
+        app.terminate()
+        app.launchEnvironment["PROJECTS_EXAMPLE"] = "offline"
+        app.launchForTest()
+        XCTAssertEqual(write(app, words: "").value as? String, "Keep these words")
+        projects(app)
+        row(app, "All projects").tap()
+        XCTAssertTrue(row(app, "Docs").isSelected)
+        XCTAssertFalse(app.staticTexts["Couldn’t load projects."].exists)
+        shoot(app, "projects-offline")
+        row(app, "Mobile").tap()
+        XCTAssertTrue(app.buttons["session-options"].label.contains("Mobile"))
+    }
+
+    @MainActor func testDeniedChoiceAndRecovery() {
+        let app = home("denied")
+        let field = write(app)
+        app.buttons["repository-chip"].tap()
+        row(app, "All projects").tap()
+        row(app, "Mobile").tap()
+        XCTAssertTrue(app.staticTexts["No access to mobile-api"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["create-workspace"].isEnabled)
+        shoot(app, "projects-denied")
+        projects(app)
+        XCTAssertTrue(row(app, "Mobile").label.contains("No access to mobile-api"))
+        shoot(app, "projects-denied-choice")
+        row(app, "All projects").tap()
+        row(app, "Docs").tap()
+        XCTAssertEqual(field.value as? String, "Keep these words")
+        XCTAssertTrue(app.buttons["create-workspace"].isEnabled)
+    }
+
+    @MainActor func testLargestProjectText() {
+        let app = home("first", arguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        write(app)
+        let options = app.buttons["session-options"]
+        XCTAssertTrue(options.waitForExistence(timeout: 5))
+        XCTAssertTrue(options.isHittable)
+        XCTAssertGreaterThanOrEqual(options.frame.height, 44)
+        shoot(app, "projects-largest-text")
+        projects(app)
+        row(app, "All projects").tap()
+        let docs = row(app, "Docs")
+        XCTAssertTrue(docs.isHittable)
+        XCTAssertGreaterThanOrEqual(docs.frame.height, 44)
+        shoot(app, "projects-largest-list")
+        checkSheetGround(app, at: docs)
+        docs.tap()
+        XCTAssertTrue(app.buttons["create-workspace"].isEnabled)
+    }
+
+    @MainActor func testUncertainCreateReturnsWordsAndChecksAgain() {
+        let app = home("receipt")
+        let field = write(app)
+        app.buttons["repository-chip"].tap()
+        row(app, "All projects").tap()
+        row(app, "Mobile").tap()
+        app.buttons["create-workspace"].tap()
+        XCTAssertTrue(app.staticTexts["Not sure if it was made"].waitForExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, "Keep these words")
+        XCTAssertFalse(app.buttons["create-workspace"].isEnabled)
+        projects(app)
+        row(app, "All projects").tap()
+        row(app, "Docs").tap()
+        field.tap()
+        field.typeText(" and a later edit")
+        let later = field.value as? String
+        XCTAssertTrue(later?.contains("later edit") == true)
+        XCTAssertTrue(app.staticTexts["Mobile"].exists)
+        shoot(app, "projects-check-original")
+        row(app, "Check again").tap()
+        XCTAssertTrue(app.staticTexts["Not sure if it was made"].waitForExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, later)
+        row(app, "Check again").tap()
+        XCTAssertTrue(app.buttons["session-title"].waitForExistence(timeout: 15))
+        let sent = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == 'message-text' AND label == %@", "You said: Keep these words")).firstMatch
+        XCTAssertTrue(sent.waitForExistence(timeout: 15))
+        app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
+        XCTAssertEqual(write(app, words: "").value as? String, later)
+        XCTAssertTrue(app.buttons["session-options"].label.contains("Docs"))
+    }
+
+    @MainActor func testFirstWorkspaceModels() {
+        let app = home("first")
+        write(app)
+        XCTAssertTrue(app.buttons["session-options"].waitForExistence(timeout: 5))
+        app.buttons["session-options"].tap()
+        row(app, "Model").tap()
+        let model = row(app, "Opus 5.5")
+        XCTAssertFalse(app.buttons["Fast"].exists || app.buttons["Effort"].exists)
+        shoot(app, "projects-first-models")
+        model.tap()
+        XCTAssertTrue(app.buttons["session-options"].label.contains("Opus 5.5"))
+    }
+
+    @MainActor func testEmptyLoadingAndRetry() {
+        let empty = home("empty")
+        write(empty)
+        XCTAssertTrue(empty.staticTexts["No project yet. Add one in Zeros on your Mac."].waitForExistence(timeout: 5))
+        XCTAssertFalse(empty.buttons["create-workspace"].isEnabled)
+        shoot(empty, "projects-empty")
+        empty.terminate()
+        let loading = home("loading")
+        write(loading)
+        loading.buttons["repository-chip"].tap()
+        XCTAssertFalse(row(loading, "Loading…").isEnabled)
+        shoot(loading, "projects-loading")
+        loading.terminate()
+        let retry = home("retry")
+        let field = write(retry)
+        retry.buttons["repository-chip"].tap()
+        XCTAssertTrue(retry.staticTexts["Couldn’t load projects."].waitForExistence(timeout: 5))
+        shoot(retry, "projects-retry")
+        checkSheetGround(retry, at: row(retry, "Try again"))
+        row(retry, "Try again").tap()
+        row(retry, "Docs").tap()
+        XCTAssertEqual(field.value as? String, "Keep these words")
+    }
+
+    @MainActor func testChangedAccessOnOpenPage() {
+        for (scenario, line) in [
+            ("free", "New workspaces need Pro."),
+            ("hold", "You’re on hold in Example organization. Ask an owner to free a seat."),
+            ("off", "Cloud workspaces are off")
+        ] {
+            let app = home(scenario)
+            let start = app.buttons["New Workspace"]
+            XCTAssertTrue(start.waitForExistence(timeout: 10))
+            start.tap()
+            XCTAssertTrue(app.staticTexts[line].waitForExistence(timeout: 5))
+            XCTAssertFalse(app.descendants(matching: .any)["workspace-draft"].firstMatch.exists)
+            shoot(app, "projects-" + scenario)
+            app.buttons["close-new-session"].tap()
+            XCTAssertTrue(app.navigationBars["New session"].waitForNonExistence(timeout: 5))
+            XCTAssertFalse(start.exists)
+            app.terminate()
+        }
+    }
+
+    @MainActor func testDisconnectedAgentCanBeReplacedExplicitly() {
+        let app = home("first")
+        write(app)
+        XCTAssertTrue(app.buttons["session-options"].waitForExistence(timeout: 5))
+        app.buttons["session-options"].tap()
+        row(app, "Model").tap()
+        row(app, "Other agents").tap()
+        row(app, "Codex").tap()
+        app.buttons["close-new-session"].tap()
+        XCTAssertTrue(app.buttons["New Workspace"].waitForExistence(timeout: 5))
+        app.terminate()
+        app.launchEnvironment["PROJECTS_EXAMPLE"] = "disconnected"
+        app.launchForTest()
+        let field = write(app, words: "")
+        XCTAssertTrue(app.staticTexts["Codex isn’t set up for Example organization."].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["create-workspace"].isEnabled)
+        shoot(app, "projects-agent-missing")
+        row(app, "Pick another").tap()
+        row(app, "Claude Code").tap()
+        XCTAssertTrue(app.buttons["create-workspace"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertEqual(field.value as? String, "Keep these words")
+    }
+
+    @MainActor func testProjectEligibility() {
+        for (example, line) in [
+            ("building", "Docs is still being built. This takes a little longer."),
+            ("admin", "Build your Cloud Computer first, in Zeros on your Mac."),
+            ("member", "No Cloud Computer yet. Ask an admin to build it."),
+            ("agents", "No agent is set up. Add one in Zeros on your Mac."),
+            ("github", "Your GitHub access doesn’t include docs."),
+            ("expired", "Your GitHub connection ended. Connect it again in Zeros on your Mac.")
+        ] {
+            let app = home(example)
+            write(app)
+            XCTAssertTrue(app.staticTexts[line].waitForExistence(timeout: 5), example)
+            XCTAssertEqual(app.buttons["create-workspace"].isEnabled, example == "building")
+            shoot(app, "projects-" + example)
+            app.terminate()
+        }
+    }
+}
+
+extension NewSessionProjectsTests {
+    @MainActor func testLegacyPickerRechecksExpiredAccess() {
+        let app = home("legacySheet")
+        let field = write(app)
+        app.buttons["repository-chip"].tap()
+        let choice = app.buttons["repo-example/project"]
+        XCTAssertTrue(choice.waitForExistence(timeout: 5))
+        choice.tap()
+        let line = app.staticTexts["Your GitHub connection ended. Connect it again in Zeros on your Mac."]
+        XCTAssertTrue(line.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["create-workspace"].isEnabled)
+        shoot(app, "projects-legacy-expired")
+        projects(app)
+        XCTAssertTrue(choice.waitForExistence(timeout: 5))
+        choice.tap()
+        XCTAssertTrue(line.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["create-workspace"].isEnabled)
+        XCTAssertEqual(field.value as? String, "Keep these words")
+    }
+}
