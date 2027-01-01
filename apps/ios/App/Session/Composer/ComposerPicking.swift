@@ -24,7 +24,6 @@ final class ComposerPicking {
         var action: SlashChoice.Action?
     }
 
-    /// What the loader told, before the words typed and the tab narrow it.
     private nonisolated enum Known {
         case paths([PathMention]), skills([WorkspaceSkill]), pullRequests([RepositoryPullRequest])
     }
@@ -33,13 +32,6 @@ final class ComposerPicking {
     private(set) var list = ComposerText.Mention.List.files
     /// The rows from top to bottom, so the best is the last. They stay when the list closes, for it to fade out with.
     private(set) var state = ComposerListState<[Row]>.loading
-    /// Only "/" has tabs.
-    var tab = SlashCommands.Tab.all {
-        didSet {
-            moved = nil
-            if isOpen { update() }
-        }
-    }
     /// The row that a real keyboard moved to.
     private var moved: Row.ID?
 
@@ -52,9 +44,12 @@ final class ComposerPicking {
     private let repository: String?
     @ObservationIgnored private var mention: ComposerText.Mention?
     @ObservationIgnored private var known: Known?
-    @ObservationIgnored private var hasFailed = false
+    private var hasFailed = false
     @ObservationIgnored private var resetting: Task<Void, Never>?
     @ObservationIgnored private var reading: Task<Void, Never>?
+    /// Register on the shared connection before skills.list can cause a live update to pass us by.
+    @ObservationIgnored var listenForCommands: (@MainActor () async -> Task<Void, Never>?)?
+    @ObservationIgnored private var listening: Task<Void, Never>?
     /// The words as they were last, and where in them the sign of a list stands that you closed.
     @ObservationIgnored private var words = ""
     @ObservationIgnored private var closed: Int?
@@ -70,9 +65,18 @@ final class ComposerPicking {
         self.repository = repository
     }
 
-    deinit { reading?.cancel() }
+    deinit {
+        reading?.cancel()
+        listening?.cancel()
+    }
 
     var rows: [Row] { if case .rows(let rows) = state { rows } else { [] } }
+
+    var skillsFailed: Bool { isOpen && list == .commands && hasFailed && !asleep }
+
+    func refreshCommands() {
+        if isOpen && list == .commands { update() }
+    }
 
     /// The row that Return takes: the best one, until the arrow keys choose another.
     var selected: Row? { rows.last { $0.id == moved } ?? rows.last }
@@ -89,7 +93,6 @@ final class ComposerPicking {
         if isOther {
             end()
             list = now.list
-            tab = .all
         }
         mention = now
         moved = nil
@@ -100,7 +103,7 @@ final class ComposerPicking {
     /// Up is -1, down is 1, and behind the last row comes the first.
     func move(_ step: Int) {
         let rows = rows
-        guard let index = rows.firstIndex(where: { $0.id == selected?.id }) else { return }
+        guard let id = selected?.id, let index = rows.firstIndex(where: { $0.id == id }) else { return }
         moved = rows[(index + step + rows.count) % rows.count].id
     }
 
@@ -124,7 +127,8 @@ final class ComposerPicking {
         }
         if workspaceChanged && list == .pullRequests { return }
         guard let mention else { return }
-        (known, hasFailed) = (nil, false)
+        if workspaceChanged || !skillsFailed || rows.isEmpty { known = nil }
+        hasFailed = false
         update()
         read(mention)
     }
@@ -139,8 +143,8 @@ final class ComposerPicking {
         case .command(let command):
             switch SlashCommands.choice(command, agent: agent()) {
             case .pill(let named): pill = named
-            // As on the Mac, compact and clear wait for Send, unless you typed the whole name: that is no wrong tap.
-            case .action(let action) where action.waitsForSend && mention.query != command.name:
+            // Only Send may clear a chat or pass compact and fast through to the provider.
+            case .action(let action) where action.waitsForSend || action == .fast:
                 pill = ComposerPill(kind: .command, value: command.name)
             case .action(let action):
                 return Choice(edit: text.replacing(mention.range, with: ComposerText()), action: action)
@@ -169,6 +173,8 @@ final class ComposerPicking {
 
     private func end() {
         reading?.cancel()
+        listening?.cancel()
+        listening = nil
         mention = nil
         isOpen = false
     }
@@ -176,6 +182,8 @@ final class ComposerPicking {
     private func read(_ mention: ComposerText.Mention) {
         let before = reading
         before?.cancel()
+        listening?.cancel()
+        listening = nil
         if asleep {
             known = list == .files ? .paths([]) : .skills([])
             hasFailed = false
@@ -192,6 +200,12 @@ final class ComposerPicking {
             case .files:
                 for await answer in await loader.files(mention.query) { self?.take(answer, as: Known.paths) }
             case .commands:
+                let listener = await self?.listenForCommands?()
+                guard !Task.isCancelled, self != nil else {
+                    listener?.cancel()
+                    return
+                }
+                self?.listening = listener
                 for await answer in await loader.skills(agent: agent) { self?.take(answer, as: Known.skills) }
             case .pullRequests:
                 for await answer in await loader.pullRequests(repository: repository) {
@@ -233,7 +247,7 @@ final class ComposerPicking {
             return paths.reversed().map(Row.path)
         case .skills(let skills):
             let all = SlashCommands.list(agent: agent(), skills: skills, live: live())
-            return SlashCommands.search(all.filter(tab.shows), query).reversed().map(Row.command)
+            return SlashCommands.search(all, query, limit: all.count).reversed().map(Row.command)
         case .pullRequests(let pullRequests):
             // The newest come last already. The ones still open go below those that are done.
             let found = RepositoryPullRequests.search(pullRequests, query)

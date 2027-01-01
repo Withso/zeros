@@ -21,18 +21,21 @@ final class SessionTaskOutput {
     @ObservationIgnored private let task: String
     @ObservationIgnored private let chatID: String
     @ObservationIgnored private let agent: String
+    @ObservationIgnored private let context: SessionContextReadings?
     @ObservationIgnored private let calls: any SessionTaskCalls
     @ObservationIgnored private let pause: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private var executionID: String?
     @ObservationIgnored private var raw = ""
 
     init(task: String, chatID: String, agent: String, executionID: String?, calls: any SessionTaskCalls,
+         context: SessionContextReadings? = nil,
          pause: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.task = task
         self.chatID = chatID
         self.agent = agent
         self.executionID = executionID
         self.calls = calls
+        self.context = context
         self.pause = pause
     }
 
@@ -111,7 +114,7 @@ final class SessionTaskOutput {
     private func findRun() async throws {
         executionID = nil
         do {
-            executionID = SessionRun(try await calls.send(.adopt(chatID: chatID, agent: agent), timeout: .seconds(15))).executionID
+            executionID = try await calls.adopt(chatID: chatID, agent: agent, context: context).executionID
         } catch WorkspaceRequestFailure.refused(code: "session-expired", let message) {
             end(.finished)
             throw WorkspaceRequestFailure.refused(code: "session-expired", message: message)
