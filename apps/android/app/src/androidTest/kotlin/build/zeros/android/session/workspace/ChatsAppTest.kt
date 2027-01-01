@@ -269,14 +269,13 @@ class ChatsAppTest {
         val words = "Write a note about the change"
         open()
         tapMore("New chat")
-        waitForChat("New chat")
+        waitForNewChat()
         compose.onNode(hasSetTextAction()).performTextInput(words)
         app.waitUntil {
             app.drafts.unsent.value.values
                 .any { it.words == words }
         }
-        openMenu()
-        tap(rows.title)
+        compose.onNodeWithContentDescription("Close").performClick()
         waitForChat(rows.title)
         openChatsWithActivity()
         save("first-draft")
@@ -288,7 +287,7 @@ class ChatsAppTest {
         draft.assertIsDisplayed()
         save("first-draft-large")
         draft.performClick()
-        waitForChat("New chat")
+        waitForNewChat()
         compose.onNode(hasSetTextAction() and hasText(words)).assertIsDisplayed()
     }
 
@@ -329,26 +328,7 @@ class ChatsAppTest {
     private fun openChatsWithActivity() {
         openAllChats()
         waitFor(note.title)
-        val question =
-            SampleMessage("choice", "tool") { at ->
-                buildJsonObject {
-                    put("id", "choice")
-                    put("kind", "tool")
-                    put("toolCallId", "choice")
-                    put("toolKind", "question")
-                    put("title", "User input")
-                    put("status", "in_progress")
-                    put("createdAt", at)
-                    putJsonObject("rawInput") {
-                        putJsonArray("questions") {
-                            addJsonObject {
-                                put("prompt", "Which screen first?")
-                                put("question", "Which screen first?")
-                            }
-                        }
-                    }
-                }
-            }
+        val question = pendingQuestion("Which screen first?")
         app.cloud.say(snapshots, question)
         app.cloud.status(rows, LiveState.Working)
         app.cloud.status(snapshots, LiveState.Waiting)
@@ -950,3 +930,24 @@ class ChatsAppTest {
         const val STOPPING = 25_000L
     }
 }
+
+internal fun pendingQuestion(words: String) =
+    SampleMessage("choice", "tool") { at ->
+        buildJsonObject {
+            put("id", "choice")
+            put("kind", "tool")
+            put("toolCallId", "choice")
+            put("toolKind", "question")
+            put("title", "User input")
+            put("status", "in_progress")
+            put("createdAt", at)
+            putJsonObject("rawInput") {
+                putJsonArray("questions") {
+                    addJsonObject {
+                        put("prompt", words)
+                        put("question", words)
+                    }
+                }
+            }
+        }
+    }

@@ -1,8 +1,18 @@
 package build.zeros.android.newchat
 
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.longClick
@@ -19,6 +29,7 @@ import build.zeros.android.cloud.text
 import build.zeros.android.session.OPTIONS
 import build.zeros.android.session.above.AboveFlow
 import build.zeros.android.session.agentOptions
+import build.zeros.android.session.workspace.pendingQuestion
 import build.zeros.android.session.workspace.pictureWithDialogs
 import build.zeros.core.WireJson
 import build.zeros.core.WorkspaceState
@@ -29,6 +40,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.time.Instant
@@ -36,6 +48,26 @@ import java.time.Instant
 @RunWith(AndroidJUnit4::class)
 class NewChatFramesTest : AboveFlow() {
     private val words = "write the release note for this"
+    private val snapshots = workspace.chats[1]
+    private val easing = workspace.chats[2]
+    private val pending = "Which size first?"
+
+    private fun otherChats() {
+        compose.runOnIdle {
+            app.cloud.say(snapshots, pendingQuestion(pending), at = snapshots.updatedAt)
+            app.cloud.status(snapshots, LiveState.Waiting)
+            app.cloud.status(easing, LiveState.Working)
+        }
+        waitFor(hasText(easing.title) and hasStateDescription("Working"))
+        compose.runOnIdle { app.cloud.status(easing, LiveState.Idle) }
+        waitFor(hasText(easing.title) and hasStateDescription("Done"))
+        waitFor(hasText(snapshots.title) and hasStateDescription("Needs input"))
+    }
+
+    private fun inOrder(vararg names: String) {
+        val rows = names.map { compose.onNodeWithText(it).assertIsDisplayed().fetchSemanticsNode().boundsInRoot }
+        assertTrue(rows.zipWithNext().all { (above, below) -> above.bottom <= below.top })
+    }
 
     private fun save(name: String) {
         compose.mainClock.advanceTimeBy(600)
@@ -62,8 +94,12 @@ class NewChatFramesTest : AboveFlow() {
             JsonObject(options + ("agents" to JsonArray(agents)))
         }
         open()
+        actionsBelow("All 51 tests pass.")
         press(workspace.name)
         waitFor(hasText("New chat"))
+        otherChats()
+        compose.onNodeWithText(chat.title).assertIsSelected()
+        inOrder(chat.title, snapshots.title, easing.title, "Release note", "New chat", "All chats")
         save("new-055")
         startChat()
         save("new-056")
@@ -105,11 +141,21 @@ class NewChatFramesTest : AboveFlow() {
         waitFor(hasText("“Working rows” works in the same files."))
     }
 
-    private fun allChats() {
+    private fun allChats(first: String?) {
         press(workspace.name)
         press("All chats")
         waitFor(hasText("Chats and messages…"))
         waitFor(hasText(chat.title))
+        if (first != null) waitFor(hasText(first))
+        otherChats()
+        waitFor(hasText(pending))
+        compose.onNodeWithText(snapshots.title).assertTextEquals(snapshots.title, pending)
+        compose.onNodeWithText(chat.title).assertTextEquals(chat.title)
+        compose.onNodeWithText("New chat").assertDoesNotExist()
+        val names = listOfNotNull(first, chat.title, snapshots.title, easing.title)
+        val rows = hasAnyAncestor(hasScrollToIndexAction()) and hasClickAction()
+        assertEquals(names.size, compose.onAllNodes(rows).fetchSemanticsNodes().count { it.layoutInfo.isPlaced })
+        inOrder(*names.toTypedArray())
     }
 
     @Test
@@ -126,18 +172,43 @@ class NewChatFramesTest : AboveFlow() {
         press("Save")
         waitFor(hasText("zeros · Release note"))
         waitFor(hasContentDescription("Stop the agent"))
+        val reading = SampleMessages.running("git diff", "Read the changes", "", isDone = false)
+        compose.runOnIdle { app.cloud.say(prompts.single().chat, reading) }
+        waitFor(hasText("Reading the changes"))
+        inOrder(words, "Reading the changes")
         save("new-061")
-        allChats()
+        allChats("Release note")
         waitFor(hasText(chat.title) and hasStateDescription("Working"))
         waitFor(hasText("Release note") and hasStateDescription("On screen, Working"))
+        compose.onNodeWithText("Release note").assertIsSelected().assertTextEquals("Release note")
         save("new-062")
     }
 
-    private fun closeAndShowChats() {
+    private fun closeAndShowChats(draft: String? = null) {
         press("Close")
         app.keyboard = 0.dp
         waitFor(hasText("zeros · Working rows"))
-        allChats()
+        allChats(draft)
+        compose.onNode(hasText(chat.title) and hasStateDescription("On screen, Working")).assertIsSelected()
+        if (draft != null) assertDraftWithPen(draft)
+    }
+
+    private fun assertDraftWithPen(draft: String) {
+        val row = compose.onNode(hasStateDescription("Unsent draft")).assertIsDisplayed().assertTextEquals(draft)
+        val image = row.captureToImage().toPixelMap()
+        // The pen reaches past the dot at the lower left and upper right of the icon.
+        with(row.fetchSemanticsNode().layoutInfo.density) {
+            val radius = 2.dp.roundToPx()
+            for (side in listOf(-1, 1)) {
+                val x = (26 + side * 5).dp.roundToPx()
+                val y = image.height / 2 - (side * 5).dp.roundToPx()
+                val ink =
+                    (x - radius..x + radius).any { i ->
+                        (y - radius..y + radius).any { j -> image[i, j].luminance() > .2f }
+                    }
+                assertTrue(ink)
+            }
+        }
     }
 
     @Test
@@ -152,8 +223,7 @@ class NewChatFramesTest : AboveFlow() {
     fun leavingAWrittenChat() {
         startReleaseNote()
         write(words)
-        closeAndShowChats()
-        waitFor(hasText(words) and hasStateDescription("Unsent draft"))
+        closeAndShowChats(words)
         save("new-064")
     }
 
@@ -176,11 +246,12 @@ class NewChatFramesTest : AboveFlow() {
     @Test
     fun holdingAnEarlierAnswer() {
         openLoaderChat(expired = false)
+        actionsBelow("All 51 tests pass.")
         val answer = hasText("Cycle:", substring = true)
         waitFor(answer)
         compose.onNode(answer).performTouchInput { longClick() }
         waitFor(hasText("Side chat from here"))
-        compose.onNodeWithText("Details").assertIsDisplayed()
+        inOrder("Copy", "Select text", "Share", "Side chat from here", "Details")
         save("new-065")
     }
 
@@ -197,7 +268,7 @@ class NewChatFramesTest : AboveFlow() {
             Not touched: the start animation and pull to refresh.
             """.trimIndent()
         val prompt = SampleMessages.person("plan the run stream change before touching code", turn = "running")
-        val source = SampleChat(chat.id, chat.title, Instant.now(), listOf(prompt, SampleMessages.agent(plan)))
+        val source = SampleChat(chat.id, chat.title, Instant.now(), listOf(prompt))
         workspace.chats = listOf(source) + workspace.chats.drop(1)
         val execution = "execution-${source.id}"
         val request =
@@ -220,10 +291,17 @@ class NewChatFramesTest : AboveFlow() {
             app.cloud.ask(source, request)
         }
         val step = hasText("Update the design gallery", substring = true)
+        waitFor(hasText("Plan ready for review"))
         waitFor(step)
-        compose.onNode(step).assertIsDisplayed()
+        val body = compose.onNode(step).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val card = compose.onNodeWithText("Plan ready for review").fetchSemanticsNode().boundsInRoot
+        assertTrue(body.bottom <= card.top)
         press("More choices")
         waitFor(hasText("Implement in new chat"))
+        val menu = hasAnyAncestor(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, "More choices"))
+        for (action in listOf("Approve", "Implement in new chat")) {
+            compose.onNode(menu and hasText(action)).assertIsDisplayed().assertIsEnabled()
+        }
     }
 
     @Test
@@ -236,10 +314,19 @@ class NewChatFramesTest : AboveFlow() {
         openLoaderChat(expired = true)
         waitFor(hasText("This chat can’t go on"))
         compose.onNodeWithText("New chat").assertIsDisplayed()
+        actionsBelow("Cycle:")
+    }
+
+    private fun actionsBelow(lastWords: String) {
+        val text = hasText(lastWords, substring = true)
+        waitFor(text)
+        val answer = compose.onNode(text).assertIsDisplayed()
+        compose.onNodeWithText("files changed", substring = true).assertDoesNotExist()
         for (label in listOf("Copy", "Share")) {
             val button = hasContentDescription(label)
             waitFor(button)
-            compose.onNode(button).assertIsDisplayed()
+            val bounds = compose.onNode(button).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue(bounds.top >= answer.fetchSemanticsNode().boundsInRoot.bottom)
         }
     }
 
@@ -267,8 +354,7 @@ class NewChatFramesTest : AboveFlow() {
         startReleaseNote()
         write(words)
         save("new-059-large")
-        closeAndShowChats()
-        waitFor(hasText(words) and hasStateDescription("Unsent draft"))
+        closeAndShowChats(words)
         save("new-064-large")
     }
 

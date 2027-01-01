@@ -396,13 +396,16 @@ class ChatPlacesTest {
         val latest = said("Checked.")
         val changes = end(first).copy(hasChanges = true)
         show(messages(asked("Change it"), first, changes, asked("Check it"), latest, end(latest)))
-        val box = compose.onNodeWithText("2 files changed").getUnclippedBoundsInRoot()
-        val gap = top("Check it") - box.bottom.value
+        compose.onNodeWithText("files changed", substring = true).assertDoesNotExist()
         val before = compose.onNodeWithText(first.text).getUnclippedBoundsInRoot()
-        assertEquals(box.top.value - before.bottom.value, gap, 1f)
+        val after = compose.onNodeWithText(latest.text).getUnclippedBoundsInRoot()
+        val question = compose.onNodeWithText("Check it").getUnclippedBoundsInRoot()
+        val gap = question.top - before.bottom
+        assertTrue(gap > 0.dp)
+        assertEquals((after.top - question.bottom).value, gap.value, 1f)
         for (label in listOf("Copy", "Share")) {
             val button = compose.onNodeWithContentDescription(label).assertIsDisplayed()
-            assertTrue(button.getUnclippedBoundsInRoot().top.value > top(latest.text))
+            assertTrue(button.getUnclippedBoundsInRoot().top >= after.bottom)
         }
     }
 
