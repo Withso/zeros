@@ -266,16 +266,30 @@ d("cloud v2 ready copies", () => {
           // Another server calls a build without a heartbeat for five minutes interrupted.
           expect(heartbeat.mock.calls.length).toBeGreaterThanOrEqual(Math.floor((clock - began) / MINUTE) - 1);
           expect(resumes()).toBe(0);
-          expect(lines()[0]).toMatch(/ready copy save settled copy=[0-9a-f]{8} waited=3\d\ds hydrated=true status=completed attempts=\d$/);
+          expect(lines()[0]).toMatch(/ready copy save settled copy=[0-9a-f]{8} waited=3\d\ds hydrated=true status=completed attempts=\d hydrated_within=0s$/);
         } finally { vi.useRealTimers(); }
       });
 
       it("waits for a machine that is hydrated minutes later", async () => {
         await liveBase();
-        heavySetup(id => { boat.machine(id)!.hydrateReads = 60; });
+        heavySetup(id => { boat.machine(id)!.hydrateReads = 60; clock += 3 * MINUTE; });
         await slowBuilder().tick();
         expect(await row(1)).toMatchObject({ state: "ready" });
         expect(resumes()).toBe(0);
+        // How long the restore took, counted from the machine's start: the setup's three minutes, then the wait.
+        const [, waited, after] = /waited=(\d+)s .* hydrated_after=(\d+)s$/.exec(lines()[0]!)!;
+        expect(Number(waited)).toBeGreaterThan(60);
+        expect(Number(after)).toBe(Number(waited) + 180);
+      });
+
+      it("says how long it waited when a machine is never hydrated", async () => {
+        await liveBase();
+        heavySetup(id => { boat.machine(id)!.hydrateReads = Number.POSITIVE_INFINITY; });
+        await slowBuilder().tick();
+        expect(await row(1)).toMatchObject({ state: "failed", failureReason: "ready_copy_archive_incomplete" });
+        const [, waited, after] = /save settle_timeout .* waited=(\d+)s hydrated=false .* not_hydrated_after=(\d+)s$/.exec(lines()[0]!)!;
+        expect(Number(waited)).toBeGreaterThanOrEqual(30 * 60);
+        expect(after).toBe(waited);
       });
 
       it("builds a changed setup as a copy of a big build: its files come back for minutes, and nothing runs twice", async () => {
@@ -318,10 +332,11 @@ d("cloud v2 ready copies", () => {
         const began = clock;
         await slowBuilder().tick();
         expect(await row(1)).toMatchObject({ state: "failed", failureReason: "ready_copy_archive_incomplete", failureStep: "stop" });
-        expect(clock - began).toBeLessThan(20 * MINUTE);
+        expect(clock - began).toBeGreaterThanOrEqual(30 * MINUTE);
+        expect(clock - began).toBeLessThan(35 * MINUTE);
         expect(boat.calls.filter(call => call.op === "stop" && call.args[0] === machine)).toHaveLength(0);
         expect(resumes()).toBe(0);
-        expect(lines()).toEqual([expect.stringMatching(/ready copy save settle_timeout copy=[0-9a-f]{8} waited=\d+s hydrated=true status=in_progress attempts=1$/)]);
+        expect(lines()).toEqual([expect.stringMatching(/ready copy save settle_timeout copy=[0-9a-f]{8} waited=\d+s hydrated=true status=in_progress attempts=1 hydrated_within=0s$/)]);
       });
 
       it.each([["lands on an attempt that is then reported failed", { inProgressReads: 1, failedReads: 1 }, "failed_attempt"],

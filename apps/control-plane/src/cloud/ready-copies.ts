@@ -64,7 +64,7 @@ const HEARTBEAT_MS = 60_000;
 const ARCHIVE_READS = 24, ARCHIVE_WAIT_MS = 5_000;
 /** How much longer one build's save may wait, over all its waits, while Boat still works on the machine's disk. The
  * job's heartbeat goes on meanwhile, and the machine's lease (24 hours from its start) is far longer. */
-const SAVE_PATIENCE_MS = 15 * 60_000;
+const SAVE_PATIENCE_MS = 30 * 60_000;
 const READY_ATTEMPTS = 36, READY_WAIT_MS = 5_000;
 
 /** What a submodule's visibility read keeps: GitHub's repository id, name and whether it is private. */
@@ -1165,7 +1165,7 @@ export class CloudV2ReadyCopyBuilder {
       return;
     }
     if (!await copies.machinePending(job.id)) return;
-    const machineId = await this.machine(job);
+    const startedAt = this.now(), machineId = await this.machine(job);
     await copies.machineCreated(job.id, machineId);
     await this.ready(machineId);
     // A fork of the previous generation already has both; a base made before
@@ -1241,7 +1241,7 @@ export class CloudV2ReadyCopyBuilder {
       if (searched.exitCode !== 0 || searched.timedOut || !found.complete) throw failure("ready_copy_secret_search_incomplete");
     }
     at.step = "stop";
-    const saved = { repositories: result, ...await this.save(machineId, job, result) };
+    const saved = { repositories: result, ...await this.save(machineId, job, result, startedAt) };
     // A verification fork consumes a separate start.
     if (this.deps.verifyArchiveByFork) {
       if (!await this.mayStart(job)) return copies.deferVerification(job.id, saved);
@@ -1261,21 +1261,25 @@ export class CloudV2ReadyCopyBuilder {
    * whose own attempt completed with none reported failed during it. A stop that does not show that is not the end of a
    * long build: the same machine is started once more, and only when it has every file it had before that stop is it
    * stopped again and judged the same way. */
-  private async save(machineId: string, job: CloudV2ReadyCopy, result: readonly ReadyCopyRepositoryResult[]):
+  private async save(machineId: string, job: CloudV2ReadyCopy, result: readonly ReadyCopyRepositoryResult[], startedAt: Date):
     Promise<{ stoppedAt: Date; archive: { attemptAt: string | null; status: string | null } }> {
     const { compute, logger } = this.deps, patience = { leftMs: SAVE_PATIENCE_MS };
     let since = this.now(), last: BoatInspection | null = null, attempts = new Set<number>(), stopAt: Date | null = null;
-    let reason = "ready_copy_archive_incomplete";
+    let reason = "ready_copy_archive_incomplete", restored = "";
+    const seconds = (from: Date) => `${Math.round((this.now().getTime() - from.getTime()) / 1000)}s`;
     const wait = { sleep: (ms: number) => this.sleep(ms), patience, seen: (read: BoatInspection) => {
       last = read;
       if (read.snapshotAttemptAt) attempts.add(read.snapshotAttemptAt.getTime());
       stopAt = read.stop?.requestedAt ?? stopAt;
+      // How long the restore took, from the machine's start: known exactly only when a read before it said not yet.
+      if (read.hydrated === false) restored = ` not_hydrated_after=${seconds(startedAt)}`;
+      else if (read.hydrated && (!restored || restored.startsWith(" not_"))) restored = ` hydrated_${restored ? "after" : "within"}=${seconds(startedAt)}`;
     } };
     /** One line for every way this goes, with what Boat said last and how long that part took. Never a name. */
     const tell = (branch: string, more = "") => {
-      const read = last, line = `[cloud-v2] ready copy save ${branch} copy=${job.id.slice(0, 8)} waited=${Math.round((this.now().getTime() - since.getTime()) / 1000)}s ` +
+      const read = last, line = `[cloud-v2] ready copy save ${branch} copy=${job.id.slice(0, 8)} waited=${seconds(since)} ` +
         `hydrated=${read?.hydrated ?? "unknown"}${read?.hydration ? ` hydration=${read.hydration}` : ""} status=${read?.snapshotStatus ?? "unknown"} attempts=${attempts.size}` +
-        `${stopAt && read?.snapshotAttemptAt ? ` stop=${read.stop?.status ?? "unknown"} last_attempt=${read.snapshotAttemptAt > stopAt ? "after" : "before"}_stop` : ""}${more}`;
+        `${stopAt && read?.snapshotAttemptAt ? ` stop=${read.stop?.status ?? "unknown"} last_attempt=${read.snapshotAttemptAt > stopAt ? "after" : "before"}_stop` : ""}${branch.startsWith("settle") ? restored : ""}${more}`;
       if (branch === "settled" || branch === "saved") (logger?.info ?? logger?.warn)?.call(logger, line); else logger?.warn(line);
       since = this.now(); attempts = new Set(); stopAt = null;
     };
@@ -1312,6 +1316,7 @@ export class CloudV2ReadyCopyBuilder {
       if (!disk) throw failed("files_unread");
       if (!await this.mayStart(job)) throw failed("no_free_start");
       // Within minutes of a stop Boat usually gives the same machine back; from a stop it still works on, always.
+      startedAt = this.now(); restored = "";
       try { await compute.resume(machineId); await this.ready(machineId); }
       catch (error) { throw failed("restart_failed", ` code=${code(error, "failed")}`); }
       tell("restarted");
