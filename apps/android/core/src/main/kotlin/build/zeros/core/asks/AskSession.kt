@@ -188,9 +188,10 @@ public class AskSession(
         scope.launch {
             link.state.collect { state ->
                 // No agent waits in a workspace that sleeps. A plan is kept in the transcript.
-                if (state == LinkState.Asleep) dropLive(::end)
-                if (state == LinkState.Refused) dropLive(::remove)
-                if (state == LinkState.Asleep || state == LinkState.Refused) isComplete()
+                if (state == LinkState.Asleep || state == LinkState.Refused) {
+                    entries.values.filter { it.isLive && !it.isInFlight }.forEach(::end)
+                    isComplete()
+                }
             }
         }
     }
@@ -324,8 +325,25 @@ public class AskSession(
     ) {
         scope.launch {
             transcript.read(messages, opening)
+            confirmReplies(messages)
             transcript.changes.forEach(::remember)
             list()
+        }
+    }
+
+    /** A socket can lose both the settlement and the receipt. History still names the winning reply. */
+    private fun confirmReplies(messages: List<Message>) {
+        if (entries.isEmpty()) return
+        val waiting = entries.values.filter { it.route != null && it.ask !is Approval && it.replies.isNotEmpty() }
+        if (waiting.isEmpty()) return
+        for (message in messages.asReversed()) {
+            val result = message.result ?: continue
+            if (message.kind != "tool" || result.text("reason") != "answered") continue
+            val reply = result.words("replyId") ?: continue
+            val entry = waiting.find { reply in it.replies && it.isCurrent } ?: continue
+            if (entry.won == false || entry.reason in CLOSED) continue
+            val call = message.fields.words("toolCallId") ?: continue
+            if (entry.toolCallId == call) take(entry)
         }
     }
 
@@ -349,7 +367,7 @@ public class AskSession(
                         entry.won = result.words("replyId")?.let { it in entry.replies }
                     }
                     if (entry.won == true) {
-                        take(entry, confirmed = true)
+                        take(entry)
                     } else {
                         settle(entry, Ending.fromResult(reason) ?: said.ending)
                     }
@@ -526,7 +544,7 @@ public class AskSession(
         // It was parked, and the frame before said so.
         if (entry.route == null && entry.ask is Plan) return
         entry.ending = ending ?: entry.ending
-        if (entry.isBusy) entry.isSettled = true else endOrTake(entry)
+        if (entry.isBusy) entry.isSettled = true else end(entry)
     }
 
     /** Claude stopped waiting for its plan, which waits on in the transcript. */
@@ -565,11 +583,6 @@ public class AskSession(
     private fun endOrConfirm(entry: Entry) {
         // A missing replay cannot authorize even a duplicate receipt check on a shared workspace.
         if (!entry.needsOwner && entry.unsure != null && entry.unsure == entry.response) send(entry) else end(entry)
-    }
-
-    private fun dropLive(drop: (Entry) -> Unit) {
-        entries.values.filter { it.isLive && !it.isInFlight }.forEach(drop)
-        publish()
     }
 
     // What the transcript shows
@@ -697,25 +710,18 @@ public class AskSession(
         if (failure?.reason == CloudFailure.Reason.Refused) entry.unsure = null
         // The answer was for an ask from before the link opened, and that is over.
         val isOver = failure?.code == EXPIRED && entry.ask.id !in heard
+        val connection = link.state.value
         when {
             failure == null -> {
-                take(entry, confirmed = true)
+                take(entry)
             }
 
             entry.route == null -> {
                 keepUndelivered(entry)
             }
 
-            entry.isSettled -> {
-                endOrTake(entry)
-            }
-
-            isOver || link.state.value == LinkState.Asleep -> {
+            entry.isSettled || isOver || connection == LinkState.Asleep || connection == LinkState.Refused -> {
                 end(entry)
-            }
-
-            link.state.value == LinkState.Refused -> {
-                remove(entry)
             }
 
             else -> {
@@ -729,19 +735,9 @@ public class AskSession(
         publish()
     }
 
-    /** It ended. That was the answer from here if that one may have arrived and nothing speaks against it. */
-    private fun endOrTake(entry: Entry) {
-        if (entry.won == false || entry.reason in CLOSED) return end(entry)
-        val isAnswered = entry.ending == null || entry.ending == Ending.Answered
-        if (isAnswered && entry.unsure != null && entry.unsure == entry.response) take(entry) else end(entry)
-    }
-
     /** The server has the answer. */
-    private fun take(
-        entry: Entry,
-        confirmed: Boolean = false,
-    ) {
-        if (confirmed && entry.isMine && entry.answer.usesRule) {
+    private fun take(entry: Entry) {
+        if (entry.isMine && entry.answer.usesRule) {
             (entry.ask as? Approval)?.chatCommand?.let(commands::add)
         }
         entry.answer?.let { onAccepted(entry.ask, it) }
@@ -759,15 +755,13 @@ public class AskSession(
 
     /** It ended without an answer from here. */
     private fun end(entry: Entry) {
+        recover(entry)
         remove(entry)
         val ending = entry.ending ?: transcript.endings[entry.toolCallId] ?: Ending.Unknown
         val isAnswered = ending == Ending.Answered
-        // An answer that someone gave can be the one from here, whose receipt was lost.
-        val mayHaveCounted = entry.won != false && isAnswered && entry.unsure != null && entry.unsure == entry.response
-        if (!mayHaveCounted) recover(entry)
         val isSilent =
             when {
-                !entry.wasInFront || entry.ask is OnlyOnMac -> true
+                !entry.wasInFront || entry.ask is OnlyOnMac || link.state.value == LinkState.Refused -> true
 
                 // One that nobody decided waits on in the transcript, or a message of the person took its place.
                 entry.reason == "parked" -> true
