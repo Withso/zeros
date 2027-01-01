@@ -116,6 +116,8 @@ async function performDiscard(
       break;
     case "unstage-clean":
       await gitUnstage({ workspaceId, paths: [path] });
+      // A deleted addition has no file left to clean. A folder may now occupy its name.
+      if (status.unstaged.some(file => file.path === path && file.status === "deleted")) break;
       await gitClean({ workspaceId, paths: [path] });
       break;
     case "discard": {

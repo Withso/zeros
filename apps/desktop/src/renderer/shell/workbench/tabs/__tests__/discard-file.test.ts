@@ -1,7 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { GitService } from "../../../../../../../cloud-worker/src/workspace/git";
+import { repositoryFixture } from "../../../../../../../cloud-worker/src/workspace/__tests__/repository-fixture";
 import { parsePorcelainZ } from "../../../../../engine/git/porcelain";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -138,6 +140,30 @@ describe("planDiscard", () => {
     expect(gitMocks.gitUnstage.mock.invocationCallOrder[0]).toBeLessThan(
       gitMocks.gitClean.mock.invocationCallOrder[0],
     );
+  });
+
+  it.each(["deleted", "replaced by a folder"])("finishes Cloud discard after unstaging an addition already %s", async kind => {
+    const { root, git, scope } = await repositoryFixture();
+    const worker = new GitService(scope);
+    const cwd = scope.key;
+    const path = join(root, "n");
+    writeFileSync(path, "staged");
+    await git("add", "n");
+    rmSync(path);
+    if (kind === "replaced by a folder") {
+      mkdirSync(path);
+      writeFileSync(join(path, "x"), "keep");
+    }
+    gitMocks.gitStatus.mockResolvedValueOnce(await worker.handle("git.status", { includeTracking: false }));
+    gitMocks.gitUnstage.mockImplementationOnce(args => worker.handle("git.unstage", args));
+    gitMocks.gitClean.mockImplementation(args => worker.handle("git.clean", { ...args, confirm: true }));
+
+    await expect(discardPath(scope.workspace.id, "n", { cwd, expectedNew: true })).resolves.toBe("removed");
+    expect(gitMocks.gitClean).not.toHaveBeenCalled();
+    expect(gitMocks.forgetEditorDraft).toHaveBeenCalledExactlyOnceWith(cwd, "n", 42);
+    expect(await git("ls-files", "--", "n")).toBe("");
+    if (kind === "deleted") expect(existsSync(path)).toBe(false);
+    else expect(readFileSync(join(path, "x"), "utf8")).toBe("keep");
   });
 
   it("keeps the draft when an older cloud worker leaves the change staged", async () => {

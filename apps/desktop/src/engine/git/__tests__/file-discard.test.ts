@@ -8,6 +8,14 @@ import { upsertRepoByRoot } from "../../db/projects";
 import { clean, closeState, discardFiles, setStateRootForTesting, status, unstagePaths } from "..";
 import { discardPath } from "../../../renderer/shell/workbench/tabs/discard-file";
 
+// Simulate only the alias lookup on case-sensitive hosts. Git uses the real index.
+vi.mock("node:fs", async importOriginal => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, lstatSync: (path: string, options: Parameters<typeof fs.lstatSync>[1]) =>
+    fs.lstatSync(process.platform !== "darwin" && path === aliasPath ? file("file.ts") : path, options) };
+});
+let aliasPath: string | undefined;
+
 const forget = vi.hoisted(() => vi.fn(() => true));
 vi.mock("../../../renderer/shell/workbench/tabs/code-editor/draft-journal", () => ({
   editorDraftStamp: () => 42, forgetEditorDraft: forget,
@@ -36,6 +44,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  aliasPath = undefined;
   vi.restoreAllMocks();
   closeState();
   setStateRootForTesting(null);
@@ -235,19 +244,29 @@ it.runIf(process.platform === "darwin").each(
   expect(git("status", "--porcelain", "-uall")).toBe("");
 });
 
-it.runIf(process.platform === "darwin")("keeps later edits if interrupted during a Mac alias rename discard", async () => {
-  write("File.ts", "original");
+it.each([false, true])("keeps staged and later edits if the second Mac alias rename discard call fails (restaged %s)", async restaged => {
+  const original = "original\n".repeat(12);
+  write("File.ts", original);
   git("add", "File.ts");
   git("commit", "-qm", "base");
   git("mv", "File.ts", "temp");
   git("mv", "temp", "file.ts");
+  write("file.ts", original + "staged\n");
+  git("add", "file.ts");
   write("file.ts", "later");
+  let expected = git("ls-files", "--stage", "-z");
+  aliasPath = file("File.ts");
   let calls = 0;
   await expect(discardFiles({ workspaceId: root, paths: ["File.ts", "file.ts"] }, () => {
-    if (++calls === 2) throw new Error("Interrupted");
+    if (++calls !== 2) return;
+    if (restaged) {
+      git("add", "file.ts");
+      expected = git("ls-files", "--stage", "-z");
+    }
+    throw new Error("Interrupted");
   })).rejects.toThrow();
   expect(calls).toBe(2);
-  expect(git("diff", "--cached")).toBe("");
+  expect(git("ls-files", "--stage", "-z")).toBe(expected);
   expect(readFileSync(file("file.ts"), "utf8")).toBe("later");
 });
 

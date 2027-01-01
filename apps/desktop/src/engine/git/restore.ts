@@ -165,7 +165,7 @@ async function checkDiscard(root: string, paths: string[], specs: string[]) {
       if (!other || info.nlink !== 1n || info.dev !== other.dev || info.ino !== other.ino) throw unsafe();
     }
   }
-  return { source, checkDisk, aliases };
+  return { source, checkDisk, aliases, index: index.stdout };
 }
 
 export async function discardFiles(opts: DiscardOptions, beforeSpawn?: () => void): Promise<void> {
@@ -181,17 +181,32 @@ export async function discardFiles(opts: DiscardOptions, beforeSpawn?: () => voi
     paths = filePaths([...new Set([...paths.filter(name => name !== design), ...files])], "discard");
   }
   let specs = paths.map(literal);
-  const { source, checkDisk, aliases } = await checkDiscard(ws.path, paths, specs);
+  const { source, checkDisk, aliases, index } = await checkDiscard(ws.path, paths, specs);
   const checked = () => { checkDisk(); beforeSpawn?.(); };
   const restore = ["restore", `--source=${source}`, "--staged", "--no-recurse-submodules"];
+  const pairSpecs = [...aliases].flat().map(literal);
+  const destinations = new Set(aliases.values());
   if (aliases.size) {
     // Git visits names in index order and can unlink the file it just wrote.
     // Reset both spellings in the index first, leaving the file intact if interrupted.
-    await runGit(ws.path, [...restore, "--", ...[...aliases].flat().map(literal)], { beforeSpawn: checked });
-    const destinations = new Set(aliases.values());
+    await runGit(ws.path, [...restore, "--", ...pairSpecs], { beforeSpawn: checked });
     specs = paths.filter(name => !destinations.has(name)).map(literal);
   }
-  await runGit(ws.path, [...restore, "--worktree", "--", ...specs], { beforeSpawn: checked });
+  try {
+    await runGit(ws.path, [...restore, "--worktree", "--", ...specs], { beforeSpawn: checked });
+  } catch (error) {
+    if (!aliases.size) throw error;
+    // Undo only our index change. Leave newer staging at either spelling alone.
+    const changed = await runGitRead(ws.path, [
+      "diff", "--cached", "--ita-visible-in-index", "--name-only", "-z", source, "--", ...pairSpecs,
+    ]);
+    if (!changed.stdout) {
+      const remove = Array.from(aliases.keys(), name => `0 ${"0".repeat(source.length)}\t${name}`);
+      const saved = index.split("\0").filter(entry => destinations.has(entry.slice(entry.indexOf("\t") + 1)));
+      await runGit(ws.path, ["update-index", "-z", "--index-info"], { input: [...remove, ...saved, ""].join("\0") });
+    }
+    throw error;
+  }
 }
 
 // ── restore from a source ref ────────────────────────────
