@@ -19,7 +19,7 @@ import { sql, SqlFragment } from "../sql-fragment.js";
 import { anyRow } from "./sweep-probe.js";
 import { HttpError } from "../authz.js";
 import { deleteBoatMachine, CLOUD_V2_LEASE_SECONDS, workspaceMachine, type BoatInspection, type CloudV2Compute } from "./boat.js";
-import { diskSettled, stopKeepingWrites, type BoatStop } from "./boat-disk.js";
+import { diskSettled, homeOnRealDisk, stopKeepingWrites, type BoatStop } from "./boat-disk.js";
 import { BoatCreateRejectedError, BoatForkRefusedError, BoatSnapshotExpiredError } from "./boat-client.js";
 import { CloudProviderError } from "./provider-error.js";
 import { asZeros, checkoutScript, shellQuote } from "./computer.js";
@@ -99,7 +99,10 @@ export type CloudV2ReadyCopy = {
   idempotencyKey: string; machineId: string | null; machinePending: boolean; builtFromBase: string | null;
   computerBuildId: string | null; createdBy: string | null; result: ReadyCopyRepositoryResult[] | null;
   failureReason: string | null; failureRepository: string | null; failureStep: ReadyCopyStep | null; failureDetail: string | null;
-  pendingArchive?: { attemptAt: string | null; status: string | null };
+  pendingArchive?: ReadyCopyArchive;
+  /** Whether everything its setups installed was installed in the real home folder (boat-disk.ts homeOnRealDisk), in this
+   * build and in those it began from. Only such a copy is built upon. False for one an older server built. */
+  realDisk: boolean;
   stale: boolean; refresh: boolean; machineDeletedAt: Date | null;
   inputs: string | null; manualRetry: boolean; trigger: ReadyCopyTrigger | null; triggeredBy: string | null;
   /** A finer reason for the history line: the submodules switch, which rebuilds as setup_changed. */
@@ -107,23 +110,27 @@ export type CloudV2ReadyCopy = {
   setupOutput: string | null; detailPrunedAt: Date | null;
   stoppedAt: Date | null; lastForkedAt: Date | null; createdAt: Date; startedAt: Date | null; finishedAt: Date | null;
 };
+/** The stop that saved a copy, and its mark: left out when not known, as an older server does. */
+type ReadyCopyArchive = { attemptAt: string | null; status: string | null; realDisk?: true };
 type Row = {
   id: string; org_id: string; project_id: string; generation: number; state: ReadyCopyState;
   idempotency_key: string; machine_id: string | null; machine_pending: boolean; built_from_base: string | null;
   computer_build_id: string | null; created_by: string | null; result: ReadyCopyRepositoryResult[] | null;
   failure_reason: string | null; failure_repository: string | null; failure_step: ReadyCopyStep | null; failure_detail: string | null;
-  archive_snapshot: { attemptAt: string | null; status: string | null; disk?: string[] } | null;
+  archive_snapshot: ReadyCopyArchive & { disk?: string[] } | null;
   stale: boolean; refresh: boolean; machine_deleted_at: Date | null;
   inputs: string | null; manual_retry: boolean; trigger: ReadyCopyTrigger | null; triggered_by: string | null; trigger_detail: "submodules_changed" | null;
   setup_output: string | null; detail_pruned_at: Date | null;
   stopped_at: Date | null; last_forked_at: Date | null; created_at: Date; started_at: Date | null; finished_at: Date | null;
 };
+const marked = (realDisk: boolean) => realDisk ? { realDisk: true as const } : {};
 const copy = (row: Row): CloudV2ReadyCopy => ({
   id: row.id, organizationId: row.org_id, projectId: row.project_id, generation: row.generation, state: row.state,
   idempotencyKey: row.idempotency_key, machineId: row.machine_id, machinePending: row.machine_pending,
   builtFromBase: row.built_from_base, computerBuildId: row.computer_build_id, createdBy: row.created_by, result: row.result,
   failureReason: row.failure_reason, failureRepository: row.failure_repository, failureStep: row.failure_step, failureDetail: row.failure_detail,
   ...(row.state === "building" && row.archive_snapshot ? { pendingArchive: row.archive_snapshot } : {}),
+  realDisk: row.archive_snapshot?.realDisk === true,
   stale: row.stale, refresh: row.refresh, machineDeletedAt: row.machine_deleted_at, inputs: row.inputs, manualRetry: row.manual_retry,
   trigger: row.trigger, triggeredBy: row.triggered_by, triggerDetail: row.trigger_detail ?? null, setupOutput: row.setup_output, detailPrunedAt: row.detail_pruned_at,
   stoppedAt: row.stopped_at, lastForkedAt: row.last_forked_at, createdAt: row.created_at, startedAt: row.started_at, finishedAt: row.finished_at,
@@ -145,7 +152,12 @@ export type ReadyCopyProject = {
 };
 
 /** A failed build's machine with everything its setup left, its checkouts and what its disk must read (readyCopyDiskLines). */
-export type KeptReadyCopyMachine = { copyId: string; machineId: string; repositories: ReadyCopyRepositoryResult[]; disk: string[] };
+export type KeptReadyCopyMachine = { copyId: string; machineId: string; repositories: ReadyCopyRepositoryResult[]; disk: string[]; realDisk: boolean };
+
+/** What a build begins from: the copy that serves, when it has the mark and is of the live Cloud Computer; else that one,
+ * which is how a project gets rid of what an unmarked build holds. */
+const beginsFrom = (base: ReadyCopyBase, ready: CloudV2ReadyCopy | null) =>
+  ready?.realDisk && ready.computerBuildId === base.buildId ? `copy:${ready.id}` : `snapshot:${base.snapshot}`;
 
 export type ReadyCopyFork = { copyId: string; key: string; machineId: string; sandboxId: string | null; requestedAt: Date };
 
@@ -456,7 +468,7 @@ export class CloudV2ReadyCopies {
   }
 
   /** Keep the stopped machine and checkout list until its verification fork is free. */
-  async deferVerification(id: string, verification: { repositories: ReadyCopyRepositoryResult[]; stoppedAt: Date; archive: { attemptAt: string | null; status: string | null } }): Promise<void> {
+  async deferVerification(id: string, verification: { repositories: ReadyCopyRepositoryResult[]; stoppedAt: Date; archive: ReadyCopyArchive }): Promise<void> {
     await this.tx(tx => tx.query(`UPDATE cloud_v2_ready_copies SET started_at=NULL, heartbeat_at=NULL,
       result=$2, stopped_at=$3, archive_snapshot=$4
       WHERE id=$1 AND state='building' AND NOT machine_pending`, [id, JSON.stringify(verification.repositories),
@@ -491,7 +503,8 @@ export class CloudV2ReadyCopies {
       if (JSON.stringify(from.result.map(entry => entry.checkoutFolder)) !== JSON.stringify(layout)) return null;
       await tx.query("UPDATE cloud_v2_ready_copies SET machine_id=NULL, result=NULL, archive_snapshot=NULL, updated_at=clock_timestamp() WHERE id=$1", [from.id]);
       await tx.query("UPDATE cloud_v2_ready_copies SET machine_id=$2, updated_at=clock_timestamp() WHERE id=$1", [own.id, from.machine_id]);
-      return { copyId: from.id, machineId: from.machine_id, repositories: from.result, disk: from.archive_snapshot.disk };
+      return { copyId: from.id, machineId: from.machine_id, repositories: from.result, disk: from.archive_snapshot.disk,
+        realDisk: from.archive_snapshot.realDisk === true };
     });
   }
 
@@ -508,7 +521,7 @@ export class CloudV2ReadyCopies {
 
   /** The previous ready generation stays the one workspaces fork. `kept`: its machine waits for the next try. */
   async fail(id: string, reason: string, now = new Date(), where: { repository?: string | null; step?: ReadyCopyStep | null;
-    detail?: string | null; output?: string | null; kept?: Pick<KeptReadyCopyMachine, "repositories" | "disk"> | null } = {}): Promise<void> {
+    detail?: string | null; output?: string | null; kept?: Omit<KeptReadyCopyMachine, "copyId" | "machineId"> | null } = {}): Promise<void> {
     const code = /^[a-z0-9_]{1,64}$/.test(reason) ? reason : "ready_copy_failed";
     const repository = where.repository && /^[a-z0-9_.-]{1,100}\/[a-z0-9_.-]{1,100}$/.test(where.repository) ? where.repository : null;
     await this.tx(async tx => {
@@ -517,14 +530,14 @@ export class CloudV2ReadyCopies {
            finished_at=$3, updated_at=$3, result=coalesce($8::jsonb, result), archive_snapshot=coalesce($9::jsonb, archive_snapshot) WHERE id=$1 AND state='building'`,
         [id, code, now, where.detail?.slice(0, 1100) || null, where.output ? tailBytes(where.output, READY_COPY_OUTPUT_BYTES) : null,
           repository, where.step ?? null, where.kept ? JSON.stringify(where.kept.repositories) : null,
-          where.kept ? JSON.stringify({ attemptAt: null, status: null, disk: where.kept.disk }) : null]);
+          where.kept ? JSON.stringify({ attemptAt: null, status: null, disk: where.kept.disk, ...marked(where.kept.realDisk) }) : null]);
       await this.pruneDetail(tx, id);
     });
   }
 
   /** The atomic pointer switch: the previous ready generation retires in the
    * same transaction this one becomes ready. */
-  async promote(id: string, result: { repositories: ReadyCopyRepositoryResult[]; stoppedAt: Date; archive?: { attemptAt: string | null; status: string | null } }): Promise<boolean> {
+  async promote(id: string, result: { repositories: ReadyCopyRepositoryResult[]; stoppedAt: Date; archive?: ReadyCopyArchive }): Promise<boolean> {
     return this.tx(async tx => {
       const target = (await tx.query<{ project_id: string }>("SELECT project_id FROM cloud_v2_ready_copies WHERE id=$1", [id])).rows[0];
       if (!target) return false;
@@ -1072,7 +1085,7 @@ export class CloudV2ReadyCopyBuilder {
     if (latest.inputs === inputs && latest.state !== "failed") return;
     const ready = trigger === "repositories_changed" ? null : await copies.forkable(organizationId, projectId, this.now());
     await copies.request({ organizationId, projectId, createdBy: creator,
-      computerBuildId: base.buildId, builtFromBase: ready && ready.computerBuildId === base.buildId ? `copy:${ready.id}` : `snapshot:${base.snapshot}`,
+      computerBuildId: base.buildId, builtFromBase: beginsFrom(base, ready),
       refresh: !!ready, inputs, trigger, ...(triggerDetail ? { triggerDetail } : {}) });
   }
 
@@ -1106,7 +1119,7 @@ export class CloudV2ReadyCopyBuilder {
     if (!creator) return null;
     const ready = await copies.forkable(organizationId, projectId, now);
     return copies.request({ organizationId, projectId, createdBy: creator,
-      computerBuildId: base.buildId, builtFromBase: ready && ready.computerBuildId === base.buildId ? `copy:${ready.id}` : `snapshot:${base.snapshot}`,
+      computerBuildId: base.buildId, builtFromBase: beginsFrom(base, ready),
       refresh: !!ready, inputs: await copies.inputs(organizationId, projectId), manualRetry: true, trigger: "manual", triggeredBy: userId });
   }
 
@@ -1147,7 +1160,7 @@ export class CloudV2ReadyCopyBuilder {
       const same = JSON.stringify(ready.result?.map(entry => entry.repositoryId) ?? []) === JSON.stringify(project.repositories.map(entry => entry.repositoryId));
       await copies.request({ organizationId: ready.organizationId, projectId: ready.projectId,
         createdBy: creator, computerBuildId: base.buildId, refresh: true, inputs, trigger,
-        builtFromBase: ready.stale || !ready.machineId || ready.computerBuildId !== base.buildId || !same ? `snapshot:${base.snapshot}` : `copy:${ready.id}` });
+        builtFromBase: beginsFrom(base, ready.stale || !ready.machineId || !same ? null : ready) });
     }
     // First copies that failed: retried on the backoff, then left until something changes.
     for (const failed of await copies.unrecovered()) {
@@ -1203,7 +1216,7 @@ export class CloudV2ReadyCopyBuilder {
       const reason = code(error, "ready_copy_failed");
       const detail = (error as { detail?: unknown } | null)?.detail, output = (error as { output?: unknown } | null)?.output;
       this.deps.logger?.warn(`[cloud-v2] ready copy of project ${job.projectId} generation ${job.generation} failed (${reason}, ${at.step})`);
-      await copies.fail(job.id, reason, this.now(), { repository: at.repository, step: at.step, kept: (error as { kept?: Pick<KeptReadyCopyMachine, "repositories" | "disk"> | null } | null)?.kept ?? null,
+      await copies.fail(job.id, reason, this.now(), { repository: at.repository, step: at.step, kept: (error as { kept?: Omit<KeptReadyCopyMachine, "copyId" | "machineId"> | null } | null)?.kept ?? null,
         detail: typeof detail === "string" ? detail : null, output: typeof output === "string" ? output : null });
     } finally { clearInterval(beat); }
   }
@@ -1257,8 +1270,11 @@ export class CloudV2ReadyCopyBuilder {
       }
     // Then each repository's setup in its own folder, in position order, with the project's build secrets.
     let values: string[] = [];
+    // A copy of an unmarked build holds what that one installed, so it has no mark either.
+    let realDisk = !job.builtFromBase?.startsWith("copy:") || (await copies.get(job.builtFromBase.slice("copy:".length)))?.realDisk === true;
     if (project.repositories.some((entry, index) => entry.setup && result[index]!.commit)) {
       at.step = "setup";
+      realDisk = await homeOnRealDisk(compute, machineId, `copy=${job.id.slice(0, 8)}`, this.deps.logger) && realDisk;
       const secrets = await this.deps.secrets?.(job.organizationId, job.projectId) ?? {};
       const names = Object.keys(secrets);
       const input = names.length ? names.map(name => `${name}=${Buffer.from(secrets[name]!, "utf8").toString("base64")}`).join("\n") + "\n" : undefined;
@@ -1295,7 +1311,7 @@ export class CloudV2ReadyCopyBuilder {
       if (searched.exitCode !== 0 || searched.timedOut || !found.complete) throw failure("ready_copy_secret_search_incomplete");
     }
     at.step = "stop";
-    await this.finish(machineId, job, result, await this.save(machineId, job, result, startedAt));
+    await this.finish(machineId, job, result, await this.save(machineId, job, result, startedAt, realDisk));
   }
 
   /** An organization project clones through the organization's GitHub connection; a personal one as its member. */
@@ -1319,7 +1335,7 @@ export class CloudV2ReadyCopyBuilder {
     }
     at.step = "stop"; at.repository = null;
     let saved: Awaited<ReturnType<CloudV2ReadyCopyBuilder["save"]>>;
-    try { saved = await this.save(kept.machineId, job, kept.repositories, this.now(), kept.disk); }
+    try { saved = await this.save(kept.machineId, job, kept.repositories, this.now(), kept.realDisk, kept.disk); }
     catch (error) {
       if (!(error as { useless?: boolean } | null)?.useless) throw error;
       await copies.giveBack(job.id, kept);
@@ -1352,8 +1368,8 @@ export class CloudV2ReadyCopyBuilder {
    * stopped again and judged the same way. With `kept`, what the disk of a kept machine must read, it begins at that start.
    *
    * What it throws says what the machine is still good for: `kept` for the next try, or, of a kept one, `useless`. */
-  private async save(machineId: string, job: CloudV2ReadyCopy, result: ReadyCopyRepositoryResult[], startedAt: Date, kept?: string[]):
-    Promise<{ stoppedAt: Date; archive: { attemptAt: string | null; status: string | null } }> {
+  private async save(machineId: string, job: CloudV2ReadyCopy, result: ReadyCopyRepositoryResult[], startedAt: Date, realDisk: boolean, kept?: string[]):
+    Promise<{ stoppedAt: Date; archive: ReadyCopyArchive }> {
     const { compute, logger } = this.deps, patience = { leftMs: SAVE_PATIENCE_MS };
     let since = this.now(), last: BoatInspection | null = null, attempts = new Set<number>(), stopAt: Date | null = null;
     let reason = "ready_copy_archive_incomplete", restored = "";
@@ -1430,7 +1446,7 @@ export class CloudV2ReadyCopyBuilder {
     };
     try {
       const stopped = await proven();
-      return { stoppedAt: stopped.stoppedAt ?? this.now(), archive: { attemptAt: stopped.attemptAt?.toISOString() ?? null, status: stopped.status } };
+      return { stoppedAt: stopped.stoppedAt ?? this.now(), archive: { attemptAt: stopped.attemptAt?.toISOString() ?? null, status: stopped.status, ...marked(realDisk) } };
     } catch (error) {
       if (kept) throw Object.assign(error as Error, { useless });
       // The setup passed: its machine waits, stopped, for the next try. That stop proves nothing, so the next try reads
@@ -1440,7 +1456,7 @@ export class CloudV2ReadyCopyBuilder {
           const state = (last as BoatInspection | null)?.state;
           if (!state || state === "running" || state === "idle") await compute.stop(machineId);
           tell("kept");
-          Object.assign(error as Error, { kept: { repositories: result, disk } });
+          Object.assign(error as Error, { kept: { repositories: result, disk, realDisk } });
         }
       } catch (reading) { tell("not_kept", ` code=${code(reading, "failed")}`); }
       throw error;
