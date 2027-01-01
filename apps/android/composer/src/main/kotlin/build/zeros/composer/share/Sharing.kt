@@ -18,12 +18,14 @@ import build.zeros.core.composer.TileState
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -43,6 +45,7 @@ public class Sharing(
     private val intake = Intake(context, context.cacheDir, MessageRules, resolver)
     private var received: Received? = null
     private var looking: Job? = null
+    private var onEnd: DisposableHandle? = null
 
     private val mutableLook = MutableStateFlow<SharedLook?>(null)
 
@@ -53,7 +56,10 @@ public class Sharing(
     public fun take(received: Received) {
         close()
         // The person can go back to the other app right after they picked a chat.
-        this.received = received.heldBy(intake)
+        val held = received.heldBy(intake)
+        this.received = held
+        // The chooser can end without a choice or a tap on Close.
+        onEnd = scope.coroutineContext.job.invokeOnCompletion { held.close() }
         mutableLook.value = SharedLook(received.files.indices.map(::unknown), received.text)
         looking = scope.launch { look(received) }
     }
@@ -76,6 +82,8 @@ public class Sharing(
 
     /** The person doesn't want to share it any more. */
     public fun close() {
+        onEnd?.dispose()
+        onEnd = null
         looking?.cancel()
         received?.close()
         received = null

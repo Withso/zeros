@@ -12,6 +12,7 @@ import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE
 import android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT
+import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD
 import android.view.accessibility.AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_LENGTH
 import android.view.accessibility.AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_START_INDEX
 import android.view.accessibility.AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY
@@ -72,6 +73,36 @@ internal class WholePhone {
             .toList()
 
     fun isThere(words: String): Boolean = places(Regex(words)).isNotEmpty()
+
+    /** Launchers differ in what they show. Wait briefly for an icon or a shortcut to stand still. */
+    fun launcherItem(label: String): Rect? {
+        val end = SystemClock.uptimeMillis() + ANSWER
+        var before: Rect? = null
+        while (SystemClock.uptimeMillis() < end) {
+            val now =
+                shown()
+                    .firstOrNull { !it.isEditable && label in it.words }
+                    ?.place
+            if (now != null && !now.isEmpty && now == before) return now
+            before = now
+            SystemClock.sleep(PAUSE)
+        }
+        return null
+    }
+
+    /** All Apps can have more rows than fit. Never hold the search field itself. */
+    fun searchApps(label: String): Rect? {
+        val search = shown().firstOrNull { it.isEditable }
+        if (search != null) {
+            tap(search.place)
+            val text = Bundle().apply { putCharSequence(ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, label) }
+            if (search.refresh() && search.performAction(ACTION_SET_TEXT, text)) return launcherItem(label)
+        }
+        // Scroll only the app list. A swipe over the drawer itself can dismiss it.
+        val apps = shown().firstOrNull { it.isScrollable && it.collectionInfo != null } ?: return null
+        if (!apps.performAction(ACTION_SCROLL_FORWARD.id)) return null
+        return launcherItem(label)
+    }
 
     /** Where [words], a pattern for all of a text or a description, stand still. */
     fun waitFor(words: String): Rect = waitForAll(words).first()

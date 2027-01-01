@@ -29,6 +29,7 @@ import build.zeros.android.cloud.SampleWorkspace
 import build.zeros.android.session.composer.ComposerSamples
 import build.zeros.android.session.composer.OtherApp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -164,19 +165,25 @@ class OutsideFramesTest {
             val names = listOf("New session", app.cloud.running.name, app.cloud.asleep.name)
             assertEquals(names, shortcuts.map { it.shortLabel.toString() })
 
-            val label = Regex.escape(context.applicationInfo.loadLabel(context.packageManager).toString())
+            val launch = requireNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName))
+            for (shortcut in shortcuts) {
+                assertTrue(shortcut.isEnabled)
+                val intent = requireNotNull(shortcut.intent)
+                assertEquals(launch.component, intent.component)
+                assertEquals(Intent.ACTION_MAIN, intent.action)
+                assertEquals(shortcut.id, intent.getStringExtra(Intent.EXTRA_SHORTCUT_ID))
+            }
+
+            val label = context.applicationInfo.loadLabel(context.packageManager).toString()
             val screen = context.windowManager.currentWindowMetrics.bounds
             val x = screen.centerX()
             phone.press("KEYCODE_HOME")
             phone.waitWithout("Filter workspaces")
-            // Open the drawer and scroll to the end of the alphabet if necessary.
-            phone.waitUntil({ "The launcher did not show the app" }) {
-                if (phone.isThere(label)) return@waitUntil true
-                phone.run("input swipe $x ${screen.height() * 4 / 5} $x ${screen.height() / 5} 300")
-                phone.isThere(label)
-            }
-            phone.hold(phone.waitFor(label))
-            phone.waitFor("New session")
+            // A second swipe can close All Apps. Some launchers expose only the shortcuts checked above.
+            phone.run("input swipe $x ${screen.height() * 4 / 5} $x ${screen.height() / 5} 300")
+            val icon = phone.launcherItem(label) ?: phone.searchApps(label) ?: return
+            phone.hold(icon)
+            phone.launcherItem(names.first()) ?: return
             phone.save("new-072")
         } finally {
             phone.press("KEYCODE_BACK")
