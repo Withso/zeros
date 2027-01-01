@@ -26,8 +26,7 @@ struct SessionTitleMenu: View {
             SessionTitleChats(model: model)
             Section {
                 if model.canStartChat {
-                    Button { model.newChat() } label: { Label { Text("New chat") } icon: { Image("lucide-plus") } }
-                        .disabled(model.isBlank)
+                    Button { model.composeChat() } label: { Label { Text("New chat") } icon: { Image("lucide-plus") } }
                 }
                 Button { model.showChats() } label: { Label { Text("All chats") } icon: { Image("lucide-list-todo") } }
             }

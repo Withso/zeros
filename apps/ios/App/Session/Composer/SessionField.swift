@@ -159,7 +159,9 @@ extension SessionModel {
         case .agent where store.savedAgent != nil:
             newChat(with: menu.pick(choice), bringing: true)
         default:
-            store.picked = menu.pick(choice)
+            let pick = menu.pick(choice)
+            store.picked = pick
+            if canStartChat { newDraft.rememberWorkspaceChoice(pick) }
         }
     }
 
@@ -212,6 +214,7 @@ extension SessionModel {
                                    permissionMode: options.permissionMode, preamble: store.sender.preamble?.text,
                                    sideChatBreaks: store.sender.preamble?.breaks)
         upload.stopCountAtTap = store.sender.lastStopCount
+        if case .message = target, canStartChat, let choice = agentMenu?.now { newDraft.rememberWorkspaceChoice(choice) }
         store.submit(upload)
     }
 

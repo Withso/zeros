@@ -371,6 +371,8 @@ extension GRDBChatCache: SendJournal {
                 try SendQueueRecord(organizationID: chat.workspace.organizationID, workspaceID: chat.workspace.workspaceID,
                                     chatID: chat.chatID, queue: bytes).upsert(db)
                 if !queue.entries.isEmpty {
+                    try NewChatHandoff.consume(queue, in: chat, db: db)
+                    try ChatPlanDestination.record(queue, in: chat, db: db)
                     try NewSessionHandoff.record(queue.entries.map(\.id), in: chat, db: db)
                 }
             }
@@ -386,6 +388,59 @@ extension GRDBChatCache: SendJournal {
             ChatCacheKey(workspace: .init(account: account, organizationID: $0.organizationID, workspaceID: $0.workspaceID),
                          chatID: $0.chatID)
         }
+    }
+}
+
+/// A crash after the first queue save must not bring the same message back as a private draft.
+private struct NewChatHandoff: Decodable {
+    let chatID: String
+    let messageID: String
+
+    static func consume(_ queue: ChatSendQueue, in chat: ChatCacheKey, db: Database) throws {
+        let scope = SavedReadScope.workspace(organizationID: chat.workspace.organizationID, workspaceID: chat.workspace.workspaceID)
+        let source = SavedReadRecord.lookup("newChat.v1", scope)
+        guard let saved = try source.fetchOne(db),
+              let draft = try? JSONDecoder().decode(Self.self, from: saved.value),
+              draft.chatID == chat.chatID, queue.entries.contains(where: { $0.id == draft.messageID }) else { return }
+        try source.deleteAll(db)
+        try SavedReadRecord.lookup("newChat.files.v1", scope).deleteAll(db)
+    }
+}
+
+/// Indexed by the original chat and written plan. A destination can drain before its source screen returns.
+public struct ChatPlanDestination: Codable, Sendable, Equatable {
+    public let chatID: String
+    public let messageID: String
+
+    public static func handoffs(from chatID: String) -> String { "newChat.handoffs.v1." + chatID }
+    public static func plan(in chatID: String) -> String { "newChat.plan.v1." + chatID }
+
+    private struct Header: Decodable {
+        let sourceChatID: String
+        let planID: String
+        let id: String
+    }
+
+    private enum Conflict: Error { case alreadySent }
+
+    fileprivate static func record(_ queue: ChatSendQueue, in chat: ChatCacheKey, db: Database) throws {
+        let scope = SavedReadScope.workspace(organizationID: chat.workspace.organizationID, workspaceID: chat.workspace.workspaceID)
+        guard let saved = try SavedReadRecord.lookup(plan(in: chat.chatID), scope).fetchOne(db),
+              let source = try? JSONDecoder().decode(Header.self, from: saved.value),
+              queue.entries.contains(where: { $0.id == source.id }) else { return }
+        let name = handoffs(from: source.sourceChatID)
+        var sent: [String: Self] = [:]
+        if let record = try SavedReadRecord.lookup(name, scope).fetchOne(db) {
+            sent = try JSONDecoder().decode([String: Self].self, from: record.value)
+        }
+        let destination = Self(chatID: chat.chatID, messageID: source.id)
+        if let previous = sent[source.planID] {
+            guard previous == destination else { throw Conflict.alreadySent }
+            return
+        }
+        sent[source.planID] = destination
+        try SavedReadRecord(organizationID: saved.organizationID, workspaceID: saved.workspaceID, name: name,
+                            value: JSONEncoder().encode(sent), savedAt: Date().timeIntervalSince1970).upsert(db)
     }
 }
 

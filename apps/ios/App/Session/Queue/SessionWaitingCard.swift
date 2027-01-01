@@ -11,7 +11,7 @@ nonisolated struct SessionWaitingPreview {
     }
 }
 
-struct SessionWaitingCard<Action: View, MenuItems: View>: View {
+struct SessionWaitingCard<Action: View, MenuItems: View, Rows: View>: View {
     private let preview: SessionWaitingPreview
     private let reason: String
     private let isError: Bool
@@ -22,15 +22,20 @@ struct SessionWaitingCard<Action: View, MenuItems: View>: View {
     private let open: () -> Void
     private let action: Action
     private let menu: MenuItems
+    private let openedRows: Rows?
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.sessionLoaderMoves) private var moves
     @State private var appeared = Date()
 
     init(messages: [String], reason: String, isError: Bool = false, moving: Bool = false,
-         since: Date? = nil, previewLineLimit: Int? = 1, id: String = "waiting-card", open: @escaping () -> Void,
+         since: Date? = nil, previewLineLimit: Int? = 1, id: String = "waiting-card",
+         expanded: Bool = false, open: @escaping () -> Void,
          @ViewBuilder action: () -> Action = { EmptyView() },
-         @ViewBuilder menu: () -> MenuItems = { EmptyView() }) {
-        preview = SessionWaitingPreview(messages)
+         @ViewBuilder menu: () -> MenuItems = { EmptyView() },
+         @ViewBuilder rows: () -> Rows = { EmptyView() }) {
+        // Opening replaces the preview with the actual row and its swipe and context actions.
+        openedRows = expanded ? rows() : nil
+        preview = SessionWaitingPreview(expanded ? [] : messages)
         self.reason = reason
         self.isError = isError
         self.moving = moving
@@ -46,6 +51,7 @@ struct SessionWaitingCard<Action: View, MenuItems: View>: View {
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 0))
         SessionCard(radius: SessionCardMetrics.smallRadius, spacing: 0, padding: EdgeInsets()) {
+            openedRows
             layout {
                 Button(action: open) {
                     summary
@@ -56,7 +62,7 @@ struct SessionWaitingCard<Action: View, MenuItems: View>: View {
                 .buttonStyle(.plain)
                 .contextMenu { menu }
                 .accessibilityLabel(Text(verbatim: (preview.lines + [preview.more, reason].compactMap { $0 }).joined(separator: ", ")))
-                .accessibilityValue(since.map { Text($0, style: .timer) } ?? Text("Collapsed"))
+                .accessibilityValue(since.map { Text($0, style: .timer) } ?? (openedRows == nil ? Text("Collapsed") : Text("Expanded")))
                 .accessibilityIdentifier(id)
                 action
                     .padding(.leading, typeSize.isAccessibilitySize ? 16 : 0)

@@ -12,8 +12,29 @@ struct SessionMessageView: View {
     private var sender: String? { model.chat.senders[message.id] }
 
     var body: some View {
+        if message.text == SessionPlan.attached {
+            Group {
+                if let plan = model.store.newChatPlan, plan.id == message.id {
+                    NewChatPlanLine(transfer: plan)
+                        .contextMenu { SessionMessageMenu(message: message, model: model) }
+                } else {
+                    messageBody
+                }
+            }
+            .task(id: message.id) {
+                guard model.store.newChatPlan == nil,
+                      let plan = await NewChatPlan.read(model.key, cache: model.scope.cache),
+                      plan.id == message.id, model.scope.authorizes(.chat(model.key)) else { return }
+                model.store.newChatPlan = plan
+            }
+        } else {
+            messageBody
+        }
+    }
+
+    private var messageBody: some View {
         let isLarge = typeSize.isAccessibilitySize
-        VStack(alignment: .trailing, spacing: 5) {
+        return VStack(alignment: .trailing, spacing: 5) {
             if let sender { name(sender) }
             if !message.attachments.isEmpty { SessionAttachments(attachments: message.attachments, model: model) }
             if !message.text.isEmpty {

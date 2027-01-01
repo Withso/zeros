@@ -472,6 +472,19 @@ final class WorkspaceStore {
         return ids.map { AccountStreamTarget(organizationId: owner.organizationID, workspaceId: $0) }
     }
 
+    private var covered: Set<String> = []
+
+    func updateCoverage(_ provesLive: (String) -> Bool) {
+        let current = spoken.filter(provesLive)
+        if current != covered { covered = current }
+    }
+
+    func currentActivity(in workspace: ChatCacheKey.Workspace) -> [String: AccountStreamLiveState]? {
+        let id = workspace.workspaceID.lowercased()
+        guard owner.workspace(workspace.workspaceID) == workspace, spoken.contains(id), covered.contains(id) else { return nil }
+        return live[id]
+    }
+
     func setLive(_ snapshot: [String: [String: AccountStreamLiveState]]) {
         guard valid else { return }
         let speaksFor = Set(snapshot.keys)
@@ -1054,9 +1067,9 @@ final class WorkspaceStore {
     /// A new session in this workspace, under a new id. The server creates it with its first message, as on the Mac. One
     /// started earlier whose words were never sent opens again instead, as no list names it, but not from itself.
     /// `fresh`: never that one, because the new one takes something along.
-    func startSession(in key: ChatCacheKey.Workspace, from current: String? = nil, fresh: Bool = false) -> ChatCacheKey? {
+    func startSession(in key: ChatCacheKey.Workspace, from current: String? = nil, fresh: Bool = false, reserved: UUID? = nil) -> ChatCacheKey? {
         guard canStartSession(in: key) else { return nil }
-        var chat = ChatCacheKey(workspace: key, chatID: uuid().uuidString.lowercased())
+        var chat = ChatCacheKey(workspace: key, chatID: (reserved ?? uuid()).uuidString.lowercased())
         if !fresh, let list = sessions(in: key)?.value,
            let left = drafts.unlisted(in: key.workspaceID, listed: Set(list.chats.map(\.id) + [current].compactMap(\.self))) {
             let earlier = ChatCacheKey(workspace: key, chatID: left)

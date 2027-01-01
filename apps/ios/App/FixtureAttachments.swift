@@ -2,13 +2,21 @@
 import Foundation
 import ZerosCore
 
-/// The workspace keeps progress across socket changes. Only the review fixture needs the content too.
+/// The workspace keeps progress across socket changes.
 actor FixtureAttachments {
     private var offsets: [String: Int] = [:]
     private var saved: [String: Int] = [:]
     private var reviews: [String: Data] = [:]
 
-    func reply(_ frame: [String: CloudJSONValue]) throws -> Data {
+    /// The first message can be read back through the workspace after the local file has been released.
+    private var files: [String: (bytes: Data, type: String)] = [:]
+
+    func file(_ path: String) -> (bytes: Data, type: String)? {
+        guard let file = files[path], saved[path] == file.bytes.count else { return nil }
+        return file
+    }
+
+    func reply(_ frame: [String: CloudJSONValue], keepFile: Bool = false) throws -> Data {
         guard case .object(let params) = frame["params"], case .string(let id) = params["attachmentId"],
               case .string(let name) = params["filename"], let mime = params["mimeType"] else { throw ShellError.missingFixture }
         let path = AttachmentPolicy.path(id: id, name: name)
@@ -33,6 +41,7 @@ actor FixtureAttachments {
         if params["abort"] == true {
             offsets[upload] = nil
             reviews[upload] = nil
+            if keepFile, saved[path] == nil { files[path] = nil }
             return try answer(0, pending: true)
         }
         let offset = offsets[upload] ?? 0
@@ -46,6 +55,10 @@ actor FixtureAttachments {
               offset + piece.count <= total else { throw ShellError.missingFixture }
         if FixtureTransport.stopDuringUpload, !piece.isEmpty { FixtureTransport.uploadStopped.withLock { $0 = true } }
         if FixtureTransport.reviews, name == "pr12-ActivityLead.swift-L42.md" { reviews[upload, default: Data()].append(piece) }
+        if keepFile, case .string(let type) = mime {
+            if offset == 0 { files[path] = (Data(), type) }
+            files[path]?.bytes.append(piece)
+        }
         let end = offset + piece.count
         if end < total {
             offsets[upload] = end

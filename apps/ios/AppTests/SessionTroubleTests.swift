@@ -92,6 +92,17 @@ import ZerosCore
 
     // MARK: 116, the agent stopped
 
+    @Test func onlyAnUnrecoveredExpiredTurnOffersANewChat() throws {
+        let expired = failed("session-expired")
+        let found = try trouble(chat(asked("failed"), answer, expired))
+        #expect(found?.title == "This chat can’t go on")
+        #expect(found?.action(now: Self.now)?.title == "New chat")
+        #expect(detail(found) == nil)
+        #expect(try trouble(chat(asked("completed"), expired, answer)) == nil)
+        #expect(try trouble(chat(asked("failed"), failed("session-expired", turn: "other")))?.kind == .stopped)
+        #expect(try trouble(chat(asked("failed"), note("session-expired", "Unavailable")))?.kind == .stopped)
+    }
+
     @Test func anErrorWithoutAReasonSaysOnlyThatTheAgentStopped() throws {
         let found = try trouble(chat(asked("failed", "error"), answer, failed("protocol-error")))
         #expect(found == SessionTrouble(id: "turn-m0", kind: .stopped))

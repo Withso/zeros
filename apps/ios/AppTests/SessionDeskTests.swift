@@ -856,7 +856,8 @@ import ZerosCore
         let screen = try await codex()
         #expect(screen.desk.newChat == nil)
         var started: [SendContent] = []
-        screen.desk.hooks.newChat = { content, options in
+        screen.desk.hooks.newChat = { content, options, done in
+            done()
             started.append(content)
             #expect(options.agent == .codex && options.permissionMode == .bypass, "The new chat plans again")
         }

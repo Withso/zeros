@@ -421,6 +421,9 @@ final class OrganizationStores {
     let generation: UUID
     let workspaces: WorkspaceStore
     let chats: ChatRegistry
+    #if DEBUG
+    var newChatStream: NewChatFixtureStream?
+    #endif
     let icons: RepositoryIcons
     /// What you shared into this organization's chats; nil in a build without the share extension.
     let shared: SharedMessages?
@@ -548,6 +551,7 @@ final class OrganizationStores {
             Task { await chat.noticed(revision: revision) }
         case .live(let snapshot):
             workspaces.setLive(snapshot)
+            workspaces.updateCoverage(chats.provesLive)
             chats.setLive(snapshot, workspaceID: { self.workspaces.workspaceID(matching: $0) })
         case .removed(let workspaceID):
             // The server's word that access ended (a refusal or a lost socket is not): forget it in memory, then erase
@@ -570,7 +574,9 @@ final class OrganizationStores {
                   let workspaceID = workspaces.workspaceID(matching: target.workspaceId),
                   let chat = chats.existing(ChatCacheKey(workspace: key.workspace(workspaceID), chatID: chatID)) else { return }
             Task { await chat.sender.receiptsChanged() }
-        case .send, .renew, .followAt, .coverageChanged:
+        case .coverageChanged:
+            workspaces.updateCoverage(chats.provesLive)
+        case .send, .renew, .followAt:
             break
         }
     }
