@@ -41,8 +41,8 @@ const fields = (part: CloudPrPart): Array<keyof Omit<CloudPrStatusReply, "declin
  * reads through the control plane. The renderer keys and checks the reply by workspace, PR and lifetime as before. */
 export async function readCloudPrStatus(args: unknown, before: (args: unknown) => Promise<CloudPrStatusReply>): Promise<CloudPrStatusReply> {
   const request = CloudPrStatusRequestSchema.safeParse(args);
-  // The VM reads only its own checkout's repository: the renderer's pin is what its answer must match, and a workspace
-  // of several repositories (a folder) has no read socket.
+  // The VM reads only its own checkout's repository: the renderer's pin is what its answer must match. It refuses this
+  // read in a workspace of several repositories (a folder).
   if (!source || !request.success || !request.data.expected || request.data.folder) return before(args);
   const { workspaceId, prNumber, expected } = request.data;
   const parts = request.data.parts ?? ["status"];

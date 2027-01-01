@@ -4,7 +4,8 @@ import { SyncGrantReplySchema } from "./workspace-sync";
 
 /** Direct reads: a Mac's own socket to the worker through Boat's protected route, carrying only the read requests the
  * relay also treats as reads (file, Git, chat and turn reads), so a read skips the relay. Writes, agents and terminals
- * stay where they are. Activated (team) workspaces and workspaces of several repositories keep reads on the relay.
+ * stay where they are. Activated (team) workspaces keep reads on the relay. In a workspace of several repositories each
+ * file or Git read names its repository; one that names none belongs on the relay, where the first answers it.
  *
  * The Mac (direct-reads-v1):
  * - POST /v1/cloud-v2/workspaces/:id/read/grant, then dial READ_BRIDGE_PATH with READ_BRIDGE_PROTOCOL, the reply's
@@ -73,8 +74,8 @@ export const ReadRenewFrameSchema = z.object({ t: z.literal("renew"), grant: Rea
  *   number, its base and head repository the checkout's repository, and its head branch the checkout's branch. The
  *   worker answers no part of another PR (a fork's, or one left by a branch change) and names the PR it read in `pull`;
  *   the client checks that too before using any part.
- * - Workspaces of several repositories keep their reads on the relay (the read grant refuses them), so a request names
- *   no repository folder; a later capability adds one.
+ * - In a workspace of several repositories the worker refuses this read, so a request names no repository folder; a
+ *   later capability adds one.
  * - A part the worker cannot show exactly as the control-plane route would is listed in `declined` and read through
  *   that route; the other parts are still answered.
  * - Each answered part is the value the control-plane route returns for the same PR: `status` carries `pr`
