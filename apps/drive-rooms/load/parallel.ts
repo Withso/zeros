@@ -1,30 +1,12 @@
 import { strict as assert } from "node:assert";
-import { fork, execFileSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { fork } from "node:child_process";
+import { workerd } from "./room-process";
 import { connect, start } from "../test/harness";
 import { clock, digest, download } from "./machines";
 import { Server, list, until, uuid } from "./run";
 import { populate } from "./grown";
 import type { Request, Report } from "./client-process";
 
-const ticks = Number(execFileSync("getconf", ["CLK_TCK"], { encoding: "utf8" }));
-function workerd() {
-  let cpu = 0,
-    rss = 0;
-  for (const pid of readdirSync("/proc")) {
-    if (!/^\d+$/.test(pid)) continue;
-    try {
-      const stat = readFileSync("/proc/" + pid + "/stat", "utf8").split(" ");
-      if (stat[1] !== "(workerd)" || Number(stat[3]) !== process.pid) continue;
-      cpu += ((Number(stat[13]) + Number(stat[14])) * 1000) / ticks;
-      const status = readFileSync("/proc/" + pid + "/status", "utf8");
-      rss += Number(status.match(/VmRSS:\s+(\d+)/)?.[1] ?? 0);
-    } catch {
-      /* Process exited. */
-    }
-  }
-  return { cpu, rss: Math.round(rss / 1024) };
-}
 function client() {
   const child = fork(new URL("./client-process.ts", import.meta.url), [], { serialization: "advanced" });
   return {
