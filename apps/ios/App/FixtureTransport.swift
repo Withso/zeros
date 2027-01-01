@@ -779,12 +779,29 @@ actor FixtureTransport: ShellTransport {
         if ProcessInfo.processInfo.arguments.contains("-fixture-pill-open") {
             return SessionSampleBridge(SessionSample(answers: [
                 "file.tree": ["files": ["App/Design/ReviewTiming.swift", "App/DesignOld/Outside.swift"]],
+                "skills.list": ["skills": [["id": "review-timing", "name": "Review timing", "description": "Check timing",
+                                            "icon": "", "body": "Check timing", "path": "skills/review-timing.md",
+                                            "content": "Check timing"]]],
                 "file.read": ["kind": "text", "content": "let timing = 95"],
             ]))
         }
         guard let url = URL(string: "wss://relay.example.invalid") else { throw ShellError.missingFixture }
         let upgrade = WebSocketBridge.request(url: url, protocols: [CloudBridge.explicitWake])
         return FixtureBridge(answered: answeredAsks, uploads: uploads, upgrade: upgrade)
+    }
+
+    func pullRequests(_ request: URLRequest, _ account: ChatCacheKey.Account) async throws -> Data {
+        guard account == Self.account, ProcessInfo.processInfo.arguments.contains("-fixture-pill-open") else {
+            throw ShellError.missingFixture
+        }
+        let response: CloudJSONValue = request.httpMethod == "POST" ? [
+            "result": [["number": 43, "title": "Keep the entire description visible all the way to the words at the end of the title",
+                        "state": "merged"]]
+        ] : [
+            "pullRequests": [["number": 42, "title": "Review timing", "isDraft": true, "headBranch": "timing",
+                              "baseBranch": "main", "headRepository": "example/project", "url": "https://example.invalid/pull/42"]]
+        ]
+        return try JSONEncoder().encode(response)
     }
 
     /// Asks answered in this run, so a reconnect doesn't ask them again.
@@ -1038,6 +1055,27 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
         let expired = ProcessInfo.processInfo.arguments.contains("-fixture-question-expired")
         let elsewhere = ProcessInfo.processInfo.arguments.contains("-fixture-permission-elsewhere")
         let repeatApproval = ProcessInfo.processInfo.arguments.contains("-fixture-repeat-approval")
+        let arguments = ProcessInfo.processInfo.arguments
+        if type == "WORKSPACE_REQUEST", frame["op"] as? String == "skills.list", let id = frame["id"] as? String,
+           arguments.contains("-fixture-commands") || arguments.contains("-fixture-skills-retry") {
+            let retry = arguments.contains("-fixture-skills-retry")
+            if retry && !answered.contains("skills") {
+                answered.insert("skills")
+                return push(["type": "WORKSPACE_ERROR", "requestId": id, "op": "skills.list",
+                             "code": "CLOUD_V2_INTERNAL", "message": "Unavailable"])
+            }
+            // A provider update is independent of the request. Deliver it before the first skills reply.
+            if !retry && !answered.contains("commands") {
+                answered.insert("commands")
+                let commands = [["name": "cost", "kind": "command", "description": "What this chat has used"],
+                                ["name": "fast", "kind": "command", "description": "Toggle fast mode"]]
+                push(["type": "AGENT_SESSION_UPDATE", "chatId": "chat-5", "agentId": "claude", "executionId": "run",
+                      "notification": ["sessionId": "run", "update": ["sessionUpdate": "available_commands_update",
+                                                                      "availableCommands": commands]]])
+            }
+            let skills = retry ? [["id": "review-timing", "name": "Review timing", "description": "Check timing"]] : []
+            return push(["type": "WORKSPACE_RESPONSE", "requestId": id, "op": "skills.list", "result": ["skills": skills]])
+        }
         if type == "WORKSPACE_REQUEST", let reply = Self.listAnswer(frame, answered, features) { return push(reply) }
         switch type {
         case "WORKSPACE_REQUEST" where FixtureTransport.stopScenario == .newer && frame["op"] as? String == "messages.window":
@@ -1049,6 +1087,14 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "messages.window",
                   "result": ["messages": Self.checks(finished: true), "messageFeed": ["epoch": "run", "sequence": 4]]])
             feed.finish()
+        case "AGENT_LOAD_SESSION" where chat == "chat-5" && arguments.contains("-fixture-commands"):
+            push(["type": "AGENT_SESSION_LOADED", "requestId": frame["id"] as? String ?? "", "agentId": "claude",
+                  "executionId": "next", "sessionId": "next", "promptActive": false,
+                  "response": ["executionId": "next", "sessionId": "next"]])
+        case "WORKSPACE_REQUEST" where arguments.contains("-fixture-commands") &&
+                frame["op"] as? String == "tools.session.repositoryInventory":
+            push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "tools.session.repositoryInventory",
+                  "result": ["state": "ready", "entries": [], "groups": [["kind": "mcp", "state": "ready", "entries": []]]]])
         case "AGENT_LOAD_SESSION" where FixtureTransport.toolsExample != nil:
             push(["type": "AGENT_ERROR", "requestId": frame["id"] as? String ?? "", "agentId": "claude",
                   "code": "session-expired", "message": "No live execution for this conversation."])

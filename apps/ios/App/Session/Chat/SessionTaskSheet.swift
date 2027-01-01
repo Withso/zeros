@@ -13,7 +13,8 @@ struct SessionTaskSheet: View {
         self.task = task
         self.model = model
         _output = State(initialValue: SessionTaskOutput(task: task.id, chatID: model.key.chatID, agent: agent,
-                                                        executionID: model.chat.executionID, calls: model.bridge))
+                                                        executionID: model.chat.executionID, calls: model.bridge,
+                                                        context: model.store.context))
     }
 
     private var asleep: Bool { model.listsAsleep }
