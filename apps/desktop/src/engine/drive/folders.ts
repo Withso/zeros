@@ -15,6 +15,9 @@ import { lstat, realpath } from "node:fs/promises";
 import { watchFinder } from "./watch";
 import { driveChanged } from "./events";
 import { Reconciler, type Options } from "./reconcile";
+import { readdirSync } from "node:fs";
+import { openBoundedDirectorySync } from "@zeros/drive-machine/directory";
+import { mark, publish } from "./folder-io";
 
 type Target = Pick<Workspace, "id" | "repoRoot" | "path" | "placement" | "organizationId" | "archivedAt">;
 type Scan = Pick<Options, "restore" | "end" | "removing" | "archive">;
@@ -158,6 +161,83 @@ export class DriveFolders {
       return await work;
     } finally {
       if (this.tails.get(place.key) === done) this.tails.delete(place.key);
+    }
+  }
+  /** Local checkouts of a Drive this engine has opened, including one whose turn began before sign-in. */
+  checkouts(drive: string) {
+    const peers: Target[] = [];
+    for (const place of this.places.values()) {
+      if (!place.workspace || place.drive !== drive) continue;
+      const ws = local(place.workspace, dirname(dirname(place.root)));
+      if (ws?.id === place.workspace) peers.push(ws);
+    }
+    return peers;
+  }
+  /** Gives up empty Local folders so a shared Drive can use them. Any file, turn or deleted file keeps all of them Local. */
+  async handoff(targets: { id: string; root: string; drive?: string }[], current: () => boolean) {
+    const empty = (dir: string) => {
+      try {
+        const held = openBoundedDirectorySync(dir);
+        try {
+          return readdirSync(held.path).every((name) => name === mark || name === ".DS_Store");
+        } finally {
+          held.close();
+        }
+      } catch (error) {
+        return absent(error);
+      }
+    };
+    const drives = new Set(targets.flatMap(({ drive }) => (drive ? [drive] : [])));
+    const ids = targets.map(({ id }) => id);
+    return this.exclusiveKeys(ids, async () => {
+      const safe = () => {
+        if (!current()) return false;
+        for (const { id, root, drive } of targets) {
+          const place = this.places.get(id);
+          if (place && (place.drive !== drive || place.root !== root)) return false;
+          if (this.turns.has(id) || getWorkspaceLifecycle(id) || !empty(root)) return false;
+        }
+        for (const drive of drives) {
+          if (
+            this.db.prepare("SELECT 1 FROM drive_files WHERE drive_id=? LIMIT 1").get(drive) ||
+            !empty(this.finder(drive).root)
+          )
+            return false;
+        }
+        return true;
+      };
+      if (!safe()) return false;
+      const owners = await Promise.all(
+        targets.map(({ root }) =>
+          readMark(root).catch((error) => {
+            if (!absent(error)) throw error;
+          }),
+        ),
+      );
+      if (owners.some((owner, i) => owner && owner.id !== targets[i].drive) || !safe()) return false;
+      // Removing a marker is synchronous within publish and still checks its inode.
+      await Promise.all(owners.map((owner, i) => owner && publish(targets[i].root, mark, null, owner.stat, current)));
+      if (!safe()) return false;
+      for (const id of ids) {
+        this.places.delete(id);
+        this.pending.delete(id);
+        this.syncer.release(id);
+      }
+      return true;
+    });
+  }
+  /** `exclusive` for several places at once: waits for the work of each and blocks each until the task is done. */
+  private async exclusiveKeys<T>(keys: string[], task: () => Promise<T>) {
+    const work = Promise.all(keys.map((key) => this.tails.get(key))).then(task);
+    const done = work.then(
+      () => {},
+      () => {},
+    );
+    for (const key of keys) this.tails.set(key, done);
+    try {
+      return await work;
+    } finally {
+      for (const key of keys) if (this.tails.get(key) === done) this.tails.delete(key);
     }
   }
   private async inspect(place: Place, options: Scan) {
