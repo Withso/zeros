@@ -12,18 +12,7 @@ nonisolated struct SessionPillLines: Equatable, Sendable {
     }
 
     init(_ changes: WorkspaceChanges?) {
-        func total(_ side: KeyPath<ChangedFile, Int?>) -> Int? {
-            guard let changes else { return nil }
-            var sum = 0
-            for folder in changes.folders {
-                for file in folder.files {
-                    guard let n = file[keyPath: side], n >= 0, n <= Int.max - sum else { return nil }
-                    sum += n
-                }
-            }
-            return sum
-        }
-        self.init(added: total(\.additions), removed: total(\.deletions))
+        self = changes.map { SessionChangeTotals($0).lines } ?? .none
     }
 
     static func short(_ count: Int) -> String {
@@ -96,11 +85,9 @@ struct SessionPullRequestPill: SessionDockCard {
     var status: SessionStatusPill? {
         guard let row = model.row else { return nil }
         if let work = model.work.pull, let stage = work.stage {
-            let pull = work.missed ? nil : work.pull
-            let lines = SessionPillLines(added: pull?.additions, removed: pull?.deletions)
-            // Only the verified comparison after the merged head can describe later edits.
-            let afterMerge = work.newWork ? SessionPillLines(work.submission?.changes) : .none
-            return SessionStatusPill(stage, number: work.number, base: model.base(of: work, row), lines: lines, afterMerge: afterMerge)
+            let lines = model.statusTotals(for: work).lines
+            return SessionStatusPill(stage, number: work.number, base: model.base(of: work, row), lines: lines,
+                                     afterMerge: work.newWork ? lines : .none)
         }
         guard let count = model.changedFiles, count > 0 else { return nil }
         return SessionStatusPill(files: count, lines: model.work.changes.pillLines)

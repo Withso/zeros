@@ -17,6 +17,7 @@ final class PullRequestWork {
     @ObservationIgnored var changes: ChangesWork?
     private struct Evidence {
         let branch: ChangesWork.Branch
+        let startedAt: ContinuousClock.Instant
         let at: Date
         let submission: ChangesWork.Submission?
     }
@@ -56,6 +57,7 @@ final class PullRequestWork {
     /// Why the last merge didn't happen, in words.
     var refusal: String?
     @ObservationIgnored private var flight: Task<Void, Never>?
+    @ObservationIgnored private var flightStarted: ContinuousClock.Instant?
 
     init(workspace: ChatCacheKey.Workspace, repository: String? = nil, transport: any ShellTransport, now: @escaping () -> Date,
          documented: @escaping () -> CloudGithubRepositoryState?) {
@@ -106,9 +108,10 @@ final class PullRequestWork {
         if !again, let previous = workAfterMerge, previous.branch == branch, now().timeIntervalSince(previous.at) < 10 {
             return previous.submission?.checkout
         }
+        let startedAt = ContinuousClock.now
         let submission = await changes?.submission(after: pull.headSha, in: repository, base: branch.base)
         guard self.pull == pull, recorded.branch == branch else { return nil }
-        workAfterMerge = Evidence(branch: branch, at: now(), submission: submission)
+        workAfterMerge = Evidence(branch: branch, startedAt: startedAt, at: now(), submission: submission)
         return submission?.checkout
     }
 
@@ -137,6 +140,7 @@ final class PullRequestWork {
             } catch is CancellationError {
             } catch { checksCurrent = false; missed = true }
         }
+        flightStarted = .now
         flight = task
         await task.value
     }
@@ -216,7 +220,13 @@ final class PullRequestWork {
     }
 
     /// Reads it and keeps it up to date until the task ends.
-    func follow() async {
+    func follow(after turn: ContinuousClock.Instant? = nil) async {
+        // Merged requests stop polling. A read begun before the turn ended cannot settle its changes.
+        if let turn, !Task.isCancelled {
+            if let flight, let flightStarted, flightStarted < turn { await flight.value }
+            guard !Task.isCancelled else { return }
+            if let previous = workAfterMerge, previous.startedAt < turn { workAfterMerge = nil }
+        }
         var round = 0
         while !Task.isCancelled {
             await read(again: true)

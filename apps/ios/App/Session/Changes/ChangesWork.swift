@@ -14,8 +14,13 @@ final class ChangesWork {
     @ObservationIgnored private var listed: SavedChangeCounts.Comparison?
     private(set) var list = Resource<WorkspaceChanges>()
     private var last: SavedChangeCounts?
-    private var countedLines = SessionPillLines.none
-    var pillLines: SessionPillLines { current == nil ? .none : countedLines }
+    private var counted: [String?: SessionChangeTotals] = [:]
+    var pillLines: SessionPillLines { totals(for: nil)?.lines ?? .none }
+
+    func totals(for repository: String?) -> SessionChangeTotals? {
+        guard current != nil, !asleep, !list.missed, listed?.checkout(of: repository) != nil else { return nil }
+        return counted[repository] ?? .empty
+    }
 
     var comparison: SavedChangeCounts.Comparison? { document().map(SavedChangeCounts.Comparison.init) }
 
@@ -43,6 +48,7 @@ final class ChangesWork {
     @ObservationIgnored private var fresh: Set<String> = []
     /// Counts the lists that came, so that an open page knows of a new one.
     private(set) var round = 0
+    @ObservationIgnored private var startedAt: ContinuousClock.Instant?
     @ObservationIgnored private var cameAt: ContinuousClock.Instant?
     /// The last request found the workspace asleep.
     private(set) var asleep = false
@@ -64,11 +70,11 @@ final class ChangesWork {
         return result
     }
 
-    func load(again: Bool = false) async {
+    func load(again: Bool = false, after: ContinuousClock.Instant? = nil) async {
         guard let row = document() else { return }
         let key = SavedChangeCounts.Comparison(row)
         if let listed, key != listed {
-            countedLines = .none
+            counted = [:]
             list.invalidate()
             list = Resource()
             pages.removeAll()
@@ -85,6 +91,12 @@ final class ChangesWork {
             return
         }
         guard again || list.value == nil else { return }
+        // A comparison already in flight when a turn ended may not include its edits.
+        if let after, let startedAt, startedAt < after, list.loading {
+            await list.waitForLoad()
+            guard !Task.isCancelled, listed == key, comparison == key, document()?.state == .known(.running) else { return }
+        }
+        if !list.loading { startedAt = .now }
         await list.load { [self] in
             try await noticingSleep {
                 var files: [ChangedFile] = []
@@ -104,10 +116,10 @@ final class ChangesWork {
                     let status = try await ask("git.status", common)
                     files += try WorkspaceChangeAnswers.files(diff: diff, status: status, repository: repository, prefix: folder)
                 }
-                let (changes, counts, lines) = await SavedChangeCounts.count(files, for: key)
+                let (changes, counts, totals) = await SavedChangeCounts.count(files, for: key)
                 try Task.checkCancellation()
                 guard comparison == key else { throw CancellationError() }
-                countedLines = lines
+                counted = totals
                 last = counts
                 fresh = []
                 round += 1
@@ -195,6 +207,7 @@ final class ChangesWork {
     struct Submission {
         let checkout: AgentTask.Checkout
         let changes: WorkspaceChanges
+        let totals: SessionChangeTotals
         let comparison: [String: CloudJSONValue]
     }
 
@@ -237,7 +250,8 @@ final class ChangesWork {
         }
         guard let files = try? WorkspaceChangeAnswers.files(diff: answer, status: status, repository: repository, prefix: folder),
               !files.isEmpty else { return nil }
-        return Submission(checkout: checkout, changes: WorkspaceChanges(files), comparison: diff)
+        let changes = WorkspaceChanges(files)
+        return Submission(checkout: checkout, changes: changes, totals: SessionChangeTotals(changes), comparison: diff)
     }
 
     private func submissionBase(head: String, tip: String, target: CloudJSONValue, outgoing: [CloudJSONValue],

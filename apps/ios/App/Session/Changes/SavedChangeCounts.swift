@@ -1,6 +1,42 @@
 import Foundation
 import ZerosCore
 
+/// Counts from one comparison. Zero is known even when the pill leaves that side out.
+nonisolated struct SessionChangeTotals: Equatable, Sendable {
+    var files: Int?
+    var added: Int?
+    var removed: Int?
+
+    static let unknown = Self(files: nil, added: nil, removed: nil)
+    static let empty = Self(files: 0, added: 0, removed: 0)
+    var lines: SessionPillLines { SessionPillLines(added: added, removed: removed) }
+
+    mutating func include(_ file: ChangedFile) {
+        func sum(_ total: Int?, _ next: Int?) -> Int? {
+            guard let total, let next, next >= 0, next <= Int.max - total else { return nil }
+            return total + next
+        }
+        files = sum(files, 1)
+        added = sum(added, file.additions)
+        removed = sum(removed, file.deletions)
+    }
+
+    func preferringCheckout(over github: Self) -> Self {
+        if added != nil || removed != nil { return self }
+        if github.added != nil || github.removed != nil { return github }
+        return files == nil ? github : self
+    }
+}
+
+nonisolated extension SessionChangeTotals {
+    init(_ changes: WorkspaceChanges) {
+        self = .empty
+        for folder in changes.folders {
+            for file in folder.files { include(file) }
+        }
+    }
+}
+
 /// One complete comparison per workspace. Keep the totals, never the paths or the contents.
 nonisolated struct SavedChangeCounts: Codable, Sendable {
     struct Comparison: Codable, Equatable, Sendable {
@@ -50,13 +86,18 @@ nonisolated struct SavedChangeCounts: Codable, Sendable {
     var total: Int { files.values.reduce(0, +) }
 
     /// Deduplicate, group and sort once, away from the screen. Count those same files without another flat list.
-    @concurrent static func count(_ files: [ChangedFile], for comparison: Comparison) async -> (WorkspaceChanges, Self, SessionPillLines) {
+    @concurrent static func count(_ files: [ChangedFile], for comparison: Comparison) async -> (WorkspaceChanges, Self, [String?: SessionChangeTotals]) {
         let list = WorkspaceChanges(files)
         var totals: [String: Int] = [:]
+        var counted: [String?: SessionChangeTotals] = [:]
         for folder in list.folders {
-            for file in folder.files { totals[file.repository ?? comparison.primary.repository, default: 0] += 1 }
+            for file in folder.files {
+                totals[file.repository ?? comparison.primary.repository, default: 0] += 1
+                counted[nil, default: .empty].include(file)
+                if let repository = file.repository { counted[repository, default: .empty].include(file) }
+            }
         }
-        return (list, Self(comparison: comparison, files: totals), SessionPillLines(list))
+        return (list, Self(comparison: comparison, files: totals), counted)
     }
 }
 

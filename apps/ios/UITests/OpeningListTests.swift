@@ -219,7 +219,8 @@ final class OpeningListTests: SessionAsksCase {
         press(app.buttons["composer-field"])
         let field = app.textViews["composer-text"].firstMatch
         XCTAssertTrue(eventually { field.exists && field.value(forKey: "hasKeyboardFocus") as? Bool == true })
-        app.typeKey("v", modifierFlags: .command)
+        hold(field)
+        press(app.descendants(matching: .any)["Paste"].firstMatch)
         let pasted = words(app, "Pasted text")
         XCTAssertTrue(pasted.waitForExistence(timeout: 5))
         press(event)
