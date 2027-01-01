@@ -1,9 +1,6 @@
 import SwiftUI
 import ZerosCore
 
-/// Takes the field's place while you speak: ×, your voice as a moving wave, the time, and the tick. While the iPhone
-/// gets ready, and after the tick until the last words are finished, the wave lies still and the loader stands in the
-/// tick's place.
 struct ComposerDictationBar: View {
     let phase: VoiceInput.Phase
     /// The newest loudness readings, 0...1, oldest first.
@@ -17,8 +14,8 @@ struct ComposerDictationBar: View {
     private var isListening: Bool { phase == .listening }
 
     var body: some View {
-        HStack(spacing: 12) {
-            ComposerRoundButton(image: "lucide-x", label: "Cancel", side: ComposerSize.closedButton, action: cancel)
+        HStack(spacing: 10) {
+            ComposerRoundButton(image: "lucide-x", label: "Cancel", side: 36, filled: false, action: cancel)
                 .accessibilityIdentifier("dictation-cancel")
             ComposerWave(levels: isListening ? levels : levels.map { _ in 0 })
             time.font(.custom("GeistMono-Regular", size: 14, relativeTo: .footnote))
@@ -26,9 +23,8 @@ struct ComposerDictationBar: View {
                 .accessibilityIdentifier("dictation-time")
             if isListening { tick } else { loader }
         }
-        .padding(.horizontal, 10)
-        .frame(height: ComposerSize.closedHeight)
-        .glassEffect(.board, in: .capsule)
+        .padding(.leading, 6).padding(.trailing, 8)
+        .frame(minHeight: 36)
         .onChange(of: isListening, initial: true) { _, isListening in waitingSince = isListening ? nil : .now }
         .sensoryFeedback(.start, trigger: isListening) { _, isListening in isListening }
     }
@@ -50,7 +46,7 @@ struct ComposerDictationBar: View {
             }
         }
         .buttonStyle(.plain)
-        .composerTouch(ComposerSize.closedButton)
+        .composerTouch(32)
         .accessibilityLabel("Done")
         .accessibilityIdentifier("dictation-done")
     }
@@ -60,7 +56,7 @@ struct ComposerDictationBar: View {
             // The loader is grey, and here it is as light as the ×.
             ZerosColor.ink.frame(width: 16, height: 16).mask { RunStream(phase: 0, since: waitingSince, side: 16) }
         }
-        .composerTouch(ComposerSize.closedButton)
+        .composerTouch(32)
         .accessibilityElement()
         .accessibilityLabel(phase == .finishing ? "Finishing" : "Getting ready…")
         .accessibilityIdentifier("dictation-loader")
@@ -68,7 +64,7 @@ struct ComposerDictationBar: View {
 
     private func disc(_ fill: Color, @ViewBuilder _ face: () -> some View) -> some View {
         face()
-            .frame(width: ComposerSize.closedButton, height: ComposerSize.closedButton)
+            .frame(width: 32, height: 32)
             .background(fill, in: .circle)
             .frame(width: ComposerSize.touch, height: ComposerSize.touch)
             .contentShape(.circle)
@@ -90,58 +86,102 @@ private struct ComposerWave: View {
                     .frame(maxWidth: .infinity)
             }
         }
-        .frame(height: 26)
+        .frame(minWidth: 0, maxWidth: .infinity)
+        .frame(height: 26).clipped()
         .animation(reduceMotion ? nil : .linear(duration: 0.1), value: levels)
         .accessibilityHidden(true)
     }
 }
 
-/// The message while you speak, above the bar: what you had written stays grey, and what you say stands at the
-/// cursor in white, the words that can still change grey.
-struct ComposerDictationCard<Tiles: View>: View {
+struct ComposerInlineDictation<Tiles: View>: View {
     let speech: ComposerSpeech
-    /// The row of tiles, when the message has any.
     let tiles: Tiles?
-    /// How a pill stands between the words.
-    let pill: (ComposerPill) -> Text
-    @ScaledMetric(relativeTo: .body) private var line: CGFloat = 24
+    let controls: ComposerDictationBar
+    @ScaledMetric(relativeTo: .body) private var scaledLine: CGFloat = 23
+    private var line: CGFloat { scaledLine.rounded(.up) }
     @State private var height: CGFloat = 0
+    @State private var cursorHeight: CGFloat = 0
+    @State private var position = ScrollPosition(y: 0)
+
+    private var visibleHeight: CGFloat {
+        let lines = min(CGFloat(ComposerSize.lines), max(1, (260 / line).rounded(.down)))
+        return min(max(height, line), lines * line)
+    }
+
+    private var offset: CGFloat {
+        let end = speech.after.string.isEmpty ? height : min(cursorHeight, height)
+        return max(0, end - visibleHeight)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             tiles
-            ScrollView {
-                words.font(.body).lineHeight(.multiple(factor: 24 / 17))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
-                    .accessibilityAddTraits(.updatesFrequently)
-                    .accessibilityIdentifier("dictation-words")
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+            if !speech.edit.text.isBlank {
+                ScrollView {
+                    Text(speech.inlineWords).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(alignment: .topLeading) {
+                            // Measure to the insertion point at the same width. Neither measurement depends on scrolling.
+                            if !speech.after.string.isEmpty {
+                                Text(verbatim: speech.before.spoken + speech.settled + speech.volatile)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .hidden().accessibilityHidden(true)
+                                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cursorHeight = $0 }
+                            }
+                        }
+                        .font(.body).lineHeight(.exact(points: line))
+                        .padding(.horizontal, 16)
+                        .accessibilityAddTraits(.updatesFrequently)
+                        .accessibilityIdentifier("dictation-words")
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+                }
+                .frame(height: visibleHeight)
+                .scrollPosition($position)
+                .onChange(of: offset, initial: true) { position.scrollTo(y: offset) }
+                .onChange(of: speech) { if position.isPositionedByUser { position.scrollTo(y: offset) } }
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollIndicators(.hidden)
             }
-            // As high as its words, up to what the field shows of them, and then the newest stay in sight.
-            .frame(height: min(max(height, line), line * CGFloat(ComposerSize.lines)))
-            .defaultScrollAnchor(.bottom)
-            .scrollBounceBehavior(.basedOnSize)
-            .scrollIndicators(.hidden)
+            controls
         }
-        .padding(.top, tiles == nil ? 14 : 12).padding(.bottom, 14)
-        .composerCard()
+        .padding(.top, 12).padding(.bottom, 8)
+        .modifier(ComposerInlineGlass(corner: 26))
+        .contentShape(.accessibility, .rect)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("composer")
+    }
+}
+
+extension ComposerSpeech {
+    var inlineWords: AttributedString {
+        var confirmed = AttributedString(before.spoken + settled)
+        confirmed.foregroundColor = ZerosColor.ink
+        var guess = AttributedString(volatile)
+        guess.foregroundColor = ZerosColor.quiet
+        var suffix = AttributedString(after.spoken)
+        suffix.foregroundColor = ZerosColor.ink
+        return confirmed + guess + suffix
+    }
+}
+
+extension ComposerInlineDictation {
+    init(voice: VoiceInput, text: ComposerText, selection: NSRange, tiles: Tiles?,
+         cancel: @escaping () -> Void, finish: @escaping () -> Void) {
+        self.init(speech: ComposerSpeech(voice.settled, volatile: voice.volatile, in: text, at: selection),
+                  tiles: tiles, controls: ComposerDictationBar(phase: voice.phase, levels: voice.levels,
+                                                             startedAt: voice.startedAt, cancel: cancel, finish: finish))
     }
 
-    private var words: Text {
-        let settled = Text(verbatim: speech.settled).foregroundStyle(ZerosColor.ink)
-        let volatile = Text(verbatim: speech.volatile).foregroundStyle(ZerosColor.quiet)
-        return Text("\(written(speech.before))\(settled)\(volatile)\(written(speech.after))")
+    init(voice: VoiceInput, draft: String, selection: NSRange? = nil, tiles: Tiles?,
+         cancel: @escaping () -> Void, finish: @escaping () -> Void) {
+        self.init(voice: voice, text: ComposerText(draft), selection: selection ?? NSRange(location: draft.utf16.count, length: 0),
+                  tiles: tiles, cancel: cancel, finish: finish)
     }
+}
 
-    private func written(_ text: ComposerText) -> Text {
-        text.parts.reduce(Text(verbatim: "")) { written, part in
-            switch part {
-            case .words(let words): Text("\(written)\(Text(verbatim: words))")
-            case .pill(let named): Text("\(written)\(pill(named))")
-            }
-        }
-        .foregroundStyle(ZerosColor.secondary)
+extension ComposerInlineDictation where Tiles == EmptyView {
+    init(voice: VoiceInput, draft: String, selection: NSRange? = nil,
+         cancel: @escaping () -> Void, finish: @escaping () -> Void) {
+        self.init(voice: voice, draft: draft, selection: selection, tiles: nil, cancel: cancel, finish: finish)
     }
 }
 
