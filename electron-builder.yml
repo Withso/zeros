@@ -59,6 +59,44 @@ files:
   # vendor target ships once through the executable extraResources copy below;
   # an asar copy is both non-executable and hundreds of MiB of duplicate weight.
   - "!**/node_modules/@openai/codex-*/**"
+  # EXCLUDE packages no process of the installed app loads, a third of its download.
+  # Vite builds the page's libraries into dist/, the language servers and
+  # playwright-core belong to the cloud machine, and ripgrep ships as `rg` below. The
+  # auto-walk stays the rule for everything else, and
+  # scripts/__tests__/packaged-packages.test.ts fails when one of these is needed.
+  - "!**/node_modules/@codemirror/**"
+  - "!**/node_modules/@lezer/**"
+  - "!**/node_modules/@mermaid-js/**"
+  - "!**/node_modules/@napi-rs/**"
+  - "!**/node_modules/@pierre/**"
+  - "!**/node_modules/@posthog/**"
+  - "!**/node_modules/@radix-ui/**"
+  - "!**/node_modules/@shikijs/**"
+  - "!**/node_modules/@tiptap/**"
+  - "!**/node_modules/@vscode/**"
+  - "!**/node_modules/@wonder-design/**"
+  - "!**/node_modules/@xterm/**"
+  - "!**/node_modules/canvaskit-wasm/**"
+  - "!**/node_modules/core-js/**"
+  - "!**/node_modules/cytoscape/**"
+  - "!**/node_modules/cytoscape-*/**"
+  - "!**/node_modules/d3/**"
+  - "!**/node_modules/d3-*/**"
+  - "!**/node_modules/echarts/**"
+  - "!**/node_modules/es-toolkit/**"
+  - "!**/node_modules/katex/**"
+  - "!**/node_modules/lodash-es/**"
+  - "!**/node_modules/lucide-react/**"
+  - "!**/node_modules/mermaid/**"
+  - "!**/node_modules/pdfjs-dist/**"
+  - "!**/node_modules/playwright-core/**"
+  - "!**/node_modules/posthog-js/**"
+  - "!**/node_modules/prosemirror-*/**"
+  - "!**/node_modules/pyright/**"
+  - "!**/node_modules/react-dom/**"
+  - "!**/node_modules/shiki/**"
+  - "!**/node_modules/typescript-language-server/**"
+  - "!**/node_modules/zrender/**"
 
 # The bun-compiled engine binary sits outside dist-electron, so bundle
 # it as an extra resource. Renderer code at runtime reaches it via
