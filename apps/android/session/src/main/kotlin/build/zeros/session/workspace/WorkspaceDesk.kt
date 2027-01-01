@@ -31,8 +31,10 @@ import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import build.zeros.core.Workspace
+import build.zeros.core.changes.Checkout
 import build.zeros.core.changes.TurnChanges
 import build.zeros.core.changes.TurnChangesReader
+import build.zeros.core.changes.checkoutFor
 import build.zeros.core.changes.turnPullRequest
 import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatAddress
@@ -45,6 +47,8 @@ import build.zeros.core.home.hasOpenTurn
 import build.zeros.core.live.LiveState
 import build.zeros.core.pulls.AgentJob
 import build.zeros.core.pulls.JobOutcome
+import build.zeros.core.pulls.PullRequestDetails
+import build.zeros.core.pulls.PullRequestFix
 import build.zeros.core.pulls.PullRequestPageState
 import build.zeros.core.pulls.pullRequestPlace
 import build.zeros.core.rooms.DetailsLinks
@@ -66,6 +70,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
+import build.zeros.core.pulls.PullRequestPage as ReviewPage
 
 /** What the [WorkspaceDesk] leaves to the rest of the session. What is null isn't offered. */
 public class WorkspaceDeskRequests(
@@ -75,6 +80,7 @@ public class WorkspaceDeskRequests(
     public val goTo: ((chatId: String, messageId: String) -> Unit)? = null,
     public val openContext: (() -> Unit)? = null,
     public val openTools: (() -> Unit)? = null,
+    public val visitDraft: ((ChatAddress) -> Unit)? = null,
     public val attach: ((chat: ChatAddress, comment: TileContent.Comment) -> Boolean)? = null,
 )
 
@@ -326,7 +332,9 @@ public class WorkspaceDesk internal constructor(
         return true
     }
 
-    public fun openPullRequest(): Unit = openPullRequestFor(null)
+    public fun openWorkspaceStatus(): Unit = openPullRequestFor(null)
+
+    public fun openPullRequest(): Unit = openWorkspaceStatus()
 
     internal fun openPullRequestFor(
         repository: String?,
@@ -351,7 +359,7 @@ public class WorkspaceDesk internal constructor(
     /** All changes of the branch, or first the ones of one [turn]. */
     public fun openChanges(turn: TurnChanges? = null) {
         val repository = visit.repository.takeIf { opened.pages.lastOrNull() == DeskPage.PullRequest }
-        around?.changes?.open(turn, repository = repository)
+        around?.changes?.open(turn, repository = repository, fromReview = DeskPage.PullRequest in opened.pages)
         open(DeskPage.Changes)
     }
 
@@ -384,6 +392,10 @@ public class WorkspaceDesk internal constructor(
 
     internal fun closePage() {
         if (opened.pages.lastOrNull() == DeskPage.PullRequest) visit.clear()
+        if (visit.filesFromOverview) {
+            visit.repository = null
+            visit.filesFromOverview = false
+        }
         opened.pages = opened.pages.dropLast(1)
     }
 
@@ -448,34 +460,83 @@ public class WorkspaceDesk internal constructor(
 
     /** Null where nothing can be sent. */
     internal val createPullRequest: (() -> Unit)?
-        get() {
-            val send = requests.send ?: return null
-            val around = around ?: return null
-            return {
-                // The server takes a while, and the person can be somewhere else by then.
-                val asked = sessions.current
-                val checkout = around.changes.state.value.checkout
-                around.carryOut {
-                    if (checkout == null) return@carryOut
-                    around.changes.createPullRequest(checkout) { job ->
-                        send(agentSession(asked?.let { sessions.room(it.id) }), job)
-                    }
+        get() = around?.changes?.let(::createFor)
+
+    internal fun createFor(reader: build.zeros.core.changes.WorkspaceChanges): (() -> Unit)? {
+        val send = requests.send ?: return null
+        val around = around ?: return null
+        val checkout = reader.state.value.checkout ?: return null
+        return {
+            // The server takes a while, and the person can be somewhere else by then.
+            val asked = sessions.current
+            around.carryOut {
+                reader.createPullRequest(checkout) { job ->
+                    send(agentSession(asked?.let { sessions.room(it.id) }), job)
                 }
             }
         }
+    }
 
-    internal fun give(job: suspend (OpenWorkspace) -> AgentJob) {
+    internal fun fixCheckout(pull: PullRequestDetails?): Checkout? {
+        if (pull?.fix == null || pull.inMergeQueue || requests.send == null || rights?.mayWrite != true) return null
+        val room = sessions.current ?: return null
+        if (room.isClosed || (room.isNew && room.last == null && room.agent == null)) return null
+        return workspace?.checkoutFor(pull.repository)?.takeIf {
+            it.branch == pull.branch && it.baseBranch == pull.base
+        }
+    }
+
+    internal fun fix(
+        page: ReviewPage,
+        fix: PullRequestFix,
+    ) {
         val around = around ?: return
         val send = requests.send ?: return
+        val room =
+            rooms.state.value.current
+                ?.takeUnless { it.isClosed } ?: return
+        val seen = page.state.value.pull ?: return
+        if (seen.fix !== fix || isAgentWorking || page.state.value.isLoading) return
+        val repository = seen.repository
+        val checkout = fixCheckout(seen) ?: return
+        val several = workspace?.repositories.orEmpty().size > 1
+
+        fun current(): Boolean {
+            val state = page.state.value
+            val latest = state.pull ?: return false
+            val session = rooms.state.value.current
+            return around.pullRequests.value[repository.lowercase()] === page &&
+                !state.isViewOnly && !state.isMissed && !state.isLoading && state.failure == null &&
+                latest.revision == seen.revision && latest.fix == fix && fixCheckout(latest) == checkout &&
+                session?.id == room.id && !session.isClosed && !session.isAtWork && !isAgentWorking
+        }
+
         closeAll()
-        val session = agentSession()
-        around.carryOut { around.changes.giveJob { send(session, job(around)) } }
+        around.carryOut {
+            around.changes.giveFix(checkout, home.viewerId, seen.number, prepare = {
+                val instructions = around.instructions.forRepository(repository)
+                val job = fix.job(instructions.resolveConflicts(), instructions.fixErrors())
+                if (!room.isNew && !rooms.refresh()) return@giveFix null
+                page.refresh()
+                if (!current()) return@giveFix null
+                if (several) {
+                    val target = checkout.path?.let { " at $it" }.orEmpty()
+                    job.copy(text = "Repository: $repository$target, branch ${checkout.branch}\n\n${job.text}")
+                } else {
+                    job
+                }
+            }) { job -> current() && send(room.id, job) }
+        }
     }
 
     /** Shows what became of a job. The phone can have been turned since the person asked for it. */
     internal fun tell(outcome: JobOutcome) {
         around?.changes?.forgetOutcome()
-        if (outcome.createsPullRequest && DeskPage.Changes in opened.pages) closeAll()
+        if (outcome.createsPullRequest &&
+            opened.pages.any { it == DeskPage.Changes || it == DeskPage.PullRequest }
+        ) {
+            closeAll()
+        }
         if (!outcome.isGiven) notices.say(SessionNotice.NotGiven)
     }
 

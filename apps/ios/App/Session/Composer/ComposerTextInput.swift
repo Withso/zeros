@@ -126,6 +126,8 @@ final class ComposerTextInput: UITextView {
         report()
     }
 
+    func shouldBeginEditing() -> Bool { field.shouldBeginEditing(self) }
+
     func editingChanged(_ isEditing: Bool) {
         if field.isEditing != isEditing { field.isEditing = isEditing }
         setNeedsLayout()
@@ -395,17 +397,29 @@ final class ComposerTextInput: UITextView {
         // These keys choose among the words an Asian keyboard offers.
         guard markedTextRange == nil else { return super.keyCommands }
         let list = [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow, "\t", UIKeyCommand.inputEscape]
-        return (super.keyCommands ?? []) + (["\r"] + (field.isListOpen ? list : [])).map { key in
+        // While picking, only the picker's plain Return should compete for this shortcut.
+        let inherited = (super.keyCommands ?? []).filter {
+            !(field.isListOpen && $0.input == "\r" && $0.modifierFlags.isEmpty)
+        }
+        return inherited + (["\r"] + (field.isListOpen ? list : [])).map { key in
             let command = UIKeyCommand(input: key, modifierFlags: [], action: #selector(pressed(_:)))
             command.wantsPriorityOverSystemBehavior = true
             return command
         }
     }
 
-    /// On iOS 27 Escape doesn't come as one of the commands above.
+    /// A hardware press can arrive directly instead of as a shortcut. Don't pass a handled Return on to Send.
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if presses.count == 1, let key = presses.first?.key,
+           chooseWithReturn(key.keyCode, modifiers: key.modifierFlags) { return }
         if field.isListOpen, presses.contains(where: { $0.key?.keyCode == .keyboardEscape }), field.key(.close) { return }
         super.pressesBegan(presses, with: event)
+    }
+
+    func chooseWithReturn(_ code: UIKeyboardHIDUsage, modifiers: UIKeyModifierFlags) -> Bool {
+        guard code == .keyboardReturnOrEnter || code == .keyboardReturn else { return false }
+        guard modifiers.isEmpty, markedTextRange == nil, field.isListOpen else { return false }
+        return field.key(.choose)
     }
 
     @objc private func pressed(_ command: UIKeyCommand) {

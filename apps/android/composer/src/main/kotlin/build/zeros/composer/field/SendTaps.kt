@@ -33,7 +33,7 @@ internal class SendTaps(
         }
 
     fun recordSend() {
-        release?.let { view.setTag(R.id.composer_send_release, it) }
+        view.setTag(R.id.composer_send_release, release)
     }
 
     val stop =

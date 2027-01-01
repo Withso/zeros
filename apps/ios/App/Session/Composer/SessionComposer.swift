@@ -43,6 +43,7 @@ struct SessionComposer: View {
         .task(id: model.key) { _ = await model.store.sender.readStopCount() }
         .task(id: model.shared?.title) { if let chat = model.shared { await model.scope.shared?.use(chat) } }
         .onChange(of: model.listsAsleep) { field.picking?.retry(workspaceChanged: true) }
+        .onChange(of: model.liveCommands) { field.picking?.refreshCommands() }
         .onChange(of: composer.text) { changed() }
         .onChange(of: composer.selection) { follow() }
         .onChange(of: model.fieldFocused) { _, focused in
@@ -57,6 +58,9 @@ struct SessionComposer: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             field.hasKeyboard = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            if field.picking?.list == .commands { field.picking?.close() }
         }
         .onDisappear(perform: leave)
         .fullScreenCover(isPresented: $showsCamera) {
@@ -86,12 +90,7 @@ struct SessionComposer: View {
 
     @ViewBuilder private var above: some View {
         if voice.active {
-            let speech = speech
-            if !(speech.settled + speech.volatile).isEmpty || !composer.isEmpty {
-                ComposerDictationCard(speech: speech, tiles: composer.items.isEmpty ? nil : model.composerTiles) {
-                    Text(verbatim: $0.label)
-                }
-            }
+            EmptyView()
         } else if let picking = field.picking, picking.isOpen {
             ComposerListCard(picking: picking, model: model) { choose($0) }
         } else if let problem = voice.problem {
@@ -111,8 +110,10 @@ struct SessionComposer: View {
 
     @ViewBuilder private var main: some View {
         if voice.active {
-            ComposerDictationBar(phase: voice.phase, levels: voice.levels, startedAt: voice.startedAt,
-                                 cancel: { voice.cancel() }, finish: finishSpeaking)
+            ComposerInlineDictation(voice: voice, text: composer.text, selection: composer.selection,
+                                    tiles: composer.items.isEmpty ? nil : model.composerTiles,
+                                    cancel: voice.cancel, finish: finishSpeaking)
+                .padding(.horizontal, 16 - SessionMetrics.dockMargin)
         } else {
             // One glass that grows and shrinks with the keyboard; only what stands in it changes. With one for each, the old
             // one faded where it was while the new one moved through it.
@@ -216,7 +217,7 @@ struct SessionComposer: View {
             fillsHeight: field.isFull, workspace: model.workspace.workspaceID, isListOpen: field.picking?.isOpen == true,
             pillMenu: pillMenu, key: press,
             pastes: paste, pastesLong: { composer.addPasted($0) }, overflows: { field.overflows = $0 },
-            typed: { model.typed($0, $1) })
+            typed: { model.typed($0, $1) }, shouldBeginEditing: model.shouldBeginEditing)
             .id(model.key)
     }
 
@@ -342,18 +343,22 @@ struct SessionComposer: View {
 
     private func choose(_ row: ComposerPicking.Row) {
         guard let choice = field.picking?.choose(row, in: composer.text) else { return }
+        if let action = choice.action, !model.perform(action) {
+            field.picking?.close()
+            return
+        }
         composer.apply(choice.edit)
-        if let action = choice.action { model.perform(action) }
     }
 
     /// Only a real keyboard's keys.
     private func press(_ key: ComposerKey) -> Bool {
         let list = field.picking.flatMap { $0.isOpen ? $0 : nil }
         switch key {
-        case .send: model.send()
+        case .send where list == nil: model.send()
         case .up: list?.move(-1)
         case .down: list?.move(1)
-        case .choose:
+        // A list can open before SwiftUI updates the text view's copy of isListOpen.
+        case .choose, .send:
             guard let list, let row = list.selected else { return false }
             choose(row)
         case .close:
@@ -380,10 +385,6 @@ struct SessionComposer: View {
 
     // MARK: Speaking
 
-    private var speech: ComposerSpeech {
-        ComposerSpeech(voice.settled, volatile: voice.volatile, in: composer.text, at: composer.selection)
-    }
-
     private func speak() {
         model.useField()
         model.fieldFocused = false
@@ -407,6 +408,7 @@ struct SessionComposer: View {
     }
 
     private func leave() {
+        if field.picking?.list == .commands { field.picking?.close() }
         field.showsPhotos = false
         guard let last = voice.leave() else { return }
         let composer = composer
