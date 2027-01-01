@@ -130,6 +130,140 @@ class ChangesPullRequestTest {
         }
 
     @Test
+    fun publishedDiffReadsQuotedPathsWithoutDroppingOtherFiles() {
+        val patch =
+            """
+            diff --git a/App.kt b/App.kt
+            --- a/App.kt
+            +++ b/App.kt
+            @@ -1 +1 @@
+            -old
+            +new
+            diff --git "a/a\tb" "b/a\tb"
+            --- "a/a\tb"
+            +++ "b/a\tb"
+            @@ -1 +1 @@
+            -old
+            +new
+            """.trimIndent()
+        val files = assertNotNull(reviewFiles(patch))
+        assertNotNull(files.open("App.kt"))
+        assertNotNull(files.open("a\tb"))
+    }
+
+    @Test
+    fun twoSubscribersShareAReaderUntilTheRepositoryGoesAway() =
+        runTest {
+            val phone = phone()
+            val other = "example/tools"
+            val tools = WorkspaceRepository(other, pullRequest(9))
+            phone.change { copy(repositories = listOf(WorkspaceRepository(repository, pullRequest(7)), tools)) }
+            val changes = phone.changes()
+            val first = changes.forRepository(other)
+            val second = changes.forRepository(other)
+            first.open(repository = other)
+            second.open(repository = other)
+            runCurrent()
+            first.close()
+            phone.answer("git.diff worktree-vs-base", ChangesPhone.diff("new.kt +8 -1"))
+            changes.changed()
+            advanceTimeBy(501)
+            runCurrent()
+            assertEquals(
+                8,
+                second.state.value.files
+                    ?.additions,
+            )
+            phone.change { copy(repositories = repositories?.take(1)) }
+            assertNull(second.state.value.files)
+            assertNull(second.state.value.checkout)
+            assertFalse(second.state.value.opensFiles)
+            val afterRemoval = changes.forRepository(other)
+            afterRemoval.open(repository = other)
+            runCurrent()
+            assertNull(afterRemoval.state.value.checkout)
+            assertNull(afterRemoval.state.value.files)
+            phone.change { copy(repositories = repositories.orEmpty() + tools) }
+            assertNull(afterRemoval.state.value.checkout)
+            assertTrue(changes.forRepository(other) !== second)
+        }
+
+    @Test
+    fun finalWorkspaceReadCanWithdrawTheRepair() =
+        runTest {
+            val sent = mutableListOf<WorkspacePullRequest>()
+            val original = pullRequest(412)
+            val reports =
+                listOf(original.copy(state = "merged"), original.copy(state = "closed"), pullRequest(413), original)
+            for (last in reports) {
+                val phone = phone()
+                val tools = "example/tools"
+
+                fun repositories(report: WorkspacePullRequest) =
+                    listOf(
+                        WorkspaceRepository(phone.workspace.value.repository, original),
+                        WorkspaceRepository(tools, report),
+                    )
+                phone.change { copy(repositories = repositories(original)) }
+                val changes = phone.opened()
+                val checkout = assertNotNull(phone.workspace.value.checkoutFor(tools))
+                phone.workspaceReply = phone.workspace.value.copy(repositories = repositories(last))
+                changes.giveFix(checkout, ChangesPhone.ME, 412, { AgentJob("Repair") }) {
+                    sent += last
+                    true
+                }
+            }
+            assertEquals(listOf(original), sent)
+        }
+
+    @Test
+    fun fixChecksTheCheckoutAndPermissionsAfterInstructionsAndRefusesDoubleTaps() =
+        runTest {
+            for (reason in listOf("checkout", "permission", "busy", "unchanged")) {
+                val phone = phone()
+                val changes = phone.opened()
+                val checkout = assertNotNull(changes.state.value.checkout)
+                val held = CompletableDeferred<Unit>()
+                var attempts = 0
+                var sent = 0
+
+                suspend fun ask() {
+                    changes.giveFix(checkout, ChangesPhone.ME, 412, {
+                        attempts++
+                        held.await()
+                        AgentJob("Resolve conflicts")
+                    }) {
+                        sent++
+                        true
+                    }
+                }
+                val pending = async { ask() }
+                runCurrent()
+                ask()
+                when (reason) {
+                    "checkout" -> phone.change { copy(branch = "replacement", github = null) }
+                    "permission" -> phone.change { copy(readOnly = true) }
+                    "busy" -> phone.isWorking.value = true
+                }
+                held.complete(Unit)
+                pending.await()
+                assertEquals(1, attempts)
+                assertEquals(if (reason == "unchanged") 1 else 0, sent, reason)
+            }
+        }
+
+    @Test
+    fun accessLossClearsTheCachedComparison() =
+        runTest {
+            val phone = phone()
+            val changes = phone.opened()
+            assertNotNull(changes.state.value.files)
+            phone.change { copy(readOnly = true) }
+            assertNull(changes.state.value.files)
+            assertFalse(changes.state.value.opensFiles)
+        }
+
+    @Test
     fun aSecondCheckoutKeepsItsOwnBranchAcrossChangesToTheFirst() =
         runTest {
             val phone = phone()
@@ -219,6 +353,81 @@ class ChangesPullRequestTest {
             }
             val changes = phone.afterMerge()
             assertTrue(changes.state.value.offersPullRequest)
+        }
+
+    @Test
+    fun missingMergeHeadEndsWithARetryableComparison() =
+        runTest {
+            val phone = phone()
+            phone.change { copy(github = pullRequest(412).copy(state = "merged")) }
+            val changes = phone.opened()
+            changes.open(fromReview = true)
+            runCurrent()
+            val missed = changes.state.value
+            assertTrue(missed.hasNewWork)
+            assertFalse(missed.isLoading)
+            assertNull(missed.files)
+            assertNotNull(missed.failure)
+            changes.compare(Comparison.WholeBranch)
+            runCurrent()
+            assertNotNull(changes.state.value.files)
+            assertNull(changes.state.value.failure)
+        }
+
+    @Test
+    fun unreadableHistoryDoesNotLeaveNewWorkLoading() =
+        runTest {
+            val phone = phone()
+            phone.change { copy(github = pullRequest(412).copy(state = "merged")) }
+            val changes = phone.opened()
+            changes.merged(listOf(MergeRecord(phone.workspace.value.repository, 412, 1, "original")))
+            changes.open(fromReview = true)
+            runCurrent()
+            assertTrue(changes.state.value.showingNewWork)
+            assertFalse(changes.state.value.isLoading)
+            assertNull(changes.state.value.files)
+            assertNotNull(changes.state.value.failure)
+            phone.answer("git.log", """{"commits":[{"sha":"original","parents":[]}]}""")
+            phone.answer("git.diff worktree-vs-head", ChangesPhone.diff("later.kt +3 -1"))
+            changes.refresh()
+            runCurrent()
+            val confirmed = assertNotNull(changes.state.value.files)
+            assertEquals(3, confirmed.additions)
+            assertNull(changes.state.value.failure)
+            phone.answers.remove("git.log")
+            changes.refresh()
+            runCurrent()
+            assertEquals(confirmed, changes.state.value.files)
+            assertNotNull(changes.state.value.failure)
+        }
+
+    @Test
+    fun countsAfterMergeExcludeThePublishedBranch() =
+        runTest {
+            val phone = phone()
+            phone.answer("git.log", """{"commits":[{"sha":"original","parents":[]}]}""")
+            phone.answer("git.diff worktree-vs-head", ChangesPhone.diff("later.kt +3 -1"))
+            phone.change { copy(github = pullRequest(412).copy(state = "merged")) }
+            val changes = phone.opened()
+            changes.merged(listOf(MergeRecord(phone.workspace.value.repository, 412, 1, "original")))
+            runCurrent()
+            val state = changes.state.value
+            assertTrue(state.hasNewWork)
+            assertEquals(1, state.files?.additions)
+            assertEquals(3, state.newWorkFiles?.additions)
+            changes.open(fromReview = true)
+            runCurrent()
+            assertEquals(state.newWorkFiles, changes.state.value.files)
+            changes.compare(Comparison.WholeBranch)
+            runCurrent()
+            assertEquals(state.files, changes.state.value.files)
+            assertEquals(
+                "later.kt",
+                state.newWorkFiles
+                    ?.files
+                    ?.single()
+                    ?.path,
+            )
         }
 
     private fun ChangesPhone.afterMerge(): WorkspaceChanges {
@@ -369,7 +578,8 @@ class ChangesPullRequestTest {
             changes.forgetOutcome()
             assertNull(changes.outcome.value)
 
-            changes.giveJob { false }
+            val checkout = assertNotNull(changes.state.value.checkout)
+            changes.giveFix(checkout, ChangesPhone.ME, 412, { sent.single() }) { false }
             assertEquals(JobOutcome(isGiven = false, createsPullRequest = false), changes.outcome.value)
         }
 
@@ -541,7 +751,7 @@ class ChangesPullRequestTest {
             phone.answer("git.log", """{"commits":[{"parents":["original"]}]}""")
             changes.refresh()
             assertTrue(changes.state.value.offersPullRequest)
-            assertEquals("original", phone.fields.last().text("base"))
+            assertEquals("original", phone.fields.last { it.text("base") != null }.text("base"))
             phone.change { copy(github = pullRequest(413)) }
             assertFalse(changes.state.value.offersPullRequest)
         }

@@ -57,3 +57,11 @@ public val Workspace.checkout: Checkout
             report?.baseBranch ?: main?.baseBranch ?: baseBranch,
         )
     }
+
+/** A missing checkout cannot be replaced by another repository in the project. */
+public fun Workspace.checkoutFor(name: String): Checkout? {
+    val all = repositories.orEmpty()
+    if (all.isEmpty()) return checkout.takeIf { repository.equals(name, true) }
+    val one = all.find { it.repository.equals(name, true) } ?: return null
+    return copy(repository = one.repository, checkoutPath = one.checkoutPath, github = one.github).checkout
+}

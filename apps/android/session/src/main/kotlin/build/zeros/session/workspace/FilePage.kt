@@ -41,17 +41,17 @@ internal fun FilePage(
     modifier: Modifier = Modifier,
 ) {
     val position = file.position?.let { stringResource(R.string.chat_number_of, it, file.count) }
-    WorkspacePage(
-        title = file.file.name,
-        onBack = onBack,
-        modifier = modifier.fillMaxSize(),
-        note =
-            noteWith(position.orEmpty(), changedLines(file.file.additions, file.file.deletions))
-                .takeIf { it.isNotEmpty() },
-        buttons = {
-            FileArrows(file.before, file.next, onFile)
-        },
-    ) {
+    androidx.compose.foundation.layout.Column(modifier.fillMaxSize()) {
+        StatusTitle(
+            title = file.file.name,
+            onBack = onBack,
+            note =
+                noteWith(position.orEmpty(), changedLines(file.file.additions, file.file.deletions))
+                    .takeIf { it.isNotEmpty() },
+            content = {
+                FileArrows(file.before, file.next, onFile)
+            },
+        )
         // Every file starts at its top.
         key(file.file.path) {
             FileBody(

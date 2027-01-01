@@ -29,6 +29,7 @@ public fun ChangesScreen(
     onLink: (String) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    fromReview: Boolean = false,
 ) {
     val state by opened.changes.state.collectAsState()
     val currentCreate by rememberUpdatedState(onCreatePullRequest)
@@ -68,6 +69,7 @@ public fun ChangesScreen(
         actions = actions,
         onBack = onBack,
         modifier = modifier,
+        fromReview = fromReview,
     )
 }
 
