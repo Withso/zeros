@@ -1165,7 +1165,11 @@ struct StoreTests {
         try await replayPhotoArrival(.fileFailure)
     }
 
-    private enum PhotoArrival { case dictation, draftFailure, fileFailure }
+    @Test func losingWriteAccessEndsTheHandedOverPhotoAndItsPendingSend() async throws {
+        try await replayPhotoArrival(.accessDenied)
+    }
+
+    private enum PhotoArrival { case dictation, draftFailure, fileFailure, accessDenied }
 
     private func replayPhotoArrival(_ arrival: PhotoArrival) async throws {
         let (app, scope, project) = try await creator(sending: FixtureTransport())
@@ -1210,6 +1214,10 @@ struct StoreTests {
             try FileManager.default.createDirectory(at: record, withIntermediateDirectories: false)
         case .fileFailure:
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        case .accessDenied:
+            composer.send { _ in Issue.record("The message must not go without its photo") }
+            try #require(composer.isLeaving)
+            scope.organization = { nil }
         }
 
         draft.imported(DraftAttachment(id: photo.id, name: photo.name, state: .ready(photo)))
@@ -1220,6 +1228,16 @@ struct StoreTests {
         let next = try #require(try await disk.load())
         #expect(next.text == "Next session" && next.attachments.isEmpty)
         #expect(composer.items.map(\.id) == ["photo"])
+        if arrival == .accessDenied {
+            let tile = try #require(composer.items.first)
+            #expect(tile.state == .notFound && tile.file == nil)
+            #expect(!composer.isLeaving && composer.waits.isEmpty)
+            #expect(!FileManager.default.fileExists(atPath: url.path))
+            #expect(!FileManager.default.fileExists(atPath: url.appendingPathExtension("source").path))
+            composer.remove(tile.id)
+            #expect(composer.items.isEmpty && composer.text.string == "And the README")
+            return
+        }
         if arrival == .draftFailure {
             #expect(composer.items.first?.file == "photo")
             try FileManager.default.removeItem(at: record)
