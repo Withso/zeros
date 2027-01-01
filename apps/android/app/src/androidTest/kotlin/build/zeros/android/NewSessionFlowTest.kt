@@ -3,13 +3,20 @@ package build.zeros.android
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.ViewConfiguration
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -19,8 +26,10 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -228,6 +237,42 @@ class NewSessionFlowTest {
         text("Branches").assertIsDisplayed()
         compose.pressBack()
         field().assertTextContains(words)
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun sourceTabsKeepFeedbackInsideThePillAndAcceptEdgeTaps() {
+        open()
+        ready()
+        tap("Library")
+        tap("Start from")
+        text("Branches").assertIsSelected()
+        for (name in listOf("Pull requests", "Branches")) {
+            val tab = text(name).assertHeightIsAtLeast(48.dp)
+            val idle = tab.captureToImage().toPixelMap()
+
+            fun checkEdges() {
+                val pixels = tab.captureToImage().toPixelMap()
+                val inset = with(compose.density) { 2.dp.roundToPx() }
+                val corner = with(compose.density) { 11.dp.roundToPx() }
+                assertEquals(idle[idle.width / 2, inset], pixels[pixels.width / 2, inset])
+                assertEquals(idle[inset, corner], pixels[inset, corner])
+            }
+            tab.performTouchInput { down(Offset(center.x, 2.dp.toPx())) }
+            try {
+                compose.mainClock.advanceTimeBy(ViewConfiguration.getLongPressTimeout().toLong())
+                checkEdges()
+            } finally {
+                tab.performTouchInput { up() }
+            }
+            tab.assertIsSelected()
+            tab.performMouseInput { enter(center) }
+            try {
+                checkEdges()
+            } finally {
+                tab.performMouseInput { exit() }
+            }
+        }
     }
 
     @Test
