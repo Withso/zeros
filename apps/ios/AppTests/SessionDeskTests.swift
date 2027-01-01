@@ -561,7 +561,7 @@ import ZerosCore
         worker.refuse("plan", "invalid-params", "Not now")
         try await sessionWait { screen.desk.state == .refused("Not now") }
         await sessionSettle()
-        #expect(await server.accepted.isEmpty && screen.cards == [.ask, .queue])
+        #expect(await server.accepted.isEmpty && screen.cards == [.ask] && screen.desk.queue != nil)
         screen.desk.again()
         try await sessionWait { worker.answers.count == 2 }
         worker.take("plan")
@@ -1568,6 +1568,10 @@ import ZerosCore
             return try JSONDecoder().decode(CloudAgentOptions.Usage.self, from: Data(json.utf8))
         }
         let first = SessionCardHints(key, settings: settings)
+        first.update(try reading(94, "future"), now: Date(timeIntervalSince1970: 0))
+        #expect(first.warning == nil)
+        first.update(try reading(91, "expired"), now: Date(timeIntervalSince1970: 300))
+        #expect(first.warning == nil)
         first.update(try reading(89, "first"), now: now)
         #expect(first.warning == nil)
         first.update(try reading(95, nil), now: now)
@@ -1762,14 +1766,14 @@ import ZerosCore
         screen.sender.live = .working
         try await screen.listen()
         try await screen.sender.send("later", options: SendOptions())
-        #expect(screen.cards == [.error, .queue])
+        #expect(screen.cards == [.error] && screen.desk.queue != nil)
         await server.loseNextStop()
         await screen.sender.stopTurn()
-        #expect(screen.sender.stop == .unconfirmed(throughEpoch: "0") && screen.cards == [.error])
+        #expect(screen.sender.stop == .unconfirmed(throughEpoch: "0") && screen.cards == [.error] && screen.desk.queue != nil)
         #expect(screen.desk.waitingBehindError == nil)
         worker.ask(.approval("a"))
         try await sessionWait { screen.desk.front != nil }
-        #expect(screen.cards == [.ask])
+        #expect(screen.cards == [.ask] && screen.desk.asksAboutStop)
         worker.settle("a", nil)
         try await sessionWait { screen.desk.front == nil }
         screen.desk.checkStop()

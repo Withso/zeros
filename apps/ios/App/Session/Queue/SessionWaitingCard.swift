@@ -22,6 +22,7 @@ struct SessionWaitingCard<Action: View, MenuItems: View>: View {
     private let action: Action
     private let menu: MenuItems
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.sessionLoaderMoves) private var moves
     @State private var appeared = Date()
 
     init(messages: [String], reason: String, isError: Bool = false, moving: Bool = false,
@@ -75,7 +76,7 @@ struct SessionWaitingCard<Action: View, MenuItems: View>: View {
                 Text(verbatim: more).boardFont(14).foregroundStyle(ZerosColor.secondary).boardLine()
             }
             HStack(spacing: 7) {
-                if moving { RunStream(phase: 0, since: since ?? appeared, side: 12) }
+                if moving { RunStream(phase: 0, since: moves ? since ?? appeared : nil, side: 12) }
                 let line = Text(verbatim: reason).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
                 if typeSize.isAccessibilitySize && isError { SessionLargeWords { line } } else { line }
                 if let since { Text(since, style: .timer).monospacedDigit().fixedSize() }

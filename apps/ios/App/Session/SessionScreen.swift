@@ -1,8 +1,19 @@
 import SwiftUI
 import ZerosCore
 
+private struct SessionLoaderMoves: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    var sessionLoaderMoves: Bool {
+        get { self[SessionLoaderMoves.self] }
+        set { self[SessionLoaderMoves.self] = newValue }
+    }
+}
+
 /// One open session: the chat, which runs under Apple's glass at the top and the bottom, one line of notice under the
-/// title, and the message field with at most two cards above it.
+/// title, and the message field with one card or one row of pills above it.
 struct SessionScreen: View {
     @State private var model: SessionModel
     /// The screen's own bottom inset: the home indicator's, or the keyboard's while it shows.
@@ -44,6 +55,7 @@ struct SessionScreen: View {
         // One view around whatever the chat shows. Without it all that follows belongs to each of its states, and the message
         // field is made again, without its keyboard, when the chat was read.
         ZStack { SessionTimeline(model: model) }
+            .environment(\.sessionLoaderMoves, model.movesChatLoader)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // iOS 27 draws a lighter band with a line under the bar otherwise.
             .scrollEdgeEffectStyle(.soft, for: .top)
@@ -52,7 +64,7 @@ struct SessionScreen: View {
             // Not a safeAreaBar: on iOS 26.5 the field in one never learns that it has the keyboard.
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 // A chat that can't be shown has nothing to write to.
-                if !SessionTimelineState.current(model).isQuiet { bottom.background { fade } }
+                if !SessionTimelineState.current(model).isQuiet { bottom }
             }
             .readsBottomInset(into: $safeBottom)
             .ignoresSafeArea(model.field.isAbovePanel ? .keyboard : [], edges: .bottom)
@@ -111,9 +123,12 @@ struct SessionScreen: View {
     private var bottom: some View {
         let showsField = model.canWrite && !model.desk.blocksWriting
         let gap = showsField && !model.field.voice.active ? model.field.gap(safeBottom) : BottomGap.of(safeBottom)
-        return VStack(spacing: SessionMetrics.dockGap) {
+        return VStack(spacing: 0) {
             // The field takes the whole height while it is large.
-            if !showsField || !model.field.isFull { SessionDock(model: model) }
+            if !showsField || !model.field.isFull {
+                SessionDock(model: model)
+                    .environment(\.sessionLoaderMoves, model.movesQueueLoader)
+            }
             if showsField { SessionComposer(model: model) }
         }
         .padding(.horizontal, model.fieldIsOpen ? SessionMetrics.dockMarginWriting : SessionMetrics.dockMargin)
@@ -123,18 +138,6 @@ struct SessionScreen: View {
         .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: gap)
     }
 
-    /// The chat fades out behind the message field and what stands above it, from a little higher, so no line of it shows
-    /// between two of them. It goes on past the screen's edges: with the iPhone on its side the safe area leaves the
-    /// sides open.
-    private var fade: some View {
-        VStack(spacing: 0) {
-            LinearGradient(colors: [ZerosColor.canvas.opacity(0), ZerosColor.canvas], startPoint: .top, endPoint: .bottom)
-                .frame(height: 55)
-            ZerosColor.canvas
-        }
-        .padding(EdgeInsets(top: -16, leading: -80, bottom: -80, trailing: -80))
-        .allowsHitTesting(false)
-    }
 }
 
 extension BottomGap {

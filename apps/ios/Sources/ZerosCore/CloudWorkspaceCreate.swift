@@ -1,22 +1,48 @@
 import Foundation
 
-/// POST /v1/cloud-v2/workspaces for one repository, as the Mac's cloud create sends it. Without a base branch the
-/// server starts from the branch its Cloud Computer installed; the new branch is named by the server.
 public struct CloudWorkspaceCreateRequest: Codable, Sendable, Equatable {
-    public let organizationId: String
-    public let repository: String
-    public let baseBranch: String?
-
-    public init(organizationId: String, repository: String, baseBranch: String? = nil) {
-        self.organizationId = organizationId
-        self.repository = repository
-        self.baseBranch = baseBranch
+    public struct Base: Codable, Sendable, Equatable {
+        public let repository: String
+        public let baseBranch: String
     }
 
-    /// What the server accepts: an "owner/name" repository and a plain branch name, never a full ref.
+    public let organizationId: String
+    private let single: String?
+    public let baseBranch: String?
+    public let projectId: String?
+    public let repositories: [Base]?
+
+    /// For the pending session's label only. A project with several checkouts has no single repository on the wire.
+    public var repository: String { single ?? repositories?.first?.repository ?? "" }
+
+    public init(organizationId: String, repository: String, baseBranch: String? = nil, projectId: String? = nil) {
+        self.organizationId = organizationId
+        self.single = repository
+        self.baseBranch = baseBranch
+        self.projectId = projectId
+        self.repositories = nil
+    }
+
+    init(organizationId: String, projectId: String, repositories: [Base]) {
+        self.organizationId = organizationId
+        self.projectId = projectId
+        self.repositories = repositories
+        self.baseBranch = nil
+        self.single = nil
+    }
+
     public var isValid: Bool {
+        guard UUID(uuidString: organizationId) != nil else { return false }
+        if let projectId, UUID(uuidString: projectId) == nil { return false }
+        if let single { return repositories == nil && Self.valid(single, baseBranch: baseBranch) }
+        guard let repositories, projectId != nil, baseBranch == nil, repositories.count <= 10,
+              Set(repositories.map { $0.repository.lowercased() }).count == repositories.count else { return false }
+        return repositories.allSatisfy { Self.valid($0.repository, baseBranch: $0.baseBranch) }
+    }
+
+    private static func valid(_ repository: String, baseBranch: String?) -> Bool {
         let parts = repository.split(separator: "/", omittingEmptySubsequences: false)
-        guard UUID(uuidString: organizationId) != nil, repository.count <= 200, parts.count == 2,
+        guard repository.count <= 200, parts.count == 2,
               parts.allSatisfy({ !$0.isEmpty && Self.only($0, extra: "_.-") }) else { return false }
         guard let baseBranch else { return true }
         return !baseBranch.isEmpty && baseBranch.count <= 255 && !baseBranch.hasPrefix("refs/") && !baseBranch.hasPrefix("-")
@@ -31,13 +57,8 @@ public struct CloudWorkspaceCreateRequest: Codable, Sendable, Equatable {
         }
     }
 
-    private enum CodingKeys: String, CodingKey { case organizationId, repository, baseBranch }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(organizationId, forKey: .organizationId)
-        try container.encode(repository, forKey: .repository)
-        try container.encodeIfPresent(baseBranch, forKey: .baseBranch)
+    private enum CodingKeys: String, CodingKey {
+        case organizationId, single = "repository", baseBranch, projectId, repositories
     }
 }
 

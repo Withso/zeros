@@ -12,9 +12,10 @@ import ZerosCore
     private static let committed = URL(filePath: #filePath).deletingLastPathComponent()
         .appending(path: "ServerContract.json")
     private static let org = "22222222-2222-4222-8222-222222222222", workspace = "44444444-4444-4444-8444-444444444444"
+    private static let project = "88888888-8888-4888-8888-888888888888"
     private static let request = "77777777-7777-4777-8777-777777777777"
     /// The replay fills these with its own; any other id in a request would be one no server knows.
-    private static let names = [org: "{organizationId}", workspace: "{workspaceId}", request: "{requestId}",
+    private static let names = [project: "{projectId}", org: "{organizationId}", workspace: "{workspaceId}", request: "{requestId}",
                                 "contract-chat": "{chatId}", "example/project": "{repository}", "contract-model": "{model}"]
 
     @Test(arguments: [429, 503, 0, 409, 403])
@@ -133,6 +134,50 @@ import ZerosCore
         }
     }
 
+    @Test func projectReplaySendsTheOriginalBytesAndKey() async throws {
+        let wire = Wire()
+        let (transport, account) = try await signedIn(wire)
+        let owner = OrganizationKey(account: account, organizationID: Self.org)
+        let project = try #require(read(CloudProjectList.self, sample("projects.list")).projects.first)
+        let create = project.request(bases: ["example/snapshot": "release/2.0"])
+        var intent = CloudCreateIntent()
+        let key = intent.key(for: create) { Self.request }
+        wire.answer(Data(#"{"error":{"code":"github_cloud_access_denied","details":{"repository":"example/snapshot"}}}"#.utf8), status: 403)
+        do {
+            _ = try await transport.createWorkspace(owner, create, key: key)
+            Issue.record("Expected a refusal")
+        } catch let refusal as CloudRefusal {
+            #expect(refusal.repository == "example/snapshot")
+        }
+        let original = try #require(wire.sent()?.httpBody)
+        let saved = try JSONDecoder().decode(CloudCreateIntent.self, from: JSONEncoder().encode(intent))
+        wire.answer(try JSONEncoder().encode(sample("workspaces.create")))
+        _ = try await transport.createWorkspace(owner, #require(saved.request), key: #require(saved.key))
+        #expect(wire.sent()?.httpBody == original)
+        #expect(wire.sent()?.value(forHTTPHeaderField: "Idempotency-Key") == key)
+    }
+
+    @Test func onlyTheUnregisteredProjectRouteUsesLegacyRepositories() async throws {
+        let wire = Wire()
+        let (transport, account) = try await signedIn(wire)
+        let owner = OrganizationKey(account: account, organizationID: Self.org)
+        wire.answer(Data(#"{"error":{"code":"not_found","message":"Not found"}}"#.utf8), status: 404)
+        #expect(try await transport.projects(owner) == nil)
+        for status in [403, 404, 503] {
+            wire.answer(Data(#"{"error":{"code":"not_found"}}"#.utf8), status: status)
+            await #expect(throws: (any Error).self) { try await transport.projects(owner) }
+        }
+        wire.answer(Data(#"{"projects":[]}"#.utf8))
+        #expect(try await transport.projects(owner)?.projects.isEmpty == true)
+        wire.answer(Data(#"{"error":{"code":"github_repository_unavailable","details":{"repository":"example/snapshot"}}}"#.utf8), status: 404)
+        do {
+            try await transport.warm(owner, projectID: Self.project)
+            Issue.record("Expected a named refusal")
+        } catch let refusal as CloudRefusal {
+            #expect(refusal.repository == "example/snapshot")
+        }
+    }
+
     @Test func theServerTestsKnowWhatThisAppSendsAndReads() async throws {
         let contract = try await CloudJSONValue.object(["version": .integer(1), "client": .string("ios"), "entries": .array(entries())])
         if ProcessInfo.processInfo.environment["UPDATE_CLIENT_CONTRACT"] == "1" {
@@ -160,8 +205,9 @@ import ZerosCore
         var delayed = QueuedSend(pending, id: Self.request, text: "Hello", createdAt: Date())
         delayed.expectedStopCount = "0.0.0"
 
-        func entry<Answer: Decodable>(_ id: String, _ answer: Answer.Type, _ call: () async throws -> Void) async throws -> CloudJSONValue {
-            let sample = try sample(id)
+        func entry<Answer: Decodable>(_ id: String, _ answer: Answer.Type, sampleID: String? = nil,
+                                      _ call: () async throws -> Void) async throws -> CloudJSONValue {
+            let sample = try sample(sampleID ?? id)
             let missing = try unread(in: read(answer, sample))
             #expect(missing.isEmpty, "\(id): give the sample a value for what the app also reads")
             wire.answer(try JSONEncoder().encode(sample))
@@ -187,6 +233,27 @@ import ZerosCore
             },
             entry("workspaces.agent-options", CloudAgentOptions.self) { _ = try await transport.agentOptions(key) },
             entry("workspaces.connect", CloudBridgeTicket.self) { try await transport.openBridge(key).close() },
+            entry("projects.list", CloudProjectList.self) { _ = try await transport.projects(owner) },
+            entry("projects.warm", ProjectWarmReply.self) { try await transport.warm(owner, projectID: Self.project) },
+            entry("organization.agents", CloudAgentConnections.self) { _ = try await transport.connections(owner) },
+            entry("projects.single", CloudWorkspaceCreateReply.self, sampleID: "workspaces.create") {
+                let request = CloudWorkspaceCreateRequest(organizationId: Self.org, repository: "example/project",
+                                                          baseBranch: "main", projectId: Self.project)
+                _ = try await transport.createWorkspace(owner, request, key: Self.request)
+            },
+            entry("projects.multiple", CloudWorkspaceCreateReply.self, sampleID: "workspaces.create") {
+                let project = try #require(read(CloudProjectList.self, sample("projects.list")).projects.first)
+                let request = project.request(bases: ["example/snapshot": "main"])
+                _ = try await transport.createWorkspace(owner, request, key: Self.request)
+                let sent = try #require(wire.sent()?.httpBody)
+                let fields = try #require(JSONSerialization.jsonObject(with: sent) as? [String: Any])
+                #expect(fields["repository"] == nil && fields["sourceBranch"] == nil && fields["baseBranch"] == nil)
+                #expect(fields["projectId"] as? String == Self.project)
+                #expect(fields["repositories"] as? [[String: String]] == [
+                    ["repository": "example/project", "baseBranch": "main"],
+                    ["repository": "example/snapshot", "baseBranch": "main"]
+                ])
+            },
             entry("repositories.list", RepositoryListing.self) { _ = try await transport.repositories(owner) },
             entry("repositories.icons", RepositoryIconList.self) { _ = try await transport.repositoryIcons(owner) },
             entry("repositories.branches", CloudSourceBranches.self) { _ = try await transport.branches(owner, repository: "example/project") },

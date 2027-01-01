@@ -417,7 +417,8 @@ export type CloudV2Config = {
   maintenancePerDay?: number;
   /** CLOUD_V2_AUTOMATIC_BASE_PER_HOUR / _PER_DAY: automatic base builds that start a machine (ready copies, no shared
    * base or an install script), beside retention's maintenance budget; a create waiting on one is never held back.
-   * Unset uses 4 and 30 (computer.ts CLOUD_V2_AUTOMATIC_BASE_BUDGET). */
+   * Unset uses 1 and 1 on Alpha, whose releases would otherwise use up its free starts, and 4 and 30 elsewhere
+   * (computer.ts CLOUD_V2_AUTOMATIC_BASE_BUDGET). */
   automaticBasePerHour?: number;
   automaticBasePerDay?: number;
   /** CLOUD_V2_WEEKLY_BASE_REFRESH_ENABLED. Reuse healthy images across worker releases for up to a week. */
@@ -496,7 +497,7 @@ export type CloudV2Config = {
 
 /** Server policy for 0.1.35. The legacy paths still exist for compatibility tests.
  * Outside Cloud, MCP both-run was never qualified in Alpha, and slow remote usage is undecided. */
-const cloudFeatures = {
+export const cloudFeatures = {
   // Fixed off
   // The 14-day rule isn't finished. The clocks keep running without showing dates.
   // Restart them before enabling removal so nobody is archived without notice.
@@ -602,8 +603,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, hosted: bool
     ...(backupForks ? { backupForksPerHour: Number(backupForks) } : {}),
     ...(maintenancePerHour ? { maintenancePerHour } : {}),
     maintenancePerDay: maintenancePerDay ?? (channel === "production" ? 30 : CLOUD_V2_MAINTENANCE_PER_DAY),
-    automaticBasePerHour: automaticBasePerHour ?? 4,
-    automaticBasePerDay: automaticBasePerDay ?? 30,
+    automaticBasePerHour: automaticBasePerHour ?? (channel === "alpha" ? 1 : 4),
+    automaticBasePerDay: automaticBasePerDay ?? (channel === "alpha" ? 1 : 30),
     workerSigningKey, ...(previous ? { workerSigningKeyPrevious: previous } : {}),
     apiUrl: origin("CLOUD_V2_API_URL", "https:"),
     realtimeUrl: origin("CLOUD_V2_REALTIME_URL", "wss:"),

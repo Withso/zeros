@@ -1,12 +1,13 @@
-// Run locally from apps/control-plane with the server's DATABASE_URL and its
-// Personal Cloud and team ownership settings.
+// Run locally from apps/control-plane with the server's DATABASE_URL.
+// Personal Cloud and team ownership are the server's fixed values.
 // node --import tsx src/compare-staff-pro.ts [--internal UUID]... [--details new-local-file]
 import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import type pg from "pg";
-import { CANONICAL_UUID, readCloudTeamOwnership } from "./db-context.js";
+import { cloudFeatures } from "./config.js";
+import { CANONICAL_UUID } from "./db-context.js";
 import { createPool, withSystemTx } from "./db.js";
 import { PLAN_RIGHTS_SQL } from "./plan-rights.js";
 import { compareStaffPro, type StaffSnapshot } from "./staff-pro-comparison.js";
@@ -84,14 +85,11 @@ export async function runComparison(args: string[], env: NodeJS.ProcessEnv) {
     internal: { type: "string", multiple: true }, details: { type: "string" },
   } });
   const internal = values.internal ?? [];
-  const personal = env.CLOUD_V2_PERSONAL_CLOUD_ENABLED?.trim().toLowerCase();
-  const ownership = readCloudTeamOwnership(env.ZEROS_CLOUD_TEAM_OWNERSHIP);
-  if (!env.DATABASE_URL || (personal && !["true", "false"].includes(personal)) ||
-    internal.some(id => !CANONICAL_UUID.test(id)) || (values.details !== undefined && (!values.details || env.CI || env.GITHUB_ACTIONS)))
+  if (!env.DATABASE_URL || internal.some(id => !CANONICAL_UUID.test(id)) || (values.details !== undefined && (!values.details || env.CI || env.GITHUB_ACTIONS)))
     throw new Error("Invalid comparison options");
   const pool = createPool(env.DATABASE_URL, { maxConnections: 1 });
   try {
-    const data = await readStaffSnapshot(pool, internal, personal === "true", ownership);
+    const data = await readStaffSnapshot(pool, internal, cloudFeatures.personalCloud, cloudFeatures.teamOwnership);
     const report = compareStaffPro(data, internal);
     if (values.details) await writeFile(values.details, JSON.stringify({ plansEnabled: true, ...report }, null, 2) + "\n", { mode: 0o600, flag: "wx" });
     return summary(report);

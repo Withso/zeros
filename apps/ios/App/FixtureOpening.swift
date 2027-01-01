@@ -7,7 +7,7 @@ import ZerosCore
     static let shared = OpeningReplies()
     var reads = 0
     var showedLines = false
-    private var step = 0
+    private(set) var step = 0
     private var waiting: [Int: [CheckedContinuation<Void, Never>]] = [:]
 
     func wait(for event: Int) async {
@@ -26,7 +26,9 @@ struct OpeningControl: View {
     let online: Bool
 
     var body: some View {
-        if FixtureTransport.holdsList || FixtureTransport.openingReconnect || FixtureTransport.openingNews || FixtureTransport.populated || FixtureTransport.openingDeleted {
+        if FixtureTransport.holdsList || FixtureTransport.openingReconnect || FixtureTransport.openingNews
+            || FixtureTransport.populated || FixtureTransport.openingDeleted || FixtureTransport.dockFailure
+            || FixtureDock.stream || FixtureDock.question {
             let replies = OpeningReplies.shared
             Button(action: replies.advance) { Color.clear.frame(width: 32, height: 32).contentShape(Rectangle()) }
                 .buttonStyle(.plain)
@@ -41,6 +43,7 @@ extension FixtureTransport {
     /// Two launches of the same example account share a store and a last chat, isolated from other tests.
     static let openingCache = ProcessInfo.processInfo.environment["OPENING_CACHE"].flatMap(UUID.init(uuidString:))
         .map { "fixture-" + $0.uuidString }
+    static let dockFailure = ProcessInfo.processInfo.arguments.contains("-fixture-dock-failure")
     static let openingDeleted = ProcessInfo.processInfo.arguments.contains("-fixture-opening-deleted")
     static let openingNews = ProcessInfo.processInfo.arguments.contains("-fixture-opening-news")
     static let openingReconnect = ProcessInfo.processInfo.arguments.contains("-fixture-opening-reconnect")

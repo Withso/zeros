@@ -54,18 +54,22 @@ final class WorkspaceWork {
     /// The one whose next step counts most, for the line above the message field.
     var pull: PullRequestWork? { orderedPulls.first }
 
+    /// Stable sorting keeps the workspace's own order for repositories with the same priority.
     var orderedPulls: [PullRequestWork] {
-        func weight(_ pull: PullRequestWork) -> Int {
-            switch pull.stage {
-            case .failed, .conflicts, .notMergeable: 5
-            case .ready: 4
-            case .merged: pull.newWork ? 2 : 1
-            case .closed: 1
-            case nil: 0
-            default: 3
-            }
-        }
+        func weight(_ pull: PullRequestWork) -> Int { Self.priority(pull.stage, newWork: pull.newWork) }
         return pulls.sorted { weight($0) > weight($1) }
+    }
+
+    static func priority(_ stage: PullRequestStage?, newWork: Bool) -> Int {
+        switch stage {
+        case .conflicts: 7
+        case .failed, .notMergeable: 6
+        case .closed: 5
+        case .ready: 4
+        case .merged: newWork ? 2 : 1
+        case nil: 0
+        default: 3
+        }
     }
 
     /// Shows for a while that a chat was closed.
