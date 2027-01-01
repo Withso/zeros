@@ -418,6 +418,7 @@ private fun WorkspaceSession(
                     // What passes comes before what lasts, or its Undo is gone before anybody saw it.
                     notice = field?.notice ?: undo ?: noticeOf(live) ?: deskNotice,
                     underControls = live.state is ChatContentState.Messages,
+                    chatScroll = live.reading?.list,
                     above = {
                         SessionAbove(
                             around,

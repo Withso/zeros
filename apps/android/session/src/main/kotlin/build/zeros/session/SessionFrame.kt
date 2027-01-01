@@ -3,6 +3,9 @@ package build.zeros.session
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.ScrollableState
+import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -118,6 +121,7 @@ public fun SessionFrame(
     /** Menus and sheets, each over the whole screen. */
     over: @Composable () -> Unit = {},
     underControls: Boolean = false,
+    chatScroll: ScrollableState? = null,
     /** The messages. They fill the room, and leave free what they are given. */
     messages: @Composable (PaddingValues) -> Unit,
 ) {
@@ -135,14 +139,18 @@ public fun SessionFrame(
             SubcomposeLayout(Modifier.weight(1f).readable()) { room ->
                 val controls =
                     subcompose("controls") {
-                        Column(
-                            Modifier
-                                .then(if (underControls) Modifier.shade() else Modifier)
-                                .windowInsetsPadding(bottom.only(WindowInsetsSides.Bottom))
-                                .aroundField(typing::value, field != null),
-                        ) {
-                            Column(Modifier.weight(1f, fill = false), content = above)
-                            field?.invoke()
+                        Box(propagateMinConstraints = true) {
+                            if (underControls) {
+                                Spacer(Modifier.matchParentSize().shade(if (isCovered) null else chatScroll))
+                            }
+                            Column(
+                                Modifier
+                                    .windowInsetsPadding(bottom.only(WindowInsetsSides.Bottom))
+                                    .aroundField(typing::value, field != null),
+                            ) {
+                                Column(Modifier.weight(1f, fill = false), content = above)
+                                if (field != null) Box(Modifier.pointerInput(Unit) {}) { field() }
+                            }
                         }
                     }.single().measure(room.copy(minHeight = 0))
                 val covered = if (underControls) controls.height else 0
@@ -317,9 +325,15 @@ private val NAVIGATION = 80.dp
 
 internal val LocalUnderControls = compositionLocalOf { false }
 
-// The transparent gaps between controls must not pass taps to the conversation.
-private fun Modifier.shade(): Modifier =
-    pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
+// A sibling behind the controls gets only the gaps, keeping presses away from the messages below.
+private fun Modifier.shade(scroll: ScrollableState?): Modifier {
+    val input =
+        if (scroll == null) {
+            Modifier.pointerInput(Unit) {}
+        } else {
+            Modifier.clearAndSetSemantics {}.scrollable(scroll, Orientation.Vertical, reverseDirection = true)
+        }
+    return then(input)
         .drawBehind {
             val ground = ZerosColors.bg1
             drawRect(
@@ -331,3 +345,4 @@ private fun Modifier.shade(): Modifier =
                 ),
             )
         }
+}

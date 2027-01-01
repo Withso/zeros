@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -95,7 +96,12 @@ internal fun Pill(
     inset: Dp = 15.dp,
     content: @Composable RowScope.() -> Unit,
 ) {
-    val hit = if (onClick == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onClick)
+    val hit =
+        if (onClick == null) {
+            Modifier.pointerInput(Unit) {}
+        } else {
+            Modifier.clickable(role = Role.Button, onClick = onClick)
+        }
     Box(Modifier.heightIn(min = 48.dp).then(hit), contentAlignment = Alignment.Center) {
         Row(
             Modifier.floats().heightIn(min = 40.dp).padding(start = inset, end = if (trailingButton) 0.dp else inset),

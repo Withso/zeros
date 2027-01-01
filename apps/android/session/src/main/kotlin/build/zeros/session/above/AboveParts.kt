@@ -226,6 +226,7 @@ internal fun CardSurface(
         modifier
             .padding(bottom = 6.dp)
             .fillMaxWidth()
+            .pointerInput(Unit) {}
             .semantics {
                 isTraversalGroup = true
                 if (announcement != null) {
