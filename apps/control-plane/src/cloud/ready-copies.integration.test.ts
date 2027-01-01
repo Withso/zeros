@@ -2647,7 +2647,7 @@ d("cloud v2 ready copies", () => {
     expect(await withSystemTx(pool, tx => workerRepositories(tx, { ...single, projectId: undefined, checkoutFolder: undefined }, { forked: false }))).toEqual({});
   });
 
-  it("keeps setup for empty repositories of a ready-copy fork and skips setup already run by the build", async () => {
+  it("keeps setup for empty repositories of a ready-copy fork and names the build of those it already ran for", async () => {
     const repositories = [
       { repository: "withso/api", setup: "make api" },
       { repository: "withso/web", setup: "make web" },
@@ -2684,7 +2684,9 @@ d("cloud v2 ready copies", () => {
     expect(await copies.isForkSandbox(current)).toBe(true);
     const config = await withSystemTx(pool, tx => workerRepositories(tx, current, { forked: true }));
     expect(config.firstSetup).toEqual({ setup: "make api" });
-    expect(config.repositories?.map(repository => repository.setup)).toEqual(["make api", undefined, "make docs"]);
+    // What the build ran already comes only with the build's commit, for code that is newer.
+    expect(config.repositories?.map(({ setup, builtCommit }) => [setup, builtCommit]))
+      .toEqual([["make api", undefined], ["make web", "c".repeat(40)], ["make docs", undefined]]);
     const prs = new CloudGithubPrStore(pool), token = await store.rotateWorkerToken(made.id), boot = randomUUID();
     await store.acceptWorkerHello(token, boot);
     await prs.checkout(token, boot, { sequence: 1, branch, baseBranch: "main", headSha: null });
