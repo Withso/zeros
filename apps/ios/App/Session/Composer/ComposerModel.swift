@@ -908,6 +908,31 @@ final class ComposerModel {
         return items.contains(where: { $0.id == held.item.id }) || hold(held.item) ? held : nil
     }
 
+    // A draft copy can be in progress when a follow-up is sent. The queue now owns
+    // its uploads, so removing the old draft tiles must not cancel them.
+    func admitted(_ upload: WaitingUpload) {
+        let ids = Set(upload.items.map(\.id))
+        if items.contains(where: { ids.contains($0.id) }) { clearSent(upload.text, upload.items, changing: false) }
+    }
+
+    // The queue owns these copies directly. They never appear in the next draft.
+    func stage(_ message: PendingMessage, options: SendOptions) async throws -> WaitingUpload {
+        var staged: [ComposerItem] = []
+        for file in message.attachments {
+            guard !ended, let held = inlineFile(file) else { throw SendError.notSaved }
+            try await files.write(held.bytes, as: file.id, in: key)
+            var item = held.item
+            item.file = item.id
+            item.state = .waiting
+            staged.append(item)
+        }
+        var upload = WaitingUpload(target: .message, text: ComposerText(message.text), items: staged, agent: options.agent,
+                                   model: options.model, effort: options.effort, speed: options.speed,
+                                   permissionMode: options.permissionMode, preamble: nil, firstMessageID: message.id)
+        upload.stopCountAtTap = sender?.lastStopCount
+        return upload
+    }
+
     private func inlineFile(_ attachment: PromptAttachment) -> (item: ComposerItem, bytes: Data)? {
         let bytes: Data
         switch attachment.content {

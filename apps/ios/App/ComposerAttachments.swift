@@ -131,6 +131,7 @@ nonisolated enum AttachmentImport {
 /// A composer that carries photos and files with its text: Home's for a new workspace. A chat's is `ComposerModel`.
 @MainActor protocol AttachmentComposer: AnyObject, Sendable {
     var attachments: [DraftAttachment] { get set }
+    var pickerDestination: ComposerModel? { get }
     /// The text the attachments must fit beside in one message.
     var composedText: String { get }
     /// Where a photo or file this composer started reading lands once it is read: here, unless it moved on.
@@ -138,6 +139,8 @@ nonisolated enum AttachmentImport {
 }
 
 extension AttachmentComposer {
+    var pickerDestination: ComposerModel? { nil }
+
     func imported(_ attachment: DraftAttachment) { place(attachment) }
 
     /// Puts a prepared attachment in its place, then rechecks what fits.
@@ -186,6 +189,7 @@ extension AttachmentComposer {
     }
 
     func addPhotos(_ items: [PhotosPickerItem]) {
+        if let destination = pickerDestination { destination.photos += items; return }
         for item in items {
             let id = UUID().uuidString.lowercased()
             attachments.append(DraftAttachment(id: id, name: String(localized: "Photo"), state: .preparing))
@@ -205,6 +209,7 @@ extension AttachmentComposer {
     }
 
     func addCameraPhoto(_ data: Data) {
+        if let destination = pickerDestination { destination.add(camera: data); return }
         let id = UUID().uuidString.lowercased()
         attachments.append(DraftAttachment(id: id, name: String(localized: "Photo"), state: .preparing))
         Task {
@@ -221,6 +226,7 @@ extension AttachmentComposer {
     }
 
     func addFiles(_ urls: [URL]) {
+        if let destination = pickerDestination { destination.add(urls); return }
         for url in urls {
             let id = UUID().uuidString.lowercased()
             attachments.append(DraftAttachment(id: id, name: url.lastPathComponent, state: .preparing))
@@ -257,7 +263,6 @@ struct AttachmentAddMenu<Composer: AttachmentComposer>: View {
     }
     #endif
     @State private var choosingPhotos = false
-    @State private var photoItems: [PhotosPickerItem] = []
     @State private var importingFiles = false
     @State private var usingCamera = false
 
@@ -298,12 +303,9 @@ struct AttachmentAddMenu<Composer: AttachmentComposer>: View {
         }
         .accessibilityLabel("Add photos or files")
         .accessibilityIdentifier("add-attachment")
-        .photosPicker(isPresented: $choosingPhotos, selection: $photoItems, maxSelectionCount: 10, matching: .images)
-        .onChange(of: photoItems) { _, items in
-            guard !items.isEmpty else { return }
-            composer.addPhotos(items)
-            photoItems = []
-        }
+        .photosPicker(isPresented: $choosingPhotos, selection: Binding<[PhotosPickerItem]>(
+            get: { [] }, set: { items in if !items.isEmpty { composer.addPhotos(items) } }
+        ), maxSelectionCount: 10, matching: .images)
         .fileImporter(isPresented: $importingFiles, allowedContentTypes: [.image, .text], allowsMultipleSelection: true) { result in
             if case .success(let urls) = result { composer.addFiles(urls) }
         }
@@ -317,20 +319,31 @@ struct AttachmentAddMenu<Composer: AttachmentComposer>: View {
 struct AttachmentStrip<Composer: AttachmentComposer>: View {
     let store: Composer
     var session = false
+    var moving = true
+    /// The original messages stay frozen while a start needs a decision.
+    var held: [PromptAttachment]?
+    private var tiles: [DraftAttachment] {
+        guard let held else { return store.attachments }
+        return held.map { file in
+            var preview: Data?
+            if case .image(let data, _) = file.content { preview = data }
+            return DraftAttachment(id: file.id, name: file.name, state: .ready(file), preview: preview)
+        }
+    }
     private var side: CGFloat { session ? 64 : 60 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ScrollView(.horizontal) {
                 HStack(spacing: 8) {
-                    ForEach(store.attachments) { attachment in
+                    ForEach(tiles) { attachment in
                         tile(attachment)
                     }
                 }
                 .padding(.horizontal, session ? 14 : 12).padding(.top, 12)
             }
             .scrollIndicators(.hidden)
-            ForEach(store.attachments.filter { $0.ready == nil && $0.state != .preparing }) { attachment in
+            ForEach(tiles.filter { $0.ready == nil && $0.state != .preparing }) { attachment in
                 Label(note(attachment), systemImage: "exclamationmark.circle")
                     .font(.footnote).padding(.horizontal, 16)
                     .fixedSize(horizontal: false, vertical: true)
@@ -351,18 +364,20 @@ struct AttachmentStrip<Composer: AttachmentComposer>: View {
                 .accessibilityAddTraits(.isImage)
                 .accessibilityIdentifier("attachment")
                 .padding(session ? 0 : 6)
-            Button { store.removeAttachment(attachment.id) } label: {
-                // The board's small grey badge, ringed in the composer's colour so it sits apart from the thumbnail.
-                Image("lucide-x").font(.system(size: 9, weight: .semibold)).foregroundStyle(.white)
-                    .frame(width: 20, height: 20)
-                    .background(Color(white: 0.333), in: .circle)
-                    .overlay { Circle().strokeBorder(Color(white: 0.15), lineWidth: 2) }
-                    .frame(width: 44, height: 44, alignment: .topTrailing)
+            if held == nil {
+                Button { store.removeAttachment(attachment.id) } label: {
+                    // The board's small grey badge, ringed in the composer's colour so it sits apart from the thumbnail.
+                    Image("lucide-x").font(.system(size: 9, weight: .semibold)).foregroundStyle(.white)
+                        .frame(width: 20, height: 20)
+                        .background(Color(white: 0.333), in: .circle)
+                        .overlay { Circle().strokeBorder(Color(white: 0.15), lineWidth: 2) }
+                        .frame(width: 44, height: 44, alignment: .topTrailing)
+                }
+                .buttonStyle(.plain)
+                .offset(x: session ? 0 : 6, y: session ? 0 : -6)
+                .accessibilityLabel(Text("Remove \(attachment.name)"))
+                .accessibilityIdentifier("remove-attachment")
             }
-            .buttonStyle(.plain)
-            .offset(x: session ? 0 : 6, y: session ? 0 : -6)
-            .accessibilityLabel(Text("Remove \(attachment.name)"))
-            .accessibilityIdentifier("remove-attachment")
         }
     }
 
@@ -385,7 +400,8 @@ struct AttachmentStrip<Composer: AttachmentComposer>: View {
             switch attachment.state {
             case .preparing:
                 Color.black.opacity(0.45)
-                ProgressView().tint(.white)
+                if moving { ProgressView().tint(.white) }
+                else { Image(systemName: "photo").foregroundStyle(.white) }
             case .wontFit, .tooLarge, .unsupported, .failed:
                 Color.black.opacity(0.5)
                 Image(systemName: "exclamationmark.circle").imageScale(.large).foregroundStyle(.red)

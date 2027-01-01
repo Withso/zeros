@@ -391,27 +391,32 @@ extension GRDBChatCache: SendJournal {
 
 /// Read only the transfer header of a new session. The sender can drain immediately after its save
 /// returns, and the queue forgets completed turns. Commit the ownership change in that same transaction.
-/// A separate row survives older draft writes already in flight. Keep just the current create's ids.
+/// A separate row survives older draft writes already in flight. Keep markers for every active transfer.
 private struct NewSessionHandoff: Decodable {
     struct Message: Decodable { let id: String }
     let receipt: String?
     let destination: ChatCacheKey?
     let waiting: [Message]
+    let starts: [NewSessionHandoff]?
 
     static func record(_ ids: [String], in chat: ChatCacheKey, db: Database) throws {
         let scope = SavedReadScope.organization(chat.workspace.organizationID)
         guard let source = try SavedReadRecord.lookup("newSession.v1", scope).fetchOne(db),
-              let draft = try? JSONDecoder().decode(Self.self, from: source.value),
-              draft.destination == chat, let receipt = draft.receipt else { return }
+              let home = try? JSONDecoder().decode(Self.self, from: source.value) else { return }
+        let active = [home] + (home.starts ?? [])
+        guard let draft = active.first(where: { $0.destination == chat }), let receipt = draft.receipt else { return }
         let moved = Set(draft.waiting.map(\.id)).intersection(ids)
         guard !moved.isEmpty else { return }
         let name = "newSession.sent.v1"
-        var known = Set<String>()
+        var known = [String: Set<String>]()
         if let saved = try SavedReadRecord.lookup(name, scope).fetchOne(db) {
-            known = try JSONDecoder().decode([String: Set<String>].self, from: saved.value)[receipt] ?? []
+            known = try JSONDecoder().decode([String: Set<String>].self, from: saved.value)
         }
-        guard !moved.isSubset(of: known) else { return }
-        let value = try JSONEncoder().encode([receipt: known.union(moved)])
+        guard !moved.isSubset(of: known[receipt] ?? []) else { return }
+        let receipts = Set(active.compactMap(\.receipt))
+        known = known.filter { receipts.contains($0.key) }
+        known[receipt, default: []].formUnion(moved)
+        let value = try JSONEncoder().encode(known)
         try SavedReadRecord(organizationID: source.organizationID, workspaceID: source.workspaceID, name: name,
                             value: value, savedAt: Date().timeIntervalSince1970).upsert(db)
     }

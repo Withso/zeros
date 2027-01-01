@@ -489,8 +489,8 @@ final class ChatSender {
     func send(_ content: SendContent, options: SendOptions, at time: Date? = nil, joins: Bool = false,
               first: Bool = false, waits: Bool = false, id known: String? = nil,
               replaced: QueuedSend.Replaced? = nil, scheduledTurn: String? = nil,
-              files: WaitingUpload? = nil, waitedForFiles: Bool = false) async throws -> String {
-        let countAtTap = files == nil ? lastStopCount : files?.stopCountAtTap
+              files: WaitingUpload? = nil, waitedForFiles: Bool = false, initialStopCount: String? = nil) async throws -> String {
+        let countAtTap = initialStopCount ?? (files == nil ? lastStopCount : files?.stopCountAtTap)
         while waits, submitting { await withCheckedContinuation { inLine.append($0) } }
         guard !content.isEmpty else { throw SendError.empty }
         guard !submitting else { throw SendError.inProgress }
@@ -508,7 +508,7 @@ final class ChatSender {
         var entry = QueuedSend(pending, id: id, text: content.text, attachments: content.names, createdAt: created,
                                notBefore: time, scheduledTurn: scheduledTurn, replaced: replaced, sideChatBreaks: breaks)
         if let files, !files.items.isEmpty { entry.upload = files }
-        if waitedForFiles || held || time != nil || !pathOnline || unreachable || !queue.entries.isEmpty || machineStopped() {
+        if initialStopCount != nil || waitedForFiles || held || time != nil || !pathOnline || unreachable || !queue.entries.isEmpty || machineStopped() {
             entry.needsStopCount = true
             entry.expectedStopCount = countAtTap
         }
@@ -1659,6 +1659,12 @@ extension ChatSender {
                                   prompt: [], startedAt: Self.milliseconds(entry.createdAt))
     }
 
+    /// Carry a passive read across the creation of this exact chat's sender.
+    func adoptStopCountIfUnknown(_ count: String, for chat: ChatCacheKey) {
+        guard valid, key == chat, lastStopCount == nil, !count.isEmpty else { return }
+        lastStopCount = count
+    }
+
     /// Refresh what the next tap can use. A later read never authorizes a send retroactively.
     func prompts(_ query: CloudPromptListQuery) async throws -> CloudPromptListResponse {
         let page = try await transport.prompts(key, query: query)
@@ -1745,7 +1751,7 @@ extension ChatSender {
             let count = await readStopCount()
             guard valid, !closing else { return false }
             guard var entry = queue.entries.first(where: { $0.id == row.id }), entry.needsStopCount == true else { continue }
-            guard let count else {
+            guard let count, !count.isEmpty || (entry.expectedStopCount ?? "").isEmpty else {
                 unreachable = true
                 tryLater()
                 return false

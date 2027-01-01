@@ -17,8 +17,15 @@ nonisolated struct NewSessionSnapshot: Sendable {
     var legacyProjectID: String?
     var attempt: NewSessionProjectReceipt?
 
+    var stopID: UUID?
+    var abandoned: Set<String>?
+    var returnedFailure: String?
+    var returnedDraft: WorkspaceProgress.DraftCopy?
+    var progress: WorkspaceProgress?
+    var starts: [NewSessionSnapshot] = []
+
     var fileIDs: Set<String> {
-        Set(attachments.compactMap { $0.prepared?.id } + waiting.flatMap { $0.attachments.map(\.id) })
+        Set(attachments.compactMap { $0.prepared?.id } + waiting.flatMap { $0.attachments.map(\.id) }).union(starts.flatMap(\.fileIDs))
     }
 }
 
@@ -52,32 +59,122 @@ nonisolated struct NewSessionStorage: Sendable {
         let model: String?
         let effort: String?
         let speed: CloudPromptSpeed?
+        var permission: String?
         let waiting: [Message]
         let destination: ChatCacheKey?
         let receipt: String?
         let completedReceipt: String?
         var legacyProjectID: String?
         var attempt: NewSessionProjectReceipt?
+        var stopID: UUID?
+        var abandoned: Set<String>?
+        var returnedFailure: String?
+        var returnedDraft: WorkspaceProgress.DraftCopy?
+        var progress: WorkspaceProgress?
+        var starts: [Record]?
+    }
+
+    // Stop must survive process termination before even the next actor hop. The
+    // ordinary ordered save consumes this copy, including any still-unsaved tiles.
+    private struct Stop: Codable {
+        let record: Record
+        let files: [String: Data]
+    }
+
+    private func encodePage(_ draft: NewSessionSnapshot, copied: Set<String>) throws -> Stop {
+        var files = [String: Data]()
+        var record = try encode(draft, copied: copied, files: &files)
+        if !draft.starts.isEmpty {
+            record.starts = try draft.starts.map { try encode($0, copied: copied, files: &files) }
+        }
+        return Stop(record: record, files: files)
+    }
+
+    func recordStop(_ draft: NewSessionSnapshot, copied: Set<String>) throws {
+        let data = try PropertyListEncoder().encode(encodePage(draft, copied: copied))
+        try cache.attachments.recordStop(data, account: owner.account, organizationID: owner.organizationID)
+    }
+
+    func retireStop() throws {
+        try cache.attachments.retireStop(account: owner.account, organizationID: owner.organizationID)
     }
 
     @concurrent func load() async throws -> NewSessionSnapshot? {
-        guard let read = try await cache.savedRead(name, in: .organization(owner.organizationID), of: owner.account)
-        else { return nil }
-        let record = try JSONDecoder().decode(Record.self, from: read.value)
+        try await cache.attachments.prepareNewSessionStops(account: owner.account, organizationID: owner.organizationID)
+        let read = try await cache.savedRead(name, in: .organization(owner.organizationID), of: owner.account)
+        var saved = try read.map { try JSONDecoder().decode(Record.self, from: $0.value) }
+        // Even a start whose first save is waiting behind another draft must
+        // survive. A matching generation means the ordered journal caught up.
+        let bytes = try await cache.attachments.recordedStop(account: owner.account, organizationID: owner.organizationID)
+        if let bytes {
+            let stop = try PropertyListDecoder().decode(Stop.self, from: bytes)
+            guard let id = stop.record.stopID, stop.record.starts?.contains(where: { $0.progress?.end == .stopping }) == true
+            else { throw AttachmentFilesError.failed }
+            if saved?.stopID != id {
+                for (key, file) in stop.files {
+                    try await cache.attachments.saveNewSessionFile(file, id: key, account: owner.account, organizationID: owner.organizationID)
+                }
+                saved = stop.record
+            }
+        }
+        guard let record = saved else { return nil }
+        var home = try await restore(record)
+        if bytes != nil { home.needsCleanup = true }
+        // Only a matching acknowledged receipt and destination prove ownership.
+        // A key-only record still belongs to the legacy recovery screen.
+        if !home.waiting.isEmpty, var attempt = home.attempt, attempt.keepingDraft != true, let chat = record.destination,
+           let key = record.receipt, key == attempt.intent.key, attempt.workspace == chat.workspace,
+           chat.workspace == owner.workspace(chat.workspace.workspaceID), !chat.chatID.isEmpty,
+           attempt.intent.request?.organizationId == owner.organizationID, attempt.intent.request?.isValid == true {
+            attempt.pinLegacyBody()
+            var progress = WorkspaceProgress(chatID: chat.chatID, since: read?.savedAt ?? Date())
+            progress.submitted = true
+            progress.firstID = record.waiting.first?.id
+            home.starts = [.init(text: home.text, attachments: home.attachments, waiting: home.waiting,
+                                 destination: chat, receipt: key, attempt: attempt, progress: progress)]
+            home.text = ""
+            home.attachments = []
+            home.waiting = []
+            home.attempt = nil
+            home.completedReceipt = key
+            home.needsCleanup = true
+        }
+        var keys = Set(home.starts.compactMap(\.receipt))
+        var chats = Set(home.starts.compactMap { $0.progress?.chatID })
+        for start in record.starts ?? [] {
+            // The destination already owns this draft. Even its old tile files may be gone.
+            if start.progress?.committed == true { home.needsCleanup = true; continue }
+            var saved = try await restore(start)
+            if start.waiting.count != saved.waiting.count { saved.progress?.admitted = true; home.needsCleanup = true }
+            guard let progress = saved.progress, chats.insert(progress.chatID).inserted, !progress.chatID.isEmpty,
+                  let intent = saved.attempt?.intent, let key = intent.key, key == saved.receipt, keys.insert(key).inserted,
+                  let request = intent.request, request.organizationId == owner.organizationID, request.isValid,
+                  let body = intent.body, try JSONDecoder().decode(CloudWorkspaceCreateRequest.self, from: body) == request,
+                  progress.created.map({ $0.id == saved.destination?.workspace.workspaceID &&
+                      $0.organizationId == owner.organizationID && $0.creatorUserId == owner.account.accountID }) ?? true,
+                  saved.destination == saved.attempt?.workspace.map({ ChatCacheKey(workspace: $0, chatID: progress.chatID) }),
+                  saved.destination.map({ $0.workspace == owner.workspace($0.workspace.workspaceID) }) ?? true
+            else { throw AttachmentFilesError.failed }
+            home.starts.append(saved)
+        }
+        return home
+    }
+
+    private func restore(_ record: Record) async throws -> NewSessionSnapshot {
         let transferred = try await transferredIDs(in: record.destination, receipt: record.receipt,
                                                    waiting: record.waiting.map(\.id))
         var attachments: [DraftAttachment] = []
         var files: [String: [PromptAttachment]] = [:]
         for tile in record.tiles {
             if let message = tile.message, transferred.contains(message) { continue }
-            let item = await restore(tile)
+            let item = try await restore(tile)
             if record.attempt != nil && tile.message != nil && item.prepared == nil { throw AttachmentFilesError.failed }
             if let id = tile.message, let file = item.prepared { files[id, default: []].append(file) }
             else { attachments.append(item) }
         }
         var choice: AgentChoice?
         if let agent = record.agent, let model = record.model {
-            choice = AgentChoice(agent: agent, model: model, effort: record.effort, speed: record.speed, permissionMode: "")
+            choice = AgentChoice(agent: agent, model: model, effort: record.effort, speed: record.speed, permissionMode: record.permission ?? "")
         }
         let waiting = record.waiting.filter { !transferred.contains($0.id) }.map {
             PendingMessage(id: $0.id, text: $0.text, attachments: files[$0.id] ?? [])
@@ -85,18 +182,31 @@ nonisolated struct NewSessionStorage: Sendable {
         let completed = waiting.isEmpty && record.destination != nil ? record.receipt : record.completedReceipt
         return NewSessionSnapshot(text: record.text, attachments: attachments, repository: record.repository,
                                   branch: record.branch, start: record.start, otherStarts: record.otherStarts,
-                                  choice: choice, waiting: waiting, completedReceipt: completed,
+                                  choice: choice, waiting: waiting,
+                                  destination: record.progress == nil ? nil : record.destination,
+                                  receipt: record.progress == nil ? nil : record.receipt, completedReceipt: completed,
                                   needsCleanup: record.destination != nil, legacyProjectID: record.legacyProjectID,
-                                  attempt: completed == record.attempt?.intent.key ? nil : record.attempt)
+                                  attempt: record.progress == nil && completed == record.attempt?.intent.key ? nil : record.attempt,
+                                  stopID: record.stopID, abandoned: record.abandoned, returnedFailure: record.returnedFailure,
+                                  returnedDraft: record.returnedDraft, progress: record.progress)
     }
 
     /// An organization switch can also interrupt a write after a prompt was transferred.
     @concurrent func recover(_ unsaved: NewSessionSnapshot) async throws -> NewSessionSnapshot {
-        guard unsaved.destination != nil else { return unsaved }
+        var next = unsaved
+        next.starts = []
+        for start in unsaved.starts {
+            if start.progress?.committed == true { next.needsCleanup = true; continue }
+            next.starts.append(try await recover(start))
+        }
+        guard unsaved.destination != nil else { return next }
         let ids = try await transferredIDs(in: unsaved.destination, receipt: unsaved.receipt,
                                            waiting: unsaved.waiting.map(\.id))
-        var next = unsaved
         next.waiting.removeAll { ids.contains($0.id) }
+        if next.progress != nil {
+            if next.waiting.count != unsaved.waiting.count { next.progress?.admitted = true }
+            return next
+        }
         if next.waiting.isEmpty { next.completedReceipt = next.receipt; next.attempt = nil }
         next.receipt = nil
         next.destination = nil
@@ -120,28 +230,46 @@ nonisolated struct NewSessionStorage: Sendable {
         return ids
     }
 
-    private func restore(_ tile: Tile) async -> DraftAttachment {
+    private func restore(_ tile: Tile) async throws -> DraftAttachment {
         var next = DraftAttachment(id: tile.id, name: tile.name, state: .failed)
         switch tile.kind {
         case .tooLarge: next.state = .tooLarge
         case .unsupported: next.state = .unsupported
         case .failed: break
         case .text, .image:
-            guard let bytes = try? await cache.attachments.newSessionFile(tile.id, account: owner.account,
-                                                                         organizationID: owner.organizationID) else { break }
+            // A failed read must not turn a durable file reference into a disposable failed import.
+            let bytes = try await cache.attachments.newSessionFile(tile.id, account: owner.account,
+                                                                    organizationID: owner.organizationID)
             if tile.kind == .text, let text = String(data: bytes, encoding: .utf8) {
                 next.state = .ready(PromptAttachment(id: tile.id, name: tile.name, content: .text(text)))
             } else if tile.kind == .image, let image = AttachmentImport.image(bytes, name: tile.name, id: tile.id) {
                 next.preview = image.preview
                 next.state = .ready(PromptAttachment(id: tile.id, name: tile.name, content: .image(bytes, mimeType: "image/jpeg")))
-            }
+            } else { throw AttachmentFilesError.failed }
         }
         return next
     }
 
     @concurrent func save(_ draft: NewSessionSnapshot, copied: Set<String>) async throws -> Set<String> {
+        let page = try encodePage(draft, copied: copied)
+        for (id, bytes) in page.files {
+            try await cache.attachments.saveNewSessionFile(bytes, id: id, account: owner.account, organizationID: owner.organizationID)
+        }
+        let keep = draft.fileIDs
+        let change = SavedReadChange(name, in: .organization(owner.organizationID), value: try JSONEncoder().encode(page.record))
+        #if DEBUG
+        if NewSessionTyping.enabled { await NewSessionTyping.shared?.beforeWrite(owner) }
+        #endif
+        try await cache.save([change], of: owner.account, at: Date())
+        if keep != copied || draft.needsCleanup {
+            try? await cache.attachments.pruneNewSessionFiles(keeping: keep, account: owner.account,
+                                                            organizationID: owner.organizationID)
+        }
+        return keep
+    }
+
+    private func encode(_ draft: NewSessionSnapshot, copied: Set<String>, files: inout [String: Data]) throws -> Record {
         var tiles: [Tile] = []
-        var keep = Set<String>()
         var inputs = [(DraftAttachment, String?)]()
         for message in draft.waiting {
             for file in message.attachments {
@@ -158,31 +286,20 @@ nonisolated struct NewSessionStorage: Sendable {
                 case .text(let words): kind = .text; bytes = Data(words.utf8)
                 case .reference: throw AttachmentFilesError.failed
                 }
-                if !copied.contains(item.id) {
-                    try await cache.attachments.saveNewSessionFile(bytes, id: item.id, account: owner.account,
-                                                                  organizationID: owner.organizationID)
-                }
-                keep.insert(item.id)
+                if !copied.contains(item.id) { files[item.id] = bytes }
             } else {
                 kind = item.state == .tooLarge ? .tooLarge : item.state == .unsupported ? .unsupported : .failed
             }
             tiles.append(Tile(id: item.id, name: item.name, kind: kind, message: message))
         }
-        let record = Record(text: draft.text, tiles: tiles, repository: draft.repository, branch: draft.branch, start: draft.start,
+        return Record(text: draft.text, tiles: tiles, repository: draft.repository, branch: draft.branch, start: draft.start,
                             otherStarts: draft.otherStarts,
                             agent: draft.choice?.agent, model: draft.choice?.model, effort: draft.choice?.effort,
-                            speed: draft.choice?.speed, waiting: draft.waiting.map { Message(id: $0.id, text: $0.text) },
+                            speed: draft.choice?.speed, permission: draft.choice?.permissionMode,
+                            waiting: draft.waiting.map { Message(id: $0.id, text: $0.text) },
                             destination: draft.destination, receipt: draft.receipt,
-                            completedReceipt: draft.completedReceipt, legacyProjectID: draft.legacyProjectID, attempt: draft.attempt)
-        let change = SavedReadChange(name, in: .organization(owner.organizationID), value: try JSONEncoder().encode(record))
-        #if DEBUG
-        if NewSessionTyping.enabled { await NewSessionTyping.shared?.beforeWrite(owner) }
-        #endif
-        try await cache.save([change], of: owner.account, at: Date())
-        if keep != copied || draft.needsCleanup {
-            try? await cache.attachments.pruneNewSessionFiles(keeping: keep, account: owner.account,
-                                                            organizationID: owner.organizationID)
-        }
-        return keep
+                            completedReceipt: draft.completedReceipt, legacyProjectID: draft.legacyProjectID, attempt: draft.attempt,
+                            stopID: draft.stopID, abandoned: draft.abandoned, returnedFailure: draft.returnedFailure,
+                            returnedDraft: draft.returnedDraft, progress: draft.progress)
     }
 }

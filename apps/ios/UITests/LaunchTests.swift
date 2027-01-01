@@ -632,9 +632,7 @@ final class LaunchTests: XCTestCase {
             .contains("Plan the next change"), false)
     }
 
-    /// The New workspace board's Creating and Couldn't create frames (Decision 8): sending opens the session at once,
-    /// with the message in its card. When no answer comes, it stays there with Retry, which makes the workspace and
-    /// turns the screen into its session.
+    /// A missing answer leaves the original message in its session until a check finds the workspace.
     @MainActor
     func testANewWorkspacesMessageWaitsInItsSessionUntilTheWorkspaceIsMade() throws {
         let app = fixtureApp()
@@ -653,24 +651,37 @@ final class LaunchTests: XCTestCase {
         type("Plan the next change", into: entry)
         app.buttons["create-workspace"].tap()
         let place = app.descendants(matching: .any)["pending-start"].firstMatch
-        XCTAssertTrue(place.waitForExistence(timeout: 10))
-        XCTAssertTrue(place.label.contains("New workspace in project"), place.label)
-        expect(app.buttons["pending-title"], label: "New session")
+        let title = app.descendants(matching: .any)["pending-title"].firstMatch
+        expect(title, label: "New workspace")
+        expect(title, label: "project")
+        XCTAssertFalse(place.exists)
         let card = app.buttons["pending-card"]
-        expect(card, label: "Workspace not created", timeout: 10)
+        expect(card, label: "Not sure if it was made", timeout: 10)
+        expect(card, label: "Plan the next change")
         let retry = app.buttons["retry-create"]
-        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        expect(retry, label: "Check again")
         waitUntilStill(card)
         try auditNamingIssues(app)
-        // Nothing is lost: the message waits in the card, where Edit would put it back in the composer.
+        XCTAssertFalse(app.buttons["session-title"].exists)
+        XCTAssertTrue(retry.isEnabled)
+        XCTAssertTrue(app.buttons["More"].exists)
+        XCTAssertFalse(app.buttons["pending-title"].exists)
         card.tap()
-        let edit = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "edit-pending-")).firstMatch
-        XCTAssertTrue(edit.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Plan the next change"))
-            .firstMatch.exists)
+        let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'queued-'"))
+        let message = rows.firstMatch
+        XCTAssertTrue(message.waitForExistence(timeout: 5))
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(message.label, "Plan the next change")
+        XCTAssertFalse(card.label.contains(message.label))
+        message.press(forDuration: 1)
+        XCTAssertTrue(app.buttons["Edit"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Delete"].exists)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.22)).tap()
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
         retry.tap()
         XCTAssertTrue(app.buttons["session-title"].waitForExistence(timeout: 10))
         XCTAssertFalse(place.exists)
+        XCTAssertFalse(card.exists)
         backButton(app).tap()
         waitForHome(app)
     }

@@ -49,6 +49,22 @@ import Testing
         #expect(!offer.isShown)
     }
 
+    @Test func workspaceSendClearsAnOldOfferEvenBeforeChatAppears() async {
+        let offer = offer()
+        await offer.look().value
+        clipboard.copy(picture: true)
+        await offer.look().value
+        #expect(offer.isShown)
+        clipboard.copy(picture: true)
+        offer.sentFromWorkspace()
+        #expect(!offer.isShown)
+        await offer.look().value
+        #expect(!offer.isShown)
+        clipboard.copy(picture: true)
+        await offer.look().value
+        #expect(offer.isShown)
+    }
+
     @Test func wordsAreNotOffered() async {
         let offer = offer()
         await offer.look().value

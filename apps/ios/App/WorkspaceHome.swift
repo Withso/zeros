@@ -47,19 +47,20 @@ struct WorkspaceHome: View {
     /// down, it would jump by a row that comes or goes.
     private final class Kept {
         var top: TopLine?
-        var groups: [RowGroup<CloudWorkspaceDocument>] = []
+        var groups: [RowGroup<WorkspaceStore.HomeEntry>] = []
     }
 
     var body: some View {
         let store = scope.workspaces
-        let content = store.home, arranging = state.arranging
+        let content: HomeContent = scope.newWorkspace.starts.contains { !$0.awaitingDecision } ? .rows : store.home
+        let arranging = state.arranging
         Group {
             if arranging {
                 SectionOrder(store: store, today: today)
             } else {
                 ScrollViewReader { list in
                     home(store, content).onChange(of: state.toTop) {
-                        guard let first = store.groups(now: today).first,
+                        guard let first = store.groups(now: today, starts: scope.newWorkspace.starts).first,
                               let top = first.key == .all ? first.rows.first?.id : first.key.id else { return }
                         withAnimation(reduceMotion ? nil : .default) {
                             list.scrollTo(top, anchor: .top)
@@ -116,7 +117,7 @@ struct WorkspaceHome: View {
         if !pulled {
             kept.top = if let retrying { .loader(since: retrying) } else if let notice { .notice(notice) } else { nil }
         }
-        if !pulled || !moving { kept.groups = content == .rows ? store.groups(now: today) : [] }
+        if !pulled || !moving { kept.groups = content == .rows ? store.groups(now: today, starts: scope.newWorkspace.starts) : [] }
         let top = kept.top, groups = kept.groups
         let filteredOut = content == .rows && groups.allSatisfy(\.rows.isEmpty)
         // Only where the server lets you start a workspace, and never under a list that couldn't be read.
@@ -254,7 +255,7 @@ struct WorkspaceHome: View {
     }
 
     /// `first`: nothing stands above the rows.
-    private func rows(of groups: [RowGroup<CloudWorkspaceDocument>], in store: WorkspaceStore, first: Bool) -> some View {
+    private func rows(of groups: [RowGroup<WorkspaceStore.HomeEntry>], in store: WorkspaceStore, first: Bool) -> some View {
         ForEach(groups, id: \.key) { group in
             let leads = group.key == groups.first?.key
             if group.key != .all { heading(group, gap: leads ? 0 : 8, first: first && leads, in: store) }
@@ -272,7 +273,7 @@ struct WorkspaceHome: View {
         }
     }
 
-    private func heading(_ group: RowGroup<CloudWorkspaceDocument>, gap: CGFloat, first: Bool = false,
+    private func heading(_ group: RowGroup<WorkspaceStore.HomeEntry>, gap: CGFloat, first: Bool = false,
                          in store: WorkspaceStore) -> some View {
         let folded = store.view.folds(group.key)
         return GroupHeading(group: group.key, count: group.rows.count, folded: folded, gap: gap, first: first) {
@@ -281,10 +282,16 @@ struct WorkspaceHome: View {
         .id(group.key.id)
     }
 
-    private func rows(_ rows: [CloudWorkspaceDocument], showsRepository: Bool, first: Bool = false) -> some View {
-        ForEach(rows, id: \.id) { row in
-            WorkspaceRowLink(scope: scope, row: row, showsRepository: showsRepository, first: first && row.id == rows.first?.id)
-                .swipeActions(edge: .trailing) { stopAction(row) }
+    private func rows(_ rows: [WorkspaceStore.HomeEntry], showsRepository: Bool, first: Bool = false) -> some View {
+        ForEach(rows, id: \.id) { entry in
+            let leads = first && entry.id == rows.first?.id
+            switch entry {
+            case .workspace(let row):
+                WorkspaceRowLink(scope: scope, row: row, showsRepository: showsRepository, first: leads)
+                    .swipeActions(edge: .trailing) { stopAction(row) }
+            case .start(let item):
+                StartingWorkspaceRow(item: item, scope: scope, showsRepository: showsRepository, first: leads)
+            }
         }
     }
 

@@ -17,6 +17,7 @@ struct SessionWaitingCard<Action: View, MenuItems: View>: View {
     private let isError: Bool
     private let moving: Bool
     private let since: Date?
+    private let previewLineLimit: Int?
     private let id: String
     private let open: () -> Void
     private let action: Action
@@ -26,7 +27,7 @@ struct SessionWaitingCard<Action: View, MenuItems: View>: View {
     @State private var appeared = Date()
 
     init(messages: [String], reason: String, isError: Bool = false, moving: Bool = false,
-         since: Date? = nil, id: String = "waiting-card", open: @escaping () -> Void,
+         since: Date? = nil, previewLineLimit: Int? = 1, id: String = "waiting-card", open: @escaping () -> Void,
          @ViewBuilder action: () -> Action = { EmptyView() },
          @ViewBuilder menu: () -> MenuItems = { EmptyView() }) {
         preview = SessionWaitingPreview(messages)
@@ -34,6 +35,7 @@ struct SessionWaitingCard<Action: View, MenuItems: View>: View {
         self.isError = isError
         self.moving = moving
         self.since = since
+        self.previewLineLimit = previewLineLimit
         self.id = id
         self.open = open
         self.action = action()
@@ -70,7 +72,7 @@ struct SessionWaitingCard<Action: View, MenuItems: View>: View {
             ForEach(preview.lines.indices, id: \.self) { index in
                 Text(verbatim: preview.lines[index])
                     .boardFont(16, relativeTo: .callout).foregroundStyle(ZerosColor.ink)
-                    .lineLimit(1).boardLine(.body)
+                    .lineLimit(previewLineLimit).boardLine(.body)
             }
             if let more = preview.more {
                 Text(verbatim: more).boardFont(14).foregroundStyle(ZerosColor.secondary).boardLine()

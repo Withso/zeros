@@ -5,6 +5,25 @@ import ZerosCore
 @MainActor @Observable
 final class ChatStore {
     let key: ChatCacheKey
+    private(set) var startNotice: StartNotice?
+    private var noticeScope: SavedReadScope {
+        .workspace(organizationID: key.workspace.organizationID, workspaceID: key.workspace.workspaceID)
+    }
+
+    func saveStart(_ notice: StartNotice) async throws {
+        guard startNotice != notice else { return }
+        let change = SavedReadChange("workspaceStart.v1", in: noticeScope, value: try JSONEncoder().encode(notice))
+        try await cache.save([change], of: key.workspace.account, at: Date())
+        startNotice = notice
+    }
+
+    func loadStart() async {
+        guard startNotice == nil,
+              let read = try? await cache.savedRead("workspaceStart.v1", in: noticeScope, of: key.workspace.account),
+              let notice = try? JSONDecoder().decode(StartNotice.self, from: read.value), notice.chatID == key.chatID,
+              startNotice == nil else { return }
+        startNotice = notice
+    }
     private(set) var requestedOlder = false
     private(set) var missedLatest = false
     /// When this chat was last brought up to date in this launch, for "Offline · saved 9:12".

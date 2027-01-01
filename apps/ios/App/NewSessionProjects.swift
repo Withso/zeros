@@ -292,8 +292,14 @@ final class NewSessionProjects {
     }
 
     func permits(_ request: CloudWorkspaceCreateRequest, source: CloudProject?) -> Bool {
+        if let source, selected?.sameSources(as: source) != true { return false }
+        return canStart(request, from: source)
+    }
+
+    // A second draft may already have selected another project.
+    func canStart(_ request: CloudWorkspaceCreateRequest, from source: CloudProject?) -> Bool {
         if let source {
-            guard selected?.sameSources(as: source) == true, access(source) == nil else { return false }
+            guard rows?.contains(where: { $0.sameSources(as: source) }) == true, access(source) == nil else { return false }
             if let id = request.projectId { return id == source.id }
             // A saved, pre-project create must be replayed without adding a project id.
             return source.repositories.count == 1 && source.repositories.first?.repository == request.repository

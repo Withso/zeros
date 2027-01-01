@@ -154,6 +154,10 @@ import ZerosCore
         wire.answer(try JSONEncoder().encode(sample("workspaces.create")))
         _ = try await transport.createWorkspace(owner, #require(saved.request), key: #require(saved.key))
         #expect(wire.sent()?.httpBody == original)
+        wire.answer(try JSONEncoder().encode(sample("workspaces.create")))
+        let replay = try await transport.createWorkspace(owner, intent: saved)
+        #expect(replay.unreadableSubmoduleCount == 1)
+        #expect(saved.body == original && wire.sent()?.httpBody == original)
         #expect(wire.sent()?.value(forHTTPHeaderField: "Idempotency-Key") == key)
     }
 
@@ -214,6 +218,20 @@ import ZerosCore
         }
     }
 
+    @Test(arguments: [200, 202])
+    func workspaceStopUsesTheSignedLifecycleRoute(_ status: Int) async throws {
+        let wire = Wire()
+        let (transport, account) = try await signedIn(wire)
+        let key = OrganizationKey(account: account, organizationID: Self.org).workspace(Self.workspace)
+        wire.answer(try JSONEncoder().encode(sample("workspaces.get")), status: status)
+        _ = try await transport.stopWorkspace(key)
+        let request = try #require(wire.sent())
+        #expect(request.httpMethod == "POST")
+        #expect(request.url?.path == "/v1/cloud-v2/workspaces/\(Self.workspace)/stop")
+        #expect(request.value(forHTTPHeaderField: "X-Zeros-Client") != nil)
+        #expect(request.httpBody == nil)
+    }
+
     @Test func theServerTestsKnowWhatThisAppSendsAndReads() async throws {
         let contract = try await CloudJSONValue.object(["version": .integer(1), "client": .string("ios"), "entries": .array(entries())])
         if ProcessInfo.processInfo.environment["UPDATE_CLIENT_CONTRACT"] == "1" {
@@ -263,6 +281,9 @@ import ZerosCore
                                                                        limit: CloudWorkspaceListQuery.pageLimit, mine: true))
             },
             entry("workspaces.get", CloudWorkspaceResponse.self) { _ = try await transport.detail(key) },
+            entry("workspaces.stop", CloudWorkspaceResponse.self, sampleID: "workspaces.get") {
+                _ = try await transport.stopWorkspace(key)
+            },
             entry("workspaces.create", CloudWorkspaceCreateReply.self) {
                 _ = try await transport.createWorkspace(owner, .init(organizationId: Self.org, repository: "example/project",
                                                                      baseBranch: "main"), key: Self.request)

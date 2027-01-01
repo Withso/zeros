@@ -305,6 +305,30 @@ public actor AttachmentFiles {
         return organization.appending(path: "new-session", directoryHint: .isDirectory)
     }
 
+    public func prepareNewSessionStops(account: ChatCacheKey.Account, organizationID: String) throws {
+        try prepare(newSessionFolder(account, organizationID), of: account)
+    }
+
+    // No directory creation here. A late tap cannot recreate a purged account.
+    private nonisolated func stopURL(account: ChatCacheKey.Account, organizationID: String) -> URL {
+        folder(account, organizationID: organizationID).appending(path: "new-session", directoryHint: .isDirectory)
+            .appending(path: "pending.stop")
+    }
+
+    public nonisolated func recordStop(_ value: Data, account: ChatCacheKey.Account, organizationID: String) throws {
+        try value.write(to: stopURL(account: account, organizationID: organizationID), options: .atomic)
+    }
+
+    public func recordedStop(account: ChatCacheKey.Account, organizationID: String) throws -> Data? {
+        _ = try newSessionFolder(account, organizationID)
+        do { return try Data(contentsOf: stopURL(account: account, organizationID: organizationID)) }
+        catch CocoaError.fileReadNoSuchFile { return nil }
+    }
+
+    public nonisolated func retireStop(account: ChatCacheKey.Account, organizationID: String) throws {
+        try Self.remove(stopURL(account: account, organizationID: organizationID))
+    }
+
     public func saveNewSessionFile(_ bytes: Data, id: String, account: ChatCacheKey.Account,
                                    organizationID: String) throws {
         guard Self.isID(id) else { throw AttachmentFilesError.failed }
