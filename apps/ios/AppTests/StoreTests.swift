@@ -642,6 +642,7 @@ struct StoreTests {
         #expect(store.view == WorkspaceView())
         store.change {
             $0.showArchived = true
+            $0.showProjectName = true
             $0.grouping = .status
             $0.fold(.archived, true)
         }
@@ -651,6 +652,7 @@ struct StoreTests {
         let relaunched = WorkspaceStore(owner: owner, transport: transport, now: { .now },
                                         views: ViewPreferences(journal: cache, account: owner.account))
         await relaunched.openHome()
+        #expect(relaunched.view.showProjectName)
         #expect(relaunched.view.showArchived && relaunched.view.grouping == .status)
         #expect(await transport.queries.map(\.archived) == [.include, .include])
         // Archived workspaces have a group of their own, the last, never a status.
@@ -674,6 +676,7 @@ struct StoreTests {
         expected.grouping = .status
         expected.showArchived = true
         expected.compact = true
+        expected.showProjectName = true
         // Folded here and in the saved copy too: made again on that copy, the change doesn't unfold it.
         expected.fold(.archived, true)
         #expect(early.view == expected)

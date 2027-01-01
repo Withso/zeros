@@ -74,7 +74,10 @@ extension FixtureTransport {
         case 200: "Another writer"
         case 201: "Quiet context"
         case 202: "Retracted context"
-        case 203: "My latest note"
+        case 203:
+            "My latest note asks which screens still need a copy review. Check the labels for each action, " +
+                "the messages that appear when the connection is slow, and the hints for anyone reading with VoiceOver " +
+                "before the next release"
         case 204: "Unknown writer"
         default: "Other note \(index)"
         }
@@ -84,7 +87,7 @@ extension FixtureTransport {
         if listScenario == "held" { throw URLError(.notConnectedToInternet) }
         guard listScenario == "mine" else { throw ShellError.missingFixture }
         let prompts: [[String: Any]] = (0..<205).map {
-            ["msgId": "note-\($0)", "text": Self.message($0), "createdAt": 1700000000000 + $0]
+            ["msgId": "note-\($0)", "text": String(Self.message($0).prefix(200)), "createdAt": 1700000000000 + $0]
         }
         let data = try JSONSerialization.data(withJSONObject: ["prompts": prompts])
         return try JSONDecoder().decode(CloudSentMessages.self, from: data).prompts

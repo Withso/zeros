@@ -3,6 +3,7 @@ package build.zeros.home
 import android.icu.text.Collator
 import android.icu.text.RuleBasedCollator
 import androidx.annotation.StringRes
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
@@ -42,6 +44,9 @@ import build.zeros.design.ZerosQuiet
 import build.zeros.design.ZerosRefresh
 import build.zeros.design.ZerosTopBar
 import build.zeros.design.ZerosType
+import build.zeros.home.create.NewSessionScreen
+import build.zeros.home.create.NewSessions
+import build.zeros.home.create.SessionEditor
 import kotlinx.coroutines.launch
 import java.time.ZonedDateTime
 
@@ -65,7 +70,8 @@ internal fun HomeScreen(
     profile: Profile,
     onViewMenu: () -> Unit,
     onOpen: (HomeRow) -> Unit,
-    onCompose: () -> Unit,
+    draft: String,
+    onCompose: (Boolean) -> Unit,
     onSearch: () -> Unit,
 ) {
     val state = place.state
@@ -192,30 +198,50 @@ internal fun HomeScreen(
             }
         }
         // Only where the server lets this person start a workspace, and never under a list that couldn't be read.
-        if (hasCloud && !organization.isViewOnly && state.content != HomeContent.Unavailable) Composer(onCompose)
+        if (hasCloud && !organization.isViewOnly && state.content != HomeContent.Unavailable) Composer(draft, onCompose)
         BottomMenu(Page.Home, onHome = { scope.launch { list.animateScrollToItem(0) } }, onSearch)
     }
 }
 
 /** The way to a new workspace. */
 @Composable
-private fun Composer(onClick: () -> Unit) {
+private fun Composer(
+    draft: String,
+    open: (Boolean) -> Unit,
+) {
+    val onClick = { open(false) }
     ZerosFieldBox(Modifier.readableWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
         ZerosIconButton(R.drawable.ic_plus, stringResource(R.string.home_add), onClick, size = 20.dp)
         Text(
-            text = stringResource(R.string.home_composer),
+            text = draft.take(512).replace('\n', ' ').ifBlank { stringResource(R.string.home_composer) },
             modifier =
                 Modifier
                     .weight(1f)
                     .clickable(role = Role.Button, onClick = onClick)
                     .heightIn(min = 48.dp)
                     .wrapContentHeight(),
-            color = ZerosColors.fg3,
+            color = if (draft.isBlank()) ZerosColors.fg3 else ZerosColors.fg1,
             overflow = TextOverflow.Ellipsis,
             maxLines = 1,
             style = ZerosType.body,
         )
-        ZerosIconButton(R.drawable.ic_mic, stringResource(R.string.home_dictate), onClick, size = 20.dp)
+        if (draft.isBlank()) {
+            ZerosIconButton(R.drawable.ic_mic, stringResource(R.string.home_dictate), { open(true) }, size = 20.dp)
+        } else {
+            ZerosIconButton(stringResource(R.string.create_title), onClick) {
+                androidx.compose.material3.Icon(
+                    androidx.compose.ui.res
+                        .painterResource(build.zeros.composer.R.drawable.ic_composer_send),
+                    null,
+                    Modifier
+                        .size(
+                            32.dp,
+                        ).background(ZerosColors.fg1, androidx.compose.foundation.shape.CircleShape)
+                        .padding(7.dp),
+                    ZerosColors.primaryButtonFg,
+                )
+            }
+        }
     }
 }
 

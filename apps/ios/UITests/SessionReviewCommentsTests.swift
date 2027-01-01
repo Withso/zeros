@@ -16,8 +16,10 @@ final class SessionReviewCommentsTests: SessionAsksCase {
         if arguments.contains("-fixture-review-retry") {
             press(app.buttons["Try again"].firstMatch)
         }
-        XCTAssertTrue(words(app, "Build, passed").waitForExistence(timeout: 10))
         expand(app)
+        XCTAssertTrue(app.buttons["status-activity"].waitForExistence(timeout: 10))
+        press(app.buttons["status-activity"].firstMatch)
+        XCTAssertTrue(app.navigationBars["Activity"].waitForExistence(timeout: 5))
         return app
     }
 
@@ -55,16 +57,18 @@ final class SessionReviewCommentsTests: SessionAsksCase {
         press(app.buttons["Add to chat"].firstMatch)
         press(title.buttons.element(boundBy: 0))
         XCTAssertTrue(first.waitForExistence(timeout: 5))
+        if app.navigationBars["Activity"].exists { press(app.navigationBars["Activity"].buttons.element(boundBy: 0)) }
         press(app.buttons["Close"].firstMatch)
 
         let tiles = app.descendants(matching: .any).matching(identifier: "composer-tile")
         let tile = tiles.firstMatch
         XCTAssertTrue(eventually(15) { tile.exists && tile.value as? String == "ActivityLead.swift, line 42" })
         XCTAssertEqual(tiles.count, 1)
-        XCTAssertTrue(tile.label.hasPrefix("Maya: use the shared timing"))
+        XCTAssertTrue(tile.label.hasPrefix("reviewer: use the shared timing"))
         press(tile)
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         XCTAssertTrue(words(app, "yes, the Mac has the same").waitForExistence(timeout: 5))
+        if app.navigationBars["Activity"].exists { press(app.navigationBars["Activity"].buttons.element(boundBy: 0)) }
         press(app.buttons["Close"].firstMatch)
         type("can you fix this one?", into: app.textViews["composer-text"])
         shoot(app, "composer-23-review-comment", settled: tile)
@@ -79,6 +83,7 @@ final class SessionReviewCommentsTests: SessionAsksCase {
         XCTAssertTrue(first.waitForExistence(timeout: 8))
         hold(first)
         press(app.buttons["Add to chat"].firstMatch)
+        if app.navigationBars["Activity"].exists { press(app.navigationBars["Activity"].buttons.element(boundBy: 0)) }
         press(app.buttons["Close"].firstMatch)
         let tile = element(app, "composer-tile")
         XCTAssertTrue(tile.waitForExistence(timeout: 10))
@@ -86,6 +91,34 @@ final class SessionReviewCommentsTests: SessionAsksCase {
         press(app.buttons["composer-send"])
         XCTAssertTrue(tile.waitForNonExistence(timeout: 10), "The upload lost literal code or included hidden notes")
         XCTAssertTrue(words(app, "check these examples").waitForExistence(timeout: 10))
+    }
+
+    @MainActor func testCommitsAndAddAll() {
+        let app = comments()
+        let commit = words(app, "Adjust spacing")
+        XCTAssertTrue(commit.waitForExistence(timeout: 10))
+        let first = element(app, "review-github:T1")
+        XCTAssertLessThan(commit.frame.minY, first.frame.minY)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'yr. ago'")).firstMatch.exists)
+        XCTAssertTrue(commit.label.contains("2h"), commit.label)
+        captureStatusPair(app, "activity", title: "Activity")
+        press(app.buttons["add-github:T1"].firstMatch)
+        press(app.buttons["Add all to chat"].firstMatch)
+        press(app.navigationBars["Activity"].buttons.element(boundBy: 0))
+        press(app.buttons["Close"].firstMatch)
+        // The horizontal collection only exposes visible cells. Remove each expected comment
+        // from the end, then check that neither a duplicate nor a commit was added.
+        let row = app.collectionViews["composer-tiles"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        shoot(app, "status-added-comments", settled: row)
+        for text in ["Looks good on my phone", "this runs on every frame", "use the shared timing"] {
+            let remove = app.buttons.matching(NSPredicate(format: "identifier == 'composer-tile-remove' AND label CONTAINS %@", text)).firstMatch
+            for _ in 0..<3 where !remove.exists || !remove.isHittable { row.swipeLeft() }
+            press(remove)
+            XCTAssertTrue(remove.waitForNonExistence(timeout: 5))
+        }
+        XCTAssertTrue(row.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(element(app, "composer-tile").exists)
     }
 
     @MainActor func testRetryBringsCommentsWithTheChecks() {
@@ -98,16 +131,20 @@ final class SessionReviewCommentsTests: SessionAsksCase {
         let first = element(app, "review-github:T1")
         hold(first)
         press(app.buttons["Add to chat"].firstMatch)
+        if app.navigationBars["Activity"].exists { press(app.navigationBars["Activity"].buttons.element(boundBy: 0)) }
         press(app.buttons["Close"].firstMatch)
         let tile = element(app, "composer-tile")
         XCTAssertTrue(eventually(15) { tile.exists && tile.value as? String == "ActivityLead.swift, line 42" })
         press(app.buttons["More"].firstMatch)
         press(app.buttons["Pull request"].firstMatch)
-        XCTAssertTrue(words(app, "Build, passed").waitForExistence(timeout: 10))
         expand(app)
+        XCTAssertTrue(app.buttons["status-activity"].waitForExistence(timeout: 10))
+        press(app.buttons["status-activity"].firstMatch)
+        XCTAssertTrue(app.navigationBars["Activity"].waitForExistence(timeout: 5))
         press(first)
         XCTAssertTrue(words(app, "Changed on GitHub").waitForExistence(timeout: 5))
         press(app.navigationBars["ActivityLead.swift"].buttons.element(boundBy: 0))
+        if app.navigationBars["Activity"].exists { press(app.navigationBars["Activity"].buttons.element(boundBy: 0)) }
         press(app.buttons["Close"].firstMatch)
         press(tile)
         XCTAssertTrue(words(app, "yes, the Mac has the same").waitForExistence(timeout: 5))

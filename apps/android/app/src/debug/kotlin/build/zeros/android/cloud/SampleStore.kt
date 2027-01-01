@@ -35,6 +35,7 @@ internal class SampleStore :
         }
     }
 
+    val creations = SampleCreates()
     private val chats = mutableMapOf<ChatAddress, Transcript>()
     private val drafts = mutableMapOf<ChatAddress, String>()
 
@@ -63,6 +64,7 @@ internal class SampleStore :
         reads.clear()
         chats.clear()
         drafts.clear()
+        creations.clear()
     }
 
     override suspend fun read(

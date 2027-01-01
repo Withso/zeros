@@ -71,13 +71,14 @@ internal fun TileCard(
     waitsFor: WaitsFor,
     explains: Boolean,
     modifier: Modifier = Modifier,
+    local: Boolean = false,
     /** None once it is sent. */
     onRemove: (() -> Unit)? = null,
 ) {
     val resources = LocalResources.current
     val words = remember(tile, waitsFor, explains, resources) { resources.words(tile, waitsFor, explains) }
     val picture = tile.picture
-    val isWaiting = tile.state == TileState.Waiting && tile.content.isFile
+    val isWaiting = !local && tile.state == TileState.Waiting && tile.content.isFile
     val label =
         when {
             words.isRed || tile.percent != null || !isWaiting -> "${words.title}, ${words.detail}"
@@ -87,7 +88,7 @@ internal fun TileCard(
     val isPicture = picture != null && !(isWaiting && explains && waitsFor != WaitsFor.Turn)
     Box(modifier.semantics(mergeDescendants = true) { contentDescription = label }) {
         if (isPicture) {
-            PictureTile(tile, picture)
+            PictureTile(tile, picture, isWaiting)
         } else {
             WordsTile(tile, words, picture)
         }
@@ -102,6 +103,7 @@ internal val TileContent.isFile: Boolean
 private fun PictureTile(
     tile: Tile,
     picture: String,
+    isWaiting: Boolean,
 ) {
     val file = tile.content as TileContent.File
     val hasFailed = tile.state == TileState.Failed
@@ -130,7 +132,7 @@ private fun PictureTile(
                 }
             }
 
-            tile.state == TileState.Waiting -> {
+            isWaiting -> {
                 Veil {
                     Icon(
                         painterResource(R.drawable.ic_composer_waits),

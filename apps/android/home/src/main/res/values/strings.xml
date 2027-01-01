@@ -90,6 +90,7 @@
     <string name="home_view_owner">Owner</string>
     <string name="home_view_pr_state">PR state</string>
     <string name="home_view_project_name">Project name</string>
+    <string name="home_view_pull_requests">Pull requests</string>
     <string name="home_view_recency">Recency</string>
     <string name="home_view_reorder">Reorder sections</string>
     <string name="home_view_repository">Repository</string>

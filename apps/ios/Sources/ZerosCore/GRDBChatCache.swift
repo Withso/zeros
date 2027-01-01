@@ -370,6 +370,9 @@ extension GRDBChatCache: SendJournal {
             } else {
                 try SendQueueRecord(organizationID: chat.workspace.organizationID, workspaceID: chat.workspace.workspaceID,
                                     chatID: chat.chatID, queue: bytes).upsert(db)
+                if !queue.entries.isEmpty {
+                    try NewSessionHandoff.record(queue.entries.map(\.id), in: chat, db: db)
+                }
             }
         }
     }
@@ -383,6 +386,34 @@ extension GRDBChatCache: SendJournal {
             ChatCacheKey(workspace: .init(account: account, organizationID: $0.organizationID, workspaceID: $0.workspaceID),
                          chatID: $0.chatID)
         }
+    }
+}
+
+/// Read only the transfer header of a new session. The sender can drain immediately after its save
+/// returns, and the queue forgets completed turns. Commit the ownership change in that same transaction.
+/// A separate row survives older draft writes already in flight. Keep just the current create's ids.
+private struct NewSessionHandoff: Decodable {
+    struct Message: Decodable { let id: String }
+    let receipt: String?
+    let destination: ChatCacheKey?
+    let waiting: [Message]
+
+    static func record(_ ids: [String], in chat: ChatCacheKey, db: Database) throws {
+        let scope = SavedReadScope.organization(chat.workspace.organizationID)
+        guard let source = try SavedReadRecord.lookup("newSession.v1", scope).fetchOne(db),
+              let draft = try? JSONDecoder().decode(Self.self, from: source.value),
+              draft.destination == chat, let receipt = draft.receipt else { return }
+        let moved = Set(draft.waiting.map(\.id)).intersection(ids)
+        guard !moved.isEmpty else { return }
+        let name = "newSession.sent.v1"
+        var known = Set<String>()
+        if let saved = try SavedReadRecord.lookup(name, scope).fetchOne(db) {
+            known = try JSONDecoder().decode([String: Set<String>].self, from: saved.value)[receipt] ?? []
+        }
+        guard !moved.isSubset(of: known) else { return }
+        let value = try JSONEncoder().encode([receipt: known.union(moved)])
+        try SavedReadRecord(organizationID: source.organizationID, workspaceID: source.workspaceID, name: name,
+                            value: value, savedAt: Date().timeIntervalSince1970).upsert(db)
     }
 }
 
