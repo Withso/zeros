@@ -1280,7 +1280,7 @@ final class SessionFlowTests: SessionLaunchCase {
         // At this size the menu loads the last chats only as they scroll into view.
         let menu = app.collectionViews.firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
-        let chat = menu.buttons["chat-chat-7"].firstMatch
+        let chat = menu.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Needs you'")).firstMatch
         for _ in 0..<6 where !chat.exists || !chat.isHittable { menu.swipeUp(velocity: .slow) }
         XCTAssertTrue(chat.label.hasPrefix("Needs you"))
         press(chat)
