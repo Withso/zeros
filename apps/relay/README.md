@@ -27,8 +27,8 @@ entitlement is a separate check.
    for that owner. The host posts it unchanged to `/issuer/reserve`, which
    reserves a slot in the owner's Durable Object. The host returns the
    reservation, and the issuer checks the session again before signing a
-   ticket for it. Ten slots are allowed across all of an owner's profiles
-   and thirty reservations per rolling hour, or more with `MANY_DEVICES`.
+   ticket for it. Each owner has up to 200 slots across all profiles
+   and 400 reservations per rolling hour.
 2. The host posts to `/register` with a ten-minute ticket in the Authorization
    header and a room-key signature in `X-Zeros-Room-Proof`. The Worker requires
    explicit enablement and verifies both signatures before contacting storage.
@@ -92,7 +92,7 @@ The room passes encrypted records through unchanged. Room-generated notices are
 separate from signed device messages. A client must reconnect after an interruption
 and use the host's existing replay, snapshot and receipt mechanisms.
 
-Each room holds up to 256 published passes. The room challenges a new host
+Each room holds up to 4,000 live passes, including for older hosts. The room challenges a new host
 connection with a fresh nonce. The connector derives each signed pass ID from
 that nonce, an increasing publication number and fresh randomness. The room
 retains the last number across hibernation so it can delete revoked passes
@@ -109,7 +109,10 @@ reserves up to 1,000 messages or 1 MiB per block. Normal disconnect reconciles
 what was actually spent. If progress is lost, the outstanding reservation counts
 in full. The room reduces the next block and tracks the remaining allowance for
 overcount across clean reconnects. The daily caps are one million messages and
-4 GiB, shared by all streams. The largest bulk record requires 65,559 bytes.
+4 GiB, shared by all streams. When the host asks for `slow`, the room keeps
+counting past the allowance and asks the host to slow down until midnight UTC.
+Devices that ask for `slow` also hear pace changes. With an older host the room
+still closes a stream at the daily limit. The largest bulk record requires 65,559 bytes.
 
 An idle room expires after 30 days or at its last valid re-entry pass expiry,
 whichever is later. Recovery passes do not count. Owner deletion closes every connection immediately.
@@ -125,9 +128,9 @@ same key binds it again with a fresh epoch.
 
 `X-Relay-Features` is a comma-separated list, read without case or surrounding
 space. Unknown and repeated names are ignored, and a header longer than 128
-characters or with more than 8 names is ignored whole. `split-rates` and `many`
-count on `/host` and `/stream`, `recovery` on `/host` only; the Worker passes
-the room only the names its path honours.
+characters or with more than 8 names is ignored whole. `split-rates`, `slow` and `many`
+count on `/host` and `/stream`. Only `/host` accepts `recovery` and `many-passes`.
+The Worker passes the room only the names its path honours.
 
 A host that names `recovery` receives `features: ["recovery"]` in its `ready`
 notice; an older host never sees the field. Such a host may publish `recovery`
@@ -140,42 +143,37 @@ again. Otherwise the room answers `{kind: "restore-refused", passId, reason}`
 and the host stays connected. `reason` is `expired`, `invalid` (a bad
 signature, another room, another scope or the current epoch), `conflict` (the
 room holds that ID with another epoch, scope or expiry), `revoked` or `limit`
-(256 passes). A malformed pass, or a restore from a host that did not name
+(4,000 live passes). A malformed pass, or a restore from a host that did not name
 `recovery`, closes the room as any invalid command does. A revoked recovery pass
 stays recorded as revoked until it expires, so it cannot be restored again; the
-room keeps at most 256 of those apart from the pass limit and drops the one
+room keeps at most 4,000 of those apart from the pass limit and drops the one
 that expires first. That record ends with the room, so a host never
 restores a pass it has revoked. Only recovery passes cross a registration, and only this
 way. A stream on a recovery pass reaches only a host that named the feature.
 
-With `MANY_PASSES` set to `1`, the room keeps up to 4,000 live passes and
-separately up to 4,000 revoked recovery passes, evicting the earliest expiry
-first. A host asking for `many-passes` gets the live count when it verifies
+A host asking for `many-passes` gets the live count when it verifies
 a pairing. It stops adding devices at 700 active devices or 3,500 live passes.
 Known devices can use the remaining places. A full room answers a publication
 with `publish-refused`. The host drains revocations and retries once. A device
 using a valid session can keep its existing pair until the next connection.
 An older host recognizes no refusal. The room closes its connection after
 16 unanswered publications, so it can reconnect and drain revocations.
-With the switch off, the earlier limits and replies apply.
-Before switching off `MANY_PASSES`, make sure no room holds more than
-256 live passes, or its computer will lose the connection at every renewal.
 
-A room admits 4 devices, holds 4 more at their handshake and counts 30 attempts
-of all devices a minute; one owner has 10 rooms and 30 reservations an hour. With
-`MANY_DEVICES` set to `1` an owner has 200 rooms and 400 reservations, and a
-host that names `many` receives it in `features`: its room admits 32, holds 16
-and counts 120. A host that doesn't name it keeps the smaller numbers, since an
-older one loses every connection when too many come. The host may then send five
+**Do not roll back to a Relay with a 256-pass limit while any room holds
+more than 256 live passes.** The older Relay closes the computer's connection
+at each renewal, even after it reconnects. Deploy a newer fix or switch the
+Relay `off`.
+
+The outer room limit is 120 attempts per minute. A room with an older host
+admits 4 devices, holds 4 more at their handshake and counts 30 attempts
+per minute across all devices. A host that names `many` receives it in
+`features`. Its room admits 32 devices, holds 16 at their handshake and
+counts 120 attempts per minute. The host may then send five
 bulk records a second for each admitted device, at least the usual 50, and four
 times as many at once. A device that left still counts for half a minute, until
 the host has surely heard of it. Bytes and the daily allowance don't grow. One
 device too many is closed and the others stay: it hears `full` if it named
 `many`, otherwise `quota`, and the host always hears `quota`.
-The deployment defaults to off. Its outer room limit changes from 30 to
-120 with the same switch. The control plane also defaults to off. Setting
-`REMOTE_MANY_DEVICES=1` there lets a person enroll 200 computers instead of 20.
-Turning it off preserves existing registrations.
 
 Restores share the host's control rate (20 messages a second, bursts of 40);
 a host that exceeds it is closed with `quota`. A host therefore paces its

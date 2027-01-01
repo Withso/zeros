@@ -1,26 +1,18 @@
 import { expect, it } from "vitest";
 import { inspect, open, setup } from "./client";
-import { mf, start } from "./harness";
 
 const headers = { "x-relay-features": "recovery, many-passes" };
-async function restart(on = true) {
-  await mf.dispose();
-  await start("1", "dev", { MANY_PASSES: on ? "1" : "0" });
-}
 
-it("keeps the original close at 257 with the switch off, including for a new computer", async () => {
-  await restart(false);
-  const s = await setup({ headers });
+it("keeps more than 256 passes even for a computer without many-passes", async () => {
+  const s = await setup({ recovery: true });
   expect(s.ready.features).toEqual(["recovery"]);
   const room = await inspect(s.roomId);
-  await room.fill(255, false);
+  await room.fill(256, false);
   await s.publish(s.book.issue("session", Date.now()));
-  s.host.send(s.publication(s.book.issue("session", Date.now())));
-  await expect.poll(async () => (await room.inspect()).connections).toBe(0);
+  expect(await room.ledger()).toMatchObject({ live: 257 });
 });
 
 it("counts without a scan until expiry, checks again at 4000 and refuses just the publication", async () => {
-  await restart();
   const s = await setup({ headers });
   expect(s.ready.features).toEqual(["recovery", "many-passes"]);
   const room = await inspect(s.roomId);
@@ -46,7 +38,6 @@ it("counts without a scan until expiry, checks again at 4000 and refuses just th
 });
 
 it("leaves room for revocation on an old connection, closing once at sixteen missing answers", async () => {
-  await restart();
   const s = await setup({ recovery: true });
   expect(s.ready.features).toEqual(["recovery"]);
   const room = await inspect(s.roomId);
@@ -62,7 +53,6 @@ it("leaves room for revocation on an old connection, closing once at sixteen mis
 });
 
 it("keeps recovery revocations separately even if the same revoke is retried", async () => {
-  await restart();
   const s = await setup({ headers });
   const room = await inspect(s.roomId);
   await room.fill(4000, true);
@@ -79,7 +69,6 @@ it("keeps recovery revocations separately even if the same revoke is retried", a
 });
 
 it("rolls the count back together with the pass and recounts a seemingly full room", async () => {
-  await restart();
   const s = await setup({ headers }), room = await inspect(s.roomId);
   const pass = await s.publish(s.book.issue("session", Date.now()));
   await room.rollback(pass.passId);
@@ -91,7 +80,6 @@ it("rolls the count back together with the pass and recounts a seemingly full ro
 });
 
 it("keeps another device's pass through 4001 replacements ten minutes apart", async () => {
-  await restart();
   const s = await setup({ headers }), room = await inspect(s.roomId);
   const first = await s.publish(s.book.issue("recovery", Date.now()));
   const other = await s.publish(s.book.issue("recovery", Date.now()));
@@ -106,15 +94,14 @@ it("keeps another device's pass through 4001 replacements ten minutes apart", as
   expect((await room.ledger()).scans - scans).toBeLessThan(4);
 }, 30_000);
 
-it.each([false, true])("lets an older computer revoke on reconnect and renew all four devices without a second close (%s)", async expanded => {
-  await restart(expanded);
+it("lets an older computer revoke on reconnect and renew all four devices without a second close", async () => {
   const s = await setup({ recovery: true }), room = await inspect(s.roomId);
-  // Four pairs plus four recovery passes. At capacity the original room closes on the first extra publication.
-  await room.fill((expanded ? 4000 : 256) - 12, false);
+  // Four pairs plus four recovery passes.
+  await room.fill(4000 - 12, false);
   const scopes = Array.from({ length: 4 }, () => ["session", "reentry", "recovery"] as const).flat();
   const prior = [];
   for (const scope of scopes) prior.push(await s.publish(s.book.issue(scope, Date.now())));
-  for (let i = 0; i < (expanded ? 16 : 1); i++)
+  for (let i = 0; i < 16; i++)
     s.host.send(s.publication(s.book.issue("session", Date.now())));
   await expect.poll(async () => (await room.inspect()).connections).toBe(0);
   await room.later(3000);

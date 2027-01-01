@@ -12,12 +12,15 @@ import { decodeRelayFrame } from "../../../src/engine/transport/relay-wire";
 import {
   Client, HOST, PROFILE, startHarness, tempDir,
 } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
+import { childLinks } from "../../../src/engine/transport/__tests__/relay-child-links";
 import { mf, ticket } from "../../../../../apps/relay/test/harness";
 import { signed } from "../../../../../apps/relay/test/client";
 import { registerDevRoom, RelayConnector } from "../relay-connector";
 import { latestRelayCertificate, openDevRelay, relaySend } from "../relay-carrier";
 
-export async function relayFixture(rotateSoon = false, harness: Pick<NonNullable<Parameters<typeof startHarness>[1]>, "sessionCapabilities" | "sharedTurns" | "accessFrames" | "directory" | "hostId"> = {}) {
+/** `child`: the engine and its connector talk as in every shipped computer, over the channel between their processes. */
+export async function relayFixture(rotateSoon = false, { child = false, ...harness }: Pick<NonNullable<Parameters<typeof startHarness>[1]>, "sessionCapabilities" | "sharedTurns" | "accessFrames" | "directory" | "hostId"> & { child?: boolean } = {}) {
+  const links = child ? childLinks() : undefined;
   const dir = tempDir("zrw-");
   const { headers, slot, pair, roomId, ledger, owner } = await ticket();
   const room = { roomId, environment: "dev" as const };
@@ -30,12 +33,12 @@ export async function relayFixture(rotateSoon = false, harness: Pick<NonNullable
   let ingress!: RelayIngress;
   const h = await startHarness(dir, { ...harness, clock, device: { signer: host, relay(db, controllers) {
     return ingress = new RelayIngress({
-      enabled: true, token, roomId, db, controllers, roomKey: roomKey.publicKey, invitationKey: randomBytes(32),
+      enabled: true, token, roomId, db, controllers, roomKey: roomKey.publicKey, invitationKey: randomBytes(32), link: links?.engine,
     });
   } } });
   const stop = new AbortController();
   const port = Number((await mf.ready).port);
-  const options = { enabled: true, port, roomId, roomKey, slot, token, runtimeDir: h.runtimeDir, signal: stop.signal };
+  const options = { enabled: true, port, roomId, roomKey, slot, token, runtimeDir: h.runtimeDir, signal: stop.signal, link: links?.connector };
   onTestFinished(async () => {
     stop.abort();
     await h.transport.stop();

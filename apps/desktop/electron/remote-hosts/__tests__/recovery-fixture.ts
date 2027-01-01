@@ -95,7 +95,6 @@ export async function localRelay({ minutes = 10, answering = true } = {}) {
   const boot = async () => {
     await mf.dispose();
     await startRelay("1", "staging", {
-      ...(process.env.ZEROS_TEST_PACE_PAIRING && { MANY_DEVICES: "1", MANY_PASSES: "1" }),
       ISSUER_KEY: issuer.publicKeys.request, TICKET_PUBLIC_KEY: issuer.publicKeys.ticket, RUN_UNTIL: String(Date.now() + minutes * 60_000),
     });
     return Number((await mf.ready).port);
