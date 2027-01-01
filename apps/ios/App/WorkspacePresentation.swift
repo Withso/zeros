@@ -19,17 +19,18 @@ nonisolated enum WorkspaceDetail: Sendable, Codable {
 nonisolated struct CloudRefusal: Error {
     let status: Int
     let code: String
+    var repository: String? = nil
 }
 
-nonisolated enum RepositoryAvailability: Sendable {
+nonisolated enum RepositoryAvailability: Codable, Sendable {
     case listing(RepositoryListing), rebuildRequired, preparing
 }
 
-nonisolated struct RepositoryListing: Decodable, Sendable {
+nonisolated struct RepositoryListing: Codable, Sendable {
     let repositories: [RepositoryChoice]?
 }
 
-nonisolated struct RepositoryChoice: Decodable, Identifiable, Sendable {
+nonisolated struct RepositoryChoice: Codable, Identifiable, Sendable {
     var id: String { repository }
     let repository: String
     let defaultBranch: String?

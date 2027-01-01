@@ -171,20 +171,23 @@ struct NewSessionDraftTests {
         let request = CloudWorkspaceCreateRequest(organizationId: scope.key.organizationID, repository: project.repository)
         let key = intent.key(for: request) { UUID().uuidString.lowercased() }
         try await cache.save(intent, account: scope.key.account, organizationID: scope.key.organizationID)
-        let draft = scope.newWorkspace
-        draft.choose(project)
-        draft.text = "already in the chat"
-        #expect(draft.send(in: scope))
+        let disk = NewSessionStorage(cache: cache, owner: scope.key)
+        let waiting = PendingMessage(id: UUID().uuidString.lowercased(), text: "already in the chat", attachments: [])
+        _ = try await disk.save(NewSessionSnapshot(text: "", attachments: [], repository: project.id, waiting: [waiting]), copied: [])
+        let restarted = try await launch()
+        let draft = restarted.newWorkspace
+        draft.reconcile(try projects(restarted))
+        #expect(draft.send(in: restarted, checking: true))
         let message = try #require(draft.pending?.messages.first)
+        #expect(message == waiting)
         #expect(draft.pending?.request == request)
         let chat = try #require(await draft.attempt?.value)
         await draft.settled()
-        let store = try #require(scope.chats.store(for: chat))
+        let store = try #require(restarted.chats.store(for: chat))
         await store.sender.posting?.value
 
         // Simulate termination in the interval between the queue commit and releasing the create receipt.
         try await cache.save(intent, account: scope.key.account, organizationID: scope.key.organizationID)
-        let disk = NewSessionStorage(cache: cache, owner: scope.key)
         let saved = NewSessionSnapshot(text: "newer", attachments: [], repository: project.id, choice: nil,
                                        waiting: [message], destination: chat, receipt: key)
         _ = try await disk.save(saved, copied: [])
@@ -223,14 +226,18 @@ struct NewSessionDraftTests {
         next.text = "new typing"
         next.selection = NSRange(location: 4, length: 6)
         await next.settled()
-        #expect(next.text == "original\n\nsecond\n\nnew typing")
+        // Typing during recovery belongs to the next draft. Only the original queue is checked.
+        #expect(next.text == "new typing")
         #expect(next.selection == (next.text as NSString).range(of: "typing"))
-        #expect(next.attachments.first?.ready?.content == .text("contents"))
+        #expect(next.attachments.isEmpty)
         next.reconcile(try projects(scope))
-        #expect(next.send(in: back))
-        #expect(Array(next.pending?.messages.prefix(2).map(\.id) ?? []) == ids)
-        #expect(next.pending?.messages.map(\.text) == ["original", "second", "new typing"])
+        #expect(!next.send(in: back))
+        #expect(next.send(in: back, checking: true))
+        #expect(next.pending?.messages.map(\.id) == ids)
+        #expect(next.pending?.messages.map(\.text) == ["original", "second"])
+        #expect(next.pending?.messages.first?.attachments.first?.content == .text("contents"))
         #expect(await next.attempt?.value != nil)
+        #expect(next.text == "new typing")
     }
 
     @Test func followUpIsDurableWhenTheSessionOpens() async throws {
@@ -600,10 +607,13 @@ extension NewSessionDraftTests {
         #expect(next.selection == NSRange(location: next.text.utf16.count, length: 0))
         let restored = try await launch()
         let back = restored.newWorkspace
-        #expect(back.text == "first\n\nsecond\n\nunsent\n\ntyped while unreadable")
-        #expect(back.attachments.compactMap { $0.ready?.id } == ["one", "two", "three"])
+        #expect(back.text == "unsent\n\ntyped while unreadable")
+        #expect(back.attachments.compactMap { $0.ready?.id } == ["two", "three"])
         let record = try #require(try await NewSessionStorage(cache: cache, owner: key).load())
         #expect(record.waiting.map(\.id) == ids)
+        #expect(record.waiting.map(\.text) == ["first", "second"])
+        #expect(record.waiting.flatMap(\.attachments).map(\.id) == ["one"])
+        #expect(record.attempt?.intent == intent)
         #expect(record.repository == project.id)
         #expect(intent.key != nil && intent.request?.repository == project.repository)
         #expect(try await cache.createIntent(key.account, organizationID: key.organizationID) == intent)
