@@ -49,6 +49,8 @@ public data class Group(
     /** What the line says, in the order in which it happened first. */
     val counts: List<Count>,
     val failed: Int = 0,
+    /** Opening message of the turn whose files lead these steps. */
+    val changedTurn: String? = null,
 ) : ChatItem {
     /** Whether a step came from the message with this [id]. One message can have several. */
     public fun has(id: String): Boolean = steps.any { it.id == id || it.id.startsWith("$id/") }
@@ -94,7 +96,7 @@ public data class Helpers(
     val helpers: List<Helper>,
 ) : ChatItem
 
-/** A thin line at the place where something changed for the whole chat. */
+/** A note where something changed for the whole chat. */
 public data class Turning(
     override val id: String,
     val what: Change,
@@ -107,10 +109,6 @@ public data class Turning(
 
         public data class ToMode(
             val mode: Mode,
-        ) : Change
-
-        public data class PlanApproved(
-            val mode: Mode?,
         ) : Change
 
         /** The name as people know it, for example "Sonnet 5.6". */

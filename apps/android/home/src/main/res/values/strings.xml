@@ -72,7 +72,6 @@
     <string name="home_updated_week">This week</string>
 
     <string name="home_view">View options</string>
-    <string name="home_view_always">Always shown</string>
     <string name="home_view_archived">Show archived</string>
     <string name="home_view_ascending">A to Z</string>
     <string name="home_view_compact">Compact view</string>
@@ -96,7 +95,6 @@
     <string name="home_view_reorder">Reorder sections</string>
     <string name="home_view_repository">Repository</string>
     <string name="home_view_reset">Reset</string>
-    <string name="home_view_show">Show</string>
     <string name="home_view_sort">Sort</string>
     <string name="home_view_status">Status</string>
     <string name="home_view_sub_group">Sub-group</string>

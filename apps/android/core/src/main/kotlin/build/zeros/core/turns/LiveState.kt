@@ -2,6 +2,7 @@ package build.zeros.core.turns
 
 import build.zeros.core.asks.PlanResult
 import build.zeros.core.asks.ViewerAsk
+import build.zeros.core.asks.WaitingAsk
 import build.zeros.core.send.SentNames
 import build.zeros.core.trouble.Stopped
 
@@ -33,6 +34,7 @@ public data class LiveState(
     /** The messages that a card above the message field shows instead. */
     val inCards: Set<String> = emptySet(),
     val viewerPlan: ViewerAsk.Review? = null,
+    val pendingPlan: WaitingAsk? = null,
     val planResults: Map<String, PlanResult> = emptyMap(),
 )
 

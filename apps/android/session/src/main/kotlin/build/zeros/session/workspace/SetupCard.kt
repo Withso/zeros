@@ -28,15 +28,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import build.zeros.core.rooms.SetupRun
@@ -65,17 +64,22 @@ public fun SetupCard(
     clock: Clock = Clock.systemDefaultZone(),
     /** What it may take of the screen. */
     place: Modifier = Modifier,
+    content: (@Composable () -> Unit)? = null,
 ) {
     // While the card goes away, it stays as it was.
     var last by remember { mutableStateOf(state) }
     if (state.needsCard) last = state
     AnimatedVisibility(
         visible = state.needsCard,
-        modifier = place.wholeOrNotAtAll(),
+        modifier = place,
         enter = fadeIn() + expandVertically(),
         exit = fadeOut() + shrinkVertically(),
     ) {
-        ZerosCard(modifier, padding = 0.dp) { SetupLine(last, clock, onShow, onRepair) }
+        ZerosCard(modifier, padding = 0.dp) {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                SetupLine(last, clock, onShow, onRepair, content)
+            }
+        }
     }
 }
 
@@ -85,13 +89,25 @@ internal fun RepositorySetups(
     onShow: (String?) -> Unit,
     onRepair: (String?) -> (() -> Unit)?,
     modifier: Modifier,
+    content: (@Composable () -> Unit)? = null,
 ) {
     if (states.isEmpty()) return
     ZerosCard(modifier.padding(bottom = 6.dp), padding = 0.dp) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             for (state in states) {
                 val name = state.run?.repository
-                key(name) { SetupLine(state, Clock.systemDefaultZone(), { onShow(name) }, onRepair(name)) }
+                key(name) {
+                    SetupLine(
+                        state,
+                        Clock.systemDefaultZone(),
+                        { onShow(name) },
+                        onRepair(name),
+                        content.takeIf {
+                            state ==
+                                states.firstOrNull { it.run?.state != SetupRun.State.Running }
+                        },
+                    )
+                }
             }
         }
     }
@@ -103,29 +119,16 @@ private fun SetupLine(
     clock: Clock,
     onShow: () -> Unit,
     onRepair: (() -> Unit)?,
+    content: (@Composable () -> Unit)?,
 ) {
     val run = state.run ?: return
     val mayAct = state.rights?.mayWrite == true
     if (run.state == SetupRun.State.Running) {
         RunningLine(run, state.command, clock, onShow.takeIf { mayAct })
     } else {
-        FailedCard(state, run, clock, mayAct, onShow, onRepair)
+        FailedCard(state, run, clock, mayAct, onShow, onRepair, content)
     }
 }
-
-/**
- * With large letters or a keyboard, what the agent asks can need the whole screen together with the message field. The
- * details of the workspace tell of the setup too, so the card then waits instead of covering the field.
- */
-private fun Modifier.wholeOrNotAtAll(): Modifier =
-    layout { card, room ->
-        val placeable = card.measure(room.copy(maxHeight = Constraints.Infinity))
-        if (placeable.height > room.maxHeight) {
-            layout(room.minWidth, room.minHeight) {}
-        } else {
-            layout(placeable.width, placeable.height) { placeable.place(0, 0) }
-        }
-    }
 
 @Composable
 private fun RunningLine(
@@ -178,19 +181,31 @@ private fun FailedCard(
     mayAct: Boolean,
     onShow: () -> Unit,
     onRepair: (() -> Unit)?,
+    content: (@Composable () -> Unit)?,
 ) {
     val words: @Composable (Modifier) -> Unit = { modifier ->
         Column(modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
-            OneLine(stringResource(run.state.title), color = ZerosColors.redText, style = FailedTitle)
             val failure =
                 when (state.retry) {
                     SetupState.Retry.Asleep -> R.string.workspace_setup_not_awake
                     SetupState.Retry.Failed -> R.string.workspace_setup_retry_failed
                     else -> state.repairFailure
                 }
-            if (failure != null) {
+            val compact =
+                mayAct && run.repository == null && run.state == SetupRun.State.Failed &&
+                    run.reason == null && content == null && failure == null
+            val detail = if (compact) run.caption(state.command, clock) else null
+            OneLine(
+                stringResource(run.state.title),
+                Modifier.semantics { if (detail != null) stateDescription = detail },
+                ZerosColors.redText,
+                FailedTitle,
+            )
+            if (content != null) {
+                content()
+            } else if (failure != null) {
                 SetupCaption(run, stringResource(failure), ZerosColors.fg3, CardNote)
-            } else {
+            } else if (!compact) {
                 SetupNote(run, state.command, clock, ZerosColors.fg3, CardNote)
             }
         }

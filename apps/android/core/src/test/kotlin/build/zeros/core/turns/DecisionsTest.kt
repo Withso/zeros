@@ -1,10 +1,14 @@
 package build.zeros.core.turns
 
+import build.zeros.core.asks.AskPhone
+import build.zeros.core.asks.Frames
+import build.zeros.core.asks.Plan
 import build.zeros.core.asks.PlanResult
 import build.zeros.core.chat.Message
 import build.zeros.core.chat.Transcript
 import build.zeros.core.trouble.Stopped
 import build.zeros.core.turns.Entry.Call.Status
+import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -52,11 +56,10 @@ class DecisionsTest {
         fun codexPlan() =
             row("plan", "text", """"role":"agent","text":"# Run stream\n\n1. Look","codexPlanReady":true""")
 
-        fun sketch(state: LiveState = LiveState()): List<String> =
-            reader
-                .read(Transcript(1, messages.size, messages.toList(), opening = null, historyState = null), state)
-                .items
-                .map { it.sketch() }
+        fun items(state: LiveState): List<ChatItem> =
+            reader.read(Transcript(1, messages.size, messages.toList(), null, null), state).items
+
+        fun sketch(state: LiveState = LiveState()): List<String> = items(state).map { it.sketch() }
     }
 
     @Test
@@ -140,6 +143,51 @@ class DecisionsTest {
             }
         }
     }
+
+    @Test
+    fun `one live plan keeps its place while parking and answering overtake history`() =
+        runTest {
+            val phone = AskPhone(this)
+            phone.link.opens()
+            phone.link.asks(Frames.plan("review"))
+            phone.says("ask-0", "plan it")
+            phone.pass()
+            val chat = Saved()
+            chat.person("plan it")
+            val card = phone.front
+            val live = LiveState(pendingPlan = card, showsInBetween = false)
+            val expected = listOf("> plan it", (card.ask as Plan).text)
+            assertEquals(expected, chat.sketch(live.copy(pendingPlan = card.copy(planToolCallId = null))))
+            assertEquals(expected, chat.sketch(live))
+            val key = chat.items(live).last().id
+            assertEquals("tool-plan-review", key)
+
+            fun call(state: String) =
+                chat.row(
+                    key,
+                    "tool",
+                    """"toolCallId":"plan-review","toolKind":"switch_mode","title":"ExitPlanMode",
+                        "rawInput":{"plan":"# Add the change"},$state""",
+                )
+
+            val stamp = """"status":"pending","rawOutput":{"zerosPlanReview":"review"}"""
+            phone.link.ends("review", stamp)
+            phone.pass(AskPhone.MOMENT)
+            val parked = live.copy(pendingPlan = phone.front)
+            assertEquals(Plan.Source.Parked, (phone.front.ask as Plan).source)
+            val missing = chat.sketch(parked)
+            call(""""status":"pending"""")
+            assertEquals(expected, chat.sketch(live))
+            assertEquals(listOf(expected, expected), listOf(missing, chat.sketch(parked)))
+            call(stamp)
+            assertEquals(expected, chat.sketch(parked))
+            assertEquals(key, chat.items(parked).last().id)
+            call(""""status":"completed","rawOutput":{"message":"Approved","zerosPlanReview":"review"}""")
+            val folded = listOf("> plan it", "plan Add the change: Yes")
+            assertEquals(folded, chat.sketch(parked))
+            assertEquals(key, chat.items(parked).last().id)
+            assertEquals(folded, chat.sketch())
+        }
 
     @Test
     fun `a parked review matches its exact reply and a later server outcome wins`() {

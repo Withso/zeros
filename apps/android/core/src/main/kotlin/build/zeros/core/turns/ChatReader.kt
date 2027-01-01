@@ -1,10 +1,13 @@
 package build.zeros.core.turns
 
 import build.zeros.core.asks.AskFrame
+import build.zeros.core.asks.Plan
 import build.zeros.core.asks.PlanResult
+import build.zeros.core.asks.ViewerAsk
 import build.zeros.core.chat.Message
 import build.zeros.core.chat.Transcript
 import build.zeros.core.chat.TurnOpening
+import build.zeros.core.markdown.blocksOf
 
 /**
  * Makes what the screen shows from the saved messages of one session. It keeps what it read, so that a new page costs
@@ -87,11 +90,17 @@ public class ChatReader {
         val next = HashMap<String, Kept<Message>>()
         // From the end, so that what the person wrote after a message is known already.
         var reply: Message? = null
+        val plan = state.pendingPlan?.ask as? Plan
+        val callId = state.pendingPlan?.planToolCallId
+        var pending = state.viewerPlan
         for (message in transcript.messages.asReversed()) {
             val previous = kept[message.id]?.takeIf { it.source == message }
             val entry = previous?.row?.entry ?: entryOf(message)
             val review = (entry as? Entry.Call)?.rawOutput.fields?.words(AskFrame.PLAN_REVIEW)
             val key = if (review == null) message.id else AskFrame.PERMISSION + review
+            if (plan != null && pending == null && plan.matches(entry, review, callId)) {
+                pending = ViewerAsk.Review(message.id, plan.text)
+            }
             val result = state.planResults[key]
             val current =
                 previous?.takeIf { it.holds(reply, result) }
@@ -106,6 +115,26 @@ public class ChatReader {
                 keptOpening?.takeIf { it.source == opening } ?: Kept(opening, Row(entryOf(opening)))
             }
         val rows = transcript.messages.map { next.getValue(it.id).row }
-        return pages.read(rows, keptOpening?.row, transcript.isComplete, state)
+        val live = if (pending == state.viewerPlan) state else state.copy(viewerPlan = pending)
+        val page = pages.read(rows, keptOpening?.row, transcript.isComplete, live)
+        // The link can request and even park a plan before its tool row arrives.
+        if (pending != null || plan == null || plan.text.isBlank()) return page
+        if (plan.source != Plan.Source.Live && callId == null) return page
+        val id = callId?.let { "tool-$it" } ?: plan.id
+        if (id in next) return page
+        val body = Said(id, plan.text, blocksOf(plan.text), rows.lastOrNull()?.entry?.at ?: 0L)
+        return page.copy(items = page.items + body)
     }
+
+    private fun Plan.matches(
+        entry: Entry,
+        review: String?,
+        callId: String?,
+    ): Boolean =
+        when {
+            source == Plan.Source.Codex -> entry is Entry.Words && entry.isPlan && entry.id == messageId
+            entry !is Entry.Call -> false
+            review != null -> AskFrame.PERMISSION + review == id
+            else -> entry.callId == callId
+        }
 }

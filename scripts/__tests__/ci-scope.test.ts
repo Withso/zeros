@@ -521,6 +521,17 @@ describe("CI scope path ownership", () => {
     expect(selectChecks(POLICY, decision)).toContain("composer-full");
   });
 
+  it.each([
+    "apps/desktop/src/engine/drive/reconcile.ts",
+    "apps/desktop/src/engine/__tests__/drive-folders.test.ts",
+  ])("runs Drive on macOS for %s", (file) => {
+    const checks = selectChecks(POLICY, decide([change(file)]));
+    expect(checks).toContain("source-sync-macos");
+    expect(POLICY.checks["source-sync-macos"].commands).toContain(
+      "pnpm exec vitest run apps/desktop/src/engine/__tests__/drive-",
+    );
+  });
+
   it("uses offline web checks and has no deployed Pages probe", () => {
     expect(canonicalJson(POLICY)).not.toContain("check:web-deploy");
     const checks = selectChecks(

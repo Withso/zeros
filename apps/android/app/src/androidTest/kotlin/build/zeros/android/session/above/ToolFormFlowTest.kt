@@ -1,8 +1,11 @@
 package build.zeros.android.session.above
 
 import android.text.format.DateFormat
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -15,6 +18,7 @@ import build.zeros.android.cloud.hasFeature
 import build.zeros.android.cloud.text
 import build.zeros.android.session.workspace.pictureWithDialogs
 import build.zeros.core.WireJson
+import build.zeros.core.home.AccountPlace
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -162,6 +166,42 @@ class ToolFormFlowTest : AboveFlow() {
     }
 
     @Test
+    fun changingTheToolReturnsOnlyTheOrdinaryWordsOnce() {
+        open()
+        app.waitUntil { app.cloud.isConnected(workspace) }
+
+        fun request(host: String) {
+            val frame = """
+                {"type":"AGENT_QUESTION_REQUEST","questionId":"issue","request":{
+                "sessionId":"s","questionId":"issue","nativeRequestId":"f","toolCallId":"mcp-elicitation:f",
+                "source":"native_rpc","blocking":true,"allowDecline":true,"questions":[
+                {"id":"title","prompt":"Title","options":[],"multiSelect":false,"allowOther":true,
+                "preserveFreeText":true,"mcpField":{"label":"Title","type":"string"}},
+                {"id":"code","prompt":"Code","options":[],"multiSelect":false,"allowOther":true,
+                "secret":true,"preserveFreeText":true,"mcpField":{"label":"Code","type":"string"}}],
+                "mcpForm":{"server":"Tracker","host":"$host","message":"File the issue"}}}
+            """
+            compose.runOnIdle { app.cloud.ask(chat, WireJson.parseToJsonElement(frame).jsonObject) }
+            waitFor(hasText("File the issue"))
+            compose.mainClock.advanceTimeBy(700)
+        }
+
+        request("one.example")
+        val fields = compose.onAllNodes(hasSetTextAction())
+        fields[0].performTextReplacement("Crash on start")
+        fields[1].performTextReplacement("Private value")
+        app.closeKeyboard()
+        request("two.example")
+        request("two.example")
+        compose.onNodeWithText("Required").assertIsDisplayed()
+        compose.onNodeWithText("Key or password").assertIsDisplayed()
+        press("Decline")
+        waitUntilGone(hasText("File the issue"))
+        field.assertTextContains("Crash on start")
+        assertEquals(1, answers.size)
+    }
+
+    @Test
     fun onlyOrdinaryWordsReturnWithTheForm() {
         ask(
             """
@@ -174,14 +214,40 @@ class ToolFormFlowTest : AboveFlow() {
         val fields = compose.onAllNodes(hasSetTextAction())
         fields[0].performTextReplacement("Crash on start")
         fields[1].performTextReplacement("Private value")
+        val exposesValue =
+            SemanticsMatcher("exposes hidden input") { node ->
+                node.config.any { "Private value" in it.value.toString() }
+            }
+        compose.onAllNodes(exposesValue, useUnmergedTree = true).assertCountEquals(0)
+        compose.onNodeWithContentDescription("Show the value").assertIsDisplayed()
         compose.waitForIdle()
         app.resetPhone()
         waitFor(hasText(workspace.name))
         open()
         waitFor(hasText("Fill in the issue"))
         compose.onNodeWithText("Crash on start").assertIsDisplayed()
-        compose.onNodeWithText("Private value").assertDoesNotExist()
+        compose.onNodeWithText("Key or password").assertIsDisplayed()
+        compose.onAllNodes(exposesValue, useUnmergedTree = true).assertCountEquals(0)
         assertEquals(0, answers.size)
+        compose.mainClock.advanceTimeBy(700)
+        fields[1].performTextReplacement("Private value")
+        assertEquals(true, sendForm() == listOf("Crash on start", "Private value"))
+        waitFor(hasText("Answered"))
+        checkStoredAnswer()
+        compose.onAllNodes(exposesValue, useUnmergedTree = true).assertCountEquals(0)
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        waitFor(hasText("Answered"))
+        checkStoredAnswer()
+        compose.onAllNodes(exposesValue, useUnmergedTree = true).assertCountEquals(0)
+    }
+
+    private fun checkStoredAnswer() {
+        val home = (app.home.place.value as AccountPlace.Inside).home
+        val history = checkNotNull(home.chats.open(workspace.id, chat.id).displayed).messages
+        assertEquals(true, history.any { "(secret answer hidden)" in it.payload })
+        assertEquals(false, history.any { "Private value" in it.payload })
     }
 
     @Test
@@ -226,7 +292,7 @@ class ToolFormFlowTest : AboveFlow() {
             "mcpField":{"label":"Due date","type":"string","format":"date"}}
         """,
         )
-        compose.onNodeWithText("Choose a date").assertIsDisplayed()
+        compose.onNodeWithText("Optional").assertIsDisplayed()
         val title = compose.onAllNodes(hasSetTextAction())[0]
         title.performTextReplacement("Hi")
         compose.onAllNodes(hasText("Send"))[0].performClick()

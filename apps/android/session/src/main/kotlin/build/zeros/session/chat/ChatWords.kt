@@ -6,6 +6,7 @@ import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.res.stringResource
+import build.zeros.core.changes.ChangedFiles
 import build.zeros.core.turns.Activity
 import build.zeros.core.turns.Count
 import build.zeros.core.turns.Group
@@ -210,9 +211,13 @@ internal fun Resources.words(step: Step): String {
 }
 
 /** The line of a group: "Edited 2 files, ran 1 command". */
-internal fun Resources.words(group: Group): String {
+internal fun Resources.words(
+    group: Group,
+    files: ChangedFiles? = null,
+): String {
+    val counts = if (files == null) group.counts else listOf(Count(Activity.Edited, files.files.size))
     var line = ""
-    group.counts.forEachIndexed { index, count ->
+    counts.forEachIndexed { index, count ->
         val part = words(count, isFirst = index == 0)
         line = if (index == 0) part else getString(R.string.chat_group_join, line, part)
     }

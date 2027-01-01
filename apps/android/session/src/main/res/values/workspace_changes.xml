@@ -4,10 +4,6 @@
         <item quantity="one">%1$d file</item>
         <item quantity="other">%1$d files</item>
     </plurals>
-    <plurals name="workspace_changes_files_changed">
-        <item quantity="one">%1$d file changed</item>
-        <item quantity="other">%1$d files changed</item>
-    </plurals>
 
     <string name="workspace_changes_turn">This turn</string>
     <string name="workspace_changes_branch">Whole branch</string>
@@ -64,7 +60,4 @@
     <string name="workspace_file_renamed">Renamed from %1$s</string>
     <string name="workspace_file_gone">File no longer exists on disk</string>
     <string name="workspace_file_refused">This file can’t be shown</string>
-
-    <!-- "#412 Working rows use the run stream" -->
-    <string name="workspace_turn_pull_request" translatable="false">#%1$d</string>
 </resources>

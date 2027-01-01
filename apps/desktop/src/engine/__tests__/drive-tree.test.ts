@@ -7,7 +7,7 @@ import {
   unlinkSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
+  mkdtempSync, realpathSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -39,7 +39,7 @@ const project = (name: string, originUrl?: string) => {
   return repoRoot;
 };
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "drive-tree-"));
+  root = realpathSync(mkdtempSync(join(tmpdir(), "drive-tree-")));
   setStateRootForTesting(join(root, "data"));
   mkdirSync(join(root, "data/.appdata"), { recursive: true });
   setDrivePlatform("darwin");

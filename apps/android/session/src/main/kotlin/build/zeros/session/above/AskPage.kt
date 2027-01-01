@@ -51,8 +51,8 @@ internal fun AskPage(
                 words = words,
                 onBack = onClose,
                 onCopy = { actions.copy(ask.text) },
-                onAnswer = { actions.answer(ask.id, it) },
-                onRetry = { actions.answerAgain(ask.id) },
+                onAnswer = { actions.answer(waiting, it) },
+                onRetry = { actions.answerAgain(waiting) },
                 session = session,
                 body = body,
             )

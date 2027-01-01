@@ -26,6 +26,7 @@ public data class WaitingAsk(
     /** Since when it is the one in front. A tap right after that was meant for the card before. Null behind another. */
     val shownAt: Instant?,
     val mayAnswer: Boolean = true,
+    internal val planToolCallId: String? = null,
 )
 
 /** How far the answer to an ask is. */

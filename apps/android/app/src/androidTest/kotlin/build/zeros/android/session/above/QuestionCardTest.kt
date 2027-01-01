@@ -119,15 +119,15 @@ class QuestionCardTest {
     @Test
     fun oneAnswer() {
         show(LOADER)
-        for (word in listOf("Which loader should a working row show?", "Run stream · Recommended", "As it is today")) {
+        for (word in listOf("Which loader should a working row show?", "Run stream Recommended", "As it is today")) {
             compose.onNodeWithText(word, substring = true).assertIsDisplayed()
         }
         stage.screenshot("session-045")
-        stage.buttons().assertCountEquals(6)
-        row("Run stream · Recommended").assertIsSelected()
+        stage.buttons().assertCountEquals(5)
+        row("Run stream Recommended").assertIsSelected()
 
         row("Agent puzzle").performClick().assertIsSelected()
-        row("Run stream · Recommended").assertIsNotSelected()
+        row("Run stream Recommended").assertIsNotSelected()
         assertEquals("a tap on an option sends nothing", emptyList<Answer>(), answers)
         stage.press("Send answer")
         assertEquals(listOf(Answer.Picks(mapOf("loader" to Pick(setOf("puzzle"))))), answers)
@@ -153,7 +153,7 @@ class QuestionCardTest {
         row("The start of the app").performClick()
         stage.screenshot("session-046-own-words")
         stage.icon("Remove your words").performClick()
-        compose.onNodeWithText("Type something…").assertIsDisplayed()
+        compose.onNodeWithText("Type something…").assertDoesNotExist()
         stage.press("Send 1 answer")
         assertEquals(listOf(Answer.Picks(mapOf("places" to Pick(setOf("start"))))), answers)
         assertNull(other.words)
@@ -162,7 +162,8 @@ class QuestionCardTest {
     @Test
     fun yourOwnWords() {
         val draft = show(LOADER, typed = OWN)
-        row("Type something…").performClick()
+        compose.onNodeWithText("Type something…").assertDoesNotExist()
+        draft.isWriting = true
         compose.waitForIdle()
         assertTrue(draft.isFolded && draft.takesFieldWords)
         stage.letStand()
@@ -181,7 +182,7 @@ class QuestionCardTest {
         stage.screenshot("session-045-own-words")
         assertEquals("they are there to go on with", OWN, draft.words)
         row(OWN).assertIsSelected()
-        row("Run stream · Recommended").assertIsNotSelected()
+        row("Run stream Recommended").assertIsNotSelected()
         stage.press("Send answer")
         assertEquals(listOf(answer), answers)
 
@@ -415,7 +416,8 @@ class QuestionCardTest {
         val draft = show(LOADER.copy(items = listOf(LOADER.items[0].copy(options = emptyList()))))
         compose.onNodeWithText("Send answer").assertIsNotEnabled()
         stage.screenshot("session-045-no-options")
-        row("Type something…").performClick()
+        compose.onNodeWithText("Type something…").assertDoesNotExist()
+        draft.isWriting = true
         compose.waitForIdle()
         assertTrue(draft.isFolded)
         stage.buttons().assertCountEquals(1)
@@ -434,6 +436,20 @@ class QuestionCardTest {
         assertNull("it was over", drafts.of(LOADER).words)
         val changed = LOADER.copy(items = LOADER.items.map { it.copy(prompt = "Another one?") })
         assertNotSame(drafts.of(LOADER), drafts.of(changed))
+    }
+
+    @Test
+    fun aReplacementExecutionDoesNotInheritAnAnswer() {
+        val drafts = AskDrafts()
+        val first = drafts.of(KEY)
+        show(KEY, first)
+        stage.input().performTextInput(SECRET)
+        val replacement = KEY.copy(executionId = "another")
+        val fresh = drafts.of(replacement)
+        assertNotSame(first, fresh)
+        show(replacement, fresh)
+        compose.onNodeWithText("Enter a value…").assertIsDisplayed()
+        compose.onNodeWithText("Send").assertIsNotEnabled()
     }
 
     @Test

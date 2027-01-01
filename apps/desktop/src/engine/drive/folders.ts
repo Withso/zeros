@@ -1,4 +1,4 @@
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { openZerosDb } from "../db/database";
 import { projectForRoot } from "../db/projects";
@@ -11,7 +11,7 @@ import { runDriveCommand, type DriveCommand } from "./commands";
 import { LocalOrchestrationError, LOCAL_MUTATING_COMMANDS } from "@zeros/protocol/local-orchestration";
 import { DriveError, explanation, Refusal } from "@zeros/protocol/drive/names";
 import { driveGuide } from "./instructions";
-import { lstat } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import { watchFinder } from "./watch";
 import { driveChanged } from "./events";
 import { Reconciler, type Options } from "./reconcile";
@@ -104,7 +104,10 @@ export class DriveFolders {
     const project = projectForRoot(ws.repoRoot);
     if (!project) return;
     const drive = await this.store.project(project.canonicalId, ws.organizationId ?? null);
-    const place = { drive, key: ws.id, root: join(ws.path, relativeDrive), workspace: ws.id };
+    // Follow aliases above the checkout only. The checkout itself and
+    // every component below it still go through the no-follow checks.
+    const parent = await realpath(dirname(ws.path));
+    const place = { drive, key: ws.id, root: join(parent, basename(ws.path), relativeDrive), workspace: ws.id };
     const previous = this.places.get(ws.id);
     if (previous?.root === place.root && previous.drive === drive) return previous;
     this.places.set(ws.id, place);

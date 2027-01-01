@@ -57,6 +57,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import build.zeros.core.changes.ChangedFile
+import build.zeros.core.changes.TurnChanges
 import build.zeros.core.turns.Group
 import build.zeros.core.turns.Step
 import build.zeros.design.ZerosColors
@@ -64,6 +66,8 @@ import build.zeros.design.ZerosSheet
 import build.zeros.design.ZerosWorkingMark
 import build.zeros.design.withShortWords
 import build.zeros.session.R
+import build.zeros.session.workspace.ChangedFileRow
+import build.zeros.session.workspace.ChangedFolderRow
 import build.zeros.design.R as DesignR
 
 /**
@@ -77,11 +81,16 @@ public fun StepSheet(
     onClose: () -> Unit,
     look: StepLook,
     now: () -> Long = System::currentTimeMillis,
+    turn: TurnChanges? = null,
+    onFile: ((TurnChanges, ChangedFile) -> Unit)? = null,
 ) {
     // While the sheet closes, what it showed stays.
     var last by remember { mutableStateOf(group) }
     if (group != null) last = group
     val shown = last
+    var previous by remember { mutableStateOf(turn) }
+    if (group != null) previous = turn
+    val filesOf = previous
     val rows = remember(shown?.steps) { shown?.steps.orEmpty().keyed(Step::id) }
     key(shown?.id) {
         val list = rememberLazyListState()
@@ -96,7 +105,7 @@ public fun StepSheet(
             list.showUnfolded(row.first, row.second.boxes.size)
         }
         val count = rows.sumOf { (key, step) -> if (key in opened) 1 + step.boxes.size else 1 }
-        FollowEnd(list, count, rows)
+        if (shown?.changedTurn == null) FollowEnd(list, count, rows)
         // Once each time it is open, so a sheet that the person pulled down stays there.
         var wasFull by rememberSaveable(group == null) { mutableStateOf(false) }
         if (group != null && !wasFull && rows.any { it.second.state == Step.State.Running }) {
@@ -105,7 +114,22 @@ public fun StepSheet(
                 raises++
             }
         }
-        ZerosSheet(group, { words(it) }, onClose, list, raises = raises) {
+        ZerosSheet(group, { words(it, filesOf?.files) }, onClose, list, raises = raises) {
+            if (filesOf != null) {
+                for (folder in filesOf.files.folders) {
+                    if (folder.path.isNotEmpty()) item { ChangedFolderRow(folder.path) }
+                    items(folder.files.size) { index ->
+                        val file = folder.files[index]
+                        ChangedFileRow(
+                            file,
+                            onFile?.let { open ->
+                                { open(filesOf, file) }
+                            },
+                            Modifier.heightIn(min = 48.dp),
+                        )
+                    }
+                }
+            }
             steps(rows, opened, look, now) { key ->
                 if (key in opened) {
                     opened -= key

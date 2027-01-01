@@ -48,6 +48,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
@@ -68,7 +69,7 @@ private const val HEADING = "Workspace status"
 private const val QUESTION = "Merge #412 into main?"
 private const val FIX = "Fix checks"
 private const val BUSY = "You can do this when the agent is done."
-private const val BOX = "#412 Working rows use the run stream"
+private const val TURN = "Edited 5 files"
 private const val LINE = "Pull request #412 merged"
 private const val BEHAVIOR = "GET /v1/cloud-v2/organizations/{id}/repository-behavior"
 private const val GITHUB = "POST /v1/cloud-v2/workspaces/{id}/github"
@@ -191,7 +192,7 @@ class PullsAppTest {
     @Test
     fun joinedBackToChatChecksForAnExternalMerge() {
         open()
-        waitFor(BOX)
+        waitFor(TURN)
         button("More").performClick()
         waitFor("Changes, 5")
         tap("Changes, 5")
@@ -201,7 +202,7 @@ class PullsAppTest {
         waitForSession()
         compose.mainClock.advanceTimeBy(5_000)
         text(LINE).assertIsDisplayed()
-        text("Merged").assertIsDisplayed()
+        text(TURN).assertIsDisplayed()
     }
 
     @Test
@@ -234,6 +235,22 @@ class PullsAppTest {
         waitFor("ActivityLead.swift")
         assertEquals(other, request?.text("repository"))
         text("This turn").assertDoesNotExist()
+        assertEquals("release", request?.text("base"))
+        tap("ActivityLead.swift")
+        waitForPart("easing: .desktop,")
+        compose.pressBack()
+        waitFor("ActivityLead.swift")
+        button("More").performClick()
+        tap("Not saved yet")
+        waitFor("2 files · +15 −6")
+        text("This turn").assertDoesNotExist()
+        request = null
+        button("More").performClick()
+        tap("Whole branch")
+        waitFor("ActivityLead.swift")
+        app.waitUntil { request != null }
+        assertEquals(other, request?.text("repository"))
+        assertEquals("release", request?.text("base"))
         compose.pressBack()
         waitFor("#413")
         compose.pressBack()
@@ -507,7 +524,7 @@ class PullsAppTest {
                     addJsonObject {
                         put("repository", running.repository)
                         put("number", 411)
-                        put("mergedAt", checkNotNull(pull.mergedAt).toEpochMilli())
+                        put("mergedAt", checkNotNull(pull.mergedAt).minusMillis(1).toEpochMilli())
                         put("headSha", pull.head)
                     }
                 }
@@ -515,9 +532,9 @@ class PullsAppTest {
             }
         }
         open()
-        waitFor(BOX)
+        waitFor(TURN)
         letTimePass()
-        text("Pull request #411 merged").assertIsDisplayed()
+        text("Pull request #411 merged, $LINE").assertIsDisplayed()
     }
 
     // Looking.
@@ -870,13 +887,13 @@ class PullsAppTest {
         sayAsDrawn(chat)
         becomeReady()
         open()
-        waitFor(BOX)
-        compose.onNode(hasText(BOX) and hasText("Open")).performClick()
+        waitFor(TURN)
+        openPage()
         waitFor("Merge")
         merge()
         waitForSession()
         waitFor(LINE)
-        compose.onNode(hasText(BOX) and hasText("Merged")).assertIsDisplayed()
+        text(TURN).assertIsDisplayed()
 
         app.cloud.say(
             chat,
@@ -885,7 +902,7 @@ class PullsAppTest {
             at = Instant.now().plusSeconds(5),
         )
         waitFor("thanks, archive it tomorrow")
-        assertTrue(top(BOX) < top(LINE) && top(LINE) < top("thanks, archive it tomorrow"))
+        assertTrue(top(TURN) < top(LINE) && top(LINE) < top("thanks, archive it tomorrow"))
         save("line")
         save("session-115-line")
     }
@@ -918,57 +935,171 @@ class PullsAppTest {
         app.cloud.git.endTurn(chat, SampleChanges.redesign)
     }
 
+    private val pillReads = listOf("gh.prGet", "gh.prChecks", "gh.prGet")
+
+    private fun reviewReads() =
+        app.cloud.requests.mapNotNull {
+            when {
+                it.route == GITHUB -> checkNotNull(it.body.text("op"))
+                it.path.endsWith("/github/merged-pulls") -> "merged-pulls"
+                else -> null
+            }
+        }
+
     @Test
-    fun githubMergeAppearsWhenTheAppReturnsWithoutPolling() {
+    fun partialChecksWaitAMinuteButRefreshOnReturn() {
+        github.hidden += SamplePull.ANDROID
         open()
-        waitFor(BOX)
-        val first = count("gh.prGet")
-        letTimePass(180)
-        assertEquals(first, count("gh.prGet"))
+        waitFor("#412 Checks running")
+        val first = reviewReads()
+        letTimePass(59)
+        assertEquals(first, reviewReads())
+        letTimePass(2)
+        val minute = reviewReads()
+        assertEquals(pillReads, minute.drop(first.size))
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        pull.failOnSimulator()
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        waitFor("#412 Checks failed")
+        assertEquals((pillReads + "merged-pulls").sorted(), reviewReads().drop(minute.size).sorted())
+    }
+
+    @Test
+    fun thePopupAloneReadsWhileOpenAndThePillResumesOnReturn() {
+        open()
+        val label = "#412 Checks running"
+        waitFor(label)
+        val initial = reviewReads()
+        tap(label)
+        waitFor(HEADING)
+        waitFor("Checks")
+        val full = pillReads + listOf("gh.prCommits", "gh.prReviews", "gh.prInlineReview")
+        app.waitUntil { reviewReads().size >= initial.size + full.size }
+        val popup = reviewReads()
+        assertEquals(full.sorted(), popup.drop(initial.size).sorted())
+        letTimePass(61)
+        val minute = reviewReads()
+        val checks = List(4) { listOf("gh.prChecks", "gh.prGet") }.flatten()
+        assertEquals((checks + full).sorted(), minute.drop(popup.size).sorted())
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        letTimePass(61)
+        assertEquals(minute, reviewReads())
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        app.waitUntil { reviewReads().size >= minute.size + full.size }
+        waitFor(HEADING)
+        val resumed = reviewReads()
+        assertEquals(full.sorted(), resumed.drop(minute.size).sorted())
+        compose.pressBack()
+        waitWithout(HEADING)
+        val returning = pillReads + "merged-pulls"
+        app.waitUntil { reviewReads().size >= resumed.size + returning.size }
+        waitFor(label)
+        val returned = reviewReads()
+        assertEquals(returning.sorted(), returned.drop(resumed.size).sorted())
+        letTimePass(31)
+        assertEquals(pillReads, reviewReads().drop(returned.size))
+    }
+
+    @Test
+    fun thePillRefreshesAtTurnEndAndOnWorkspaceReports() {
+        open()
+        val chat = running.chats.first()
+        val label = "#412 Checks running"
+        waitFor(label)
+        val first = reviewReads()
+        app.cloud.status(chat, LiveState.Working)
+        waitWithout(label)
+        letTimePass(61)
+        assertEquals(first, reviewReads())
+        pull.failOnSimulator()
+        app.cloud.status(chat, LiveState.Idle)
+        waitFor("#412 Checks failed")
+        assertEquals(pillReads, reviewReads().drop(first.size))
+
+        val failed = reviewReads()
+
+        fun report() {
+            github.open(running, pull)
+            running.fields["repositories"] =
+                buildJsonArray {
+                    addJsonObject {
+                        put("repository", running.repository)
+                        put("github", JsonObject(pull.known() + ("headSha" to JsonPrimitive(pull.head))))
+                    }
+                }
+            app.cloud.change(running)
+        }
+        pull.push()
+        report()
+        waitFor(label)
+        assertEquals(pillReads, reviewReads().drop(failed.size))
+
+        val pushed = reviewReads()
+        pull.draft = true
+        report()
+        waitFor("#412 Draft")
+        assertEquals((pillReads + "merged-pulls").sorted(), reviewReads().drop(pushed.size).sorted())
+    }
+
+    @Test
+    fun githubMergeAppearsWhenTheAppReturnsWithinThePillBudget() {
+        open()
+        waitFor(TURN)
+        waitFor("#412 Checks running")
+        val first = reviewReads()
+        assertEquals((pillReads + "merged-pulls").sorted(), first.sorted())
+        letTimePass(180)
+        val reads = reviewReads().drop(first.size)
+        // The last round can straddle the end of the observation.
+        assertTrue("$reads", reads.size in 15..18)
+        assertEquals(List(6) { pillReads }.flatten().take(reads.size), reads)
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        val stopped = reviewReads()
         pull.merge()
+        letTimePass(180)
+        assertEquals(stopped, reviewReads())
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         waitFor(LINE)
-        waitFor("Merged")
+        text(TURN).assertIsDisplayed()
         save("session-115-foreground")
     }
 
     @Test
     fun githubMergeAppearsWhenTheChatReturns() {
         open()
-        waitFor(BOX)
+        waitFor(TURN)
         compose.pressBack()
         waitForHome()
         pull.merge()
         tap(running.name)
         waitForSession()
         waitFor(LINE)
-        waitFor("Merged")
+        text(TURN).assertIsDisplayed()
         save("session-115-chat")
     }
 
     @Test
     fun githubMergeAppearsWhenTheStreamReturns() {
         open()
-        waitFor(BOX)
+        waitFor(TURN)
         app.cloud.isOnline = false
         letTimePass()
         pull.merge()
         app.cloud.isOnline = true
         letTimePass()
         waitFor(LINE)
-        waitFor("Merged")
+        text(TURN).assertIsDisplayed()
         save("session-115-reconnect")
     }
 
     @Test
     fun aMergeOnTheMacAppearsInTheOpenChat() {
         open()
-        waitFor(BOX)
+        waitFor(TURN)
         text(LINE).assertDoesNotExist()
         mergeOnTheMac()
         waitFor(LINE)
-        waitFor("Merged")
+        text(TURN).assertIsDisplayed()
         assertEquals(0, count("gh.prMerge"))
 
         compose.pressBack()
@@ -983,7 +1114,7 @@ class PullsAppTest {
         mergeOnTheMac()
         open()
         waitFor(LINE)
-        assertTrue(top(BOX) < top(LINE))
+        assertTrue(top(TURN) < top(LINE))
         // The page wasn't opened for it.
         text(HEADING).assertDoesNotExist()
     }

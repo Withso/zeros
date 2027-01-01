@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import build.zeros.core.turns.Asked
+import build.zeros.core.turns.Working
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
@@ -44,6 +45,9 @@ internal class ReadingPlace private constructor(
     constructor(chat: ShownChat) : this(LazyListState(chat.size, END), isFollowing = true, kept = null)
 
     var isFollowing by mutableStateOf(isFollowing)
+        private set
+
+    var quotePadding by mutableIntStateOf(0)
         private set
 
     /** Something came at the end while the person read further up. */
@@ -99,7 +103,15 @@ internal class ReadingPlace private constructor(
         if (last == null) return
         if (last !== next) {
             fresh = if (isFollowing) next.newSince(last) else emptySet()
-            if (!isFollowing && next.lines.lastOrNull()?.item != last.lines.lastOrNull()?.item) hasNews = true
+            if (!isFollowing) {
+                val end = next.lines.lastOrNull()?.item
+                // The same working line can stay below a growing answer.
+                if (end != last.lines.lastOrNull()?.item ||
+                    (end is Working && next.beforeWork() != last.beforeWork())
+                ) {
+                    hasNews = true
+                }
+            }
         }
         if (isFollowing) {
             // A finger that still scrolls holds nothing any more if all of it is gone.
@@ -111,6 +123,8 @@ internal class ReadingPlace private constructor(
             if (!holds) list.requestScrollToItem(index, anchor.offset)
         }
     }
+
+    private fun ShownChat.beforeWork() = lines.getOrNull(lines.lastIndex - 1)?.item
 
     /** Puts more of the lines that are here already into the list. */
     fun showEarlier() {
@@ -152,6 +166,7 @@ internal class ReadingPlace private constructor(
                 isFollowing = seen.toEnd <= near
             }
             last = seen
+            if (seen.isMoving || isFollowing || seen.toEnd > near) quotePadding = 0
             if (isFollowing) {
                 hasNews = false
                 if (!seen.isMoving && seen.toEnd > 0) list.requestScrollToItem(list.layoutInfo.totalItemsCount - 1, END)
@@ -179,6 +194,12 @@ internal class ReadingPlace private constructor(
             snapshotFlow { list.layoutInfo.totalItemsCount }.first { it > chat.size - start }
         }
         list.scrollToItem(line - start + 1)
+    }
+
+    /** The pills can disappear before the field grows, briefly letting the list scroll back to its end. */
+    fun stayForQuote() {
+        if (isFollowing && list.canScrollBackward) quotePadding = list.layoutInfo.afterContentPadding
+        stay()
     }
 
     /** The person wants to see this place, also if it is at the end. */

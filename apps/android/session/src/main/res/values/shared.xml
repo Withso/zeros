@@ -17,4 +17,5 @@
     <string name="chat_text_open_picture">Open</string>
     <string name="chat_text_open_wide">Open wide</string>
     <string name="chat_try_again">Try again</string>
+    <string name="session_optional">Optional</string>
 </resources>

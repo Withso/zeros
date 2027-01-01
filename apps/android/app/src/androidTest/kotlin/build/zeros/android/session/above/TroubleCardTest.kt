@@ -207,10 +207,14 @@ class TroubleCardTest {
     fun workWasLost() {
         val gone = Trouble.WorkLost(NOTHING, Instant.parse("2026-12-24T12:50:00Z"), "lost", listOf(Action.Dismiss))
         val button = "Got it" to Action.Dismiss
-        val words = "What was not pushed before Dec 24, 6:20 PM is gone. The chat is complete."
+        val words =
+            "The workspace was rebuilt. Work that was not pushed before Dec 24, 6:20 PM is gone. The chat is complete."
         frame("128-lost", gone, "Some work was lost", words, button = button)
         show(gone.copy(stoppedAt = null))
-        compose.onNodeWithText("What was not pushed is gone. The chat is complete.").assertIsDisplayed()
+        compose
+            .onNodeWithText(
+                "The workspace was rebuilt. Work that was never pushed is gone. The chat is complete.",
+            ).assertIsDisplayed()
 
         val backup = gone.copy(restored = ServerValue.Known(LostWork.Restored.Earlier))
         val earlier = "This workspace came back from an earlier backup. What was not pushed after "

@@ -16,19 +16,22 @@ import build.zeros.core.asks.WaitingAsk
 
 /**
  * What the person has chosen and written so far, for everything that waits in one session. It lives as long as the
- * session is kept. Only ordinary text of an unanswered form can be restored from disk.
+ * session is kept. Only ordinary fields and partial answers can be restored from disk.
  */
 @Stable
 public class AskDrafts(
     private val saved: (Form) -> Map<String, String> = { emptyMap() },
-    private val giveBack: (String) -> Unit = {},
+    private val restored: (Question) -> Map<String, Pick> = { emptyMap() },
+    private val remember: (Question, Map<String, Pick>) -> Unit = { _, _ -> },
 ) {
     private val questions = HashMap<String, QuestionDraft>()
     private val forms = HashMap<String, FormDraft>()
 
     /** The same one for as long as the question stays the same, also when it comes again after a reconnect. */
     public fun of(ask: Question): QuestionDraft =
-        questions[ask.id]?.takeIf { it.items == ask.items } ?: QuestionDraft(ask).also { questions[ask.id] = it }
+        questions[ask.id]?.takeIf { it.matches(ask) } ?: QuestionDraft(ask, restored(ask), remember).also {
+            questions[ask.id] = it
+        }
 
     public fun of(ask: Form): FormDraft =
         forms[ask.id]?.takeIf { it.matches(ask) } ?: FormDraft(ask, saved(ask)).also { forms[ask.id] = it }
@@ -40,9 +43,15 @@ public class AskDrafts(
 
     /** Forgets the rest, so that a secret goes with its card. */
     public fun keep(waiting: List<WaitingAsk>) {
-        val ids = waiting.mapTo(HashSet()) { it.ask.id }
-        for (id in questions.keys - ids) questions.remove(id)?.unsent()?.let(giveBack)
-        forms.keys.retainAll(ids)
+        val asks = waiting.associate { it.ask.id to it.ask }
+        questions.entries.removeAll { (id, draft) ->
+            val ask = asks[id]
+            ask !is Question || !draft.matches(ask)
+        }
+        forms.entries.removeAll { (id, draft) ->
+            val ask = asks[id]
+            ask !is Form || !draft.matches(ask)
+        }
     }
 }
 
@@ -50,24 +59,51 @@ public class AskDrafts(
 @Stable
 public class QuestionDraft(
     ask: Question,
+    restored: Map<String, Pick> = emptyMap(),
+    private val remember: (Question, Map<String, Pick>) -> Unit = { _, _ -> },
 ) {
+    private val question = ask
+
+    // An earlier secret can only be edited by leaving this page. Count the navigation without copying the secret.
+    internal var revision: Long = 0
+        private set
     internal val items: List<Question.Item> = ask.items
+
+    internal fun matches(ask: Question): Boolean =
+        question == ask.copy(stopsAt = question.stopsAt, skipsAt = question.skipsAt)
+
     private val picks = mutableStateMapOf<String, Pick>().apply { items.forEach { put(it.id, it.first.shareable(it)) } }
 
     private val written = mutableSetOf<String>()
 
-    internal fun submitted() = written.clear()
-
-    internal fun editingInField() {
-        written -= item.id
+    init {
+        for (item in items) {
+            if (item.isSecret) continue
+            val pick = restored[item.id] ?: continue
+            picks[item.id] = pick
+            if (pick.words != null) written += item.id
+        }
     }
 
-    internal fun unsent(): String? =
-        items
-            .filter { !it.isSecret && it.id in written }
-            .mapNotNull { picks[it.id]?.words?.takeIf(String::isNotBlank) }
-            .joinToString("\n")
-            .ifEmpty { null }
+    private fun save() {
+        val partial =
+            items.filterNot { it.isSecret }.mapNotNull { item ->
+                val pick = picks.getValue(item.id)
+                if (item.id !in written && pick.options == item.first.options) return@mapNotNull null
+                item.id to if (item.id in written) pick else pick.copy(words = null)
+            }
+        remember(question, partial.toMap())
+    }
+
+    internal fun submitted() {
+        revision++
+    }
+
+    internal fun editingInField() {
+        revision++
+        written -= item.id
+        save()
+    }
 
     /** Where a secret is written. It stands nowhere else until it is sent. */
     private val secrets =
@@ -104,9 +140,11 @@ public class QuestionDraft(
         if (!takesFieldWords) return null
         val pick = item.write(pick, words.takeIf { it.isNotBlank() || item.takesEmptyWords })
         if (!item.takes(pick)) return null
+        revision++
         picks[item.id] = pick
         written += item.id
         if (isLast) return answer
+        save()
         next()
         isWriting = false
         return null
@@ -126,22 +164,33 @@ public class QuestionDraft(
             if (items.all { it.takes(pick(it)) }) Answer.Picks(items.associate { it.id to pick(it) }) else null
 
     internal fun choose(optionId: String) {
+        revision++
         picks[item.id] = item.tap(pick, optionId).shareable(item)
         if (!item.takesSeveral) secret?.clearText()
+        save()
     }
 
     /** Takes the person's own words back. What is chosen with them stays. */
     internal fun removeWords() {
+        revision++
         picks[item.id] = pick.copy(words = null)
+        written -= item.id
+        save()
     }
 
     /** One item is answered after the other, so the last one never waits for one before. */
     internal fun next() {
-        if (isAnswered && !isLast) page++
+        if (isAnswered && !isLast) {
+            revision++
+            page++
+        }
     }
 
     internal fun back() {
-        if (page > 0) page--
+        if (page > 0) {
+            revision++
+            page--
+        }
     }
 
     private fun pick(item: Question.Item): Pick {

@@ -1,6 +1,7 @@
 package build.zeros.core.rooms
 
 import build.zeros.core.WireJson
+import build.zeros.core.asks.planText
 import build.zeros.core.chat.Message
 import build.zeros.core.transcripts.withoutHandoff
 import kotlinx.serialization.Serializable
@@ -23,6 +24,7 @@ internal data class RoomLine(
     val at: Long? = null,
     /** Newest completed turn already accounted for. Null before the first observation, zero for none. */
     val completedAt: Long? = null,
+    val isPrompt: Boolean = false,
 ) {
     companion object {
         /** From the newest [messages], the oldest first. */
@@ -34,7 +36,15 @@ internal data class RoomLine(
             for (message in messages.asReversed()) {
                 val shown = Shown.of(message) ?: continue
                 val first = newest ?: (message to shown).also { newest = it }
-                if (!shown.isUnfinished) return RoomLine(revision, first.second.text, shown.text, first.first.createdAt)
+                if (!shown.isUnfinished) {
+                    return RoomLine(
+                        revision,
+                        first.second.text,
+                        shown.text,
+                        first.first.createdAt,
+                        isPrompt = first.second.isPrompt,
+                    )
+                }
             }
             return RoomLine(revision, newest?.second?.text, at = (newest?.first ?: messages.lastOrNull())?.createdAt)
         }
@@ -43,6 +53,7 @@ internal data class RoomLine(
     private class Shown(
         val text: String,
         val isUnfinished: Boolean = false,
+        val isPrompt: Boolean = false,
     ) {
         companion object {
             /** Null for what isn't for the person: thoughts, the work of helpers, and notes about the machine. */
@@ -51,12 +62,19 @@ internal data class RoomLine(
                 if (fields.text("display") == "quiet" || !fields.text("parentToolId").isNullOrEmpty()) return null
                 val shown =
                     when (message.kind) {
-                        "text" -> Shown(fields.words().orEmpty())
+                        "text" -> Shown(fields.words().orEmpty(), isPrompt = fields.text("role") == "user")
                         "tool" -> tool(fields)
                         "question" -> Shown(fields.question().orEmpty())
                         else -> null
                     }
-                return shown?.let { Shown(oneLine(it.text), it.isUnfinished) }?.takeIf { it.text.isNotEmpty() }
+                return shown
+                    ?.let {
+                        Shown(
+                            oneLine(it.text),
+                            it.isUnfinished,
+                            it.isPrompt,
+                        )
+                    }?.takeIf { it.text.isNotEmpty() }
             }
 
             private fun JsonObject.words(): String? {
@@ -67,7 +85,10 @@ internal data class RoomLine(
             private fun tool(fields: JsonObject): Shown? {
                 val isUnfinished = fields.text("status") in UNFINISHED
                 val input = fields["rawInput"] as? JsonObject
-                if (fields.text("toolKind") == "switch_mode") return null
+                if (fields.text("toolKind") == "switch_mode") {
+                    val plan = fields.planText?.takeIf { isUnfinished } ?: return null
+                    return plainLines(plan.take(MOST_READ)).firstOrNull()?.let { Shown(it, isUnfinished = true) }
+                }
                 val name =
                     input?.question()
                         ?: input

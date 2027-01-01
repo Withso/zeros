@@ -24,35 +24,53 @@ import ZerosCore
     }
 }
 
-@MainActor struct NewSessionProjectsMenu {
-    let projects: NewSessionProjects
-    let recent: [CloudProject]?
-    let all: () -> Void
-    let images: NewSessionProjectImages
-    let icons: RepositoryIcons?
-    let scale: CGFloat
-
-    func make(title: String, root: Bool) -> UIMenu {
-        let children: [UIMenuElement]
-        if let recent {
-            children = items(recent)
-        } else {
-            // StayingMenuButton replaces this row in the open menu when the directory answers.
-            children = [UIAction(title: String(localized: "Loading…"), attributes: .disabled) { _ in }]
-        }
-        return UIMenu(title: title, subtitle: root ? nil : projects.selected?.name,
-                      image: UIImage(named: "lucide-folder"), identifier: .init("projects"), children: children)
+@MainActor struct NewSessionProjectsMenu: Equatable {
+    private struct Row: Equatable {
+        let id: String
+        let name: String
+        let subtitle: String?
+        let selected: Bool
+        let repository: String?
+        let icon: RepositoryIcons.Icon?
     }
 
-    private func items(_ recent: [CloudProject]) -> [UIMenuElement] {
-        let rows = recent.map { project in
-            let image = project.repositories.first.flatMap { images.image(for: $0.repository, icons: icons, scale: scale) }
-            return UIAction(title: project.name, subtitle: projects.access(project)?.message(for: project),
-                            image: image, state: project.id == projects.selected?.id ? .on : .off) { _ in projects.choose(project) }
+    private let rows: [Row]?
+    private let scale: CGFloat
+
+    init(projects: NewSessionProjects, recent: [CloudProject]?, icons: RepositoryIcons?, scale: CGFloat) {
+        let selected = projects.selected?.id
+        self.scale = recent?.isEmpty == false ? scale : 1
+        rows = recent?.map { project in
+            let repository = project.repositories.first?.repository
+            return Row(id: project.id, name: project.name, subtitle: projects.access(project)?.message(for: project),
+                       selected: project.id == selected, repository: repository, icon: repository.flatMap { icons?.icon(of: $0) })
         }
-        let search = UIAction(title: String(localized: "All projects"), image: UIImage(systemName: "magnifyingglass")) { _ in all() }
-        if rows.isEmpty { return [search] }
-        return [UIMenu(identifier: .init("recent"), options: .displayInline, children: rows), search]
+    }
+
+    func make(title: String, subtitle: String?, images: NewSessionProjectImages, icons: RepositoryIcons?,
+              actions: NewSessionMenu.Actions) -> UIMenu {
+        var children: [UIMenuElement] = []
+        if let rows {
+            let items = rows.map { row in
+                let image = row.repository.flatMap { images.image(for: $0, icons: icons, scale: scale) }
+                return UIAction(title: row.name, subtitle: row.subtitle, image: image,
+                                identifier: .init("session.project.\(row.id)"), state: row.selected ? .on : .off) { [id = row.id] _ in
+                    guard let menu = actions.latest, let project = menu.recent?.first(where: { $0.id == id }) else { return }
+                    menu.projects.choose(project)
+                }
+            }
+            if !items.isEmpty {
+                children.append(UIMenu(identifier: .init("recent"), options: .displayInline, children: items))
+            }
+            children.append(UIAction(title: String(localized: "All projects"), image: UIImage(systemName: "magnifyingglass"),
+                                     identifier: .init("session.projects.all")) { _ in actions.latest?.pickProject() })
+        } else {
+            // StayingMenuButton replaces this row in the open menu when the directory answers.
+            children.append(UIAction(title: String(localized: "Loading…"), identifier: .init("session.projects.loading"),
+                                     attributes: .disabled) { _ in })
+        }
+        return UIMenu(title: title, subtitle: subtitle, image: UIImage(named: "lucide-folder"),
+                      identifier: .init("projects"), children: children)
     }
 }
 

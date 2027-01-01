@@ -8,8 +8,10 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
@@ -19,6 +21,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
@@ -88,6 +91,8 @@ class ChatFlowTest {
     fun joinedSleepingTaskSurvivesAColdStart() {
         open(SampleMessages.runningTask())
         app.cloud.background(chat, listOf(SampleTask("preview", "pnpm dev", "ready")))
+        waitFor("1 task")
+        compose.onNodeWithText("1 task").performClick()
         waitFor("pnpm dev")
         app.cloud.sleep(workspace)
         waitFor("The workspace is asleep")
@@ -96,6 +101,8 @@ class ChatFlowTest {
         compose.onNodeWithText(workspace.name).performClick()
         waitFor(LAST)
         compose.mainClock.advanceTimeBy(5_000)
+        waitFor("1 task")
+        compose.onNodeWithText("1 task").performClick()
         text("The workspace is asleep").assertIsDisplayed()
         compose.onNodeWithText("Start").performClick()
         app.waitUntil { app.cloud.requests.any { it.path.endsWith("/start") } }
@@ -141,7 +148,9 @@ class ChatFlowTest {
     @Test
     fun sessionExtrasOpensTheRecordedChangeAndComesBackToItsStep() {
         open()
-        text("Edited 2 files").performClick()
+        text("Edited 5 files").performClick()
+        waitFor("ActivityLead.swift")
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Edited ActivityLead.swift"))
         waitFor("Edited ActivityLead.swift")
         text("Edited ActivityLead.swift").performClick()
         waitFor("Change")
@@ -166,6 +175,8 @@ class ChatFlowTest {
     fun sessionExtrasStartFromBackgroundWorkSendsNothing() {
         open()
         app.cloud.background(chat, listOf(SampleTask("preview", "pnpm dev", "ready")))
+        waitFor("1 task")
+        compose.onNodeWithText("1 task").performClick()
         waitFor("pnpm dev")
         app.cloud.sleep(workspace)
         waitFor("Asleep")
@@ -184,6 +195,8 @@ class ChatFlowTest {
     fun sessionExtrasAWorkspaceCanSleepWhileReadingTaskOutput() {
         open()
         app.cloud.background(chat, listOf(SampleTask("preview", "pnpm dev", "ready in 612 ms")))
+        waitFor("1 task")
+        compose.onNodeWithText("1 task").performClick()
         waitFor("pnpm dev")
         text("pnpm dev").performClick()
         waitFor("ready in 612 ms")
@@ -207,7 +220,9 @@ class ChatFlowTest {
     fun aGroupOpensItsStepsAndAStepWhatItDid() {
         open()
         save("001-flow")
-        text("Edited 2 files").performClick()
+        text("Edited 5 files").performClick()
+        waitFor("ActivityLead.swift")
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Edited ActivityLead.swift"))
         waitFor("Edited ActivityLead.swift")
         save("032-flow")
         text("Edited ActivityLead.swift").performClick()
@@ -279,6 +294,8 @@ class ChatFlowTest {
     fun aTaskInTheBackgroundTellsWhatItPrintsUntilItIsStopped() {
         open()
         app.cloud.background(chat, listOf(SampleTask("preview", "pnpm dev", "ready in 612 ms\n")))
+        waitFor("1 task")
+        compose.onNodeWithText("1 task").performClick()
         waitFor("pnpm dev")
         save("041-flow")
         text("pnpm dev").performClick()
@@ -350,14 +367,39 @@ class ChatFlowTest {
 
     @Test
     fun aStepThatFailedSaysWhy() {
-        open(SampleMessages.failing("pnpm lint", "Run the lint check", "waiting was never used"))
-        waitFor("Ran 1 command (1 failed)")
-        text("Ran 1 command (1 failed)").performClick()
-        waitFor("Ran the lint check")
-        text("Ran the lint check").performClick()
-        waitFor("waiting was never used")
-        text("Error").assertIsDisplayed()
+        open(failedLint())
+        val summary = "Edited 5 files (1 failed)"
+        waitFor(summary)
+        compose.onNode(hasText(summary) and hasText("+149 −105")).assertIsDisplayed().performClick()
+        waitFor("ActivityLead.swift")
+        compose.onNodeWithContentDescription("Show more").performSemanticsAction(SemanticsActions.Expand)
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Ran the lint check"))
+        checkFailedLint(summary)
         save("035-flow")
+    }
+
+    @Test
+    fun aStepThatFailedWithoutFileChangesKeepsTheCommandCount() {
+        open(SampleMessages.person("Check the code"), failedLint())
+        val summary = "Ran 1 command (1 failed)"
+        waitFor(summary)
+        text(summary).assertIsDisplayed().performClick()
+        checkFailedLint(summary)
+        save("failed-command")
+    }
+
+    private fun failedLint() = SampleMessages.failing("pnpm lint", "Run the lint check", "waiting was never used")
+
+    private fun checkFailedLint(summary: String) {
+        waitFor("Ran the lint check")
+        compose.onNode(hasText(summary) and isHeading()).assertIsDisplayed()
+        val step = hasText("Ran the lint check") and hasContentDescription("Failed")
+        compose.onNode(step).assertIsDisplayed().performClick()
+        waitFor("waiting was never used")
+        text("pnpm lint").assertIsDisplayed()
+        text("Error").assertIsDisplayed()
+        text("waiting was never used").assertIsDisplayed()
+        text("exit 1").assertIsDisplayed()
     }
 
     @Test
