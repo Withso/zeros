@@ -55,25 +55,30 @@ import Testing
         #expect(interrupted.card == .ask && interrupted.items.map(\.form) == [.small])
     }
 
+    private func fit(_ width: CGFloat, _ first: CGFloat, _ full: CGFloat, words: CGFloat, arrow: Bool = true) -> SessionPillFit? {
+        let view = SessionPillChoices(slots: [.background, .pullRequest], arrow: arrow, canWake: false, numbered: false) { slot, fit in
+            let helper: CGFloat = fit == .compact ? 80 : first
+            Color.clear.frame(width: slot == .background ? helper : fit == .full ? full : words, height: CGFloat(44 + fit.rawValue))
+        }
+        let host = UIHostingController(rootView: view.environment(\.dynamicTypeSize, .large))
+        let height = host.sizeThatFits(in: CGSize(width: width, height: 200)).height
+        return SessionPillFit(rawValue: Int(height) - 44)
+    }
+
     @Test func aPairKeepsItsWordsUntilTheGlassWouldRunIntoTheArrow() {
-        let pair = SessionPillRow(arrow: true)
-        #expect(pair.widths([92, 174], in: 326) == [92, 174])
-        #expect(pair.widths([92, 174], in: 320) == [92, 168])
-        #expect(pair.widths([180, 200], in: 320) == [130, 130])
-        #expect(pair.widths([190, 88], in: 320) == [172, 88])
-        #expect(pair.widths([300], in: 320) == [268])
-        #expect(SessionPillRow(arrow: false).widths([92, 174], in: 320) == [92, 174])
+        #expect(fit(326, 92, 174, words: 174) == .full)
+        #expect(fit(320, 92, 174, words: 174) == .first)
+        #expect(fit(320, 180, 200, words: 200) == .first)
+        #expect(fit(320, 190, 88, words: 88) == .first)
+        #expect(fit(320, 300, 88, words: 88) == .compact)
+        #expect(fit(320, 92, 174, words: 174, arrow: false) == .full)
     }
 
     @Test func bothTotalsGiveWayBeforeTheFirstLabelShrinks() {
-        let row = SessionPillRow(arrow: true)
-        func fitted(_ full: [CGFloat], _ words: CGFloat) -> [CGFloat] {
-            row.widths(row.naturalWidth(full) <= 360 ? full : [full[0], words], in: 360)
-        }
-        #expect(fitted([162, 206], 137) == [162, 137])
-        #expect(fitted([162, 206], 200) == [150, 150])
-        #expect(fitted([110, 214], 170) == [110, 170])
-        #expect(fitted([110, 190], 120) == [110, 190])
+        #expect(fit(360, 162, 206, words: 137) == .words)
+        #expect(fit(360, 162, 206, words: 200) == .first)
+        #expect(fit(360, 110, 214, words: 170) == .words)
+        #expect(fit(360, 110, 190, words: 120) == .full)
     }
 
     @Test func fittedPairsDropTotalsThenShortenWakeThenShowOnlyTheNumber() {
@@ -108,6 +113,25 @@ import Testing
         let host = UIHostingController(rootView: view.environment(\.dynamicTypeSize, .large))
         for (width, fit) in [(388, SessionPillFit.full), (318, .words), (317, .number), (197, .first), (388, .full)] {
             #expect(host.sizeThatFits(in: CGSize(width: CGFloat(width), height: 200)).height == CGFloat(44 + fit.rawValue))
+        }
+    }
+
+    @Test func theLargestPairGivesWayOnlyWhenTheSecondPillCannotFit() {
+        func height(_ width: CGFloat, arrow: Bool, numbered: Bool) -> CGFloat {
+            let view = SessionPillChoices(slots: [.background, .pullRequest], arrow: arrow, canWake: false, numbered: numbered) { slot, fit in
+                let status: CGFloat = fit == .full ? 370 : fit == .number ? 112 : 132
+                let first: CGFloat = fit == .compact ? 80 : 202
+                Color.clear.frame(width: slot == .background ? first : status, height: CGFloat(68 + fit.rawValue))
+            }
+            let host = UIHostingController(rootView: view.environment(\.dynamicTypeSize, .accessibility5))
+            return host.sizeThatFits(in: CGSize(width: width, height: 200)).height
+        }
+        for (width, arrow, numbered, fit) in [
+            (374, false, false, SessionPillFit.words), (394, true, false, .words), (393, true, false, .first),
+            (374, true, false, .first), (374, true, true, .number), (373, true, true, .first),
+            (254, true, false, .first), (253, true, false, .compact), (374, false, false, .words),
+        ] {
+            #expect(height(CGFloat(width), arrow: arrow, numbered: numbered) == CGFloat(68 + fit.rawValue))
         }
     }
 

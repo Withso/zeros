@@ -266,10 +266,11 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
         #expect(work.stage == .merged)
     }
 
-    @Test(arguments: ["headSha", "baseSha", "baseBranch", "number", "permission", "unchanged"])
+    @Test(arguments: ["headSha", "baseSha", "baseBranch", "number", "permission", "conflict", "unchanged"])
     func readyRequiresTheSameDraftAndPermission(_ change: String) async throws {
         let draft = pull(["state": "draft"])
-        let fresh = pull(["state": "draft", change: change == "number" ? 8 : "different"])
+        let fresh = change == "conflict" ? pull(["state": "draft", "mergeableState": "dirty", "isMergeable": false])
+            : pull(["state": "draft", change: change == "number" ? 8 : "different"])
         let server = GithubScript(["gh.prSync": [draft], "gh.prGet": [draft, draft, fresh], "gh.prChecks": [["checks": []]],
                                    "gh.prMarkReady": [pull()]], authority: [
             "repositoryId": "1", "repository": "example/api", "branch": "topic", "baseBranch": "main",
@@ -699,6 +700,32 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
         #expect(work.pulls.map(\.stage) == [.failed(1), .conflicts])
         #expect(work.pull?.repository == "example/api" && work.pull?.number == 8)
         #expect(work.orderedPulls.map(\.number) == [8, 7])
+    }
+
+    @Test func aConflictedDraftComesBeforeFailedChecksUntilItIsClean() async throws {
+        let row = try await document(["repositories": [
+            ["repository": "example/app", "checkoutPath": "/workspace/app", "branch": "topic", "baseBranch": "main"],
+            ["repository": "example/api", "checkoutPath": "/workspace/api", "branch": "topic", "baseBranch": "trunk"],
+        ]])
+        let failed: CloudJSONValue = ["number": 7, "state": "ready", "headSha": "aaa", "baseSha": "bbb", "mergeableState": "blocked"]
+        let dirty: CloudJSONValue = ["number": 8, "state": "draft", "headSha": "ccc", "baseSha": "ddd", "canMerge": true,
+                                     "mergeableState": "dirty", "isMergeable": false]
+        let clean: CloudJSONValue = ["number": 8, "state": "draft", "headSha": "eee", "baseSha": "ddd", "canMerge": true,
+                                     "mergeableState": "clean", "isMergeable": true]
+        let checks: CloudJSONValue = ["checks": [["name": "Tests", "status": "completed", "conclusion": "failure", "required": true]]]
+        let server = GithubScript(["gh.prSync": [failed, dirty], "gh.prGet": [failed, failed, dirty, dirty, clean, clean], "gh.prChecks": [checks]])
+        let work = WorkspaceWork(workspace: place, transport: server, now: Date.init, saved: nil, saves: SerialSaves(),
+                                 document: { row }, mayReadGit: { true }, ask: { _, _ in throw ShellError.missingFixture })
+        for pull in work.pulls { await pull.read() }
+        let draft = try #require(work.pulls.last)
+        #expect(work.pulls.map(\.stage) == [.failed(1), .conflicts])
+        #expect(work.pull === draft && work.orderedPulls.map(\.number) == [8, 7])
+        let face = SessionPullRequestFace.of(try #require(draft.stage), number: draft.number, base: "trunk")
+        #expect(face.step == .resolve && face.tone == .bad)
+        #expect(face.offering { _ in false }.step == nil)
+        await draft.read(again: true)
+        #expect(draft.stage == .draft && draft.pull?.canMerge == true && !draft.missed)
+        #expect(work.pull?.number == 7 && work.orderedPulls.map(\.number) == [7, 8])
     }
 
     @Test func closedRepositoriesComeBeforeReadyOnesAndKeepTheirOrder() async throws {

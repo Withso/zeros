@@ -21,6 +21,14 @@ extension SessionModel {
 /// The repository’s setup in a workspace that was just made: that it runs, with its time, or that it failed.
 struct SessionSetupLine: SessionDockCard {
     let model: SessionModel
+    private let compact: Bool
+
+    init(model: SessionModel) { self.init(model: model, compact: false) }
+
+    init(model: SessionModel, compact: Bool) {
+        self.model = model
+        self.compact = compact
+    }
 
     static func isShown(_ model: SessionModel) -> Bool { model.setupStage != nil }
 
@@ -38,12 +46,14 @@ struct SessionSetupLine: SessionDockCard {
             HStack(spacing: 6) {
                 RunStream(phase: 0, since: model.animatesDock && model.backgroundRows.isEmpty ? since : nil, side: 14)
                 Text("Setup")
-                TimelineView(.periodic(from: since, by: 1)) { context in
-                    let elapsed = Duration.seconds(max(0, context.date.timeIntervalSince(since).rounded(.down)))
-                    Text(elapsed, format: .time(pattern: elapsed < .seconds(3_600) ? .minuteSecond : .hourMinuteSecond))
-                        .boardFont(15, design: .monospaced).foregroundStyle(ZerosColor.secondary)
+                if !compact {
+                    TimelineView(.periodic(from: since, by: 1)) { context in
+                        let elapsed = Duration.seconds(max(0, context.date.timeIntervalSince(since).rounded(.down)))
+                        Text(elapsed, format: .time(pattern: elapsed < .seconds(3_600) ? .minuteSecond : .hourMinuteSecond))
+                            .boardFont(15, design: .monospaced).foregroundStyle(ZerosColor.secondary)
+                    }
+                    .accessibilityHidden(true)
                 }
-                .accessibilityHidden(true)
             }
         }
         .buttonStyle(SessionPillStyle())

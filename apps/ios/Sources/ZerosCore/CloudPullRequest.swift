@@ -57,8 +57,8 @@ public struct CloudGithubCall: Encodable, Equatable, Sendable {
     }
 
     public static func markReady(_ pull: CloudPullRequest, expected: CloudGithubAuthority, repository: String? = nil) -> Self? {
-        guard let head = pull.headSha, !head.isEmpty, let base = pull.baseSha, !base.isEmpty, pull.state == .known(.draft), !pull.isMerged,
-              pull.canMerge == true, expected.complete else { return nil }
+        guard let head = pull.headSha, !head.isEmpty, let base = pull.baseSha, !base.isEmpty, pull.state == .known(.draft),
+              PullRequestStage.of(pull, checks: nil) == .draft, pull.canMerge == true, expected.complete else { return nil }
         if let repository, expected.fields["repository"] != .string(repository) { return nil }
         return Self(op: .markReady, params: Params(prNumber: pull.number, headSha: head, baseSha: base),
                     expected: expected, repository: repository)
@@ -242,9 +242,9 @@ public enum PullRequestStage: Equatable, Sendable {
         if pull.isMerged { return .merged }
         if pull.isClosed { return .closed }
         guard let merge = pull.mergeableState?.lowercased() else { return pull.state == .known(.draft) ? .draft : .open }
-        if pull.state == .known(.draft) || merge == "draft" { return .draft }
-        // A conflict needs resolving even with auto-merge enabled and failing checks.
+        // GitHub reports conflicts independently of draft status, auto-merge and checks.
         if merge == "dirty" { return .conflicts }
+        if pull.state == .known(.draft) || merge == "draft" { return .draft }
         if let queue = pull.mergeQueue { return .queued(position: queue.position) }
 
         let rows = checks?.checks ?? []

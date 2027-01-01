@@ -123,7 +123,10 @@ struct SessionPullRequestPill: SessionDockCard {
         HStack(spacing: 6) {
             if let number = status.number {
                 Image(face.icon).font(.system(size: 15)).foregroundStyle(status.tone.color).accessibilityHidden(true)
-                Text(verbatim: fit == .number ? "#\(number)" : "#\(number) " + status.words)
+                Text(verbatim: fit == .number || fit == .compact ? "#\(number)" : "#\(number) " + status.words)
+            } else if fit == .compact, let count = model.changedFiles {
+                Image("lucide-file-text").font(.system(size: 15)).accessibilityHidden(true)
+                Text(verbatim: count.formatted())
             } else {
                 Text(verbatim: status.words)
             }

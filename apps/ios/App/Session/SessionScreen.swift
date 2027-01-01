@@ -1,6 +1,17 @@
 import SwiftUI
 import ZerosCore
 
+private struct SessionLoaderMoves: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    var sessionLoaderMoves: Bool {
+        get { self[SessionLoaderMoves.self] }
+        set { self[SessionLoaderMoves.self] = newValue }
+    }
+}
+
 /// One open session: the chat, which runs under Apple's glass at the top and the bottom, one line of notice under the
 /// title, and the message field with one card or one row of pills above it.
 struct SessionScreen: View {
@@ -44,6 +55,7 @@ struct SessionScreen: View {
         // One view around whatever the chat shows. Without it all that follows belongs to each of its states, and the message
         // field is made again, without its keyboard, when the chat was read.
         ZStack { SessionTimeline(model: model) }
+            .environment(\.sessionLoaderMoves, model.movesChatLoader)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // iOS 27 draws a lighter band with a line under the bar otherwise.
             .scrollEdgeEffectStyle(.soft, for: .top)
@@ -113,7 +125,10 @@ struct SessionScreen: View {
         let gap = showsField && !model.field.voice.active ? model.field.gap(safeBottom) : BottomGap.of(safeBottom)
         return VStack(spacing: 0) {
             // The field takes the whole height while it is large.
-            if !showsField || !model.field.isFull { SessionDock(model: model) }
+            if !showsField || !model.field.isFull {
+                SessionDock(model: model)
+                    .environment(\.sessionLoaderMoves, model.movesQueueLoader)
+            }
             if showsField { SessionComposer(model: model) }
         }
         .padding(.horizontal, model.fieldIsOpen ? SessionMetrics.dockMarginWriting : SessionMetrics.dockMargin)

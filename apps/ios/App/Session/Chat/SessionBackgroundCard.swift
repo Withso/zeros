@@ -3,10 +3,12 @@ import SwiftUI
 struct SessionBackgroundPill: View {
     let rows: SessionBackgroundRows
     let moving: Bool
+    let compact: Bool
     let open: () -> Void
     @State private var since = Date()
 
     private var words: String {
+        if compact { return (rows.agents.count + rows.tasks.count).formatted() }
         var parts: [String] = []
         if !rows.agents.isEmpty { parts.append(sessionCounted("^[\(rows.agents.count) agent](inflect: true)")) }
         if !rows.tasks.isEmpty { parts.append(sessionCounted("^[\(rows.tasks.count) task](inflect: true)")) }

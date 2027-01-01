@@ -35,6 +35,16 @@ struct PullRequestStageTests {
         #expect(PullRequestStage.merged.isFinal && PullRequestStage.closed.isFinal && !PullRequestStage.blocked.isFinal)
     }
 
+    @Test func conflictsComeBeforeDraftButNotBeforeClosedOrMerged() throws {
+        let failed = try checks(run("Tests", "completed", "failure", required: true), failed: 1)
+        let draft = try pull("dirty", state: "draft", ["isMergeable": false])
+        #expect(PullRequestStage.of(draft, checks: nil) == .conflicts)
+        #expect(PullRequestStage.of(draft, checks: failed) == .conflicts)
+        #expect(PullRequestStage.of(try pull("dirty", state: "closed"), checks: failed) == .closed)
+        #expect(PullRequestStage.of(try pull("dirty", state: "merged"), checks: failed) == .merged)
+        #expect(PullRequestStage.of(try pull("blocked", state: "draft"), checks: failed) == .draft)
+    }
+
     @Test func aDraftIsADraftHoweverGitHubSaysIt() throws {
         #expect(PullRequestStage.of(try pull("blocked", state: "draft"), checks: nil) == .draft)
         #expect(PullRequestStage.of(try pull("draft"), checks: nil) == .draft)
@@ -188,6 +198,9 @@ struct PullRequestCallTests {
         #expect(try json(call) == ["op": "gh.prMarkReady", "repository": "example/api", "expected": receipt,
                                    "params": ["prNumber": 7, "headSha": "a", "baseSha": "b"]])
         #expect(CloudGithubCall.markReady(draft, expected: authority, repository: "example/web") == nil)
+        let dirty: CloudPullRequest = try (["number": 7, "state": "draft", "headSha": "a", "baseSha": "b", "canMerge": true,
+                                           "mergeableState": "dirty", "isMergeable": false] as CloudJSONValue).decoded()
+        #expect(CloudGithubCall.markReady(dirty, expected: authority) == nil)
         let partial: CloudGithubAuthority = try (["repositoryId": "1"] as CloudJSONValue).decoded()
         #expect(CloudGithubCall.markReady(draft, expected: partial) == nil)
     }

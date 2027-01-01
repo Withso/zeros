@@ -68,19 +68,38 @@ final class SessionDockFlowTests: SessionLaunchCase {
                 XCTAssertGreaterThan(status.frame.width, 145, "Both counts fit beside the file count")
             }
         }
+        let first = agents.frame, second = status.frame
+        XCTAssertEqual(first.height, second.height, accuracy: 1)
         shoot(app, name, settled: status)
         app.swipeDown()
         let jump = app.buttons["jump-latest"]
         XCTAssertTrue(jump.waitForExistence(timeout: 5))
         waitUntilStill(jump)
-        checkPair(app, agents, status, large: large, scrolled: true)
-        XCTAssertEqual(status.value as? String, value)
+        XCTAssertTrue(agents.isShown && agents.isEnabled && jump.isShown && jump.isEnabled)
         XCTAssertEqual(agents.label, "2 background agents")
-        if review { XCTAssertEqual(status.label, "Waiting for review, number 12") }
-        if !large { XCTAssertGreaterThan(agents.frame.width, 100) }
+        XCTAssertEqual(agents.frame.height, first.height, accuracy: 1)
+        XCTAssertEqual(agents.frame.width, first.width, accuracy: 1)
+        XCTAssertEqual(agents.frame.midY, jump.frame.midY, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(jump.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(jump.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(jump.frame.minX - agents.frame.maxX, 7)
+        // At the largest size the files pill already has no totals to give up.
+        if large && !review && first.width + 8 + second.width + 8 > jump.frame.minX - 14 {
+            XCTAssertTrue(status.waitForNonExistence(timeout: 5))
+        } else {
+            checkPair(app, agents, status, large: large, scrolled: true)
+            XCTAssertEqual(status.frame.height, second.height, accuracy: 1)
+            XCTAssertEqual(status.value as? String, value)
+            if review { XCTAssertEqual(status.label, "Waiting for review, number 12") }
+            if !large { XCTAssertGreaterThan(agents.frame.width, 100) }
+        }
         shoot(app, name + "-scrolled", settled: jump)
         press(jump)
         XCTAssertTrue(jump.waitForNonExistence(timeout: 5))
+        checkPair(app, agents, status, large: large)
+        XCTAssertEqual(status.value as? String, value)
+        XCTAssertEqual(status.frame.width, second.width, accuracy: 1)
+        XCTAssertEqual(agents.frame.height, first.height, accuracy: 1)
         press(agents)
         let notes = app.buttons["background-notes"], tests = app.buttons["background-examples"]
         XCTAssertTrue(notes.waitForExistence(timeout: 5))

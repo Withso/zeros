@@ -102,6 +102,24 @@ final class SessionPullStateTests: SessionAsksCase {
         return app
     }
 
+    @MainActor func testConflictedDraftOffersResolveInsteadOfReadyForReview() {
+        let app = open("draft-conflicts")
+        let pill = app.buttons["session-pull-request"].firstMatch
+        XCTAssertTrue(eventually(12) { pill.exists && pill.label == "Merge conflicts, number 12" })
+        XCTAssertFalse(app.buttons["session-pull-request-step"].exists)
+        pill.tap()
+        let summary = state(app)
+        XCTAssertTrue(summary.waitForExistence(timeout: 8))
+        XCTAssertTrue((summary.label + (summary.value as? String ?? "")).contains("Merge conflicts"))
+        let resolve = app.buttons["session-pull-request-step"].firstMatch
+        XCTAssertTrue(eventually { resolve.isShown && resolve.isEnabled && resolve.label == "Resolve" })
+        XCTAssertFalse(app.buttons["Ready for review"].exists)
+        resolve.tap()
+        let sent = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'message-text' AND label CONTAINS 'Resolve'"))
+        XCTAssertTrue(sent.firstMatch.waitForExistence(timeout: 12))
+        XCTAssertEqual(sent.count, 1)
+    }
+
     @MainActor func testDraftDescriptionAndReady() {
         let app = status("draft")
         let ready = app.buttons["session-pull-request-step"].firstMatch

@@ -58,6 +58,10 @@ final class SessionModel {
     private var visibleMarks: Set<UUID> = []
     var liveVisible: Bool { !visibleMarks.isEmpty }
 
+    // When the running line scrolls away, its mark moves to the title.
+    var movesChatLoader: Bool { !liveVisible && status(of: key.chatID) != .working }
+    var movesQueueLoader: Bool { movesChatLoader && !store.transcript.loading }
+
     func liveLine(_ id: UUID, visible: Bool) {
         if visible { visibleMarks.insert(id) }
         else { visibleMarks.remove(id) }

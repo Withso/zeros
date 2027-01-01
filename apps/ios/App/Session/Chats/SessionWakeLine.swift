@@ -30,8 +30,9 @@ struct SessionWakeLine: SessionDockCard {
             switch model.wakeStage {
             case .asleep: button
             case .waiting:
-                Text(verbatim: waiting).boardFont(15).foregroundStyle(ZerosColor.secondary)
-                    .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 15).frame(minHeight: 40)
+                Text(verbatim: short ? String(localized: "Waiting") : waiting).boardFont(15).foregroundStyle(ZerosColor.secondary)
+                    .lineLimit(1).fixedSize().accessibilityLabel(Text(verbatim: waiting))
+                    .padding(.horizontal, 15).frame(minHeight: 40)
                     .background { SessionCardGlass(radius: 20) }.frame(minHeight: 44)
                     .accessibilityIdentifier("session-wake-words")
             case .failed:

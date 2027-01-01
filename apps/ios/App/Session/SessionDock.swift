@@ -181,7 +181,7 @@ struct SessionDock: View {
     @ViewBuilder private func pill(_ slot: SessionDockPlan.Slot, _ fit: SessionPillFit) -> some View {
         switch slot {
         case .background:
-            SessionBackgroundPill(rows: model.backgroundRows, moving: model.animatesDock) { opened = .background }
+            SessionBackgroundPill(rows: model.backgroundRows, moving: model.animatesDock, compact: fit == .compact) { opened = .background }
         case .queue:
             if let face = model.desk.queue {
                 Button {
@@ -190,7 +190,8 @@ struct SessionDock: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image("lucide-clock").font(.system(size: 15)).foregroundStyle(ZerosColor.secondary).accessibilityHidden(true)
-                        Text("\(face.count) queued")
+                        if fit == .compact { Text(verbatim: face.count.formatted()) }
+                        else { Text("\(face.count) queued") }
                     }
                 }
                 .buttonStyle(SessionPillStyle())
@@ -203,16 +204,17 @@ struct SessionDock: View {
                 }
                 .accessibilityIdentifier("queue-card")
             }
-        case .setup: SessionSetupLine(model: model)
+        case .setup: SessionSetupLine(model: model, compact: fit == .compact)
         case .limit:
             if let warning = model.desk.hints.warning {
                 Button { model.desk.close(warning) } label: {
                     HStack(spacing: 8) {
-                        ViewThatFits(in: .horizontal) {
-                            Text(verbatim: warning.title).fixedSize()
-                            if case .planUsage(let percent, let weekly) = warning.kind {
-                                if weekly { Text("\(percent)% weekly") } else { Text("\(percent)% of 5h") }
-                            }
+                        if fit == .brief, case .planUsage(let percent, let weekly) = warning.kind {
+                            if weekly { Text("\(percent)% weekly") } else { Text("\(percent)% of 5h") }
+                        } else if fit == .compact, case .planUsage(let percent, _) = warning.kind {
+                            Text(verbatim: percent.formatted(.percent.scale(1)))
+                        } else {
+                            Text(verbatim: warning.title)
                         }
                         Image("lucide-x").font(.footnote).foregroundStyle(ZerosColor.secondary).accessibilityHidden(true)
                     }
