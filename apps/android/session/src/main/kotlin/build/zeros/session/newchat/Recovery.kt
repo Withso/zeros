@@ -28,7 +28,7 @@ internal fun DeskState.withRecovery(
 ): DeskState {
     val problem = trouble.recovery ?: return this
     if (Trouble.Action.NewChat !in problem.actions) return this
-    if (card != AboveCard.Trouble) return this
+    if (card != AboveCard.Trouble || send.rows.isNotEmpty()) return this
     WaitingCard(
         words = "",
         line = stringResource(R.string.chat_cannot_continue),
