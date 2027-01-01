@@ -55,7 +55,7 @@ function fixture(prompts = false, tickets?: Parameters<typeof createCloudV2Worke
   const post = (path: string, payload: Uint8Array, headers: Record<string, string> = {}) => app.request(`/v2/cloud/worker/${path}`, {
     method: "POST", headers: { authorization: `Bearer ${token}`, "x-zeros-worker-boot": bootId, "content-type": "application/json",
       "content-length": String(payload.byteLength), ...headers }, body: payload });
-  return { bootId, token, deps, request, post, notify, cancelWait, pull, outcome,
+  return { w, bootId, token, deps, request, post, notify, cancelWait, pull, outcome,
     revoke: () => { allowed = false; }, revise: (value: string) => { revision = value; } };
 }
 it("accepts only a live delivery reference for first words, with the server's arrival time", async () => {
@@ -1295,4 +1295,31 @@ it("offers the separate stop helper only when enabled and never echoes its grant
   const failure = await f.post("small-backup", payload);
   expect(failure.status).toBe(401);
   expect(await failure.text()).not.toContain("private");
+});
+
+it.each([
+  [false, true, "a worker without Drive support"],
+  [true, false, "a server without a signing key"],
+  [true, true, "a supported worker and configured server"],
+] as const)("gates the Drive configuration for %s / %s (%s)", async (supported, configured) => {
+  const f = fixture(false, configured ? { cloud: vi.fn() } : undefined);
+  f.w.projectId = randomUUID();
+  f.w.privateOwnerUserId = f.w.creatorUserId!;
+  const headers = { "x-zeros-worker-features": supported ? "drive-v1" : "" };
+  for (const response of [
+    await f.request("hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }, headers),
+    await f.request("config", undefined, headers),
+  ]) {
+    expect(response.status).toBe(200);
+    const { config } = (await response.json()) as { config: Record<string, unknown> };
+    if (supported && configured) expect(config.drive).toEqual({ project: f.w.projectId, private: true });
+    else expect(config).not.toHaveProperty("drive");
+  }
+});
+
+it("offers only the project on a machine whose disk can later be shared", async () => {
+  const f = fixture(false, { cloud: vi.fn() });
+  f.w.projectId = randomUUID();
+  const reply = await f.request("config", undefined, { "x-zeros-worker-features": "drive-v1" });
+  expect(await reply.json()).toMatchObject({ config: { drive: { project: f.w.projectId, private: false } } });
 });

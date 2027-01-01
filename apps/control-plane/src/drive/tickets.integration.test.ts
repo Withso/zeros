@@ -207,10 +207,93 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Drive tickets", () => {
     await pool.query(
       `INSERT INTO cloud_v2_workspaces(id,org_id,creator_user_id,project_id,name,repository,branch,base_branch,state,execution_mode,private_owner_user_id)
       VALUES($1,$2,$3,$4,'Fixture','org/x','work','main','running',$5,$6)`,
-      [id, org, me, project, mode, owner],
+      [id, org, me, owner ? mine : project, mode, owner],
     );
-    return { id, creatorUserId: me, projectId: project, organizationId: org };
+    return { id, creatorUserId: me, projectId: owner ? mine : project, organizationId: org };
   };
+  it("retries the real worker ticket route when a shared boot moves from starting to running", async () => {
+    const harness = await import(new URL("../../../drive-rooms/test/harness.ts", import.meta.url).href);
+    const { CloudDrive } = await import(new URL("../../../cloud-worker/src/drive.ts", import.meta.url).href);
+    const { HybridTransport } = await import(
+      new URL("../../../cloud-worker/src/hybrid-transport.ts", import.meta.url).href
+    );
+    const { CloudV2Store } = await import("../cloud/store.js");
+    const { createCloudV2WorkerRoutes } = await import("../cloud/worker-routes.js");
+    const { newCloudV2Token } = await import("../cloud/tokens.js");
+    const { Hono } = await import("hono");
+    const { HttpError } = await import("../authz.js");
+    const { mkdtempSync, writeFileSync, existsSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const root = mkdtempSync(join(tmpdir(), "drive-boot-"));
+    const h = await harness.start();
+    const w = await workspace("active");
+    const tokenFile = join(root, "worker"),
+      token = newCloudV2Token("worker");
+    writeFileSync(tokenFile, token.token, { mode: 0o600 });
+    const api = new Hono();
+    api.onError((error, c) => {
+      if (error instanceof HttpError) return c.json({ error: { code: error.code } }, error.status);
+      throw error;
+    });
+    const tickets = new DriveTickets(pool, {
+      key: Buffer.from(harness.key.secretKey),
+      origin: (await h.url()).replace(/\/$/, ""),
+    });
+    api.route(
+      "/",
+      createCloudV2WorkerRoutes(
+        {
+          store: new CloudV2Store(pool),
+          runtimeSha256: "a".repeat(64),
+          config: async () => {
+            throw Error("unexpected config");
+          },
+          githubToken: async () => {
+            throw Error("unexpected GitHub request");
+          },
+        },
+        tickets,
+      ),
+    );
+    const statuses: number[] = [],
+      lines: string[] = [];
+    const worker = new HybridTransport({
+      apiUrl: "https://local.invalid",
+      workspaceId: w.id,
+      tokenFile,
+      runtimeSha256: "a".repeat(64),
+      fetch: async (url: string, init: RequestInit) => {
+        const response = await api.request(url, init);
+        statuses.push(response.status);
+        return response;
+      },
+    });
+    const d = new CloudDrive(
+      { project, private: false },
+      { workspace: w, workspaceRoot: root, root: join(root, "repo") },
+      join(root, "state"),
+      worker.driveTicket,
+      (line: string) => lines.push(line),
+    );
+    try {
+      await pool.query(
+        "UPDATE cloud_v2_workspaces SET state='starting',worker_boot_id=$2,worker_token_hash=$3 WHERE id=$1",
+        [w.id, worker.bootId, token.hash],
+      );
+      d.start();
+      await expect.poll(() => statuses).toEqual([403]);
+      await pool.query("UPDATE cloud_v2_workspaces SET state='running' WHERE id=$1", [w.id]);
+      await expect.poll(() => existsSync(join(root, ".context/drive/.zeros-drive")), { timeout: 6000 }).toBe(true);
+      expect(statuses).toEqual([403, 200]);
+      expect(lines).toEqual(["[drive] ticket refused (403)"]);
+    } finally {
+      await d.stop();
+      await h.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 20000);
+
   const pending = async () => (await pool.query("SELECT * FROM drive_grants WHERE due_at IS NOT NULL")).rowCount;
   // Confirm the issuer is waiting for our first row before changing the second.
   // A bounded lock wait fails even if a retry would hide a deadlock from the caller.
@@ -310,15 +393,15 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Drive tickets", () => {
   it("lets a workspace become shared before private renewal", async () => {
     const w = await workspace("active", me);
     await race(
-      () => issuer.cloud(w, ask(project, "private")),
-      ["SELECT 1 FROM cloud_projects WHERE id=$1 FOR UPDATE", project],
+      () => issuer.cloud(w, ask(w.projectId, "private")),
+      ["SELECT 1 FROM cloud_projects WHERE id=$1 FOR UPDATE", mine],
       ["UPDATE cloud_v2_workspaces SET private_owner_user_id=NULL WHERE id=$1", w.id],
     );
   });
   it("rechecks private access after waiting for the workspace itself", async () => {
     const w = await workspace("active", me);
     await race(
-      () => issuer.cloud(w, ask(project, "private")),
+      () => issuer.cloud(w, ask(w.projectId, "private")),
       ["SELECT 1 FROM cloud_v2_workspaces WHERE id=$1 FOR UPDATE", w.id],
       ["UPDATE cloud_v2_workspaces SET private_owner_user_id=NULL WHERE id=$1", w.id],
     );
@@ -341,14 +424,31 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Drive tickets", () => {
       );
     }
   });
+  it.each(["legacy", "prepared"])(
+    "keeps private data off a %s disk that can become shared on its next boot",
+    async (mode) => {
+      const w = await workspace(mode);
+      const answer = await issuer.cloud(w, ask(project, "both"));
+      expect(answer.drives.map((d) => d.kind)).toEqual(["project"]);
+      await expect(issuer.cloud(w, ask(w.projectId, "private"))).rejects.toMatchObject({ status: 403 });
+    },
+  );
+  it("stops issuing private tickets after sharing the project even when the old disk remains private", async () => {
+    const w = await workspace("legacy", me);
+    await issuer.cloud(w, ask(mine, "private"));
+    await pool.query("UPDATE cloud_projects SET level='organization',owner_user_id=NULL WHERE id=$1", [mine]);
+    expect(await pending()).toBe(1);
+    await expect(issuer.cloud(w, ask(mine, "private"))).rejects.toMatchObject({ status: 403 });
+    expect((await issuer.cloud(w, ask(mine, "both"))).drives.map((d) => d.kind)).toEqual(["project"]);
+  });
   it("never grants a private Drive to shared execution", async () => {
     await expect(issuer.cloud(await workspace("active"), ask(project, "private"))).rejects.toMatchObject({
       status: 403,
     });
   });
   it.each(["legacy", "active"])("revokes a private grant on sharing a %s workspace", async (mode) => {
-    const w = await workspace(mode, mode === "active" ? me : null);
-    await issuer.cloud(w, ask(project, "private"));
+    const w = await workspace(mode, me);
+    await issuer.cloud(w, ask(w.projectId, "private"));
     await pool.query("UPDATE cloud_v2_workspaces SET execution_mode='active',private_owner_user_id=NULL WHERE id=$1", [
       w.id,
     ]);

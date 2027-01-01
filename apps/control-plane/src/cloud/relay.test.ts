@@ -2143,6 +2143,28 @@ describe("cloud v2 relay", () => {
     for (const frame of frames.filter(frame => frame.t === "config")) expect(frame.directGithub).toBe(expected);
   });
 
+  it.each([
+    { feature: "", served: true },
+    { feature: "drive-v10", served: true },
+    { feature: "drive-v1", served: false },
+    { feature: "drive-v1", served: true },
+  ])("names a project's Drive on initial and refreshed relay config only with a key: $feature, served=$served", async ({ feature, served }) => {
+    workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${feature}`); });
+    deps.driveEnabled = served;
+    const projectId = "22222222-2222-4222-8222-222222222222", get = deps.store.get;
+    deps.store.get = async id => ({ ...(await get(id))!, projectId });
+    const route = deps.workerRoute;
+    deps.workerRoute = async (...input) => { const found = await route(...input); return found && { ...found, workspace: { ...found.workspace, projectId } }; };
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+    loginRevision = "1"; await relay.refreshLogins();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(2));
+    for (const frame of frames.filter(frame => frame.t === "config"))
+      expect(frame.drive).toEqual(served && feature === "drive-v1" ? { project: projectId, private: false } : undefined);
+  });
+
   it.each(["","notify-user-v10","notify-user-v1"])("negotiates NotifyUser with durable outbox on initial and refreshed config: %s",async features => {
     workerServer.on("headers",headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
     const original = deps.config;

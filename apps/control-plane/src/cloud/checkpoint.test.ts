@@ -1686,6 +1686,8 @@ describe("retention backups and the stop probe", () => {
     w.write(join(w.oldRepo, ".env.local"), "SMALL=ignored\n");
     w.write(join(other, "a.txt"), "second repository's edit\n");
     w.write(join(w.oldRepo, ".gitignore"), "node_modules/\n.env*\n*.log\n.context/\n");
+    for (const name of ["drive", "drive-private"]) w.write(join(w.oldRepo, ".context", name, "note.md"), "in the room");
+    w.write(join(w.oldHome, ".local/share/zeros/drive/test.sqlite"), "outbox");
     w.write(join(w.oldRepo, ".context/attachments/upload-1/photo.png"), "attachment\n");
     w.write(join(w.oldHome, ".claude/projects/-home-user-acme-app/session.jsonl"), "{}\n");
     w.write(join(w.oldHome, ".local/share/zeros/cloud-worker/sessions/chats.db"), "rows\n");
@@ -1704,6 +1706,8 @@ describe("retention backups and the stop probe", () => {
     expect(readFileSync(join(otherNew, "a.txt"), "utf8")).toBe("second repository's edit\n");
     expect(existsSync(join(w.newRepo, ".context/attachments/upload-1/photo.png"))).toBe(false);
     expect(existsSync(join(w.newHome, ".claude/projects"))).toBe(false);
+    for (const name of ["drive", "drive-private"]) expect(existsSync(join(w.newRepo, ".context", name, "note.md"))).toBe(false);
+    expect(existsSync(join(w.newHome, ".local/share/zeros/drive/test.sqlite"))).toBe(false);
     // The worker's own chat metadata stays, so each conversation still opens.
     expect(readFileSync(join(w.newHome, ".local/share/zeros/cloud-worker/sessions/chats.db"), "utf8")).toBe("rows\n");
   });

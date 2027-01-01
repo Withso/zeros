@@ -49,6 +49,16 @@ it("answers a paired machine's key before any sign-in, and its pass only for its
   expect((await off.request("/v1/me", { headers })).status).toBe(401);
 });
 
+it("has no way into a shared Drive without its signing key", async () => {
+  const drive = { key: Buffer.alloc(32, 1), origin: "https://drive.example.test" };
+  for (const configured of [false, true]) {
+    const app = createApp({ ...config(null), ...(configured ? { drive } : {}) }, pool, emailConfig as never);
+    const paths = app.routes.filter((route) => route.method === "POST" && /drive/.test(route.path)).map((route) => route.path);
+    expect([...new Set(paths)].sort()).toEqual(configured ? ["/drive/usage", "/v1/drive/ticket"] : []);
+    expect((await app.request("/drive/usage", { method: "POST", body: "{}" })).status).toBe(configured ? 403 : 404);
+  }
+});
+
 it("requires a bearer before listing or revoking account sessions", async () => {
   const app = createApp(config(null), pool, emailConfig as never);
   for (const [method, path] of [
