@@ -1,10 +1,11 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
 import { getDefaultEnvironment } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import type { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
+import { OwnGroup } from "../resources/own-process";
 
 export interface McpHttpLaunchOptions {
   command: string;
@@ -64,7 +65,7 @@ function untilAborted<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> 
 export class McpHttpLauncher {
   readonly endpoint: string;
   private readonly url: URL;
-  private child?: ChildProcess;
+  private group?: OwnGroup;
   private childClosed?: Promise<void>;
   private starting?: Promise<void>;
   private controller?: AbortController;
@@ -105,13 +106,21 @@ export class McpHttpLauncher {
       const child = spawn(this.options.command, this.options.args ?? [], {
         cwd: resolveMcpCwd(this.options.cwd, this.options.workspaceRoot, this.options.homeDirectory),
         // The same base a direct stdio server gets, not the worker's own env.
-        env: { ...getDefaultEnvironment(), ...this.options.env }, shell: false, detached: process.platform !== "win32",
+        env: { ...getDefaultEnvironment(), ...this.options.env }, shell: false, detached: true,
         stdio: this.options.onOutput ? ["ignore", "pipe", "pipe"] : "ignore",
       });
-      this.child = child;
+      const group = this.group = new OwnGroup(child);
       if (this.options.onOutput) this.options.onOutput([child.stdout, child.stderr].filter((stream): stream is Readable => !!stream));
       let exited = false;
-      this.childClosed = new Promise(resolve => child.once("close", () => { exited = true; if (this.child === child) this.ready = false; resolve(); }));
+      this.childClosed = new Promise(resolve => child.once("close", () => {
+        exited = true;
+        if (this.group === group) {
+          this.ready = false;
+          // It ended by itself. What it left behind ends now, and its number isn't kept until the next start.
+          group.signal("SIGKILL"); this.group = undefined;
+        }
+        resolve();
+      }));
       child.once("error", () => { exited = true; });
       while (!signal.aborted) {
         if (exited) throw new Error("MCP process did not start.");
@@ -131,18 +140,15 @@ export class McpHttpLauncher {
   }
 
   private async stopProcess(): Promise<void> {
-    const child = this.child, closed = this.childClosed;
-    this.child = undefined; this.childClosed = undefined; this.ready = false;
-    if (!child) return;
-    const kill = (signal: NodeJS.Signals) => {
-      try { if (process.platform !== "win32" && child.pid) process.kill(-child.pid, signal); else child.kill(signal); } catch { /* already exited */ }
-    };
-    kill("SIGTERM");
+    const { group, childClosed: closed } = this;
+    this.group = undefined; this.childClosed = undefined; this.ready = false;
+    if (!group) return;
+    group.signal("SIGTERM");
     let timer: ReturnType<typeof setTimeout> | undefined;
     try { await Promise.race([closed, new Promise<void>(resolve => { timer = setTimeout(resolve, this.options.terminateTimeoutMs ?? 750); })]); }
     finally { clearTimeout(timer); }
     // Also reap descendants when the parent exits before them.
-    kill("SIGKILL");
+    group.signal("SIGKILL");
   }
 
   dispose(): Promise<void> {

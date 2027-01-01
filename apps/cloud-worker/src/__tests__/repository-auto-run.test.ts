@@ -10,6 +10,8 @@ const native = vi.hoisted(() => ({
   spawn: vi.fn(), kill: vi.fn(),
 }));
 vi.mock("node-pty", () => ({ spawn: native.spawn }));
+// Its shell is made up, so no number on this computer stands for it.
+vi.mock("../resources/own-process", async importOriginal => ({ ...await importOriginal<typeof import("../resources/own-process")>(), OwnProcess: class { alive = true; signal() {} } }));
 
 it("starts the repository's configured Run after setup and exposes it to the creator's ordinary Run controls", async () => {
   const { root, state } = await repositoryFixture();

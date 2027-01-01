@@ -2,6 +2,7 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { afterEach, describe, expect, it } from "vitest";
 import { endCommandPrograms } from "@zeros/protocol/terminal-command-shell";
+import { OwnProcess } from "../resources/own-process";
 import { endTerminalProcesses } from "../terminals/processes";
 import { refusedSignals } from "./own-processes";
 import { NO_PROCESS } from "./worker-fixtures";
@@ -24,8 +25,8 @@ describe.skipIf(process.platform !== "linux")("signals in the worker's tests", (
   });
 
   it("don't reach a made-up shell through what ends a terminal", () => {
-    endTerminalProcesses(NO_PROCESS);
-    expect(refusedSignals()).toHaveLength(2);
+    endTerminalProcesses(new OwnProcess(NO_PROCESS));
+    expect(refusedSignals()).toEqual([]);
     expect(() => endCommandPrograms(NO_PROCESS)).toThrow("hasn't started");
     expect(refusedSignals()).toHaveLength(1);
   });
@@ -58,10 +59,11 @@ describe.skipIf(process.platform !== "linux")("signals in the worker's tests", (
     const pty = await import("node-pty");
     const shell = pty.spawn("/bin/sh", ["-c", "sleep 60 & echo \"at $!\"; wait"], {}), ended = new Promise(resolve => shell.onExit(resolve));
     const program = await new Promise<number>(resolve => shell.onData(data => { const at = /at (\d+)/.exec(data); if (at) resolve(Number(at[1])); }));
-    endTerminalProcesses(shell.pid);
+    const own = new OwnProcess(shell.pid);
+    endTerminalProcesses(own);
     await ended;
     await expect.poll(() => gone(program)).toBe(true);
-    endTerminalProcesses(shell.pid);
+    endTerminalProcesses(own);
     expect(refusedSignals()).toEqual([]);
   });
 

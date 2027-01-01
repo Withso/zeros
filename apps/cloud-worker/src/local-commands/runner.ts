@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { realpath, stat } from "node:fs/promises";
 import { StringDecoder } from "node:string_decoder";
 import { LOCAL_COMMAND_LIMITS, type LocalCommandMacResult } from "@zeros/protocol/local-commands";
+import { OwnGroup } from "../resources/own-process";
 
 const KILL_GRACE_MS = 2_000, CLOSE_GRACE_MS = 500;
 
@@ -45,12 +46,12 @@ export async function runCommand(input: { command: string; cwd: string; timeoutM
   return new Promise(resolve => {
     const child = spawn("/bin/bash", ["-lc", input.command], { cwd, env: { ...options.env, PWD: cwd }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     let ended: "command_timed_out" | "cancelled" | undefined, killer: ReturnType<typeof setTimeout> | undefined;
-    const group = (signal: NodeJS.Signals) => { if (child.pid) try { process.kill(-child.pid, signal); } catch { /* Already gone. */ } };
+    const group = new OwnGroup(child);
     const end = (reason: "command_timed_out" | "cancelled") => {
       if (ended) return;
-      ended = reason; group("SIGTERM");
+      ended = reason; group.signal("SIGTERM");
       killer = setTimeout(() => {
-        group("SIGKILL");
+        group.signal("SIGKILL");
         // A child that left the group can keep the output open for good. Without this its workspace would never be idle again.
         killer = setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); }, CLOSE_GRACE_MS);
       }, KILL_GRACE_MS);
@@ -65,7 +66,7 @@ export async function runCommand(input: { command: string; cwd: string; timeoutM
     child.once("error", () => finish({ outcome: "failed", error: "spawn_failed", cwd }));
     child.once("close", code => {
       // The shell can leave background children in its group.
-      group("SIGKILL");
+      group.signal("SIGKILL");
       const output = { stdout: stdout.text(options.redact), stderr: stderr.text(options.redact) };
       finish({ outcome: ended ?? "completed", code: ended ? null : code, cwd, ...output,
         stdoutTruncated: stdout.cut, stderrTruncated: stderr.cut, ...(ended === "command_timed_out" ? { timedOut: true } : {}) });

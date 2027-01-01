@@ -80,11 +80,17 @@ class AuthRpc {
     for(const entry of this.requests.values()){clearTimeout(entry.timer);entry.reject(unavailable());}this.requests.clear();}
 }
 
+const ended=(child:ChildProcessWithoutNullStreams)=>child.exitCode!==null||child.signalCode!==null;
+/** Its process group has its number, which may go to another process once it has ended. So whatever it left behind ends in
+ * that moment, and no signal follows. */
+function endGroupWith(child:ChildProcessWithoutNullStreams){
+  child.once("exit",()=>{try{process.kill(-child.pid!,"SIGKILL");}catch{/* Nothing is left of it. */}});
+}
 async function retire(child:ChildProcessWithoutNullStreams){
-  if(!child.pid||child.exitCode!==null||child.signalCode!==null)return;
+  if(!child.pid||ended(child))return;
   await new Promise<void>((resolve,reject)=>{
     const finish=()=>{clearTimeout(kill);clearTimeout(deadline);resolve();};
-    const signal=(value:NodeJS.Signals)=>{try{process.kill(-child.pid!,value);}catch(error){if((error as NodeJS.ErrnoException).code!=="ESRCH")reject(unavailable());}};
+    const signal=(value:NodeJS.Signals)=>{if(ended(child))return;try{process.kill(-child.pid!,value);}catch(error){if((error as NodeJS.ErrnoException).code!=="ESRCH")reject(unavailable());}};
     const kill=setTimeout(()=>signal("SIGKILL"),500),deadline=setTimeout(()=>reject(unavailable()),1500);kill.unref();deadline.unref();
     child.once("close",finish);signal("SIGTERM");
   });
@@ -108,7 +114,7 @@ export const renewCodexNativeAuth:CodexAuthRenewer=async(cache,dispatch)=>{
       detached:true,stdio:["pipe","pipe","pipe"]});
     // spawn failures emit error asynchronously even when no PID was created.
     // Install handlers before testing the return value.
-    rpc=new AuthRpc(child);if(!child.pid)throw unavailable();
+    endGroupWith(child);rpc=new AuthRpc(child);if(!child.pid)throw unavailable();
     let answered=false;
     try{
       await rpc.request("initialize",{clientInfo:{name:"zeros_auth_keeper",version:"1"},capabilities:{experimentalApi:false}});rpc.initialized();

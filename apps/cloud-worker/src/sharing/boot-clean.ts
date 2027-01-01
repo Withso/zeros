@@ -1,5 +1,6 @@
 import type { CloudV2BootCleanRefusal } from "@zeros/protocol/cloud-v2-relay";
 import { readdir, readFile } from "node:fs/promises";
+import { parseProcessStat } from "../resources/process-stat";
 
 /** One process's identity, read from /proc. start is in clock ticks since the VM booted. */
 /** state: /proc/<pid>/stat's one-letter state (Z zombie, X dead); absent in older fakes means running. */
@@ -37,12 +38,9 @@ export interface BootCleanDeps {
 const SESSION_SCOPE = /^0::\/user\.slice\/user-\d+\.slice\/session-[^/]+\.scope(?:\/|$)/m;
 
 function parseIdentity(pid: number, stat: string, status: string, cmdline: string, cgroup: string): ProcIdentity {
-  // comm is parenthesised and may hold spaces or parentheses: fields follow the last ')'.
-  const close = stat.lastIndexOf(")");
-  const comm = stat.slice(stat.indexOf("(") + 1, close), fields = stat.slice(close + 2).split(" ");
-  const uid = /^Uid:\s+(\d+)/m.exec(status)?.[1];
-  if (close < 0 || fields.length < 20 || uid === undefined) throw new Error("Unreadable process identity.");
-  return { pid, ppid: Number(fields[1]), start: Number(fields[19]), uid: Number(uid), comm, cmdline: cmdline.replaceAll("\0", " ").trim(), cgroup, state: fields[0] };
+  const { comm, ppid, startTime, state } = parseProcessStat(stat), uid = /^Uid:\s+(\d+)/m.exec(status)?.[1];
+  if (!stat.includes(")") || !startTime || uid === undefined) throw new Error("Unreadable process identity.");
+  return { pid, ppid, start: Number(startTime), uid: Number(uid), comm, cmdline: cmdline.replaceAll("\0", " ").trim(), cgroup, state };
 }
 
 export function procDeps(erase: () => Promise<void>): BootCleanDeps {

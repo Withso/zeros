@@ -1,4 +1,5 @@
 import { readFile, readdir, readlink, writeFile } from "node:fs/promises";
+import { parseProcessStat } from "./process-stat";
 
 const MiB = 1024 * 1024;
 // A runaway can exhaust a VM in a few seconds (1.7 GB/s observed), so the
@@ -169,10 +170,7 @@ interface Facts { key: string; uid: number; exe?: string; argv: string[] }
  * process is new to the cache or its start time or name changed (exec renames). */
 async function readProcess(pid: number, cache: Map<number, Facts>): Promise<ProcessInfo | undefined> {
   try {
-    const stat = await readFile(`/proc/${pid}/stat`, "utf8");
-    const close = stat.lastIndexOf(")");
-    const comm = stat.slice(stat.indexOf("(") + 1, close), fields = stat.slice(close + 2).split(" ");
-    const startTime = fields[19] ?? "", key = `${startTime}:${comm}`;
+    const { comm, ppid, startTime, fields } = parseProcessStat(await readFile(`/proc/${pid}/stat`, "utf8")), key = `${startTime}:${comm}`;
     let facts = cache.get(pid);
     if (facts?.key !== key) {
       const [status, cmdline, exe] = await Promise.all([readFile(`/proc/${pid}/status`, "utf8"), readFile(`/proc/${pid}/cmdline`, "utf8"),
@@ -180,7 +178,7 @@ async function readProcess(pid: number, cache: Map<number, Facts>): Promise<Proc
       facts = { key, uid: Number(/^Uid:\s+(\d+)/m.exec(status)?.[1]), ...(exe ? { exe } : {}), argv: cmdline.split("\0").filter(Boolean) };
       cache.set(pid, facts);
     }
-    return { pid, ppid: Number(fields[1]), uid: facts.uid, rssBytes: Number(fields[21] ?? 0) * pageSize,
+    return { pid, ppid, uid: facts.uid, rssBytes: Number(fields[21] ?? 0) * pageSize,
       startTime, comm, ...(facts.exe ? { exe: facts.exe } : {}), argv: facts.argv };
   } catch { return undefined; }
 }
@@ -196,7 +194,7 @@ export function procReader(): ProcReader {
     },
     startTime: async pid => {
       const stat = await readFile(`/proc/${pid}/stat`, "utf8").catch(() => undefined);
-      return stat?.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+      return stat && parseProcessStat(stat).startTime;
     },
     environ: async pid => {
       const raw = await readFile(`/proc/${pid}/environ`, "utf8").catch(() => undefined);
