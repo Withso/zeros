@@ -91,6 +91,7 @@ import build.zeros.session.chat.noticeOf
 import build.zeros.session.chat.rememberLiveChat
 import build.zeros.session.newchat.LocalNewChats
 import build.zeros.session.newchat.NewChats
+import build.zeros.session.newchat.recovery
 import build.zeros.session.newchat.rememberNewChats
 import build.zeros.session.workspace.Over
 import build.zeros.session.workspace.WorkspaceDesk
@@ -333,6 +334,7 @@ private fun WorkspaceSession(
                         isStopping = sending.stop == StopState.Stopping,
                         reconnectingSince = known.reconnecting?.since?.toEpochMilli(),
                         planResults = known.planResults,
+                        recoveryTurn = known.recovery?.turnId,
                         viewerPlan = viewerAsk as? ViewerAsk.Review,
                         inCards =
                             if (reading) {
@@ -842,12 +844,7 @@ private fun title(
 ): SessionTitle {
     if (workspace == null) return SessionTitle("", "")
     val isAsleep = workspace.state.known == WorkspaceState.Stopped && workspace.archivedAt == null
-    val session =
-        if (isAsleep) {
-            stringResource(R.string.session_asleep)
-        } else {
-            sessions.current?.let { it.title ?: stringResource(R.string.session_new_chat) }
-        }
+    val session = if (isAsleep) stringResource(R.string.session_asleep) else sessions.current?.title
     return SessionTitle(
         name = workspace.displayName,
         place = listOfNotNull(workspace.repositoryName, session).joinToString(" · "),

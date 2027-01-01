@@ -81,6 +81,7 @@ public data class ChatFacts(
     val changing: String? = null,
     val canBranch: Boolean = false,
     val canChange: Boolean = false,
+    val recoveryTurn: String? = null,
 )
 
 /**
@@ -193,6 +194,7 @@ private class Pages {
                 inCards = facts.inCards,
                 viewerPlan = facts.viewerPlan,
                 planResults = facts.planResults,
+                recoveryTurn = facts.recoveryTurn,
                 isGone = now.isGone,
             )
         val page =

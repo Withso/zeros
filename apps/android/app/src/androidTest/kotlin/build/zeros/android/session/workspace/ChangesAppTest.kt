@@ -719,7 +719,8 @@ class ChangesAppTest {
         allowPullRequest(running)
         running.chats = emptyList()
         app.cloud.routes[OPTIONS] = { noAgents(running.id) }
-        open(place = "zeros · New chat")
+        open(place = "zeros")
+        app.waitUntil { button("More").isDisplayed() }
         openChanges()
         waitFor("Create PR")
         tap("Create PR")

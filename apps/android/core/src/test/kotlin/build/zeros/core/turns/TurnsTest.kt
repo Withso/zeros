@@ -188,6 +188,60 @@ class TurnsTest {
     }
 
     @Test
+    fun `a failed turn with only a partial report keeps the previous answer for copying`() {
+        val story =
+            Story().apply {
+                asks("start")
+                says("Finished.")
+                asks("continue", summary = summary("failed", 3_000))
+                says("First part.", phase = "partial_answer")
+                says("Working on the rest.", phase = "commentary")
+                warns("provider_error")
+            }
+        val items = story.page().items
+        assertEquals(listOf("Finished."), items.filterIsInstance<TurnEnd>().map { it.answer })
+        assertEquals("First part.", items.filterIsInstance<Said>()[1].text)
+    }
+
+    @Test
+    fun `only the turn ending the chat keeps its answer across the final notice`() {
+        val story =
+            Story().apply {
+                asks("go", id = "first", summary = summary("failed", 1_000))
+                says("I begin.")
+                warns("provider_error")
+                asks("again", id = "last", summary = summary("failed", 4_000))
+                says("Done.")
+                warns("expired")
+            }
+
+        fun answers() = story.page().items.filterIsInstance<TurnEnd>().map { it.answer }
+
+        assertTrue(answers().isEmpty())
+        story.state = LiveState(recoveryTurn = "last", showsInBetween = false)
+        assertEquals(listOf("Done."), answers())
+        assertEquals(listOf("Done."), story.page().items.filterIsInstance<Said>().map { it.text })
+        story.state = LiveState()
+        assertTrue(answers().isEmpty())
+    }
+
+    @Test
+    fun `a recovery notice cannot complete commentary or a partial report`() {
+        for (phase in listOf("commentary", "partial_answer")) {
+            val story =
+                Story(LiveState(recoveryTurn = "last")).apply {
+                    asks("go")
+                    says("Finished.")
+                    asks("more", id = "last", summary = summary("failed", 3_000))
+                    says("In progress.", phase = phase)
+                    warns("expired")
+                }
+            val ends = story.page().items.filterIsInstance<TurnEnd>()
+            assertEquals(listOf("Finished."), ends.map { it.answer })
+        }
+    }
+
+    @Test
     fun `after a warning the last words are not known to be the answer`() {
         val story =
             Story().apply {

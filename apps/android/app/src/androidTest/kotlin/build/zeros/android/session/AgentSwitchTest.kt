@@ -59,6 +59,7 @@ class AgentSwitchTest {
 
     private val workspace = app.cloud.running
     private val field = compose.onNode(hasSetTextAction())
+    private val unnamed = compose.onNode(hasText(workspace.name) and hasText("zeros"))
     private val original = workspace.chats.first()
 
     private fun tap(text: String) {
@@ -83,7 +84,7 @@ class AgentSwitchTest {
 
     private fun switch() {
         tap("Cursor")
-        app.waitUntil { compose.onNodeWithText("zeros · New chat").isDisplayed() }
+        app.waitUntil { unnamed.isDisplayed() }
         compose.waitForIdle()
     }
 
@@ -205,7 +206,7 @@ class AgentSwitchTest {
             if (frame.text("op") == "attachment.write") finish = { answer(frame) } else answer(frame)
         }
         sharePhoto(stalled = false)
-        app.waitUntil { finish != null && compose.onNodeWithText("zeros · New chat").isDisplayed() }
+        app.waitUntil { finish != null && unnamed.isDisplayed() }
         assertNotEquals(
             original.id,
             app.drafts.all.value.keys
@@ -294,7 +295,7 @@ class AgentSwitchTest {
             ?.state is TileState.Ready
 
     private fun assertMovedPicture() {
-        app.waitUntil { compose.onNodeWithText("zeros · New chat").isDisplayed() && pictureReady() }
+        app.waitUntil { unnamed.isDisplayed() && pictureReady() }
         val (chat, message) =
             app.drafts.all.value.entries
                 .single()
