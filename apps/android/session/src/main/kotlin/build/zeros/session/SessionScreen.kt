@@ -398,6 +398,12 @@ private fun WorkspaceSession(
             asleepLine = title.place,
         ) {
             Dropping(field?.composer) {
+                val covered =
+                    front.readsTools || field?.isCovered == true || archived?.above?.menu?.isOpen == true ||
+                        around.isCovered
+                val visibleField = field?.takeIf { missing == null && !it.isHidden() }
+                // The menu can open and close between measurements of the controls.
+                visibleField?.OpenOnce(covered)
                 SessionFrame(
                     title =
                         when {
@@ -413,9 +419,7 @@ private fun WorkspaceSession(
                     onBack = onBack,
                     onSessions = around.onSessions?.takeIf { missing == null },
                     onMore = around.onMore?.takeIf { missing == null },
-                    isCovered =
-                        front.readsTools || field?.isCovered == true || archived?.above?.menu?.isOpen == true ||
-                            around.isCovered,
+                    isCovered = covered,
                     veil = field?.let { Modifier.dropVeil(it.composer.state.drop) } ?: Modifier,
                     // What passes comes before what lasts, or its Undo is gone before anybody saw it.
                     notice = field?.notice ?: undo ?: noticeOf(live) ?: deskNotice,
@@ -432,7 +436,7 @@ private fun WorkspaceSession(
                         )
                     },
                     // What can't be read can't be answered.
-                    field = field?.takeIf { missing == null && !it.isHidden() }?.let { { it.Field() } },
+                    field = visibleField?.let { { it.Field() } },
                     low = { field?.composer?.state?.photosHeight ?: 0.dp },
                     isWriting = field?.composer?.state?.run { isFocused || hasPhotos } == true,
                     over = {
