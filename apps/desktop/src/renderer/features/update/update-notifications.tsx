@@ -46,6 +46,7 @@ import {
 } from "../settings/update-settings";
 import {
   dismissUpdateToast,
+  pressUpdateToast,
   showUpdateToast,
   toast,
 } from "@/renderer/shared/ui/primitives/elements";
@@ -196,6 +197,13 @@ export function UpdateNotifications(): ReactElement | null {
       offRequest();
       unlisten?.();
     };
+  }, []);
+
+  // ── The click that brings Zeros to the front works the toast too (electron/first-press.ts) ──
+  useEffect(() => {
+    if (!isElectron()) return;
+    const listening = nativeListen<Parameters<typeof pressUpdateToast>[0]>("first-press", pressUpdateToast);
+    return () => void listening.then((stop) => stop());
   }, []);
 
   // ── Action handlers (stable identities) ──
