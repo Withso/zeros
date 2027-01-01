@@ -5,6 +5,7 @@ import { HttpError } from "../authz.js";
 import { isGithubAccessRevoked, isGithubTemporary } from "../github-availability.js";
 import { CLOUD_SOURCE_ADMISSION_MS, CLOUD_SOURCE_GRACE_MS, CLOUD_SOURCE_RENEWAL_MS, CloudSourceTargetSchema, type CloudSourceProof } from "./source-authority.js";
 import type { CloudV2Workspace } from "./store.js";
+import { repositoryNameTaken } from "./workspace-repositories.js";
 import { CLOUD_V2_LIVE_ACCESS, cloudV2ActorAccess } from "./workspace-access.js";
 
 export type GithubVerificationScope = {
@@ -227,19 +228,23 @@ export class PostgresGithubVerificationStore implements GithubVerificationStore 
   async finish(scope: GithubVerificationScope, claimId: string, outcome: GithubVerificationResult): Promise<GithubVerification | null> {
     const started = this.now();
     const result = await withSystemTx(this.pool, async tx => {
-      const result = await tx.query<Row>(
+      const result = await tx.query<Row & { previous_name: string | null }>(
       `UPDATE cloud_github_source_verifications SET
          verified_at=CASE WHEN $6 THEN claim_started_at WHEN $7 THEN verified_at END,
          canonical_repository=CASE WHEN $6 THEN $11 WHEN $7 THEN canonical_repository END,
          failure_code=$8,failure_status=$9,failures=CASE WHEN $6 THEN 0 ELSE least(failures+1,16) END,
          retry_at=CASE WHEN $6 THEN NULL ELSE clock_timestamp()+make_interval(secs=>$10::double precision/1000) END,
          claim_id=NULL,claim_started_at=NULL,claim_until=NULL
+       FROM (SELECT canonical_repository AS previous_name FROM cloud_github_source_verifications
+         WHERE org_id=$1 AND owner_user_id=$2 AND repository_id=$3) previous
        WHERE org_id=$1 AND owner_user_id=$2 AND repository_id=$3 AND fingerprint=$4 AND claim_id=$5
          AND claim_until>clock_timestamp()
-       RETURNING ${columns}`, [...params(scope), claimId, outcome.allowed,
+       RETURNING ${columns},previous_name`, [...params(scope), claimId, outcome.allowed,
         !outcome.allowed && outcome.temporary, outcome.allowed ? null : outcome.error.code,
         outcome.allowed ? null : outcome.error.status, outcome.allowed ? 0 : outcome.retryAfterMs,
         outcome.allowed ? outcome.canonicalRepository ?? null : null]);
+      if (result.rowCount && outcome.allowed && outcome.canonicalRepository && outcome.canonicalRepository !== result.rows[0]!.previous_name)
+        await repositoryNameTaken(tx, scope.organizationId, scope.userId, scope.repositoryId, outcome.canonicalRepository);
       if (result.rowCount && !outcome.allowed && isGithubAccessRevoked(outcome.error)) {
         // Requests already read this revision with their worker/session proof.
         // A missed NOTIFY must not preserve another replica's positive cache.

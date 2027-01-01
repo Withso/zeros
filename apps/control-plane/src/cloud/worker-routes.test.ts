@@ -396,6 +396,25 @@ it("sends a build's setup with its commit only to a worker that compares them, a
     }
   }
 });
+it("keeps the names of renamed repositories from a released worker, whose contract refuses them", async () => {
+  const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
+  const repositoryNames = [{ repositoryId: "43", names: ["withso/site", "withso/web"] }];
+  const repository = { repository: original.workspace.repository, checkoutPath: original.workspace.checkoutPath, branch: "zeros/app", baseBranch: "main" };
+  vi.mocked(f.deps.config).mockResolvedValue({ ...original, workspace: { ...original.workspace, root: "/home/user/zeros-app", repositoryNames,
+    repositories: [repository, { ...repository, repository: "withso/web", checkoutPath: "/home/user/zeros-app/web" }] } });
+  const folder = new URL("../client-contracts/released/", import.meta.url), released = readdirSync(folder).filter(name => name.startsWith("worker-"));
+  for (const name of released) {
+    const { headers, entries } = JSON.parse(readFileSync(new URL(name, folder), "utf8")) as { headers: Record<string, string>; entries: { id: string; response: never }[] };
+    const own = z.fromJSONSchema(entries.find(entry => entry.id === "worker.hello")!.response);
+    for (const [path, input] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+      const older = await (await f.request(path, input, headers)).json();
+      expect(own.safeParse(older).error, name).toBeUndefined();
+      expect(older.config.workspace).not.toHaveProperty("repositoryNames");
+      const current = await (await f.request(path, input, { "x-zeros-worker-features": `${headers["X-Zeros-Worker-Features"]},repository-names-v1` })).json();
+      expect(current.config.workspace.repositoryNames).toEqual(repositoryNames);
+    }
+  }
+});
 it("sends repository run actions only to a worker that layers them, on hello and refresh", async () => {
   const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
   const run_actions = [{ id: "dev", name: "Dev", command: "pnpm dev" }];

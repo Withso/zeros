@@ -124,6 +124,16 @@ describe("cloud Git and gh actors", () => {
     ]);
     expect(f.revoked).toEqual(["Bearer fixture-installation-1"]);
   });
+  it.each([["user", "git"], ["user", "gh"], ["read", "sync"]] as const)("checks a %s token for %s by the repository's number, never by what its old name stands for today", async (access, purpose) => {
+    const f = fixture(), original = f.fetcher.getMockImplementation()!;
+    f.fetcher.mockImplementation(async (input, init) => new URL(String(input)).pathname.startsWith("/repos/former/project")
+      ? Response.json({ id: 99, full_name: "former/project" }) : original(input, init));
+    expect(await f.token(scope, target, access, purpose)).toHaveProperty("token");
+    const asked = f.fetcher.mock.calls.map(([input]) => new URL(String(input)).pathname);
+    expect(asked).toContain("/repositories/42");
+    expect(asked.filter(path => path.includes("former") || /^\/repositories\/(?!42(\/|$))/.test(path))).toEqual([]);
+    expect(f.issued.every(body => JSON.stringify(body.repository_ids) === "[42]")).toBe(true);
+  });
   it("never converts a PAT into a supposedly restricted sync credential", async () => {
     const f = fixture("pat");
     await expect(f.token(scope, target, "read", "sync")).rejects.toMatchObject({ status: 403, code: "github_access_required" });

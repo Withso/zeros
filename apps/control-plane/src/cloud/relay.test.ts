@@ -2444,6 +2444,23 @@ describe("cloud v2 relay", () => {
     for (const entry of [config.workspace, ...config.workspace.repositories])
       if (knows) expect(entry).toMatchObject(newer); else for (const field of Object.keys(newer)) expect(entry).not.toHaveProperty(field);
   });
+  it.each([false, true])("keeps the names of renamed repositories from a released worker over WebSocket (knows them=%s)", async knows => {
+    const folder = new URL("../client-contracts/released/", import.meta.url), name = readdirSync(folder).find(file => file.startsWith("worker-"))!;
+    const { headers, entries } = JSON.parse(readFileSync(new URL(name, folder), "utf8")) as { headers: Record<string, string>; entries: { id: string; response: never }[] };
+    workerServer.on("headers", lines => { lines.push(`X-Zeros-Worker-Features: ${headers["X-Zeros-Worker-Features"]}${knows ? ",repository-names-v1" : ""}`); });
+    const original = deps.config, repositoryNames = [{ repositoryId: "43", names: ["withso/site", "withso/web"] }];
+    deps.config = async ws => { const value = await original(ws); return { ...value, workspace: { ...value.workspace, repositoryNames } }; };
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+    const config = frames.find(frame => frame.t === "config");
+    if (knows) expect(config.workspace.repositoryNames).toEqual(repositoryNames);
+    else {
+      expect(config.workspace).not.toHaveProperty("repositoryNames");
+      expect(z.fromJSONSchema(entries.find(entry => entry.id === "worker.hello")!.response).safeParse({ config }).error).toBeUndefined();
+    }
+  });
   it.each([false, true])("negotiates repository behavior separately from Dev fixture Git over WebSocket (behavior=%s)", async supportsBehavior => {
     workerServer.on("headers", headers => {
       headers.push("X-Zeros-Worker-Features: dev-fixture-git-v1" + (supportsBehavior ? ",repository-behavior-v1" : ""));

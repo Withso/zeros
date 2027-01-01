@@ -577,7 +577,7 @@ export class CloudWorker {
 
   private async createdIn(created: GithubPullRequestCreated): Promise<string | undefined> {
     const scope = this.scope!;
-    if ("repository" in created) return scope.repositories.find(entry => entry.repository.toLowerCase() === created.repository.toLowerCase())?.repository;
+    if ("repository" in created) return scope.named(created.repository)?.repository;
     for (const [index, entry] of scope.repositories.entries()) {
       const root = index === 0 ? await realpath(scope.root).catch(() => scope.root) : this.repositories.get(entry.repository.toLowerCase())?.checkoutRoot;
       const path = root === undefined ? ".." : relative(root, created.cwd);
@@ -604,12 +604,13 @@ export class CloudWorker {
 
   /** An activated workspace never gives a credential outside a live context: no Creator fallback. */
   private githubToken(purpose: "git" | "gh", failed: string | undefined, contextId: string | undefined, repository?: string): Promise<GithubToken> {
-    // A repository after the first of a workspace of several: its own token, asked for by name.
-    const other = repository && this.scope?.several ? this.scope.repositories.slice(1).find(entry => entry.repository.toLowerCase() === repository.toLowerCase()) : undefined;
-    if (other) return this.repositoryToken(other.repository, purpose, failed, this.acting ? contextId : undefined);
+    // A repository after the first of a workspace of several: its own token, asked for by the name the control plane stored.
+    const names = repository && this.naming?.several ? this.naming : undefined, named = names?.named(repository!);
+    if (named && named !== names!.repositories[0]) return this.repositoryToken(named.repository, purpose, failed, this.acting ? contextId : undefined);
     // A submodule this workspace fetches (workspace-submodules-v1): its own token, which the control plane mints read-only.
     const submodule = repository && purpose === "git" && this.submoduleRepositories.has(repository.toLowerCase()) ? repository : undefined;
     if (submodule) return this.repositoryToken(submodule, purpose, failed, this.acting ? contextId : undefined);
+    if (names?.lostName(repository!)) return Promise.reject(githubAuthenticationError("access-denied"));
     if (!this.acting) return this.githubCredentials.get(purpose, failed);
     if (!contextId || !this.contexts) return Promise.reject(githubAuthenticationError("connection-changed"));
     if (!this.contexts.admits(contextId)) return this.contexts.admitted(contextId).then(admitted => admitted
@@ -625,6 +626,8 @@ export class CloudWorker {
     return flight.recovery.get(purpose, failed);
   }
 
+  /** The repositories by name, from before the first checkout asks for a token (`scope` is set once they are ready). */
+  private naming?: WorkspaceScope;
   private readonly repositoryGithub = new Map<string, { tokens: GithubTokens; recovery: GithubCredentialRecovery }>();
   /** The configuration's planned submodule repositories, from before the first checkout fetches them. */
   private submoduleRepositories: ReadonlySet<string> = new Set();
@@ -1079,6 +1082,8 @@ export class CloudWorker {
     // A public one needs no token and gets none: its fetch can't ask, and Git never names it here.
     this.submoduleRepositories = new Set(config.workspace.submodules?.filter(entry => !entry.public).map(entry => entry.repository.toLowerCase()));
     if (this.scope && (this.scope.key !== scope.key || this.scope.root !== scope.root || this.scope.workspace.repository !== scope.workspace.repository)) throw new Error("Workspace identity changed.");
+    this.scope?.rename(config.workspace.repositoryNames);
+    this.naming = this.scope ?? scope;
     // sync-repositories-v1: the repositories a sync grant may name now. A socket whose repository left closes.
     this.syncLayout = syncLayoutOf(scope);
     this.options.transport.setSyncLayout?.(this.syncLayout);
