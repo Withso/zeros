@@ -155,8 +155,33 @@ final class SessionPullStateTests: SessionCase {
         XCTAssertFalse(first.exists && first.isHittable)
         XCTAssertLessThan(last.frame.minX, app.frame.width * 0.12)
         XCTAssertLessThan(last.frame.height, 30)
-        captureStatusPair(app, "log", title: "Checks")
+        captureStatusPair(app, "log", title: "Checks") {
+            XCTAssertTrue(last.isHittable)
+            XCTAssertFalse(first.exists && first.isHittable)
+        }
+
+        let log = app.scrollViews["check-log"].firstMatch
+        XCTAssertTrue(log.exists)
+        for _ in 0..<4 where !first.exists || !first.isHittable { log.swipeDown(velocity: .fast) }
+        XCTAssertTrue(first.isHittable)
+        captureStatusPair(app, "log-start", title: "Checks") {
+            XCTAssertTrue(first.isHittable)
+            XCTAssertFalse(last.exists && last.isHittable)
+        }
+
+        tests.tap()
+        XCTAssertTrue(copy.waitForNonExistence(timeout: 5))
+        let running = app.buttons["check-job-10"]
+        running.tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(first.isHittable)
+        XCTAssertFalse(last.exists && last.isHittable)
+        running.tap()
+        XCTAssertTrue(copy.waitForNonExistence(timeout: 5))
+        tests.tap()
+        XCTAssertTrue(last.waitForExistence(timeout: 5))
         XCTAssertTrue(last.isHittable)
+        XCTAssertFalse(first.exists && first.isHittable)
         copy.tap()
         tests.tap()
         XCTAssertTrue(copy.waitForNonExistence(timeout: 5))
@@ -279,7 +304,8 @@ final class SessionPullStateTests: SessionCase {
 }
 
 extension SessionCase {
-    @MainActor func captureStatusPair(_ app: XCUIApplication, _ name: String, title: String = "Workspace status") {
+    @MainActor func captureStatusPair(_ app: XCUIApplication, _ name: String, title: String = "Workspace status",
+                                      verify: () -> Void = {}) {
         let bar = app.navigationBars[title].firstMatch
         XCTAssertTrue(bar.waitForExistence(timeout: 5))
         let origin = app.coordinate(withNormalizedOffset: .zero)
@@ -294,6 +320,7 @@ extension SessionCase {
             if half { XCTAssertGreaterThan(bar.frame.midY, screen.height * 0.4) }
             else { XCTAssertLessThan(bar.frame.midY, screen.height * 0.3) }
             shoot(app, "status-" + name + (half ? "-half" : "-full"))
+            verify()
         }
         show(half: true)
         show(half: false)
