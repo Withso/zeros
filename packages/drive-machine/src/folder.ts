@@ -1,8 +1,9 @@
-import { readdirSync, lstatSync, renameSync, watch, type Stats, type FSWatcher } from "node:fs";
+import { fstatSync, readdirSync, lstatSync, renameSync, watch, type Stats, type FSWatcher } from "node:fs";
+import { lstat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { checkPath, pathKey, DriveError } from "@zeros/protocol/drive/names";
 import { digest, readSource } from "./blobs";
-import { openBoundedDirectorySync, resolveSystemPath } from "./directory";
+import { lookMs, openBoundedDirectorySync, resolveSystemPath } from "./directory";
 import {
   absent,
   checkFolders,
@@ -16,9 +17,14 @@ import {
   removeVacant,
   same,
 } from "./folder-io";
-import { inline, payload, type Head, type Journal } from "./journal";
+import { inline, payload, type Head, type Journal, type Pending } from "./journal";
 
 export const automatic = 1_000_000;
+const identity = (stat: { dev: bigint; ino: bigint }) => stat.dev + ":" + stat.ino;
+async function folderAt(path: string) {
+  const stat = await lstat(path, { bigint: true }).catch(() => undefined);
+  return stat?.isDirectory() ? identity(stat) : "";
+}
 type Host = {
   requireEmpty?: boolean;
   finder?: import("./finder").FinderSpace;
@@ -48,6 +54,12 @@ export class Folder {
   private urgent = new Set<string>();
   readonly refused = new Map<string, string>();
   private reset = false;
+  // The folder our watches hang on, and the one the last full scan went through.
+  private held = "";
+  private home = "";
+  private looks = 0;
+  // Files of a folder that took the place of ours, until each was compared with what we know.
+  private replaced = new Set<string>();
   constructor(
     readonly place: string,
     readonly root: string,
@@ -86,6 +98,10 @@ export class Folder {
     // On Linux a recursive Node watcher would hold watches for every file.
     const folder = join(this.root, prefix);
     const held = openBoundedDirectorySync(folder);
+    if (!prefix && lookMs) {
+      this.held = identity(fstatSync(held.fd, { bigint: true }));
+      this.home ||= this.held;
+    }
     try {
       // Node on a Mac reports nothing below the no-follow path. An event is only a hint, so the plain path is safe here.
       const target = process.platform === "darwin" ? resolveSystemPath(folder) : held.path;
@@ -151,9 +167,62 @@ export class Folder {
     }
     this.watch("");
   }
+  /** One `stat`. True when the path leads to another folder than the last full scan went through. */
+  async look() {
+    if (!this.home || !this.host.active()) return false;
+    const now = await folderAt(this.root);
+    if (now === this.home) {
+      this.looks = 0;
+      return false;
+    }
+    // A scan that fails is tried again ever more rarely. On Linux an event tells of a removed folder, so this one is
+    // only away for now, and the watches still hear it.
+    const n = ++this.looks;
+    if (!(n & (n - 1)) && (now || n >= 8 || process.platform === "darwin")) this.rebuild();
+    return !!now;
+  }
+  // The folder that took the place of ours can lack what was written into the first one, or show it as it was before.
+  // So nobody deleted what is missing there: forget that we put it there, and it comes back.
+  private settle(files: Map<string, unknown>) {
+    const { db } = this.host;
+    this.missing.clear();
+    this.replaced = new Set(files.keys());
+    db.transaction(() => {
+      for (const { k, size } of db.sizes(this.place)) {
+        if (files.has(k)) continue;
+        db.forget(this.place, k);
+        // Nobody would fetch a large file again that somebody works with.
+        if (size > automatic) this.replaced.add(k);
+      }
+      for (const { k, path } of db.detach(this.place)) {
+        this.replaced.add(k);
+        if (!files.has(k)) this.touch(k, path);
+      }
+    });
+  }
+  // What still waits to be sent was in the first folder. It belongs into the new one too.
+  private async carry(key: string, path: string, stat: Stats | undefined, save: Pending) {
+    const { db, active } = this.host;
+    const allowed = () => active() && db.latest(this.place, key)?.uuid === save.uuid;
+    if (allowed() && (stat || save.hash))
+      await publish(this.root, path, save.hash ? db.bytes(save) : null, stat, allowed);
+    if (allowed()) {
+      db.attach(save.uuid);
+      this.replaced.delete(key);
+      this.watchParents(path);
+    } else this.touch(key);
+  }
+  /** False when the top folder was replaced meanwhile: what was read mixes two folders. */
   private async scanDir(prefix: string) {
     const { db } = this.host;
     const found = await inspect(join(this.root, prefix), false, 100000, (p) => this.watch(prefix + p));
+    if (!prefix && this.held) {
+      const now = await folderAt(this.root);
+      if (now && now !== this.held) return false;
+      if (this.held !== this.home) this.settle(found.files);
+      this.home = this.held;
+      this.looks = 0;
+    }
     const blocked = new Set<string>();
     for (const [path, error] of found.refused) {
       this.refused.set(prefix + path, error);
@@ -177,13 +246,14 @@ export class Folder {
       this.paths = new Set([...latest, ...this.paths]);
       for (const key of latest) if (!this.hints.has(key)) this.urgent.delete(key);
     }
+    return true;
   }
   async cancelMissing() {
     const { db, drive } = this.host;
     for (const s of db.batch()) {
       if (s.place !== this.place || s.base || this.hints.has(s.k)) continue;
       try {
-        if (!(await localStat(this.root, s.path)) && (await readMark(this.root))?.id === drive)
+        if (!(await localStat(this.root, s.path)) && (await readMark(this.root))?.id === drive && !(await this.look()))
           db.cancelNew(this.place, s.k);
       } catch (e) {
         this.refused.set(s.path, reason(e));
@@ -191,12 +261,15 @@ export class Folder {
     }
   }
   async scan() {
-    this.reset = false;
-    this.degraded = false;
-    this.stop();
-    this.spelling.clear();
-    await this.prepare();
-    await this.scanDir("");
+    // After three replacements in a row, the next look goes on.
+    for (let round = 0; round < 3; round++) {
+      this.reset = false;
+      this.degraded = false;
+      this.stop();
+      this.spelling.clear();
+      await this.prepare();
+      if (await this.scanDir("")) return;
+    }
   }
   get unsettled() {
     return this.busy || this.timers.size > 0;
@@ -336,6 +409,8 @@ export class Folder {
         path = head.path;
       }
       const stat = await localStat(this.root, path);
+      // Another folder says nothing about what somebody did until a full scan has compared it.
+      if (await this.look()) return;
       if (mode === "initial" && stat) {
         this.touch(key, path);
         return;
@@ -350,6 +425,7 @@ export class Folder {
         db.stable(place, key, head.id, stat)
       ) {
         this.missing.delete(key);
+        this.replaced.delete(key);
         return;
       }
       if (stat) finder?.record(this.root, key, stat.size);
@@ -389,6 +465,13 @@ export class Folder {
         if (!active() || !after || !same(stat, after)) {
           this.touch(key);
           return;
+        }
+        if (this.replaced.has(key)) {
+          // The new folder shows an older version, or an edit of one: neither may undo what came after it.
+          if (hash !== copy?.hash && hash !== pending?.hash) copy = db.earlier(place, key, path, hash) ?? copy;
+          if (pending && hash === copy?.hash) return await this.carry(key, path, stat, pending);
+          if (pending) db.attach(pending.uuid, hash !== pending.hash);
+          this.replaced.delete(key);
         }
         if (!pending && copy?.hash !== hash) copy = db.recover(place, key, path, stat, hash, data) ?? copy;
         if (
@@ -431,6 +514,7 @@ export class Folder {
           }
         }
       }
+      if (!stat && pending && this.replaced.has(key)) return await this.carry(key, path, stat, pending);
       if (pending || !allowed()) return;
       // Only a verified previous publication is evidence of removal. A
       // missing on-demand file is an eviction, even after a restart.
@@ -459,7 +543,9 @@ export class Folder {
         db.forget(place, key);
         finder?.record(this.root, key, 0);
       }
-      if (!head || (!finder && !explicit && head.bytes > automatic && !(stat && copy && copy.size > automatic))) {
+      const wanted = explicit || (stat && copy && copy.size > automatic) || this.replaced.has(key);
+      if (!head || (!finder && head.bytes > automatic && !wanted)) {
+        this.replaced.delete(key);
         if (stat) await publish(this.root, path, null, stat, allowed);
         if (!allowed()) return;
         db.forget(place, key);
@@ -495,6 +581,7 @@ export class Folder {
         data.length <= inline ? data : null,
       );
       db.confirmed(place, key, head, installed);
+      this.replaced.delete(key);
       this.watchParents(path);
     } catch (e) {
       this.refused.set(path, reason(e));

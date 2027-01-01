@@ -1,6 +1,11 @@
 import { closeSync, constants, mkdirSync, openSync, realpathSync } from "node:fs";
 import path from "node:path";
 
+/** How often we look where the path of a Drive's folder leads, because a watch hangs on a folder, not on its path.
+ * A Cloud machine shows a first home folder while it loads, then puts the real one in its place: no event tells of it.
+ * On a Mac nobody does that, but Bun tells nothing there when the folder itself is removed. */
+export const lookMs = { linux: 3000, darwin: 30000 }[process.platform as string];
+
 /** Resolve only macOS system aliases; never canonicalize mutable descendants here. */
 export function resolveSystemPath(file: string): string {
   const target = path.resolve(file);
