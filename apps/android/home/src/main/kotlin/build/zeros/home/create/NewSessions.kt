@@ -354,11 +354,10 @@ internal class SessionEditor(
             return AgentLook(offered, shown, showsMode = false, showsEffortValue = false)
         }
 
-    private fun deselect() {
+    private fun deselect(missing: Boolean) {
         firstVisit = false
-        val origin = draft.origin
-        val missing = origin?.takeIf { it.repository != null }?.copy(pending = false, missing = true)
-        edit(draft.copy(project = null, starts = emptyMap(), mergeInto = null, origin = missing ?: origin))
+        val origin = draft.origin?.let { it.copy(pending = false, missing = missing && it.repository != null) }
+        edit(draft.copy(project = null, starts = emptyMap(), mergeInto = null, origin = origin))
     }
 
     fun refresh(
@@ -370,6 +369,7 @@ internal class SessionEditor(
             loading = null
             firstVisit = false
             projects = null
+            blockedProject = null
             deniedRepository = null
         }
         if (loading?.isActive == true) return
@@ -380,14 +380,14 @@ internal class SessionEditor(
                     val list = home.createCatalog.projects()
                     if (place?.home !== home) return@launch
                     if (!coroutineContext.job.isActive) return@launch
-                    showProjects(list)
-                    val selected = draft.project
                     val origin = draft.origin
+                    val selected = draft.project ?: blockedProject?.takeIf { origin?.repository != null }
+                    showProjects(list)
                     if (origin?.pending == true) {
                         edit(origin.resolve(list, draft))
                     } else if (selected != null) {
                         val fresh = list.projects.find { it.key == selected.key }
-                        if (fresh?.target != selected.target) deselect()
+                        if (fresh?.target != selected.target) deselect(missing = true)
                     } else if (firstVisit && origin?.missing != true) {
                         list.projects.singleOrNull()?.let { edit(draft.choose(it)) }
                     }
@@ -447,7 +447,7 @@ internal class SessionEditor(
                     val current = projects?.projects?.find { it.target == target } ?: project
                     blockedProject = current.takeIf { denied != null }
                     deniedRepository = if (denied == current.key) current.name else denied?.substringAfter('/')
-                    if (selected && denied != null) deselect()
+                    if (selected && denied != null) deselect(missing = false)
                 }
             } catch (_: CloudFailure) {
                 // An outage says nothing about access.

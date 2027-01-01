@@ -48,10 +48,15 @@ import build.zeros.core.rooms.SessionRights
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -671,9 +676,92 @@ class OutsideFlowTest {
         compose.onNodeWithContentDescription("Close").performClick()
         app.waitUntil { text("Read").isDisplayed() }
         text("Read").performClick()
-        app.waitUntil { text("You don’t have the project library.").isDisplayed() }
+        val warning = "Your GitHub access doesn’t include library."
+        val missing = "You don’t have the project library."
+        app.waitUntil { text(warning).isDisplayed() || text(missing).isDisplayed() }
+        text(warning).assertIsDisplayed()
+        text("Library").assertIsDisplayed()
+        text(missing).assertDoesNotExist()
         send.assertIsNotEnabled()
         field.assertTextContains("Read")
+
+        link("sample/other&prompt=Replace")
+        app.waitUntil { text("You don’t have the project other.").isDisplayed() }
+        text("Choose project").assertIsDisplayed()
+        text("Library").assertDoesNotExist()
+        text(warning).assertDoesNotExist()
+        field.assertTextContains("Read")
+        send.assertIsNotEnabled()
+    }
+
+    @Test
+    fun aLinkedProjectThatDisappearsLeavesTheChoiceOpen() {
+        start()
+        link("sample/library&prompt=Read")
+        ready()
+        compose.onNodeWithContentDescription("Close").performClick()
+        app.waitUntil { text("Read").isDisplayed() }
+        setup.projects = listOf(SampleProject("Other"))
+        text("Read").performClick()
+        app.waitUntil { text("You don’t have the project library.").isDisplayed() }
+        text("Choose project").assertIsDisplayed()
+        text("Library").assertDoesNotExist()
+        text("Your GitHub access doesn’t include library.").assertDoesNotExist()
+        field.assertTextContains("Read")
+        send.assertIsNotEnabled()
+    }
+
+    @Test
+    fun aBlockedLinkedProjectCanAlsoDisappear() {
+        setup.denied = "sample/library"
+        start()
+        link("sample/library&prompt=Read")
+        val warning = "Your GitHub access doesn’t include library."
+        val missing = "You don’t have the project library."
+        app.waitUntil { text(warning).isDisplayed() || text(missing).isDisplayed() }
+        text(warning).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Close").performClick()
+        app.waitUntil { text("Read").isDisplayed() }
+        setup.projects = emptyList()
+        text("Read").performClick()
+        app.waitUntil { text(missing).isDisplayed() }
+        text("Choose project").assertIsDisplayed()
+        text(warning).assertDoesNotExist()
+        field.assertTextContains("Read")
+        send.assertIsNotEnabled()
+    }
+
+    @Test
+    fun aNewLinkForgetsTheBlockedRepositoryWhenTheComputerIsMissing() {
+        start()
+        val installed = "GET ${SampleCreation.BASE}/computer/repositories"
+        app.cloud.routes[SampleCreation.PROJECTS] = { throw SampleRefusal(404, "not_found") }
+        app.cloud.routes[installed] = {
+            buildJsonObject {
+                putJsonArray("repositories") {
+                    addJsonObject {
+                        put("repository", "sample/library")
+                        put("defaultBranch", "main")
+                    }
+                }
+            }
+        }
+        app.cloud.routes["GET ${SampleCreation.BASE}/github/repositories/sample/library/branches"] = {
+            throw SampleRefusal(403, "github_cloud_access_denied")
+        }
+        link("sample/library&prompt=Read")
+        val warning = "Your GitHub access doesn’t include library."
+        app.waitUntil { text(warning).isDisplayed() || text("You don’t have the project library.").isDisplayed() }
+        text("library").assertIsDisplayed()
+        send.assertIsNotEnabled()
+
+        app.cloud.routes[installed] = { buildJsonObject { put("repositories", JsonNull) } }
+        link("sample/other&prompt=Replace")
+        app.waitUntil { text("No Cloud Computer yet. Ask an admin to build it.").isDisplayed() }
+        text("library").assertDoesNotExist()
+        text(warning).assertDoesNotExist()
+        field.assertTextContains("Read")
+        send.assertIsNotEnabled()
     }
 
     @Test
