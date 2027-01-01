@@ -1,0 +1,17 @@
+<resources>
+    <string name="creating_title">New workspace</string>
+    <string name="creating_home">Setting up…</string>
+    <string name="creating_failed">The workspace couldn’t be made.</string>
+    <string name="creating_agent">%1$s isn’t set up for %2$s.</string>
+    <string name="creating_agents">No agent is set up. Add one in Zeros on your Mac.</string>
+    <string name="creating_build">Build your Cloud Computer first, in Zeros on your Mac.</string>
+    <string name="creating_admin">No Cloud Computer yet. Ask an admin to build it.</string>
+    <string name="creating_building">%1$s is still being built. This takes a little longer.</string>
+    <string name="creating_pro">New workspaces need Pro.</string>
+    <string name="creating_hold">You’re on hold in %1$s. Ask an owner to free a seat.</string>
+    <string name="creating_access">Your GitHub access doesn’t include %1$s.</string>
+    <string name="creating_github">Connect GitHub in Zeros on your Mac.</string>
+    <string name="creating_expired">Your GitHub connection ended.\nConnect it again in Zeros on your Mac.</string>
+    <string name="creating_sso">Authorize GitHub for your organization.</string>
+    <string name="creating_unsent">Unsent messages</string>
+</resources>

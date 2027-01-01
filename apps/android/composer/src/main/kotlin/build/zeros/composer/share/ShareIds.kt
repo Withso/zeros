@@ -28,7 +28,7 @@ public fun chosenChat(intent: Intent): ChatAddress? =
         null
     }
 
-private fun address(shareId: String?): ChatAddress? {
+internal fun address(shareId: String?): ChatAddress? {
     val parts = shareId.orEmpty().split('/', limit = PARTS)
     val placement = Placement.entries.find { it.wireName == parts.first() }
     if (placement == null || parts.size < PARTS || parts.any { it.isEmpty() }) return null

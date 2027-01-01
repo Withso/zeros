@@ -20,7 +20,6 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
@@ -63,6 +62,7 @@ internal fun InsideScreens(
     page: Page,
     editor: SessionEditor?,
     home: build.zeros.core.home.OrganizationHome?,
+    onPending: (String) -> Unit,
     onPage: (Page) -> Unit,
     /** Off while a menu or Settings takes Back. */
     takesBack: Boolean,
@@ -95,7 +95,8 @@ internal fun InsideScreens(
         if (onOpen == null) notYetTaps++ else onOpen(it.id)
     }
 
-    CompositionLocalProvider(LocalRepositoryLogos provides logos) {
+    val canStart = page == Page.Home && !place.organization.isViewOnly && place.organization.workspaceCapabilities.cloud
+    ProjectActions(logos, editor.takeIf { canStart }, home) {
         Box {
             // Home itself leaves Back to the system, which puts the app away.
             ZerosBack(
@@ -122,6 +123,7 @@ internal fun InsideScreens(
                                 takesBack && page == Page.Create,
                                 dictate,
                                 { dictate = false },
+                                onPending,
                             ) {
                                 onPage(Page.Home)
                             }
@@ -140,6 +142,8 @@ internal fun InsideScreens(
                             profile = profile,
                             onViewMenu = onViewMenu,
                             onOpen = open,
+                            creating = editor?.state,
+                            onPending = onPending,
                             draft =
                                 editor
                                     ?.field

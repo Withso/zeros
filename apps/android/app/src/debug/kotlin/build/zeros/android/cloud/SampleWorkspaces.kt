@@ -101,7 +101,7 @@ internal class SampleWorkspace(
 
     val creatorId: String get() = if (isViewOnly) SampleAccount.COLLEAGUE else SampleAccount.ID
 
-    var updatedAt: Instant = chats.maxOf { it.updatedAt }
+    var updatedAt: Instant = chats.maxOfOrNull { it.updatedAt } ?: createdAt
 
     /** Why it failed. */
     var errorCode: String? = null

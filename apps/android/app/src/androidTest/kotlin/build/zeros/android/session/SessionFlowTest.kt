@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -62,12 +63,16 @@ class SessionFlowTest {
     /** The whole of the bar's title is one element for a screen reader. */
     private fun title(
         workspace: SampleWorkspace,
-        session: String,
-    ) = compose.onNode(hasText(workspace.name) and hasText("${workspace.repository.substringAfter('/')} · $session"))
+        session: String?,
+    ): SemanticsNodeInteraction {
+        val project = workspace.repository.substringAfter('/')
+        val place = if (session == null) project else "$project · $session"
+        return compose.onNode(hasText(workspace.name) and hasText(place))
+    }
 
     private fun open(
         workspace: SampleWorkspace = this.workspace,
-        session: String = workspace.chats.first().title,
+        session: String? = workspace.chats.first().title,
     ) {
         compose.onNodeWithText(workspace.name).performClick()
         app.waitUntil { title(workspace, session).isDisplayed() }
@@ -101,6 +106,16 @@ class SessionFlowTest {
         compose.pressBack()
         waitForHome()
         compose.onNodeWithText(workspace.name).assertIsDisplayed()
+    }
+
+    @Test
+    fun anUnnamedChatShowsOnlyTheProjectBelowTheWorkspace() {
+        val chat = workspace.chats.first()
+        chat.title = "Untitled"
+        compose.onNodeWithText(workspace.name).performClick()
+        app.waitUntil { compose.onNodeWithContentDescription("More").isDisplayed() }
+        title(workspace, null).assertIsDisplayed().assert(isHeading()).performClick()
+        compose.onNodeWithText("All chats").assertIsDisplayed()
     }
 
     @Test
@@ -180,14 +195,14 @@ class SessionFlowTest {
         app.waitUntil { reads(asleep.chats.first()) > 0 }
         assertFalse(app.cloud.isConnected(asleep))
         app.cloud.wake(asleep)
-        app.waitUntil { title(asleep, asleep.chats.first().title).isDisplayed() && app.cloud.isConnected(asleep) }
+        app.waitUntil { title(asleep, session = null).isDisplayed() && app.cloud.isConnected(asleep) }
     }
 
     @Test
     fun aWorkspaceThatIsBeingMadeSaysForHowLong() {
         val new = app.cloud.asleep
         compose.runOnIdle { app.cloud.make(new, since = Instant.now().minusSeconds(34)) }
-        open(new, session = "New chat")
+        open(new, session = null)
         val line = hasText("Creating the workspace… 0:3", substring = true)
         app.waitUntil { compose.onNode(line).isDisplayed() }
         compose.onNodeWithText("No messages yet").assertDoesNotExist()
@@ -212,7 +227,7 @@ class SessionFlowTest {
     @Test
     fun theWorkspaceOfAColleagueIsOnlyRead() {
         val other = app.cloud.viewOnly
-        open(other)
+        open(other, session = null)
         app.waitUntil { reads(other.chats.first()) > 0 }
         compose.mainClock.advanceTimeBy(A_WHILE)
         assertEquals(emptyList<SampleRequest>(), app.cloud.requests.filter { it.path.endsWith("/connect") })

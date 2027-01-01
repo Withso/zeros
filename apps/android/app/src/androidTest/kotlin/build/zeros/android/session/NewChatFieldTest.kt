@@ -60,9 +60,14 @@ class NewChatFieldTest {
         field.assertIsNotFocused()
         more.performClick()
         compose.onNodeWithText("New chat").performClick()
-        newChat()
+        val close = compose.onNodeWithContentDescription("Close")
+        app.waitUntil { close.isDisplayed() }
+        field.assertIsFocused()
         Screenshots.save(compose.pictureWithDialogs(), "session-007-menu")
         compose.pressBack()
+        field.assertIsNotFocused()
+        close.performClick()
+        app.waitUntil { more.isDisplayed() }
         field.assertIsNotFocused()
         more.performClick()
         compose.pressBack()

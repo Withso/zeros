@@ -110,6 +110,21 @@ class PlanCardTest {
     }
 
     @Test
+    fun theMenuOffersTheSameApprovalBeforeStartingAnotherChat() {
+        for (note in listOf(null, NOTE)) {
+            show(words = note.orEmpty())
+            stage.icon("More choices").performClick()
+            val label = if (note == null) "Approve" else "Approve with note"
+            val approve = compose.onNode(hasText(label) and hasClickAction() and !stage.isInCards)
+            val implement = button("Implement in new chat").assertIsDisplayed()
+            approve.assertIsDisplayed().assertIsEnabled()
+            assertTrue(approve.fetchSemanticsNode().boundsInRoot.top < implement.fetchSemanticsNode().boundsInRoot.top)
+            approve.performClick()
+            assertEquals(listOf<Answer>(Answer.Approve(note)), answers)
+        }
+    }
+
+    @Test
     fun sayWhatToChange() {
         show(words = "$NOTE ")
         assertShows("Plan ready for review", "Reject", "Approve with note")
@@ -136,6 +151,7 @@ class PlanCardTest {
         val arrow = stage.icon("More choices").captureToImage().toPixelMap()
         assertEquals(ZerosColors.bg4, arrow[arrow.width / 4, arrow.height / 2])
         stage.icon("More choices").performClick()
+        compose.onNode(hasText("Approve") and !stage.isInCards).assertDoesNotExist()
         stage.press("Implement in new chat")
         assertEquals(listOf<Answer>(Answer.ImplementInNewChat), answers)
         show(parked, NOTE)

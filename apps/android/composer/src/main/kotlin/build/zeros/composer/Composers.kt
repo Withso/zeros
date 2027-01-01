@@ -18,6 +18,7 @@ import build.zeros.composer.intake.Intake
 import build.zeros.composer.intake.IntakeRules
 import build.zeros.composer.intake.Received
 import build.zeros.composer.share.followedBy
+import build.zeros.composer.voice.DictationState
 import build.zeros.composer.voice.Ears
 import build.zeros.composer.voice.PhoneEars
 import build.zeros.core.SavedReads
@@ -221,6 +222,26 @@ public class Composers(
         )
     }
 
+    /** Opening a chat alone does not change the account's default. */
+    public fun inherit(
+        chat: ChatAddress,
+        choice: AgentChoice,
+    ): Unit = choices.keep(chat.lowercase(), choice)
+
+    /** The last spoken words or a file can arrive after the person goes back. */
+    private fun discardEmpty(composer: Composer) {
+        val chat = composer.chat
+        scope.launch {
+            composer.dictation.state.first { it is DictationState.Off }
+            awaitImports(chat)
+            val draft = drafts[chat]
+            if (draft.isEmpty && draft.revision == null && shown.none { it.chat == chat }) {
+                choices.sent(chat.lowercase())
+                drafts.change(chat) { Draft() }
+            }
+        }
+    }
+
     /** What a new chat runs with, when it was chosen before the chat was there. */
     public fun begin(
         chat: ChatAddress,
@@ -270,6 +291,7 @@ public class Composers(
     ) {
         shown -= composer
         composer.leave(isRebuilt)
+        if (!isRebuilt && drafts[composer.chat].newChatFrom != null) discardEmpty(composer)
         if (isRebuilt) {
             val state = composer.state
             val reference = state.over as? Over.Reference

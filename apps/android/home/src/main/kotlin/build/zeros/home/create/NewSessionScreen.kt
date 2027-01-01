@@ -2,10 +2,8 @@ package build.zeros.home.create
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -30,7 +28,6 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -41,6 +38,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import build.zeros.composer.LocalField
 import build.zeros.composer.NewSessionPage
+import build.zeros.composer.SessionSettings
 import build.zeros.composer.field.LocalSendAlternative
 import build.zeros.composer.field.SendAlternative
 import build.zeros.core.Organization
@@ -62,7 +60,6 @@ import build.zeros.design.ZerosSmallButton
 import build.zeros.design.ZerosType
 import build.zeros.design.ZerosWorkingMark
 import build.zeros.design.withShortWords
-import build.zeros.design.zerosMenuButton
 import build.zeros.home.R
 import build.zeros.home.RepositoryLogo
 import kotlinx.coroutines.isActive
@@ -95,6 +92,7 @@ internal fun NewSessionScreen(
     active: Boolean,
     dictate: Boolean,
     onDictate: () -> Unit,
+    onPending: (String) -> Unit,
     onClose: () -> Unit,
 ) {
     val field = editor.field
@@ -131,7 +129,11 @@ internal fun NewSessionScreen(
     fun choose(next: CreateProject) {
         if (next !in editor.projects?.projects.orEmpty()) return
         if (CreateProblem.NoAccess in editor.access(next).values) return
-        if (next != editor.displayDraft.project) editor.edit(editor.draft.choose(next))
+        if (next != editor.displayDraft.project) {
+            val draft = editor.draft
+            val origin = draft.origin?.copy(repository = null, pending = false, missing = false)
+            editor.edit(draft.choose(next).copy(origin = origin))
+        }
         editor.check(home, next)
         sheet = null
         menu = null
@@ -159,6 +161,9 @@ internal fun NewSessionScreen(
             if (shown && page.isActive) {
                 onClose()
                 editor.onSubmitted(home, id)
+                if (editor.state?.pending?.containsKey(id) == true || editor.state?.made?.containsKey(id) == true) {
+                    onPending(id)
+                }
             }
         }
     }
@@ -173,7 +178,7 @@ internal fun NewSessionScreen(
     }
     val without = stringResource(R.string.create_without)
     val alternative = SendAlternative(without, hold) { menu = Menu.Hold }
-    val look = field.look(editor.agent, editor.canCreate(organization))
+    val look = field.look(editor.agent, editor.canCreate(organization)).withShareHint(draft)
     CompositionLocalProvider(LocalSendAlternative provides alternative) {
         NewSessionPage(
             stringResource(R.string.create_title),
@@ -209,13 +214,23 @@ internal fun NewSessionScreen(
                         Line(line, stringResource(R.string.create_another), ::branches)
                     }
 
-                    editor.projects?.projects?.isEmpty() == true -> {
-                        Line(stringResource(R.string.create_first))
+                    editor.projects?.needsComputer == true -> {
+                        editor.CreationProblem(organization)
+                    }
+
+                    draft.origin?.missing == true || draft.origin?.pending == true -> {
+                        editor.OriginLine()
+                    }
+
+                    else -> {
+                        editor.CreationProblem(organization)
                     }
                 }
             },
             controls = {
-                SettingsButton(field, draft, gone, editor.projects?.projects?.isEmpty() == true) {
+                val pending = editor.state?.pending
+                val canRecover = pending?.values?.any { !it.active } == true
+                SettingsButton(field, editor, gone, !canRecover && editor.emptyProjects()) {
                     if (project != null) {
                         editor.check(home, project)
                         menu = Menu.Settings
@@ -235,6 +250,13 @@ internal fun NewSessionScreen(
                 anchor = if (menu == Menu.Hold) hold else field.modelAnchor,
                 hasChecks = { it == Menu.Project },
             ) { shown ->
+                if (shown == Menu.Settings || (shown == Menu.Project && project == null)) {
+                    UnsentStarts(editor.state) { id ->
+                        menu = null
+                        onClose()
+                        onPending(id)
+                    }
+                }
                 when (shown) {
                     Menu.Settings -> {
                         if (project != null) {
@@ -303,61 +325,33 @@ internal fun NewSessionScreen(
 @Composable
 private fun SettingsButton(
     field: LocalField,
-    draft: CreateDraft,
+    editor: SessionEditor,
     gone: Boolean,
     empty: Boolean,
     open: () -> Unit,
 ) {
+    val draft = editor.displayDraft
     val project = draft.project
+    val name = project?.name ?: editor.blockedName
     val color =
         when {
+            name != null -> ZerosColors.fg2
             empty -> ZerosColors.fg3
-            project == null -> ZerosColors.fg1
-            else -> ZerosColors.fg2
+            else -> ZerosColors.fg1
         }
-    Row(
-        Modifier
-            .zerosMenuButton(field.modelAnchor)
-            .clickable(!empty, role = Role.Button, onClick = open)
-            .heightIn(min = 48.dp)
-            .padding(horizontal = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Canvas(Modifier.size(19.dp)) {
-            val stroke = Stroke(1.5.dp.toPx())
-            for (side in listOf(false, true)) {
-                val x = size.width * if (side) .68f else .32f
-                val y = size.height * if (side) .74f else .26f
-                drawCircle(color, size.width * .13f, Offset(x, y), style = stroke)
-                drawLine(
-                    color,
-                    Offset(x, size.height * if (side) .12f else .39f),
-                    Offset(x, size.height * if (side) .61f else .88f),
-                    stroke.width,
-                )
-            }
-        }
-        val title = project?.name ?: stringResource(if (empty) R.string.create_empty else R.string.create_choose)
-        val text =
-            buildAnnotatedString {
-                append(title.withShortWords())
-                val repo = project?.repositories?.singleOrNull()
-                if (repo != null && draft.starts.containsKey(repo.repository)) {
-                    append(" · ")
-                    withStyle(SpanStyle(color = if (gone) ZerosColors.redText else color)) {
-                        append(draft.startName(repo).orEmpty().withShortWords())
-                    }
+    val title = name ?: stringResource(if (empty) R.string.create_empty else R.string.create_choose)
+    val text =
+        buildAnnotatedString {
+            append(title.withShortWords())
+            val repo = project?.repositories?.singleOrNull()
+            if (repo != null && draft.starts.containsKey(repo.repository)) {
+                append(" · ")
+                withStyle(SpanStyle(color = if (gone) ZerosColors.redText else color)) {
+                    append(draft.startName(repo).orEmpty().withShortWords())
                 }
             }
-        Text(
-            text,
-            Modifier.padding(start = 8.dp),
-            color,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            style = ZerosType.body,
-        )
-    }
+        }
+    SessionSettings(field.modelAnchor, text, color, !empty, open)
 }
 
 @Composable

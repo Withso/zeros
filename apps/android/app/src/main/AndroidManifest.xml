@@ -35,6 +35,19 @@
         </activity>
 
         <activity
+            android:name=".CreateLinkActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:host="create" android:scheme="zeros-alpha" />
+            </intent-filter>
+        </activity>
+
+        <activity
             android:name=".access.SignInAnswerActivity"
             android:excludeFromRecents="true"
             android:exported="true"

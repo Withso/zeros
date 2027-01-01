@@ -36,6 +36,8 @@ public data class LiveState(
     val viewerPlan: ViewerAsk.Review? = null,
     val pendingPlan: WaitingAsk? = null,
     val planResults: Map<String, PlanResult> = emptyMap(),
+    /** The turn that ended the chat and offers to continue in a new one. */
+    val recoveryTurn: String? = null,
 )
 
 public data class Merge(

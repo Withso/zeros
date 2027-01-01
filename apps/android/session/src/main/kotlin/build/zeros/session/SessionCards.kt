@@ -65,6 +65,8 @@ import build.zeros.session.chat.Opened
 import build.zeros.session.chat.OpenedChat
 import build.zeros.session.chat.WideCode
 import build.zeros.session.chat.WideTable
+import build.zeros.session.newchat.LocalNewChats
+import build.zeros.session.newchat.withRecovery
 import build.zeros.session.workspace.startFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -398,7 +400,10 @@ internal fun rememberCards(
     val cards = remember(session, composer, chat, focus, work) { SessionCards(session, composer, chat, focus, work) }
     // The server doesn't know a new session, so nobody could ask in it.
     if (!room.isNew) WhileStarted(cards, room.agentId) { session.desk.attend(room.agentId) { cards.options } }
-    LaunchedEffect(cards) { cards.follow(session::startChat) }
+    val newChats = LocalNewChats.current
+    LaunchedEffect(cards) {
+        cards.follow { choice -> newChats?.recover(chat, choice, work) ?: session.startChat(choice) }
+    }
     DisposableEffect(session, cards) {
         session.cards = cards
         onDispose { if (session.cards === cards) session.cards = null }
@@ -422,7 +427,7 @@ internal fun SessionCards.Show(
     val asked = state.trouble?.messageId?.let { id -> chat.page?.asked(id)?.text }
     val failure = startFailure()
     SelectedCard(
-        state = state,
+        state = state.withRecovery(this, card),
         above = above,
         actions = this,
         isWriting = composer.state.isFocused,

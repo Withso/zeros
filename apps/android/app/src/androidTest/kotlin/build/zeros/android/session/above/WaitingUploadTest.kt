@@ -146,6 +146,11 @@ class WaitingUploadTest : AboveFlow() {
             app.cloud.isOnline = false
             app.share.take(share)
         }
+        // Offline, the shortcut can't confirm the chat. Choose it from the saved list.
+        val chooser = hasText("Add to a chat")
+        waitFor(chooser)
+        press(chat.title)
+        waitUntilGone(chooser)
         waitFor(hasText("notes.md"))
         if (withText) write("Read this")
     }
@@ -639,6 +644,13 @@ class WaitingUploadTest : AboveFlow() {
         compose.mainClock.advanceTimeBy(1200)
         compose.onNodeWithText("Undo", useUnmergedTree = true).performClick()
         finish()
+        val address = home.chats.open(workspace.id, id).address
+        app.waitUntil {
+            app.drafts[address]
+                .tiles
+                .singleOrNull()
+                ?.state is TileState.Ready
+        }
         val rows =
             home
                 .desk(workspace.id, id)

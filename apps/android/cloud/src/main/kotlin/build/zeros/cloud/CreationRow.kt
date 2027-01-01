@@ -2,7 +2,6 @@ package build.zeros.cloud
 
 import androidx.room3.Entity
 import build.zeros.core.create.SavedCreation
-import java.io.IOException
 
 @Entity(tableName = "workspace_create", primaryKeys = ["organization", "part"])
 internal data class CreationRow(
@@ -20,7 +19,8 @@ internal fun List<CreationRow>.whole(): SavedCreation {
             row.part != index || row.revision != first.revision || row.partCount != size
         }
     ) {
-        throw IOException("Incomplete workspace draft")
+        // An incomplete draft still owns its revision and may still reference local files.
+        return SavedCreation(first.revision, "")
     }
     return SavedCreation(first.revision, joinToString("") { it.text })
 }

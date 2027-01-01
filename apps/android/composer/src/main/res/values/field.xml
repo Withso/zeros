@@ -4,6 +4,7 @@
 
     <!-- What the empty field says. -->
     <string name="composer_hint_new">Plan, ask, build…</string>
+    <string name="composer_hint_shared">Add a message</string>
     <string name="composer_hint_follow_up">Send follow up</string>
     <string name="composer_hint_answer">Your answer</string>
     <string name="composer_hint_changes">Say what to change</string>

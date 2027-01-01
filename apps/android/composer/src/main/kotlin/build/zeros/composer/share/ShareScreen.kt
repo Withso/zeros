@@ -75,7 +75,8 @@ public fun ShareScreen(
     onTryAgain: () -> Unit,
     modifier: Modifier = Modifier,
     /** Something new begins with it. None where that isn't possible. */
-    onNewWorkspace: (() -> Unit)? = null,
+    onNewSession: (() -> Unit)? = null,
+    sessionFull: Boolean = false,
     /** Keeps the last line of a chat up to date, as long as its row is on the screen. */
     follow: suspend (ChatAddress) -> Unit = {},
 ) {
@@ -84,7 +85,7 @@ public fun ShareScreen(
     LaunchedEffect(search) { snapshotFlow { "${search.text}" }.collect { currentOnSearch(it) } }
     val words = "${search.text}"
     val groups = remember(chats, words) { chats.found(words) }
-    val onNew = onNewWorkspace.takeIf { words.isBlank() }
+    val onNew = onNewSession.takeIf { words.isBlank() }
     val title = stringResource(R.string.composer_share_title)
     Box(modifier.fillMaxSize().background(ZerosColors.bg1).windowInsetsPadding(sides), Alignment.TopCenter) {
         Column(
@@ -98,8 +99,16 @@ public fun ShareScreen(
             TitleBar(title, onClose)
             SearchField(search)
             SharedTop(shared)
+            if (sessionFull) {
+                Text(
+                    stringResource(R.string.composer_share_full),
+                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    ZerosColors.fg2,
+                    style = ZerosType.body,
+                )
+            }
             if (groups.isNullOrEmpty()) {
-                onNew?.let { NewWorkspaceRow(it) }
+                onNew?.let { NewSessionRow(it) }
                 NoChats(chats, words, onTryAgain)
             } else {
                 ChatList(groups, words, onPick, onNew, follow)
@@ -179,7 +188,7 @@ private fun ChatList(
     }
     val end = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 12.dp
     LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(bottom = end)) {
-        if (onNew != null) item("new") { NewWorkspaceRow(onNew) }
+        if (onNew != null) item("new") { NewSessionRow(onNew) }
         for (group in groups) {
             item("group ${group.workspace}") { GroupHeading(group.name) }
             items(group.chats, { group.address(it).shareId }) { chat ->

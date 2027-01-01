@@ -153,6 +153,19 @@ public class OrganizationHome internal constructor(
             fields,
             links,
             clock,
+            onCreated = { made ->
+                val chats = rooms.open(made.workspace.id)
+                // The sender can read an empty chat list before the first prompt arrives.
+                val written = fields.unsent.value.keys + senders.unsent.value + made.chat
+                val here = chats.address
+                val waiting =
+                    written.filter {
+                        it.workspace.placement == here.placement &&
+                            it.workspace.organizationId.equals(here.organizationId, ignoreCase = true) &&
+                            it.workspace.workspaceId.equals(here.workspaceId, ignoreCase = true)
+                    }
+                chats.keep(waiting.mapTo(mutableSetOf()) { it.chatId })
+            },
         ).also { creating = it }
 
     public val icons: RepositoryIcons =
@@ -335,6 +348,12 @@ public class OrganizationHome internal constructor(
         combine(lists.state, agents) { lists, agents ->
             lists.find(workspaceId)?.let(agents::at).orEmpty()
         }.distinctUntilChanged()
+
+    /** Only what this live subscription confirms, without the last known state of a disconnected workspace. */
+    public fun currentAgents(workspaceId: String): Flow<Map<String, LiveState>> {
+        val id = workspaceId.lowercase()
+        return agents.map { if (id in it.current) it.chats[id].orEmpty() else emptyMap() }.distinctUntilChanged()
+    }
 
     /** One workspace as it was read last, also once it is archived. Null while no list has it. */
     public fun currentWorkspace(id: String): Workspace? = lists.state.value.find(id)
