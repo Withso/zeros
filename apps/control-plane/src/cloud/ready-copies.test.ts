@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { READY_COPY_SECRET_PATHS, READY_COPY_SECRET_SEARCH_COMMAND, readyCopyDiskLines, readyCopySecretLocation } from "./ready-copies.js";
 
 const value = "npm_fixture_secret_d1a0";
@@ -27,31 +27,43 @@ it("searches every place a setup can write that a fork keeps, as one command tak
 });
 
 describe("the disk a build's second start must find again", () => {
-  /** The command as the machine's shell runs it, with its own home and a `sudo` that only drops its option, or refuses. */
-  const read = (home: string, mark?: string, sudo = true) => execFileSync("bash",
-    ["-c", [`sudo() { ${sudo ? 'shift; "$@"' : "return 1"}; }`, ...readyCopyDiskLines(mark, home, [home, `${home}/../usr`])].join("\n")], { encoding: "utf8" });
-  const line = /^zeros-disk 0b9f5a52-8f6e-4a57-9a55-3b7f6f1f2c11 [0-9a-f]{64}\n$/;
+  const mark = "0b9f5a52-8f6e-4a57-9a55-3b7f6f1f2c11", line = new RegExp(`^zeros-disk ${mark} [0-9a-f]{64} [0-9a-f]{64}\\n$`);
+  let root = "", home = "";
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "ready-copy-disk-")); home = join(root, "it's home");
+    for (const folder of [".cache/ms-playwright/chromium", ".cache/pnpm", ".ascii", "app/.git", "app/node_modules"]) mkdirSync(join(home, folder), { recursive: true });
+    mkdirSync(join(root, "usr"));
+    write(".cache/ms-playwright/chromium/chrome 1", "browser"); write(".cache/pnpm/metadata", "cache"); write(".ascii/playbook.json", "{}"); write("app/.git/index", "index");
+    write("app/node_modules/a.js", "a"); symlinkSync("a.js", join(home, "app/node_modules/link")); writeFileSync(join(root, "usr", "libnss3.so"), "library");
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+  const write = (path: string, content: string) => writeFileSync(join(home, path), content);
+  /** The command as the machine's shell runs it, with its own places and a `sudo` that only drops its option, or refuses. */
+  const read = (marks?: string, sudo = true) => execFileSync("bash", ["-c", [`sudo() { ${sudo ? 'shift; "$@"' : "return 1"}; }`,
+    ...readyCopyDiskLines(marks, home, [join(root, "usr"), join(root, "not there")])].join("\n")], { encoding: "utf8" });
 
-  it("reads the same until a file, its size, a link or the mark differs", () => {
-    const root = mkdtempSync(join(tmpdir(), "ready-copy-disk-")), home = join(root, "it's home"), mark = "0b9f5a52-8f6e-4a57-9a55-3b7f6f1f2c11";
-    try {
-      mkdirSync(join(home, ".cache"), { recursive: true });
-      mkdirSync(join(root, "usr"));
-      writeFileSync(join(home, ".cache", "browser 1"), "chromium");
-      symlinkSync("browser 1", join(home, ".cache", "link"));
-      const first = read(home, mark);
-      expect(first).toMatch(line);
-      expect(read(home)).toBe(first);
-      const differs = (change: () => void, back: () => void) => { change(); expect(read(home)).not.toBe(first); back(); expect(read(home)).toBe(first); };
-      differs(() => writeFileSync(join(home, ".cache", "browser 1"), "chrom"), () => writeFileSync(join(home, ".cache", "browser 1"), "chromium"));
-      differs(() => rmSync(join(home, ".cache", "browser 1")), () => writeFileSync(join(home, ".cache", "browser 1"), "chromium"));
-      differs(() => { rmSync(join(home, ".cache", "link")); symlinkSync("elsewhere", join(home, ".cache", "link")); },
-        () => { rmSync(join(home, ".cache", "link")); symlinkSync("browser 1", join(home, ".cache", "link")); });
-      differs(() => writeFileSync(join(root, "usr", "libnss3.so"), "library"), () => rmSync(join(root, "usr", "libnss3.so")));
-      rmSync(join(home, ".local", "share", "zeros", "build-saved"));
-      expect(read(home)).not.toMatch(line);
-      // A home that could not be read proves nothing, also when it reads the same twice.
-      expect(read(home, mark, false)).toBe(`zeros-disk ${mark} unread\n`);
-    } finally { rmSync(root, { recursive: true, force: true }); }
+  it.each<[string, () => void]>([
+    ["a shorter file", () => write("app/node_modules/a.js", "")],
+    ["a missing browser", () => rmSync(join(home, ".cache/ms-playwright/chromium/chrome 1"))],
+    ["a link to something else", () => { rmSync(join(home, "app/node_modules/link")); symlinkSync("b.js", join(home, "app/node_modules/link")); }],
+    ["a missing Git index", () => rmSync(join(home, "app/.git/index"))],
+    ["a missing system package", () => rmSync(join(root, "usr", "libnss3.so"))],
+    ["a missing mark", () => rmSync(join(home, ".local/share/zeros/build-saved"))],
+  ])("reads differently with %s", (_name, lose) => {
+    const before = read(mark);
+    expect(before).toMatch(line);
+    expect(read()).toBe(before);
+    lose();
+    expect(read()).not.toBe(before);
+  });
+
+  it("reads the same after what Boat itself changes or leaves out at a start", () => {
+    const before = read(mark);
+    write(".ascii/playbook.json", '{"files":["a"]}'); write("app/.git/index", "index refreshed"); rmSync(join(home, ".cache/pnpm"), { recursive: true });
+    expect(read()).toBe(before);
+  });
+
+  it("proves nothing when a place could not be read", () => {
+    expect(read(mark, false)).not.toMatch(/^zeros-disk [0-9a-f-]{36} [0-9a-f]{64} [0-9a-f]{64}$/m);
   });
 });

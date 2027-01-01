@@ -623,6 +623,21 @@ describe("cloud v2 Boat compute", () => {
     expect(inspect.request).toHaveBeenCalledWith("/sandboxes/bx_abc12345", { method: "GET" });
   });
 
+  it("reads how far a start is and what a stop is doing, and leaves out what it can't read", async () => {
+    const read = async (sandbox: object) => {
+      const boat = client(); boat.request.mockResolvedValueOnce({ ok: true, sandbox: { id: "bx_abc12345", state: "running", ...sandbox } });
+      return new BoatCloudV2Compute(boat).inspect("bx_abc12345");
+    };
+    expect(await read({ hydration: { phase: "hydrating", entriesDone: 83, entriesTotal: 100, percent: 83 }, stop: { id: "st_1", status: "failing", requestedAt: "2027-01-01T02:14:58.000Z", error: "x" } }))
+      .toMatchObject({ hydration: "hydrating:83%", stop: { status: "failing", requestedAt: new Date("2027-01-01T02:14:58.000Z") } });
+    expect(await read({ stop: { status: "failed", requestedAt: null } })).toMatchObject({ stop: { status: "failed", requestedAt: null } });
+    for (const odd of [{}, { hydration: null, stop: null }, { hydration: "later", stop: "later" }, { hydration: { percent: "x" }, stop: { status: 4 } }]) {
+      const inspected = await read(odd);
+      expect(inspected).not.toHaveProperty("hydration");
+      expect(inspected).not.toHaveProperty("stop");
+    }
+  });
+
   it("reads a machine's disk: hydrated and its latest snapshot attempt, and drops a malformed field alone", async () => {
     const inspect = client();
     inspect.request.mockResolvedValueOnce({ sandbox: { id: "bx_abc12345", state: "running", hydrated: false,

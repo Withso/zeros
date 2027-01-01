@@ -2,8 +2,8 @@
 // decided here: whoever edits the project (owners and admins for an
 // organization project, its member for a personal one) sees the status with
 // its cause, the history and failed setup output; other members see the status
-// line only and never a failure; nobody else sees a personal project at all
-// (the route answers not found).
+// line only: that an older build is still in use after a failed update, never
+// why; nobody else sees a personal project at all (the route answers not found).
 import { READY_COPY_REFRESH_MS, type CloudV2ReadyCopy, type ReadyCopyRepositoryResult, type ReadyCopyRetry, type ReadyCopyStep,
   type ReadyCopyTrigger } from "./ready-copies.js";
 
@@ -37,8 +37,7 @@ export function readyCopyStatus(history: readonly CloudV2ReadyCopy[], retry: Rea
   let state: ReadyCopyStatusState = !latest ? "none" : latest.state === "building" ? (serving ? "updating" : "getting_ready")
     : latest.state === "failed" ? (serving ? "update_failed" : "failed") : serving ? "ready" : "none";
   if (!full) {
-    // A member never meets a failure: an older copy still serving reads as ready, none as no line at all.
-    if (state === "update_failed") state = "ready";
+    // A first copy that failed is no line at all: a member can't do anything about it.
     if (state === "failed") state = "none";
     return { state, updatedAt: state === "none" ? null : updatedAt, nextUpdateAt: state === "ready" ? nextUpdateAt : null };
   }

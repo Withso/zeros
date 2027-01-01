@@ -89,12 +89,35 @@ describe("stopping a machine so its archive holds its writes", () => {
       expect(total(sleeps.slice(spent))).toBeLessThanOrEqual(33_000);
     });
 
+    it("counts an attempt that is only queued as one under way", async () => {
+      const { wait } = await running(), statuses = ["queued", "in_progress", "completed"];
+      const inspect = async () => ({ name: null, state: "running", hydrated: true, snapshotAttemptAt: new Date(1), snapshotStatus: statuses.shift()! });
+      expect(await diskSettled({ inspect }, "m", { ...wait, patience: { leftMs: MINUTE } })).toBe("settled");
+      expect(statuses).toEqual([]);
+    });
+
+    it("waits while Boat refuses the stop and tries its save again, and never calls such a stop good", async () => {
+      const { boat, sandboxId, wait } = await running();
+      boat.refuseNextStop = { reads: 60, then: "stops" };
+      expect(await stopKeepingWrites(boat, sandboxId, { ...wait, patience: { leftMs: 15 * MINUTE } })).toMatchObject({ holds: false, failed: true });
+      await boat.resume(sandboxId);
+      boat.refuseNextStop = { reads: 60, then: "failed" };
+      await expect(stopKeepingWrites(boat, sandboxId, { ...wait, patience: { leftMs: 15 * MINUTE } })).rejects.toMatchObject({ code: "provider_stop_incomplete" });
+    });
+
     it("tells what each read said, so a wait that gives up can be explained", async () => {
       const { boat, sandboxId, wait } = await running(), seen: unknown[] = [];
       boat.beginSnapshotAttempt(sandboxId);
       await diskSettled(boat, sandboxId, { ...wait, reads: 2, seen: read => { seen.push(read.snapshotStatus); } });
       expect(seen).toEqual(["in_progress", "in_progress"]);
     });
+  });
+
+  it("takes a refused stop as before without patience: unconfirmed at once", async () => {
+    const { boat, sandboxId, wait, sleeps } = await running();
+    boat.refuseNextStop = { reads: 60, then: "stops" };
+    await expect(stopKeepingWrites(boat, sandboxId, wait)).rejects.toMatchObject({ code: "provider_stop_incomplete" });
+    expect(sleeps).toEqual([]);
   });
 
   it("waits no longer than before without patience: a person's sleep, a restore and a refused boot", async () => {

@@ -173,14 +173,23 @@ const expiringCopies = (now: SqlFragment) => sql`FROM cloud_v2_ready_copies c WH
   AND c.stopped_at <= ${now} - make_interval(secs => ${nonNegative(READY_COPY_EXPIRY_MS)}::double precision / 1000)`;
 const interruptedCopies = (now: SqlFragment) => sql`FROM cloud_v2_ready_copies c WHERE c.state='building' AND c.started_at IS NOT NULL
   AND coalesce(c.heartbeat_at, c.started_at) < ${now} - interval '5 minutes'`;
-/** A personal project refreshes only while personal projects are allowed and its member stays. */
+/** The latest generation failed while `r`, an older one, is still ready: due its automatic retry an hour later, unless
+ * the last READY_COPY_RETRY_LIMIT failed on the same inputs with none started by hand (retryState then says stopped). */
+const failedUpdate = (now: SqlFragment) => sql`EXISTS (SELECT 1 FROM cloud_v2_ready_copies f WHERE f.project_id=r.project_id AND f.generation>r.generation AND f.state='failed'
+  AND coalesce(f.finished_at, f.updated_at) <= ${now} - make_interval(secs => ${nonNegative(READY_COPY_RETRY_FIRST_MS)}::double precision / 1000)
+  AND NOT EXISTS (SELECT 1 FROM cloud_v2_ready_copies n WHERE n.project_id=f.project_id AND n.generation>f.generation)
+  AND (SELECT count(*) < ${nonNegative(READY_COPY_RETRY_LIMIT)} OR bool_or(x.manual_retry AND x.generation > f.generation - ${nonNegative(READY_COPY_RETRY_LIMIT - 1)})
+    FROM cloud_v2_ready_copies x WHERE x.project_id=f.project_id AND x.generation > f.generation - ${nonNegative(READY_COPY_RETRY_LIMIT)}
+      AND x.state='failed' AND x.inputs IS NOT DISTINCT FROM f.inputs))`;
+/** Due by age only while workspaces use it; a failed update is retried either way. A personal project refreshes only
+ * while personal projects are allowed and its member stays. */
 const refreshableCopies = (now: SqlFragment) => sql`FROM cloud_v2_ready_copies r
   JOIN organizations o ON o.id=r.org_id AND ${ORGANIZATION_AVAILABLE_SQL}
   JOIN cloud_projects p ON p.id=r.project_id AND p.org_id=r.org_id
   WHERE r.state='ready'
-    AND (r.stale OR r.stopped_at <= ${now} - make_interval(secs => ${nonNegative(READY_COPY_REFRESH_MS)}::double precision / 1000))
-    AND coalesce(r.last_forked_at, r.created_at) > ${now} - make_interval(secs =>
-      (CASE WHEN p.level='organization' THEN ${nonNegative(READY_COPY_UNUSED_MS)} ELSE ${nonNegative(READY_COPY_PRIVATE_UNUSED_MS)} END)::double precision / 1000)
+    AND (${failedUpdate(now)} OR (r.stale OR r.stopped_at <= ${now} - make_interval(secs => ${nonNegative(READY_COPY_REFRESH_MS)}::double precision / 1000))
+      AND coalesce(r.last_forked_at, r.created_at) > ${now} - make_interval(secs =>
+        (CASE WHEN p.level='organization' THEN ${nonNegative(READY_COPY_UNUSED_MS)} ELSE ${nonNegative(READY_COPY_PRIVATE_UNUSED_MS)} END)::double precision / 1000))
     AND (p.level='organization' OR ${PERSONAL_BUILDABLE_SQL})
     AND NOT EXISTS (SELECT 1 FROM cloud_v2_ready_copies b WHERE b.project_id=r.project_id AND b.state='building')`;
 const UNRECOVERED_COPIES = sql`FROM cloud_v2_ready_copies f
@@ -574,7 +583,7 @@ export class CloudV2ReadyCopies {
     return rowCount ?? 0;
   }
 
-  /** Ready copies due a new generation: stale, or stopped a week ago, and forked
+  /** Ready copies due a new generation: a later one failed, or stale, or stopped a week ago, and forked
    * within the last 60 days (14 for a personal project), not while one builds.
    * The retry backoff is the caller's (retryState). */
   async refreshCandidates(now: Date, limit = 100): Promise<CloudV2ReadyCopy[]> {
@@ -797,18 +806,27 @@ export function readyCopyCheckoutsCommand(dirs: readonly string[], sync = true):
   }), "echo zeros-checkouts-read"];
 }
 
-/** What a build leaves on the disk beside its checkouts, in the home (packages, a browser) and where system packages go:
- * every file and link with its size, as one hash. With `mark`, a random mark is written after everything else: a disk
- * that has it again has what was written before it. No answer that counts when a place could not be read in full. */
-export function readyCopyDiskLines(mark?: string, home = "/home/user", places: readonly string[] = [home, "/usr", "/opt", "/srv"]): string[] {
-  const file = `${home}/.local/share/zeros/build-saved`, q = shellQuote(file);
+/** What a build leaves on the disk beside its checkouts: every file and link with its size, as one hash for the home
+ * (packages, a browser) and one for where system packages go. With `mark`, a random mark is written after everything
+ * else: a disk that has it again has what was written last. Left out is what Boat does not save (the cache folder but
+ * for browsers and Deno) or writes itself at each start (its own folder, the size of a Git index). A place that could
+ * not be read in full breaks the line, so it proves nothing. */
+export function readyCopyDiskLines(mark?: string, home = "/home/user", system: readonly string[] = ["/usr", "/opt", "/srv"]): string[] {
+  const at = (path: string) => shellQuote(`${home}/${path}`), file = at(".local/share/zeros/build-saved");
+  const files = `'(' -type f -o -type l ')' -printf '%y %s %p %l\\n'`;
   return [
-    `zeros_files=$(sudo -n timeout -k 5 120 find ${places.map(shellQuote).join(" ")} -xdev -path ${q} -prune -o '(' -type f -o -type l ')' -printf '%y %s %p %l\\n' 2>/dev/null | LC_ALL=C sort | sha256sum | cut -c1-64; [ "\${PIPESTATUS[0]}" -eq 0 ]) || zeros_files=unread`,
-    ...(mark ? [`mkdir -p ${shellQuote(file.slice(0, file.lastIndexOf("/")))} && printf '%s\\n' ${shellQuote(mark)} > ${q}; sync`] : []),
-    `echo "zeros-disk $(cat ${q} 2>/dev/null) $zeros_files"`,
+    `zeros_hash() { sudo -n timeout -k 5 120 find "$@" 2>/dev/null | LC_ALL=C sort | sha256sum | cut -c1-64; [ "\${PIPESTATUS[0]}" -eq 0 ] || echo unread; }`,
+    `zeros_home=$(zeros_hash ${shellQuote(home)} -xdev '(' -path ${file} -o -path ${at(".ascii")} -o -path ${at(".cache/*")} ` +
+      `! -path ${at(".cache/ms-playwright")} ! -path ${at(".cache/ms-playwright/*")} ! -path ${at(".cache/deno")} ! -path ${at(".cache/deno/*")} ')' -prune ` +
+      `-o -path '*/.git/*' -name index -printf 'i %p\\n' -o ${files})`,
+    `set --; for zeros_place in ${system.map(shellQuote).join(" ")}; do [ ! -d "$zeros_place" ] || set -- "$@" "$zeros_place"; done`,
+    `zeros_system=$(zeros_hash "$@" -xdev ${files})`,
+    ...(mark ? [`mkdir -p ${at(".local/share/zeros")} && printf '%s\\n' ${shellQuote(mark)} > ${file}; sync`] : []),
+    `echo "zeros-disk $(cat ${file} 2>/dev/null) $zeros_home $zeros_system"`,
   ];
 }
-const diskLine = (stdout: string): string | null => /^zeros-disk [0-9a-f-]{36} [0-9a-f]{64}$/m.exec(stdout)?.[0] ?? null;
+/** The mark and the two hashes, or null when one is missing. */
+const diskRead = (stdout: string): string[] | null => /^zeros-disk ([0-9a-f-]{36}) ([0-9a-f]{64}) ([0-9a-f]{64})$/m.exec(stdout)?.slice(1) ?? null;
 
 /** Whether a checkouts read shows every one present at its recorded commit (any commit when none was recorded). */
 export function checkoutsMatch(stdout: string, result: readonly Pick<ReadyCopyRepositoryResult, "commit">[]): boolean {
@@ -1065,7 +1083,7 @@ export class CloudV2ReadyCopyBuilder {
       const creator = project ? copyCreator(project) : null;
       if (!base || !project?.buildable || !creator) continue;
       // A refresh that keeps failing backs off and stops like a first copy; the
-      // older generation keeps serving until it expires, and only those who edit the project hear of it.
+      // older generation keeps serving until it expires, and only those who edit the project hear why.
       const inputs = await copies.inputs(ready.organizationId, ready.projectId);
       const retry = await copies.retryState(ready.projectId, inputs, now);
       if (!retry.allowed) continue;
@@ -1246,24 +1264,28 @@ export class CloudV2ReadyCopyBuilder {
   private async save(machineId: string, job: CloudV2ReadyCopy, result: readonly ReadyCopyRepositoryResult[]):
     Promise<{ stoppedAt: Date; archive: { attemptAt: string | null; status: string | null } }> {
     const { compute, logger } = this.deps, patience = { leftMs: SAVE_PATIENCE_MS };
-    let since = this.now(), last: BoatInspection | null = null, attempts = new Set<number>();
+    let since = this.now(), last: BoatInspection | null = null, attempts = new Set<number>(), stopAt: Date | null = null;
+    let reason = "ready_copy_archive_incomplete";
     const wait = { sleep: (ms: number) => this.sleep(ms), patience, seen: (read: BoatInspection) => {
       last = read;
       if (read.snapshotAttemptAt) attempts.add(read.snapshotAttemptAt.getTime());
+      stopAt = read.stop?.requestedAt ?? stopAt;
     } };
     /** One line for every way this goes, with what Boat said last and how long that part took. Never a name. */
-    const tell = (branch: string, error?: unknown) => {
-      const line = `[cloud-v2] ready copy save ${branch} copy=${job.id.slice(0, 8)} waited=${Math.round((this.now().getTime() - since.getTime()) / 1000)}s ` +
-        `hydrated=${last?.hydrated ?? "unknown"} status=${last?.snapshotStatus ?? "unknown"} attempts=${attempts.size}${error ? ` code=${code(error, "failed")}` : ""}`;
+    const tell = (branch: string, more = "") => {
+      const read = last, line = `[cloud-v2] ready copy save ${branch} copy=${job.id.slice(0, 8)} waited=${Math.round((this.now().getTime() - since.getTime()) / 1000)}s ` +
+        `hydrated=${read?.hydrated ?? "unknown"}${read?.hydration ? ` hydration=${read.hydration}` : ""} status=${read?.snapshotStatus ?? "unknown"} attempts=${attempts.size}` +
+        `${stopAt && read?.snapshotAttemptAt ? ` stop=${read.stop?.status ?? "unknown"} last_attempt=${read.snapshotAttemptAt > stopAt ? "after" : "before"}_stop` : ""}${more}`;
       if (branch === "settled" || branch === "saved") (logger?.info ?? logger?.warn)?.call(logger, line); else logger?.warn(line);
-      since = this.now(); attempts = new Set();
+      since = this.now(); attempts = new Set(); stopAt = null;
     };
-    const failed = (branch: string, error?: unknown, reason = "ready_copy_archive_incomplete") => { tell(branch, error); return failure(reason); };
+    const failed = (branch: string, more?: string) => { tell(branch, more); return failure(reason); };
     const settle = async () => {
       const settled = await diskSettled({ inspect: id => this.inspect(id) }, machineId, wait);
       if (settled !== "settled") throw failed(`settle_${settled}`);
       tell(settled);
     };
+    /** Null when the stop is not proven, whatever the cause: the machine may still run, archive or be archived. */
     const stop = async (): Promise<BoatStop | null> => {
       let stopping = false, stopped: BoatStop;
       try {
@@ -1271,30 +1293,34 @@ export class CloudV2ReadyCopyBuilder {
         stopped = await stopKeepingWrites({ inspect: id => stopping ? compute.inspect(id) : this.inspect(id), stop: id => { stopping = true; return compute.stop(id); } },
           machineId, { ...wait, archiveReads: ARCHIVE_READS, archiveIntervalMs: ARCHIVE_WAIT_MS });
       } catch (error) {
-        if ((error as { code?: unknown } | null)?.code === "provider_stop_incomplete") throw failed("stop_incomplete", undefined, "ready_copy_stop_incomplete");
-        if (!stopping || lostOrRefused(error)) throw error;
-        tell("stop_unread", error);
+        const incomplete = (error as { code?: unknown } | null)?.code === "provider_stop_incomplete";
+        if (!incomplete && (!stopping || lostOrRefused(error))) throw error;
+        reason = incomplete ? "ready_copy_stop_incomplete" : "ready_copy_archive_incomplete";
+        tell(incomplete ? "stop_incomplete" : "stop_unread", incomplete ? "" : ` code=${code(error, "failed")}`);
         return null;
       }
+      reason = "ready_copy_archive_incomplete";
       tell(stopped.holds ? "saved" : stopped.failed ? "failed_attempt" : stopped.holds === null ? "unknown" : "no_completed_attempt");
       return stopped.holds ? stopped : null;
     };
     await settle();
     const before = await this.checkoutsRead(machineId, result, readyCopyDiskLines(randomUUID()));
-    if (before === null) throw failed("checkout_missing", undefined, "ready_copy_checkout_missing");
+    if (before === null) { tell("checkout_missing"); throw failure("ready_copy_checkout_missing"); }
     let stopped = await stop();
     if (!stopped) {
-      const disk = diskLine(before);
+      const disk = diskRead(before);
       if (!disk) throw failed("files_unread");
       if (!await this.mayStart(job)) throw failed("no_free_start");
+      // Within minutes of a stop Boat usually gives the same machine back; from a stop it still works on, always.
       try { await compute.resume(machineId); await this.ready(machineId); }
-      catch (error) { throw failed("restart_failed", error); }
+      catch (error) { throw failed("restart_failed", ` code=${code(error, "failed")}`); }
       tell("restarted");
       await settle();
-      const after = await this.checkoutsRead(machineId, result, readyCopyDiskLines());
-      if (after === null || diskLine(after) !== disk) throw failed("files_differ");
+      const read = await this.checkoutsRead(machineId, result, readyCopyDiskLines()), after = read === null ? null : diskRead(read);
+      const differs = ["mark", "home", "system"].filter((_place, index) => after?.[index] !== disk[index]);
+      if (differs.length) throw failed("files_differ", ` places=${after ? differs.join(",") : "unread"}`);
       stopped = await stop();
-      if (!stopped) throw failure("ready_copy_archive_incomplete");
+      if (!stopped) throw failure(reason);
     }
     return { stoppedAt: stopped.stoppedAt ?? this.now(), archive: { attemptAt: stopped.attemptAt?.toISOString() ?? null, status: stopped.status } };
   }

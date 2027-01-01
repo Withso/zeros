@@ -47,6 +47,9 @@ export const BOAT_FAKE_ASSUMPTIONS = [
   { verified: "2026-11-23", assumption: "a machine made from a snapshot, or a fork, accepts commands before it reports hydrated" },
   { verified: "2026-11-23", assumption: "a stop while a snapshot attempt is in progress can end with that attempt failed, and a fork of the machine then lacked the files written just before" },
   { verified: "2026-11-23", assumption: "a fork copies its source's archive" },
+  { verified: false, assumption: "documented: Boat snapshots a running machine every minute, and once more at its stop" },
+  { verified: false, assumption: "documented: every start restores the disk in the background, hydrated stays false meanwhile, and hydration says how far it is" },
+  { verified: false, assumption: "documented: a stop whose save fails is refused, the machine runs on, stop.status is failing while Boat tries again and failed after 5 minutes" },
 ] as const;
 
 type Machine = {
@@ -69,6 +72,8 @@ type Machine = {
   archive: Map<string, string> | null;
   /** What inspect reads report while the machine archives, in order, before the stop's own attempt completes it. */
   stopReads: { at: number; status: "in_progress" | "failed" }[];
+  /** A stop whose save failed: the machine runs on for these reads, then it stops after all, or the stop ends failed. */
+  refused?: { reads: number; then: "stops" | "failed" };
 };
 export type FakeCommand = { machineId: string; command: string; input?: string };
 type Exec = (machine: Machine, command: string, input?: string) => CloudV2CommandResult | Promise<CloudV2CommandResult> | undefined;
@@ -107,6 +112,8 @@ export class FakeBoat implements CloudV2Compute {
   /** The next stop meets a snapshot attempt that began just before it (after the caller's last read): seen in progress
    * for `inProgressReads` reads, then failed for `failedReads`, then the stop's own attempt. */
   attemptAtStop: { inProgressReads: number; failedReads: number } | null = null;
+  /** The next stop's save fails, so Boat refuses it (see Machine.refused). */
+  refuseNextStop: { reads: number; then: "stops" | "failed" } | null = null;
   /** The next saveSnapshot fails with this code after Boat recorded the name, as a failed or timed-out save can. */
   failNextSave: "computer_snapshot_failed" | "computer_snapshot_timeout" | null = null;
   /** The next create is refused outright, before anything exists. */
@@ -206,6 +213,12 @@ export class FakeBoat implements CloudV2Compute {
     if (machine.hydrateReads > 0) machine.hydrateReads--;
     const attempt = machine.attempt;
     if (attempt.status === "in_progress" && machine.state === "running" && attempt.reads-- <= 0) attempt.status = "completed";
+    if (machine.refused && machine.state === "running") {
+      if (machine.refused.reads-- > 0 || machine.refused.then === "failed")
+        return { name: machine.name, state: machine.state, stoppedAt: null, ...this.disk(machine, { at: machine.attempt.at + 1, status: "failed" }),
+          stop: { status: machine.refused.reads >= 0 ? "failing" : "failed", requestedAt: null } };
+      delete machine.refused; machine.state = "archiving"; machine.archive = null; machine.stopReads = [];
+    }
     // A stop that met an attempt in progress: what the reads report of it first; then the stop's own attempt.
     if (machine.state === "archiving" && machine.stopReads.length) {
       const seen = machine.stopReads.shift()!;
@@ -234,6 +247,7 @@ export class FakeBoat implements CloudV2Compute {
     this.record("resume", sandboxId, ...(ttlSeconds === undefined ? [] : [ttlSeconds]));
     const machine = this.live(sandboxId);
     if (machine.state !== "running") this.takePlace(true);
+    delete machine.refused;
     if (machine.cold) { machine.worker.active = machine.worker.enabled; machine.cold = false; }
     // A resume starts from what the stop archived, and from a stopped machine its restore runs again for a while.
     if (machine.archive) { machine.files = new Map(machine.archive); machine.archive = null; }
@@ -255,7 +269,8 @@ export class FakeBoat implements CloudV2Compute {
   async stop(sandboxId: string) {
     this.record("stop", sandboxId);
     const machine = this.live(sandboxId);
-    if (machine.state === "running") {
+    if (machine.state === "running" && this.refuseNextStop) { machine.refused = this.refuseNextStop; this.refuseNextStop = null; }
+    else if (machine.state === "running") {
       machine.state = "archiving";
       const gap = this.attemptAtStop;
       this.attemptAtStop = null;
@@ -377,11 +392,13 @@ export class FakeBoat implements CloudV2Compute {
     // Which checkouts a machine holds (ready-copies.ts readyCopyCheckoutsCommand): each one's HEAD, or missing.
     if (command.includes("zeros-checkouts-read")) {
       const dirs = [...plain.matchAll(/zeros-checkout-at '([^']+)'/g)].map(match => match[1]!);
-      // A build's disk (readyCopyDiskLines): its mark written last, then every other file of the home and of system packages with its size.
+      // A build's disk (readyCopyDiskLines): its mark written last, then the home's files and the system packages'.
       const marked = "/home/user/.local/share/zeros/build-saved", mark = /printf '%s\\n' '([0-9a-f-]{36})' > /.exec(plain)?.[1];
       if (mark) machine.files.set(marked, mark);
-      const disk = plain.includes('echo "zeros-disk ') ? `zeros-disk ${machine.files.get(marked) ?? ""} ${createHash("sha256").update([...machine.files]
-        .filter(([path]) => /^\/(?:home\/user|usr|opt|srv)\//.test(path) && path !== marked).map(([path, content]) => `${content.length} ${path}`).sort().join("\n")).digest("hex")}\n` : "";
+      const hash = (places: RegExp) => createHash("sha256").update([...machine.files].filter(([path]) => places.test(path) && path !== marked)
+        .map(([path, content]) => `${content.length} ${path}`).sort().join("\n")).digest("hex");
+      const disk = plain.includes('echo "zeros-disk ')
+        ? `zeros-disk ${machine.files.get(marked) ?? ""} ${hash(/^\/home\/user\/(?!\.ascii\/|\.cache\/(?!ms-playwright\/|deno\/))/)} ${hash(/^\/(?:usr|opt|srv)\//)}\n` : "";
       return { exitCode: 0, stdout: `${folder}${bases}${fetches}${dirs.map((dir, index) => `zeros-checkout ${index} ${machine.files.get(`${dir}/.git/HEAD`) ?? "missing"}`).join("\n")}\nzeros-checkouts-read\n${disk}`, timedOut: false };
     }
     if (folder) return { exitCode: 0, stdout: folder, timedOut: false };

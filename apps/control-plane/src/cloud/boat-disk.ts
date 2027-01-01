@@ -22,6 +22,10 @@ const PATIENT_INTERVAL_MS = 5_000;
 /** Whether Boat said anything of this machine's disk. */
 const known = (inspected: BoatInspection) => inspected.hydrated !== undefined && inspected.snapshotStatus !== undefined;
 
+/** Whether a snapshot attempt is under way. One that is only queued counts where patience can wait for it. */
+const attempting = (inspected: BoatInspection, wait: BoatDiskWait) =>
+  inspected.snapshotStatus === "in_progress" || !!wait.patience && inspected.snapshotStatus === "queued";
+
 /** Sleeps before another read: after one of the usual reads, then while patience lasts. False when both are used up. */
 async function another(wait: BoatDiskWait, read: number, reads: number, intervalMs: number): Promise<boolean> {
   if (read < reads) { await wait.sleep(intervalMs); return true; }
@@ -40,7 +44,7 @@ export async function diskSettled(compute: Pick<CloudV2Compute, "inspect">, sand
     const inspected = await compute.inspect(sandboxId);
     wait.seen?.(inspected);
     if (!known(inspected)) return "unknown";
-    if (inspected.hydrated && inspected.snapshotStatus !== "in_progress") return "settled";
+    if (inspected.hydrated && !attempting(inspected, wait)) return "settled";
     if (!await another(wait, read, reads, wait.intervalMs ?? SETTLE_INTERVAL_MS)) return "timeout";
   }
 }
@@ -75,13 +79,13 @@ export async function stopKeepingWrites(compute: Pick<CloudV2Compute, "inspect" 
     before = await compute.inspect(sandboxId);
     wait.seen?.(before);
     if (before.state !== "running" && before.state !== "idle") break;
-    if (before.snapshotStatus !== "in_progress" && before.hydrated !== false) break;
+    if (!attempting(before, wait) && before.hydrated !== false) break;
     if (!await another(wait, read, reads, wait.intervalMs ?? SETTLE_INTERVAL_MS)) break;
   }
   const live = before?.state === "running" || before?.state === "idle";
   const since = before?.snapshotAttemptAt?.getTime() ?? null;
   // Gave up waiting: the stop lands on an attempt in progress, or on a machine still being restored.
-  let failed = live && (before?.snapshotStatus === "in_progress" || before?.hydrated === false);
+  let failed = live && (!!before && attempting(before, wait) || before?.hydrated === false);
   await compute.stop(sandboxId);
   const attempts = new Set<number>();
   const archiveReads = (wait.archiveReads ?? ARCHIVE_READS) + STOP_FAST_READS;
@@ -94,13 +98,18 @@ export async function stopKeepingWrites(compute: Pick<CloudV2Compute, "inspect" 
     const interval = read <= STOP_FAST_READS ? STOP_FAST_INTERVAL_MS : wait.archiveIntervalMs ?? ARCHIVE_INTERVAL_MS;
     if (inspected.state === "archived") {
       // Archived while its attempt is still running: only patience waits for how that ends.
-      if (inspected.snapshotStatus === "in_progress" && wait.patience && await another(wait, read, archiveReads, interval)) continue;
+      if (wait.patience && attempting(inspected, wait) && await another(wait, read, archiveReads, interval)) continue;
       const holds = !known(inspected) || !before || !known(before) ? null
         : !failed && attempts.size === 1 && inspected.snapshotStatus === "completed" && attemptAt !== undefined && attempts.has(attemptAt);
       return { stoppedAt: inspected.stoppedAt ?? null, holds, failed, attemptAt: inspected.snapshotAttemptAt ?? null, status: inspected.snapshotStatus ?? null,
         newAttempts: attempts.size };
     }
-    if (inspected.state !== "archiving" || !await another(wait, read, archiveReads, interval)) break;
+    // A stop whose save failed is refused: the machine runs on with its data, and Boat tries the save and the stop again
+    // for some minutes. Only patience waits for how that ends, and such a stop is never one that holds.
+    const refused = !!wait.patience && inspected.stop?.status === "failing";
+    if (refused) failed = true;
+    if (inspected.state !== "archiving" && !refused && !(wait.patience && inspected.stop?.status === "pending")
+      || !await another(wait, read, archiveReads, interval)) break;
   }
   throw Object.assign(new Error("Boat has not stopped the VM"), { code: "provider_stop_incomplete" });
 }
