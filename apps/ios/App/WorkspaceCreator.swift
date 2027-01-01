@@ -1333,7 +1333,11 @@ final class WorkspaceDraft: AttachmentComposer {
             return
         }
         let task = Task {
-            guard valid, handoffScope?.mayWrite(in: composer.key.workspace) == true else { return }
+            guard valid else { return }
+            guard handoffScope?.mayWrite(in: composer.key.workspace) == true else {
+                guard composer.isPreparing(file.id) else { return }
+                return composer.arrived(DraftAttachment(id: file.id, name: file.name, state: .failed))
+            }
             await composer.finishImport(file)
         }
         #if DEBUG

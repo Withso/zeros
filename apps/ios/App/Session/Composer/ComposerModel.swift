@@ -921,9 +921,12 @@ final class ComposerModel {
     }
 
     // The waiting screen already gave this tile to the chat. Never reserve it again after removal.
+    func isPreparing(_ id: String) -> Bool {
+        !ended && (items + (aside?.items ?? [])).contains { $0.id == id && $0.state == .preparing }
+    }
+
     func finishImport(_ attachment: PromptAttachment) async {
-        guard !ended, (items + (aside?.items ?? [])).contains(where: { $0.id == attachment.id && $0.state == .preparing }),
-              let held = inlineFile(attachment) else { return }
+        guard isPreparing(attachment.id), let held = inlineFile(attachment) else { return }
         var item = held.item
         item.file = item.id
         item.state = .waiting
