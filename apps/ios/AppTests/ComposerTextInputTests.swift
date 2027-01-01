@@ -313,6 +313,26 @@ struct ComposerTextInputTests {
         #expect(keys().isSuperset(of: ["\r", "\t", UIKeyCommand.inputUpArrow, UIKeyCommand.inputEscape]))
     }
 
+    @Test func onlyPlainHardwareReturnChoosesInAnOpenList() throws {
+        let page = try Page(ComposerText("/fast"))
+        let input = page.input
+        #expect(!input.chooseWithReturn(.keyboardReturnOrEnter, modifiers: []))
+        page.isListOpen = true
+        page.update()
+        #expect(!input.chooseWithReturn(.keyboardReturnOrEnter, modifiers: .shift))
+        #expect(!input.chooseWithReturn(.keyboardReturnOrEnter, modifiers: .command))
+        #expect(!input.chooseWithReturn(.keyboardTab, modifiers: []))
+        #expect(page.keys.isEmpty)
+        #expect(input.chooseWithReturn(.keyboardReturnOrEnter, modifiers: []))
+        #expect(page.keys == [.choose])
+        input.insertText("\n")
+        #expect(page.text == ComposerText("/fast\n"))
+        input.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0))
+        #expect(input.markedTextRange != nil)
+        #expect(!input.chooseWithReturn(.keyboardReturnOrEnter, modifiers: []))
+        #expect(page.keys == [.choose])
+    }
+
     @Test func pillsComeAlongIntoAnotherChat() throws {
         let page = try Page(ComposerText("change \(mark) now", pills: [file]))
         page.input.selectedRange = NSRange(location: 0, length: 12)
