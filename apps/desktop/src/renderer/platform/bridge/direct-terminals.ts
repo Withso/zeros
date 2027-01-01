@@ -5,10 +5,11 @@ import {
   type CloudTerminalFrameEvent,
   type CloudTerminalReconnectedEvent,
 } from "../../../../shared/cloud-terminal";
+import { recordCloudFileEdit } from "../../state/cloud-file-edit-activity";
 import { cloudWorkspaceDocument } from "../../state/cloud-workspace-catalog";
 import { isElectron, nativeInvoke, nativeListen } from "../runtime";
 import { cloudIncoming, cloudOutgoing, type CloudRuntimeScope, type WireRecord } from "./cloud-runtime-wire";
-import { parseCloudWorkspaceKey } from "./cloud-workspace-key";
+import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "./cloud-workspace-key";
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import type { RuntimeClient } from "./ws-client";
 
@@ -19,7 +20,8 @@ interface CloudTerminalPeers {
 }
 interface DirectSession { workspaceId: string; scope: CloudRuntimeScope; native: string }
 type Transport = DirectSession | "relay";
-type Created = WireRecord & { type: "PTY_CREATED"; sessionId: string };
+/** `PTY_EXIT`: it refuses that create. */
+type Created = WireRecord & { type: "PTY_CREATED" | "PTY_EXIT"; sessionId: string };
 
 /** Each cloud terminal's transport, chosen at its first create in this renderer and kept until its shell exits:
  * a live pty never moves between the direct socket and the relay. */
@@ -64,9 +66,10 @@ function receive(event: CloudTerminalFrameEvent): void {
     for (const handler of dataHandlers) handler(frame);
   } else if (frame.type === "PTY_EXIT") {
     // A refused create answers with an exit and no PTY_CREATED.
-    for (const [, create] of creates) if (create.sessionId === sessionId) create.settle(null);
+    const refused = typeof frame.requestId === "string";
+    for (const [id, create] of creates) if (create.sessionId === sessionId && (!refused || id === frame.requestId)) create.settle(refused ? frame as Created : null);
     forget(sessionId);
-    for (const handler of exitHandlers) handler(frame);
+    if (!refused) for (const handler of exitHandlers) handler(frame);
   }
 }
 
@@ -113,7 +116,13 @@ function transport(bridge: RuntimeClient, args: DirectPtyCreateArgs): Promise<Tr
   return chosen;
 }
 
+/** A person's key or command, not the terminal's own answer to a query. The worker and the relay read it the same way. */
+const byPerson = (message: WireRecord): boolean => message.type === "PTY_WRITE" ? !!message.data && message.inputSource !== "auto"
+  : message.type === "PTY_CREATE" && !!message.command && "run" in (message.command as object);
+
 function sendDirect(session: DirectSession, message: WireRecord): Promise<boolean> {
+  // A direct frame passes no relay that could mark the person, so the app does, with their own sign-in.
+  if (byPerson(message)) void recordCloudFileEdit(cloudWorkspaceKey(session.scope));
   let frame: WireRecord;
   try { frame = cloudOutgoing(session.scope, { source: "browser", timestamp: Date.now(), ...message, id: message.id ?? createMessageId() }); }
   catch { return Promise.resolve(false); }
@@ -125,12 +134,18 @@ export interface DirectPtyCreateArgs {
   ephemeral?: boolean; loginProvider?: "claude" | "codex"; restore?: boolean;
   resumeFrom?: { outputStream: string; outputOffset: number };
   scrollbackBytes?: number;
+  show?: true;
+  command?: { run: string } | { attach: true };
 }
 
-/** A cloud terminal's create on its own transport: the worker's PTY_CREATED (null when refused or unanswered), or
- * "relay" for the caller's relay request. */
-export async function directPtyCreate(bridge: RuntimeClient, args: DirectPtyCreateArgs, timeoutMs: number): Promise<Created | null | "relay"> {
+/** A cloud terminal's create on its own transport: the worker's PTY_CREATED (null when unanswered, or its refusal), or
+ * "relay" for the caller's relay request. `signal`: nobody waits for a new one any more, so it is never sent. */
+export async function directPtyCreate(bridge: RuntimeClient, args: DirectPtyCreateArgs, timeoutMs: number, signal?: AbortSignal): Promise<Created | null | "relay"> {
   const session = await transport(bridge, args);
+  if (signal?.aborted) {
+    forget(args.sessionId);
+    return null;
+  }
   if (session === "relay") return "relay";
   const id = createMessageId();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -141,26 +156,36 @@ export async function directPtyCreate(bridge: RuntimeClient, args: DirectPtyCrea
   const sent = await sendDirect(session, { type: "PTY_CREATE", id, sessionId: args.sessionId, cwd: args.cwd, cols: args.cols, rows: args.rows,
     ...(args.restore ? { restore: true } : {}),
     ...(args.scrollbackBytes === undefined ? {} : { scrollbackBytes: args.scrollbackBytes }),
+    ...(args.command || args.show ? { command: args.command ?? { show: true } } : {}),
     ...(args.resumeFrom ? { outputStream: args.resumeFrom.outputStream, outputOffset: args.resumeFrom.outputOffset } : {}) });
   if (!sent) creates.get(id)?.settle(null);
   try { return await reply; }
   finally { clearTimeout(timer); creates.delete(id); }
 }
 
-/** Sends a write, resize or kill on a direct terminal's socket; false when the terminal uses the relay. */
-export function directPtySend(message: WireRecord & { type: "PTY_WRITE" | "PTY_RESIZE" | "PTY_KILL"; sessionId: string }): boolean {
+/** Sends a write or resize on a direct terminal's socket; false when the terminal uses the relay. */
+export function directPtySend(message: WireRecord & { type: "PTY_WRITE" | "PTY_RESIZE"; sessionId: string }): boolean {
   const session = direct.get(message.sessionId);
   if (!session) return false;
   void sendDirect(session, message);
   return true;
 }
 
-export function isDirectPty(sessionId: string): boolean { return direct.has(sessionId); }
-
-/** A killed relay terminal's next create may choose again; a direct one is forgotten by its exit. */
-export function forgetRelayPty(sessionId: string): void {
-  if (!direct.has(sessionId)) transports.delete(sessionId);
+/** Ends a direct terminal, or with `stop` its command. Null for one on the relay, whose next create may choose again. False
+ * when its socket sleeps or is being dialed again: the relay reaches the same machine, so the caller says it there. */
+export function directPtyKill(message: { type: "PTY_KILL"; sessionId: string; stop?: true }): Promise<boolean> | null {
+  const session = direct.get(message.sessionId);
+  if (!session) {
+    if (!message.stop) transports.delete(message.sessionId);
+    return null;
+  }
+  return sendDirect(session, message).then(sent => {
+    if (!sent && !message.stop) forget(message.sessionId);
+    return sent;
+  });
 }
+
+export function isDirectPty(sessionId: string): boolean { return direct.has(sessionId); }
 
 export function subscribeDirectPtyData(handler: (frame: WireRecord) => void): () => void {
   dataHandlers.add(handler);

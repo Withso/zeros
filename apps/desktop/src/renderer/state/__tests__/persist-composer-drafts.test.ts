@@ -138,6 +138,20 @@ describe("persist-composer-drafts", () => {
     expect(recoverPendingAutoSend(saved, Date.now())).toEqual(state.pendingAutoSend);
   });
 
+  it("keeps the draft behind a taken-back message across a quota retry and clearing the editor", () => {
+    installStorage({ maxBytes: 1500 });
+    const state = stateWith("Keep this", "x".repeat(4000));
+    const beforeTakeBack = state.chatComposerDrafts["chat-1"];
+    setLiveChatDraft("chat-1", { text: "Editing", attachments: [], beforeTakeBack });
+    persistDraftsNow(state);
+    expect(loadPersistedDrafts().chats["chat-1"]).toMatchObject({
+      text: "Editing", beforeTakeBack: { text: "Keep this", attachments: [] },
+    });
+    setLiveChatDraft("chat-1", { text: "", attachments: [], beforeTakeBack });
+    persistDraftsNow(state);
+    expect(loadPersistedDrafts().chats["chat-1"]).toMatchObject({ text: "Keep this", attachments: [] });
+  });
+
   it("persists explicit removal without recovering it as a reference payload", () => {
     installStorage();
     const state = { ...stateWith("", ""), chatComposerDrafts: {}, pendingAutoSend: { "chat-1": Date.now() } };

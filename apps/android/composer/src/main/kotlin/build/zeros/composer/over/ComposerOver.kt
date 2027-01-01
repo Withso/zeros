@@ -19,6 +19,7 @@ import androidx.compose.ui.res.stringResource
 import build.zeros.composer.ComposerActions
 import build.zeros.composer.ComposerLook
 import build.zeros.composer.ComposerState
+import build.zeros.composer.LocalField
 import build.zeros.composer.Over
 import build.zeros.composer.R
 import build.zeros.composer.intake.IntakeWindows
@@ -57,7 +58,7 @@ public fun ComposerOver(
         }
     // Such as with a message that waited for its files and went.
     LaunchedEffect(isGone) { if (isGone) state.over = null }
-    PlusMenu(look, state, actions, windows)
+    PlusMenu(state, actions, windows)
     AgentMenu(look.agent, state, actions)
     ModeMenu(look.agent, state, actions)
     TileMenu(look, state, actions)
@@ -117,7 +118,6 @@ private fun AskForNotice() {
 /** The first three bring something from the phone. The last three are the same as typing @, # and /. */
 @Composable
 private fun PlusMenu(
-    look: ComposerLook,
     state: ComposerState,
     actions: ComposerActions,
     windows: IntakeWindows,
@@ -157,6 +157,7 @@ private fun PlusMenu(
             { open { files() } },
             icon = R.drawable.ic_composer_folder,
         )
+        if (actions is LocalField) return@ZerosMenu
         ZerosMenuLine()
         ZerosMenuItem(
             stringResource(R.string.composer_add_chat),
@@ -178,10 +179,6 @@ private fun PlusMenu(
             { type("/") },
             icon = R.drawable.ic_composer_book,
         )
-        if (state.isModeInMenu && look.agent.choice != null) {
-            ZerosMenuLine()
-            ModeRows(look.agent, state, actions)
-        }
     }
 }
 

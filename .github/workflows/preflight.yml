@@ -293,6 +293,18 @@ jobs:
           bash scripts/ci/with-userns.sh node scripts/run-explicit-vitest.mjs
           apps/desktop/src/engine/host/__tests__/host-codex-sandbox.test.ts
 
+      - name: Memory groups with a real systemd (remote hosts)
+        # Gives an account of its own 2 GB, fills them and shows that only
+        # programs of the build end. Fails (never skips) without a user
+        # manager or Bubblewrap.
+        if: matrix.part == 3
+        timeout-minutes: 4
+        run: |
+          host=apps/desktop/src/engine/host containment=apps/desktop/src/engine/agents/containment
+          if ! git diff --quiet origin/main HEAD -- "$host"/linux-*.ts "$host"/service-*.ts "$host"/session-marks.ts "$host"/__tests__/linux-groups-real.ts "$containment"/host-boundary.ts "$containment"/host-process-supervisor.mjs scripts/ci/host-memory-groups.sh; then
+            bash scripts/ci/with-userns.sh bash scripts/ci/host-memory-groups.sh
+          fi
+
       - name: Code + Design authoring contracts
         # Keep transactional Design API, Local native authoring, lifecycle
         # and coding-agent capability contracts. Cloud API authoring is policy,
@@ -524,9 +536,33 @@ jobs:
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Check system and default certificates in Electron
+        if: runner.os == 'macOS'
+        run: pnpm exec electron scripts/ci/electron-system-ca.cjs
+
       - name: Open a workspace in a moved macOS app
         if: runner.os == 'macOS'
         run: pnpm exec vitest run apps/desktop/electron/__tests__/open-apps-macos.test.ts
+
+      - name: Bring the window forward for a menu item
+        # Only a real window system minimises a window or puts one in front of it.
+        run: pnpm exec vitest run apps/desktop/electron/__tests__/menu-real-window.test.ts
+
+      - name: Copy files whose names differ only in case
+        run: pnpm exec vitest run apps/desktop/src/engine/git/__tests__/snapshot-reuse.test.ts -t "names that differ only in case"
+
+      - name: Name who listens on a port of a Mac
+        run: pnpm exec vitest run apps/desktop/src/engine/host/__tests__/port-listeners.test.ts apps/desktop/src/engine/host/__tests__/preview-servers.test.ts
+
+      - name: Start a Mac's own shells with a command
+        run: pnpm exec vitest run apps/desktop/src/engine/pty/__tests__/command-shell.test.ts apps/desktop/src/engine/host/__tests__/command-terminals.test.ts
+
+      - name: Check that Mac hosts release terminal handles after exit
+        run: pnpm exec vitest run --maxWorkers=2 apps/desktop/src/engine/pty/__tests__/terminal-handles.test.ts
+
+      - name: Mark a downloaded file as one from the internet
+        # Only a Mac has this mark, and only its own tool shows that a file has it.
+        run: pnpm exec vitest run apps/desktop/electron/__tests__/internet-mark.test.ts
 
       - name: Check installed fixed-width fonts with AppKit
         run: pnpm exec vitest run apps/desktop/electron/ipc/commands/__tests__/code-fonts.test.ts

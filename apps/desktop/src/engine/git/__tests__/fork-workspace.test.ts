@@ -1,3 +1,4 @@
+import { setDrivePlatform } from "../../__tests__/drive-platform";
 // A fork is a second workspace with the first one's files as they are now. Every
 // case runs real Git in a temporary repository with a local remote.
 
@@ -548,7 +549,7 @@ function evidence2(root: string) {
 it.each([true, false])(
   "archives, forks and restores only the right Drive contents, enabled=%s",
   async (enabled) => {
-    vi.stubEnv("ZEROS_DRIVE_ENABLED", enabled ? "1" : "0");
+    setDrivePlatform(enabled ? "darwin" : "linux");
     try {
       const { driveFolders } = await import("../../drive/folders");
       const { upsertRepoByRoot } = await import("../../db/projects");
@@ -602,7 +603,7 @@ it.each([true, false])(
 );
 
 it("shares live local worktrees and skips another organization, Cloud and idle checkouts", async () => {
-  vi.stubEnv("ZEROS_DRIVE_ENABLED", "1");
+  setDrivePlatform("darwin");
   try {
     const { driveFolders } = await import("../../drive/folders");
     const { upsertRepoByRoot } = await import("../../db/projects");
@@ -640,7 +641,7 @@ it("shares live local worktrees and skips another organization, Cloud and idle c
 }, 30000);
 
 it("archives a private Drive folder even when both intake attempts fail", async () => {
-  vi.stubEnv("ZEROS_DRIVE_ENABLED", "1");
+  setDrivePlatform("darwin");
   try {
     const { driveFolders } = await import("../../drive/folders");
     const { upsertRepoByRoot } = await import("../../db/projects");
@@ -661,8 +662,8 @@ it("archives a private Drive folder even when both intake attempts fail", async 
   }
 }, 30000);
 
-it.each(["switched off again", "folder of another app", "own folder, look fails at the start"])("forks and archives preserve private Drive files without a receipt, %s", async (how) => {
-  vi.stubEnv("ZEROS_DRIVE_ENABLED", "1");
+it.each(["now unsupported", "folder of another app", "own folder, look fails at the start"])("forks and archives preserve private Drive files without a receipt, %s", async (how) => {
+  setDrivePlatform("darwin");
   try {
     const { driveFolders } = await import("../../drive/folders");
     const { upsertRepoByRoot } = await import("../../db/projects");
@@ -671,7 +672,7 @@ it.each(["switched off again", "folder of another app", "own folder, look fails 
     await driveFolders()!.open(from.id);
     const file = ".context/drive/last";
     write(from.path, file, "unsaved");
-    if (how === "switched off again") vi.stubEnv("ZEROS_DRIVE_ENABLED", "0");
+    if (how === "now unsupported") setDrivePlatform("linux");
     if (how === "folder of another app") write(from.path, ".context/drive/.zeros-drive", "another");
     if (how.startsWith("own")) {
       const { openDriveStore } = await import("../../drive/store");

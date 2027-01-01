@@ -233,7 +233,7 @@ describe("optional automatic update restarts", () => {
     expect(fixture.dismissToast).toHaveBeenCalled();
     expect(fixture.install).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(fixture.install).toHaveBeenCalledExactlyOnceWith({ requireReady: true });
+    expect(fixture.install).toHaveBeenCalledExactlyOnceWith({ requireReady: true, whenIdle: true });
   });
 
   it("shows agents and offers deferred restart when work starts after the setup cap", async () => {
@@ -262,7 +262,7 @@ describe("optional automatic update restarts", () => {
     fixture.working = false;
     render();
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(fixture.install).toHaveBeenCalledExactlyOnceWith({ requireReady: true });
+    expect(fixture.install).toHaveBeenCalledExactlyOnceWith({ requireReady: true, whenIdle: true });
   });
 
   it("retains the last setup activity while revalidating after the window returns", async () => {
@@ -343,7 +343,7 @@ describe("optional automatic update restarts", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect(fixture.readDeferredSetup).toHaveBeenCalledTimes(13);
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(fixture.install).toHaveBeenCalledExactlyOnceWith({ requireReady: true });
+    expect(fixture.install).toHaveBeenCalledExactlyOnceWith({ requireReady: true, whenIdle: true });
   });
 
   it("rechecks setup activity before an automatic restart can install", async () => {
@@ -367,7 +367,7 @@ describe("optional automatic update restarts", () => {
     fixture.setup = null;
     ready();
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(fixture.install).toHaveBeenCalledExactlyOnceWith({ requireReady: true });
+    expect(fixture.install).toHaveBeenCalledExactlyOnceWith({ requireReady: true, whenIdle: true });
   });
 
   it("holds an automatic restart while a run action is running and says so", async () => {
@@ -385,7 +385,7 @@ describe("optional automatic update restarts", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     render();
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(fixture.install).toHaveBeenCalledExactlyOnceWith({ requireReady: true });
+    expect(fixture.install).toHaveBeenCalledExactlyOnceWith({ requireReady: true, whenIdle: true });
   });
 
   it("restarts now from Restart anyway while a run action keeps running", async () => {
@@ -477,7 +477,7 @@ describe("optional automatic update restarts", () => {
     expect(fixture.install).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(fixture.install).toHaveBeenCalledExactlyOnceWith({
-      requireReady: true,
+      requireReady: true, whenIdle: true,
     });
     expect(fixture.showToast).not.toHaveBeenCalled();
   });
@@ -489,12 +489,23 @@ describe("optional automatic update restarts", () => {
     render();
     await vi.advanceTimersByTimeAsync(30_000);
     expect(fixture.install).toHaveBeenCalledExactlyOnceWith({
-      requireReady: true,
+      requireReady: true, whenIdle: true,
     });
     // Revalidating the same ready version must not trigger a second install.
     ready();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(fixture.install).toHaveBeenCalledOnce();
+  });
+
+  it("waits for a chat known only to the engine and then starts the grace period", async () => {
+    fixture.enabled = true;
+    fixture.status = { kind: "ready", revision: 1, version: "1.2.3", agentsWorking: true };
+    render();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fixture.install).not.toHaveBeenCalled();
+    ready();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fixture.install).toHaveBeenCalledExactlyOnceWith({ requireReady: true, whenIdle: true });
   });
 
   it("waits for work to finish and resets the full grace period when work resumes", async () => {
@@ -515,7 +526,7 @@ describe("optional automatic update restarts", () => {
     expect(fixture.install).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(fixture.install).toHaveBeenCalledExactlyOnceWith({
-      requireReady: true,
+      requireReady: true, whenIdle: true,
     });
   });
 
@@ -574,7 +585,7 @@ describe("optional automatic update restarts", () => {
     render();
     await vi.advanceTimersByTimeAsync(30_000);
     expect(fixture.install).toHaveBeenCalledExactlyOnceWith({
-      requireReady: true,
+      requireReady: true, whenIdle: true,
     });
   });
 
@@ -624,6 +635,15 @@ describe("optional automatic update restarts", () => {
     fixture.status = { kind: "downloading", revision: fixture.status.revision + 1, version: "1.2.4", downloaded: 40, total: 100 };
     render();
     expect(fixture.showToast.mock.lastCall![0]).toMatchObject({ title: "Restarting to update", progress: 40 });
+  });
+
+  it("shows how far the download is when main has to fetch the update again for the restart", () => {
+    for (const status of [{ kind: "checking" }, { kind: "available", version: "1.2.3" }, { kind: "downloading", version: "1.2.3", downloaded: 30, total: 100 }] as const) {
+      fixture.status = { ...status, revision: fixture.status.revision + 1, installing: true };
+      render();
+      expect(fixture.showToast.mock.lastCall![0]).toMatchObject({ title: "Restarting to update", progress: status.kind === "downloading" ? 30 : null });
+    }
+    expect(fixture.dismissToast).not.toHaveBeenCalled();
   });
 
   it("says that the app restarts also when nobody pressed the notice's button", () => {
@@ -688,7 +708,7 @@ describe("optional automatic update restarts", () => {
     fixture.idleSeconds = 600;
     await vi.advanceTimersByTimeAsync(1);
     expect(fixture.install).toHaveBeenCalledExactlyOnceWith({
-      requireReady: true,
+      requireReady: true, whenIdle: true,
     });
   });
 
@@ -743,7 +763,7 @@ describe("optional automatic update restarts", () => {
     render();
     await vi.advanceTimersByTimeAsync(30_000);
     expect(fixture.install).toHaveBeenCalledExactlyOnceWith({
-      requireReady: true,
+      requireReady: true, whenIdle: true,
     });
   });
 

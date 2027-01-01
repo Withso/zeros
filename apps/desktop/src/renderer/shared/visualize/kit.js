@@ -1,4 +1,4 @@
-/* global window, document, matchMedia, getComputedStyle, DOMParser, ResizeObserver, requestAnimationFrame */
+/* global window, document, matchMedia, getComputedStyle, ResizeObserver, requestAnimationFrame */
 const doc = JSON.parse(document.getElementById("snapshot").textContent);
 document.title = doc.title;
 const root = document.documentElement;
@@ -27,6 +27,7 @@ let colors;
 let updaters = [];
 let pickers = [];
 let renderId = 0;
+let finishDiagram;
 
 function element(parent, tag, text, className) {
   const node = document.createElement(tag);
@@ -308,7 +309,8 @@ function chart(parent, block, index) {
   pickers.push(mark);
 }
 
-async function diagram(parent, block, id) {
+async function diagram(parent, block, index) {
+  parent.setAttribute("aria-busy", "true");
   const { section, tools } = card(parent, block.title ?? "Diagram");
   const scroll = element(section, "div", undefined, "scroll diagram");
   const info = element(section, "div", undefined, "detail");
@@ -316,39 +318,48 @@ async function diagram(parent, block, id) {
   const source = element(section, "pre", block.source);
   source.hidden = true;
   try {
-    const { svg } = await window.mermaid.render(id, block.source);
-    const parsed = new DOMParser().parseFromString(svg, "image/svg+xml");
-    const drawing = parsed.documentElement;
-    if (drawing.localName !== "svg") throw new Error("Invalid diagram");
-    drawing.querySelectorAll("script,foreignObject,iframe,image").forEach(node => node.remove());
-    drawing.querySelectorAll("a").forEach(node => node.replaceWith(...node.childNodes));
-    scroll.append(document.importNode(drawing, true));
-    const view = scroll.querySelector("svg");
+    if (document.fonts) await document.fonts.load('13px "Geist Variable"');
+    const { svg } = await window.mermaid.render("diagram-" + ++renderId + "-" + index, block.source);
+    // A tab or theme switch can detach the card before its text can be measured.
+    if (!parent.isConnected) {
+      if (kept.get(index) === parent) kept.delete(index);
+      return;
+    }
+    const view = globalThis.diagramTheme.parse(svg);
+    scroll.append(view);
     const natural = parseFloat(view.style.maxWidth) || view.viewBox.baseVal.width;
-    let zoom = 1;
-    const scale = value => {
-      zoom = Math.min(4, Math.max(0.4, value));
+    const scale = factor => {
+      const width = view.getBoundingClientRect().width;
+      const fitted = Math.min(natural, scroll.clientWidth);
+      const minimum = Math.min(width, fitted * 0.4);
       view.style.maxWidth = "none";
-      view.style.width = natural * zoom + "px";
+      view.style.width = Math.min(natural * 4, Math.max(minimum, width * factor)) + "px";
     };
-    view.style.maxWidth = "100%";
-    view.style.width = natural + "px";
-    button(tools, "−", () => scale(zoom / 1.25)).setAttribute("aria-label", "Zoom out");
-    button(tools, "Fit", () => {
-      zoom = 1;
+    const fit = () => {
       view.style.maxWidth = "100%";
       view.style.width = natural + "px";
-    });
-    button(tools, "+", () => scale(zoom * 1.25)).setAttribute("aria-label", "Zoom in");
+    };
+    fit();
+    finishDiagram(view);
+    button(tools, "−", () => scale(1 / 1.25)).setAttribute("aria-label", "Zoom out");
+    button(tools, "Fit", fit);
+    button(tools, "+", () => scale(1.25)).setAttribute("aria-label", "Zoom in");
+    const normalize = text => text.replace(/<br\s*\/?>/gi, " ").replace(/\s+/g, " ").trim();
+    const lines = block.source.split("\n").map(normalize);
     for (const node of view.querySelectorAll(".node")) {
       node.setAttribute("role", "button");
       node.setAttribute("tabindex", "0");
       const pick = () => {
         view.querySelectorAll(".node").forEach(n => n.setAttribute("aria-pressed", String(n === node)));
-        const name = node.textContent.trim();
+        const rows = [...node.querySelectorAll(".text-outer-tspan")];
+        const name = normalize(rows.length ? rows.map(row => row.textContent).join(" ") : node.textContent);
         info.replaceChildren();
         element(info, "strong", name);
-        block.source.split("\n").filter(line => name && line.includes(name)).slice(0, 4).forEach(line => element(info, "span", line.trim()));
+        // Mermaid prefixes the authored flowchart id and adds a numeric suffix.
+        const id = node.id.match(/-flowchart-([\p{L}\p{N}_-]+)-\d+$/u)?.[1];
+        const byId = id && lines.filter(line => line.match(/[\p{L}\p{N}_]+(?:-[\p{L}\p{N}_]+)*/gu)?.includes(id));
+        const matches = byId?.length ? byId : lines.filter(line => name && line.includes(name));
+        matches.slice(0, 4).forEach(line => element(info, "span", line));
       };
       node.onclick = pick;
       node.onkeydown = event => {
@@ -364,6 +375,8 @@ async function diagram(parent, block, id) {
     source.hidden = false;
   }
   button(tools, "Source", () => { source.hidden = !source.hidden; });
+  parent.removeAttribute("aria-busy");
+  if (parent.isConnected) notify();
 }
 
 // Layered placement: rank by longest path, order by neighbour position, then centre each rank.
@@ -734,7 +747,7 @@ function draw(parent, block, index) {
         const holder = element(parent, "div", undefined, "keep");
         kept.set(index, holder);
         if (block.kind === "canvas") canvas(holder, block);
-        else void diagram(holder, block, "diagram-" + ++renderId + "-" + index);
+        else void diagram(holder, block, index);
       } else parent.append(kept.get(index));
       return;
     }
@@ -746,7 +759,8 @@ function draw(parent, block, index) {
 }
 
 function notify() {
-  if (theme && root.hasAttribute("data-embedded")) window.parent.postMessage({ type: "zeros-visualization", state, height: document.querySelector("main").offsetHeight }, "*");
+  if (!theme || !root.hasAttribute("data-embedded") || document.querySelector('.keep[aria-busy="true"]')) return;
+  window.parent.postMessage({ type: "zeros-visualization", state, height: document.querySelector("main").offsetHeight }, "*");
 }
 
 function update() {
@@ -828,12 +842,7 @@ function applyTheme(variant, overrides = {}) {
   const color = name => resolve(css.getPropertyValue("--" + name).trim());
   colors = ["accent-text", "violet-text", "green-text", "orange-text", "yellow-text", "red-text", "fg2", "fg3"].map(color);
   theme = Object.fromEntries(["fg1", "fg2", "fg3", "bg1", "bg1-raised", "bg2", "border1", "border3", "red-text", "green-text"].map(name => [name, color(name)]));
-  window.mermaid?.initialize({ startOnLoad: false, securityLevel: "strict", htmlLabels: false, theme: "base",
-    flowchart: { htmlLabels: false, curve: "basis", padding: 14 }, fontFamily: '"Geist Variable", system-ui, sans-serif', suppressErrorRendering: true,
-    themeVariables: { darkMode: variant === "dark", background: theme["bg1-raised"], primaryColor: theme.bg2, primaryTextColor: theme.fg1,
-      primaryBorderColor: theme.border3, secondaryColor: theme.bg2, tertiaryColor: theme["bg1-raised"], lineColor: theme.fg3,
-      clusterBkg: theme["bg1-raised"], clusterBorder: theme.border3, edgeLabelBackground: theme["bg1-raised"], titleColor: theme.fg2,
-      noteBkgColor: theme.bg2, noteTextColor: theme.fg1, noteBorderColor: theme.border3, fontSize: "13px" } });
+  finishDiagram = globalThis.diagramTheme?.configure(variant, overrides, "bg1-raised");
   build();
 }
 

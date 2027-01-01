@@ -13,7 +13,8 @@ import { CloudV2PromptSchema, type CloudV2PromptPullReply } from "./prompt-contr
 import { CloudRecoveryReplySchema } from "./recovery-quiesce-contract.js";
 import { CloudV2PromptSignals } from "./prompt-signals.js";
 
-function fixture(prompts = false, tickets?: Parameters<typeof createCloudV2WorkerRoutes>[1]) {
+function fixture(prompts = false, tickets?: Parameters<typeof createCloudV2WorkerRoutes>[1],
+  smallBackup?: CloudV2WorkerRouteDeps["smallBackup"]) {
   const bootId = randomUUID(), token = newCloudV2Token("worker").token;
   const w = { id: randomUUID(), organizationId: randomUUID(), creatorUserId: randomUUID(), repository: "o/r", branch: "w", baseBranch: "main", state: "running", accessEpoch: "0", loginRevision: "0" } as CloudV2Workspace & { accessEpoch: string; loginRevision: string };
   let allowed = true, revision = "0";
@@ -23,6 +24,7 @@ function fixture(prompts = false, tickets?: Parameters<typeof createCloudV2Worke
   const pull = vi.fn(async (): Promise<CloudV2PromptPullReply> => ({ prompts: [], stops: [] }));
   const outcome = vi.fn(async () => ({ state: "failed" as const }));
   const deps: CloudV2WorkerRouteDeps = {
+    ...(smallBackup && { smallBackup }),
     runtimeSha256: "a".repeat(64),
     promptOutbox: prompts,
     waitForPrompts: vi.fn(() => ({ wait: notified, dispose: cancelWait })),
@@ -1278,4 +1280,19 @@ it("only a configured issuer and the current authenticated boot can ask for a Dr
   f.revoke();
   expect((await f.request("drive/ticket", input)).status).toBe(401);
   expect(cloud).toHaveBeenCalledTimes(1);
+});
+
+it("offers the separate stop helper only when enabled and never echoes its grants on an error", async () => {
+  const payload = new TextEncoder().encode(JSON.stringify({ op: "ticket" }));
+  expect((await fixture().post("small-backup", payload)).status).toBe(404);
+  const handle = vi.fn(async () => ({ ok: true as const }));
+  const f = fixture(false, undefined, handle);
+  const response = await f.post("small-backup", payload);
+  expect(response.status).toBe(200);
+  expect(response.headers.get("Cache-Control")).toBe("no-store");
+  expect(handle).toHaveBeenCalledWith(f.token, { op: "ticket" }, expect.any(AbortSignal));
+  handle.mockRejectedValueOnce(new Error("private"));
+  const failure = await f.post("small-backup", payload);
+  expect(failure.status).toBe(401);
+  expect(await failure.text()).not.toContain("private");
 });

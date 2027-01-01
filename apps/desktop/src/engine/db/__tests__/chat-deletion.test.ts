@@ -50,6 +50,7 @@ function leftovers(id: string): Record<string, number> {
     requests: count("SELECT count(*) n FROM local_orchestration_requests WHERE requester_chat_id = ?", id),
     origins: count("SELECT count(*) n FROM local_orchestration_message_origins WHERE chat_id = ?", id),
     stops: count("SELECT count(*) n FROM local_orchestration_human_stops WHERE chat_id = ?", id),
+    autoFix: count("SELECT count(*) n FROM pr_auto_fix WHERE chat_id = ?", id),
   };
   return Object.fromEntries(Object.entries(rows).filter(([, n]) => n > 0));
 }
@@ -76,6 +77,7 @@ function fill(id: string, word: string) {
     VALUES (?, 'r', 'send', 'h', 'done', ?, 1, 1)`).run(id, JSON.stringify({ text: word }));
   db.prepare(`INSERT INTO local_orchestration_message_origins (chat_id, message_id, origin_kind, sender_chat_id, created_at) VALUES (?, 'm', 'agent', 'other', 1)`).run(id);
   recordHumanStop(id);
+  db.prepare("INSERT INTO pr_auto_fix (pull_request, workspace_id, chat_id, branch, tries, told_checks, switched_on_at) VALUES (?, 'ws', ?, 'b', 0, '[]', 1)").run(`o/r#${id}`, id);
   upsertLocalFollow({ followerChatId: "watcher", targetChatId: id, events: ["done"] });
   insertLocalNotification({ followerChatId: id, sourceChatId: "other", event: "done", eventKey: "1", text: `${word} heard` });
   for (const [holder, target] of [[id, "other"], ["watcher", id]])

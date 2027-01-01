@@ -18,19 +18,20 @@ const cloudWaitFixture = new URLSearchParams(location.search).has("cloud-wait");
 
 /** Real provider callbacks and queue controls with deterministic native replies. */
 export function QueueFixture({
+  chatId,
   provider,
   prompts,
   finish,
   acknowledge,
   background,
 }: {
+  chatId: string;
   provider: string;
   prompts: string[];
   finish: (sessionId: string) => void;
   acknowledge: (sessionId: string, outcome: string) => void;
   background: (sessionId: string, active: boolean) => void;
 }) {
-  const chatId = `chat-${provider}`;
   const actions = useAgentSessions();
   const session = useChatSession(chatId);
   const [draft, setDraft] = useState("");

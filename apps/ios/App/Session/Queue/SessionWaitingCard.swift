@@ -1,0 +1,88 @@
+import SwiftUI
+
+nonisolated struct SessionWaitingPreview {
+    let lines: [String]
+    let more: String?
+
+    init(_ messages: [String]) {
+        lines = Array(messages.prefix(3))
+        let hidden = messages.count - lines.count
+        more = hidden > 0 ? String(localized: "\(hidden) more") : nil
+    }
+}
+
+struct SessionWaitingCard<Action: View, MenuItems: View>: View {
+    private let preview: SessionWaitingPreview
+    private let reason: String
+    private let isError: Bool
+    private let moving: Bool
+    private let since: Date?
+    private let id: String
+    private let open: () -> Void
+    private let action: Action
+    private let menu: MenuItems
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var appeared = Date()
+
+    init(messages: [String], reason: String, isError: Bool = false, moving: Bool = false,
+         since: Date? = nil, id: String = "waiting-card", open: @escaping () -> Void,
+         @ViewBuilder action: () -> Action = { EmptyView() },
+         @ViewBuilder menu: () -> MenuItems = { EmptyView() }) {
+        preview = SessionWaitingPreview(messages)
+        self.reason = reason
+        self.isError = isError
+        self.moving = moving
+        self.since = since
+        self.id = id
+        self.open = open
+        self.action = action()
+        self.menu = menu()
+    }
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 0))
+        SessionCard(radius: SessionCardMetrics.smallRadius, spacing: 0, padding: EdgeInsets()) {
+            layout {
+                Button(action: open) {
+                    summary
+                        .padding(.vertical, 11).padding(.horizontal, 16)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .contextMenu { menu }
+                .accessibilityLabel(Text(verbatim: (preview.lines + [preview.more, reason].compactMap { $0 }).joined(separator: ", ")))
+                .accessibilityValue(since.map { Text($0, style: .timer) } ?? Text("Collapsed"))
+                .accessibilityIdentifier(id)
+                action
+                    .padding(.leading, typeSize.isAccessibilitySize ? 16 : 0)
+                    .padding(.trailing, 10)
+                    .padding(.bottom, typeSize.isAccessibilitySize ? 12 : 0)
+            }
+            .geometryGroup()
+        }
+    }
+
+    private var summary: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(preview.lines.indices, id: \.self) { index in
+                Text(verbatim: preview.lines[index])
+                    .boardFont(16, relativeTo: .callout).foregroundStyle(ZerosColor.ink)
+                    .lineLimit(1).boardLine(.body)
+            }
+            if let more = preview.more {
+                Text(verbatim: more).boardFont(14).foregroundStyle(ZerosColor.secondary).boardLine()
+            }
+            HStack(spacing: 7) {
+                if moving { RunStream(phase: 0, since: since ?? appeared, side: 12) }
+                let line = Text(verbatim: reason).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                if typeSize.isAccessibilitySize && isError { SessionLargeWords { line } } else { line }
+                if let since { Text(since, style: .timer).monospacedDigit().fixedSize() }
+            }
+            .boardFont(14).boardLine()
+            .foregroundStyle(isError ? ZerosColor.deletionText : ZerosColor.secondary)
+        }
+        .multilineTextAlignment(.leading)
+    }
+}

@@ -101,6 +101,7 @@ async function paired(host: Host, cleanup: (() => void)[], name: string, capabil
         uncertain: async id => app.uncertain(caller, id),
         dismiss: async (...args) => app.dismiss(caller, ...args),
         prompts: async (...args) => app.devicePrompts(caller, ...args),
+        files: async (...args) => app.deviceFiles(caller, ...args),
         history: async action => action.do === "keep" ? app.keepHistory(caller, action.on) : action.do === "clear" ? app.clearHistory(caller)
           : action.do === "state" ? app.historyState(caller) : action.do === "list" ? app.savedChats(caller)
           : action.do === "workspaces" ? app.savedWorkspaces(caller) : action.do === "names" ? app.saveWorkspaces(caller, action.hostId, action.workspaces) : action.do === "read" ? app.savedHistory(caller, action) : app.saveHistory(caller, action, action, action.page, action.names),

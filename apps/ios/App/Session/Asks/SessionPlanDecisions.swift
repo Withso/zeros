@@ -39,6 +39,8 @@ final class SessionPlanDecisions {
         keep(.approved, for: plan)
     }
 
+    var approvedIDs: Set<String> { Set(choices.compactMap { $0.value == .approved ? $0.key : nil }) }
+
     func approved(_ plan: String) -> Bool? {
         switch choices[plan] {
         case .approved: true

@@ -6,9 +6,11 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } fr
 import { totalmem } from "node:os";
 import { join } from "node:path";
 import { NAMES, openDoor, type Door } from "./space/door";
+import { openPages, type Pages } from "./space/pages";
 import { groupsProblems, removeSlice, systemdGroups, type Limits, type SpaceGroups } from "./space/groups";
 import { discard, openSpace, spaceProblems, type Job, type JobOptions, type Space, type SpaceProblem } from "./space/space";
 import { free, watchComputer, type EndedFor } from "./space/watch";
+import { commandShellLaunch } from "@zeros/protocol/terminal-command-shell";
 import type { IsolatedShell } from "./terminals";
 
 const GB = 2 ** 30, STAYS_FREE = 10 * GB;
@@ -36,6 +38,7 @@ export interface HostSpacesDeps {
   groups?: (slice: string, all: Limits) => SpaceGroups | Promise<SpaceGroups>;
   open?: typeof openSpace;
   door?: typeof openDoor;
+  pages?: typeof openPages;
   watch?: typeof watchComputer;
 }
 
@@ -160,8 +163,9 @@ export class HostSpaces {
       } });
       return groups;
     })().catch(error => { this.grouping = null; throw error; }));
-    const name = createHash("sha256").update(folderName(native, account)).digest("hex").slice(0, 16), socket = join(this.sockets ??= this.deps.runtimeDir(), name + ".door");
-    rmSync(socket, { force: true });
+    const name = createHash("sha256").update(folderName(native, account)).digest("hex").slice(0, 16), socket = join(this.sockets ??= this.deps.runtimeDir(), name + ".door"), into = join(this.sockets, name + ".in");
+    const closed = () => { for (const path of [socket, into]) rmSync(path, { force: true }); };
+    closed();
     const { names, tools } = this.deps.setting(), heard = new Map<string, number>();
     const door: Door = await (this.deps.door ?? openDoor)(socket, { names: [...NAMES, ...names], tooMany: () => give("A program in it asked for the internet more than 500 times a second."), refused: (_, text) => {
       // Many tools ask again and again. Once a minute is enough to know.
@@ -169,15 +173,18 @@ export class HostSpaces {
       heard.set(text, Date.now());
       say(text);
     } });
+    let pages: Pages | undefined;
     try {
-      const found = [];
+      pages = await (this.deps.pages ?? openPages)(into);
+      const own = pages, found = [];
       for (const path of tools.filter(existsSync)) if (await this.deps.refusesTools?.(path)) say(`${path} isn't in this space any more. Its administrator has to look at it.`); else found.push(path);
-      const space = await (this.deps.open ?? openSpace)({ bwrap: this.deps.bwrap(), folder: join(this.folder, folderName(native, account)), checkout, tools: found, group: groups.group(name, one), door: socket });
-      void space.ended.then(() => { door.close(); rmSync(socket, { force: true }); });
+      const space = await (this.deps.open ?? openSpace)({ bwrap: this.deps.bwrap(), folder: join(this.folder, folderName(native, account)), checkout, tools: found, group: groups.group(name, one), door: socket, pages });
+      void space.ended.then(() => { door.close(); own.close(); closed(); });
       return space;
     } catch (error) {
       door.close();
-      rmSync(socket, { force: true });
+      pages?.close();
+      closed();
       throw error;
     }
   }
@@ -221,28 +228,30 @@ export class HostSpaces {
 
   /** A terminal in it, for this registry of terminals. */
   shell(native: string, account: string): IsolatedShell {
-    return (checkout, { cols, rows }, authorized) => {
+    return (checkout, { cols, rows }, authorized, command) => {
       let running: Awaited<ReturnType<HostSpaces["job"]>> | undefined, killed = false;
-      const data: ((text: string) => void)[] = [], exits: (() => void)[] = [], decoder = new TextDecoder();
+      const data: ((text: string) => void)[] = [], exits: ((code: number | null) => void)[] = [], decoder = new TextDecoder();
       const emit = (text: string) => { for (const hear of data) hear(text); };
       const note = (line: string) => emit(`\r\n\x1b[2m${line}\x1b[0m\r\n`);
       let gone = false, timer: NodeJS.Timeout | undefined;
-      const exit = () => { if (gone) return; gone = true; clearTimeout(timer); for (const hear of exits) hear(); };
+      const exit = (code: number | null = null) => { if (gone) return; gone = true; clearTimeout(timer); for (const hear of exits) hear(code); };
       // The app asks for what a terminal says, and one that is gone says nothing.
       const last = (line: string) => { note(line); timer = setTimeout(exit, 10_000); };
       let paused = false, pending: (() => void) | undefined;
       const readNext = (resume: () => void) => { if (paused) pending = resume; else resume(); };
-      const [shell, args] = linuxWorkload("/bin/bash", []);
+      // It runs inside, where a space has its own group.
+      const launch = command ? commandShellLaunch("/bin/bash", [], command.text, command.token, { stopKey: true })! : { file: "/bin/bash", args: [] };
+      const [shell, args] = linuxWorkload(launch.file, launch.args, undefined, null);
       const ready = this.job(native, account, checkout, [shell, ...args], { size: [cols, rows], readNext, onData: bytes => emit(decoder.decode(bytes, { stream: true })) }, () => !killed && authorized(), note).then(found => {
         running = found;
-        void found.over.then(({ why }) => { if (why && !killed) last(why); else exit(); });
+        void found.over.then(({ code, why }) => { if (why && !killed) last(why); else exit(code); });
       }).catch((error: unknown) => {
         if (!(error instanceof SpaceUnavailable) || killed) throw error;
         last(error.message);
       });
-      ready.catch(exit);
+      ready.catch(() => exit());
       return {
-        ready, onData: hear => { data.push(hear); }, onExit: hear => { if (gone) hear(); else exits.push(hear); },
+        ready, onData: hear => { data.push(hear); }, onExit: hear => { if (gone) hear(null); else exits.push(hear); },
         pause() { paused = true; },
         resume() { paused = false; pending?.(); pending = undefined; },
         write: text => running?.job.write(text), resize: (width, height) => running?.job.resize(width, height),
@@ -257,6 +266,12 @@ export class HostSpaces {
     const { stop, over } = await this.job(native, account, checkout, ["/bin/bash", "-c", command],
       { env: { ZEROS_WORKSPACE_ID: native, ZEROS_WORKTREE_PATH: "/workspace" }, onData: bytes => hear(decoder.decode(bytes, { stream: true })) }, authorized, note);
     return { stop, over: over.then(({ code, why }) => { if (why) note(why); return code; }) };
+  }
+
+  /** The one that is open for this person, for its pages. Asking opens none, and a page keeps none open. */
+  openFor(native: string, account: string): Pick<Space, "pid" | "connect"> | null {
+    const entry = this.entries.get(native);
+    return entry?.space && entry.account === account && !entry.ending ? entry.space : null;
   }
 
   /** Whether one is open for this workspace, or not ended yet. */

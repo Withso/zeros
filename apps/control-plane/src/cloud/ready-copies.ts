@@ -1348,7 +1348,7 @@ export class CloudV2ReadyCopyForks<W extends ReadyCopyWorkspace = ReadyCopyWorks
   }
 
   /** `forking` is called once this create has its fork, before the wait for the provider. */
-  async prepare(workspace: ReadyCopyWorkspace, forking?: () => void): Promise<ReadyCopyForkOutcome> {
+  async prepare(workspace: ReadyCopyWorkspace, forking?: () => void, missingBase = false): Promise<ReadyCopyForkOutcome> {
     const { copies } = this.deps, now = this.now();
     const existing = await copies.forkOf(workspace.id);
     if (existing) {
@@ -1363,6 +1363,8 @@ export class CloudV2ReadyCopyForks<W extends ReadyCopyWorkspace = ReadyCopyWorks
     if (workspace.boatSandboxId || !workspace.projectId) return null;
     const ready = await copies.forkable(workspace.organizationId, workspace.projectId, now);
     if (!ready) {
+      // A copy cannot be made from a lost base. Let this create wait on its replacement directly.
+      if (missingBase) return null;
       const building = await copies.building(workspace.organizationId, workspace.projectId);
       if (!building) await this.deps.queueFirst?.(workspace.organizationId, workspace.projectId).catch(() => undefined);
       if (building && now.getTime() - Date.parse(workspace.createdAt) < READY_COPY_FORK_WAIT_MS) return { waitMs: FORK_WAIT_POLL_MS };
@@ -1394,8 +1396,9 @@ export class CloudV2ReadyCopyForks<W extends ReadyCopyWorkspace = ReadyCopyWorks
       await this.deps.copies.completeFork(workspace.id, sandboxId);
       return { sandboxId };
     } catch (error) {
-      // Boat refused before making anything: the direct path, logged once.
-      if (!lostOrRefused(error)) throw error;
+      // Boat refused before making anything: the direct path, logged once. With no place for a fork there is none for a
+      // direct create either, so this one keeps its fork and waits.
+      if (!lostOrRefused(error) || error instanceof CloudProviderError && error.startRefused) throw error;
       await this.deps.copies.completeFork(workspace.id, null);
       this.deps.logger?.warn(`[cloud-v2] ready copy fork refused; cloning directly (${code(error, "provider_request_failed")})`);
       return null;

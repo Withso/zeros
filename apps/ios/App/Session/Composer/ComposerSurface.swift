@@ -3,11 +3,34 @@ import ZerosCore
 
 /// The message field's sizes, in one place: its cards, tiles, buttons and lists have to line up.
 enum ComposerSize {
-    /// The field at rest: one round line.
+    static let fieldHeight: CGFloat = 48
+    static let fieldMargin: CGFloat = 16
+    static let fieldBottom: CGFloat = 24
+    static let homeBarGap: CGFloat = 10
+    static let fieldButton: CGFloat = 36
+    static let plusSize: CGFloat = 19
+    static let workingButton: CGFloat = 32
+    static let buttonGap: CGFloat = 8
+    static let leading: CGFloat = 6
+    static let trailing: CGFloat = 9
+    static let wordsTop: CGFloat = 12
+    static let barEdge: CGFloat = 8
+    static let filesSwitchGap: CGFloat = 13
+    static let fieldCorner: CGFloat = 26
+    // TextKit uses a 24pt line, one point taller than the label it replaces.
+    static let barGap: CGFloat = 7
+    static let belowWords = barGap + fieldButton + barEdge
+    static let keyboardGap: CGFloat = 12
+
+    static func bottomGap(_ inset: CGFloat) -> CGFloat {
+        inset < 50 ? fieldBottom - inset : keyboardGap
+    }
+
+    /// The dictation bar.
     static let closedHeight: CGFloat = 60
-    static let closedMargin: CGFloat = 14
+    static let closedMargin = SessionMetrics.dockMargin
     /// The open field and every card above it.
-    static let openMargin: CGFloat = 10
+    static let openMargin = SessionMetrics.dockMarginWriting
     static let openCorner: CGFloat = 28
     static let cardCorner: CGFloat = 24
     static let cardGap: CGFloat = 8
@@ -15,6 +38,7 @@ enum ComposerSize {
     static let button: CGFloat = 38
     static let closedButton: CGFloat = 40
     static let touch: CGFloat = 44
+    static let touchInset = (touch - fieldButton) / 2
     static let tile: CGFloat = 64
     static let tileCorner: CGFloat = 16
     static let tileGap: CGFloat = 8
@@ -22,7 +46,47 @@ enum ComposerSize {
     static let lines = 6
 }
 
+struct ComposerPlus: View {
+    var body: some View {
+        Image("lucide-plus").font(.system(size: ComposerSize.plusSize)).foregroundStyle(ZerosColor.ink)
+            .frame(width: ComposerSize.touch, height: ComposerSize.touch)
+            .contentShape(.rect)
+    }
+}
+
+struct ComposerGlass: ViewModifier {
+    var open = false
+    var interactive = false
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: open ? ComposerSize.fieldCorner : ComposerSize.fieldHeight / 2,
+                                     style: .continuous)
+        if opaque {
+            content.background(ZerosColor.surface, in: shape)
+                .overlay { shape.strokeBorder(Color("border2"), lineWidth: 1).allowsHitTesting(false) }
+        } else {
+            content.glassEffect(interactive ? .regular.interactive() : .board, in: shape)
+        }
+    }
+}
+
 extension View {
+    func composerClosedRow() -> some View {
+        padding(.leading, ComposerSize.leading)
+            .padding(.trailing, ComposerSize.trailing)
+            .frame(minHeight: ComposerSize.fieldHeight)
+    }
+
+    func composerButtonBar(working: Bool = false) -> some View {
+        frame(minHeight: ComposerSize.touch)
+            .padding(.vertical, -ComposerSize.touchInset)
+            .padding(.leading, working ? ComposerSize.leading : ComposerSize.barEdge)
+            .padding(.trailing, working ? ComposerSize.trailing : ComposerSize.barEdge)
+            .padding(.top, ComposerSize.barGap)
+            .padding(.bottom, ComposerSize.barEdge)
+    }
+
     /// Apple's glass behind the field and the cards above it.
     func composerCard(corner: CGFloat = ComposerSize.cardCorner) -> some View {
         clipShape(.rect(cornerRadius: corner, style: .continuous))
@@ -48,7 +112,7 @@ extension View {
     }
 }
 
-/// A round button of the field: +, the microphone, the arrow that opens it to its whole height.
+/// A round button of the field, with a touch target wider than its face.
 struct ComposerRoundButton: View {
     let image: String
     let label: LocalizedStringKey
@@ -77,5 +141,20 @@ struct ComposerRoundFace: View {
             .background(ZerosColor.ink.opacity(filled ? 0.10 : 0), in: .circle)
             .frame(width: ComposerSize.touch, height: ComposerSize.touch)
             .contentShape([.interaction, .accessibility], .circle)
+    }
+}
+
+struct ComposerInlineGlass: ViewModifier {
+    let corner: CGFloat
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+
+    func body(content: Content) -> some View {
+        if opaque {
+            let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
+            content.clipShape(shape).background(ZerosColor.surface, in: shape)
+                .overlay { shape.strokeBorder(Color("border2"), lineWidth: 1).allowsHitTesting(false) }
+        } else {
+            content.composerCard(corner: corner)
+        }
     }
 }

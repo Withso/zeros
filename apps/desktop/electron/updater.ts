@@ -2,7 +2,7 @@ import { resumeAfterAbortedQuit, runQuitSteps } from "./quit-barrier";
 import { resumeQuitConfirm, skipQuitConfirm } from "./quit-confirm";
 // electron-updater consumes ZIPs and channel metadata; DMGs are for initial installs.
 
-import { app, net, powerMonitor } from "electron";
+import { app, autoUpdater as squirrel, net, powerMonitor } from "electron";
 import { autoUpdater } from "electron-updater";
 import { emitEvent } from "./ipc/events";
 import type { CommandHandler } from "./ipc/router";
@@ -12,9 +12,8 @@ import { mergeClientUpgradeRequired, parseClientUpgradeRequired, type ClientUpgr
 import { onClientUpgrade } from "./client-upgrade-signal";
 import { installedVersion } from "./installed-version";
 import { startUpdateRelaunchGuard } from "./relaunch-guard";
-import { readReleaseCandidatesEnabled, RELEASE_CANDIDATE_FEED, writeReleaseCandidatesEnabled } from "./release-candidates";
 import type { ChildProcess } from "node:child_process";
-import { accessSync, constants } from "node:fs";
+import { accessSync, constants, rmSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 
 let wired = false;
@@ -26,9 +25,8 @@ const MIN_OPPORTUNISTIC_CHECK_GAP_MS = 60 * 1000;
 // download, so a staged build waits this long before a newer one replaces it.
 const STAGED_REPLACEMENT_HOLD_MS = 60 * 60 * 1000;
 // GitHub Releases is the serving layer. `/releases/latest/download/<asset>`
-// always resolves to whatever release is marked Latest (release-promote.yml passes
-// `--latest`; prereleases never qualify), and the rolling `alpha` / `rc`
-// tags give the pre-release channel and Production candidates a stable URL.
+// always resolves to whatever release is marked Latest (prereleases never
+// qualify), and the rolling `alpha` tag gives the pre-release channel a stable URL.
 const RELEASES = "https://github.com/Withso/zeros/releases";
 // Raw feed metadata for the staged-update preflight below (no cache-busting
 // query, so GitHub's CDN can serve repeated polls).
@@ -67,18 +65,19 @@ const UPDATER_FEED_BY_CHANNEL: Record<
   },
 };
 
+/** `installing`: Restart was chosen and Zeros closes by itself, also while the update has to be downloaded again for it. */
 type UpdaterStatusState =
   | { kind: "idle" }
-  | { kind: "checking" }
-  | { kind: "available"; version: string; notes?: string }
+  | { kind: "checking"; installing?: true }
+  | { kind: "available"; version: string; notes?: string; installing?: true }
   | {
       kind: "downloading";
       version: string;
       downloaded: number;
       total?: number;
+      installing?: true;
     }
-  /** `installing`: the person chose Restart and the install is under way. */
-  | { kind: "ready"; version: string; installing?: true; onlyByHand?: true }
+  | { kind: "ready"; version: string; installing?: true; onlyByHand?: true; agentsWorking?: true }
   | { kind: "error"; message: string };
 
 export type UpdaterStatusSnapshot = UpdaterStatusState & { revision: number; required?: ClientUpgradeRequired };
@@ -118,6 +117,9 @@ export function getUpdaterStatus(): UpdaterStatusSnapshot {
  *  install. Lets updater_install choose "download" vs "restart now". */
 let updateDownloaded = false;
 let stagedVersion = "";
+/** The verified download. Its folder is a cache that others can empty: macOS,
+ * and an older Alpha, which keeps its own downloads there. */
+let stagedFile: { path: string; size: number } | null = null;
 let replacementHeldSince: number | null = null;
 
 /** Set when the user clicks Install before the background download finishes —
@@ -126,11 +128,22 @@ let installWhenReady = false;
 /** Set from the chosen Restart until the app quits or the install fails. On
  *  macOS Squirrel ingests the zip only after quitAndInstall (about 9 s on a real
  *  Mac), so its failure arrives later as an error event. */
-type Install = { ownsGuard: boolean; timer: ReturnType<typeof setTimeout> | null; reopening?: true };
+type Install = {
+  ownsGuard: boolean;
+  timer: ReturnType<typeof setTimeout> | null;
+  reopening?: true;
+  /** A person pressed Restart, so it may still happen after another download. */
+  pressed: boolean;
+  handedOverAgain?: true;
+  downloading?: true;
+  downloadedAgain?: true;
+};
 let installing: Install | null = null;
 /** How long the chosen install may take before the app gives up and keeps
  *  running; under the relaunch guard's 120 s wait for this process to exit. */
 export const INSTALL_WAIT_MS = 90_000;
+/** Squirrel takes a new request only once it is done with the failed one. */
+export const HAND_OVER_AGAIN_MS = 1_000;
 const INSTALL_FAILED_MESSAGE = "The update couldn't be installed. Try again in a moment.";
 const NEEDS_ADMINISTRATOR_MESSAGE = "An administrator of this Mac has to update Zeros.";
 /** Set by an installation that failed because of it, until Zeros starts again: from then on only a press installs. */
@@ -149,10 +162,6 @@ let checkInFlight: Promise<CheckResult> | null = null;
 let lastCheckStartedAt: number | null = null;
 let lastCheckSucceededAt: number | null = null;
 let stagedFeedPollInFlight: Promise<void> | null = null;
-/** Staff opt-in on the stable channel: follow `rc` whenever it is newer than Latest. */
-let releaseCandidates = false;
-/** The generic feed set over the baked one; null keeps the baked app-update.yml. */
-let stableFeedOverride: "rc" | "latest" | null = null;
 let lastStagedFeedPollAt: number | null = null;
 let lastStagedFeedSucceededAt: number | null = null;
 let automaticCheckTimer: ReturnType<typeof setTimeout> | null = null;
@@ -228,7 +237,17 @@ export function parseFeedVersion(metadata: string): string | null {
   return (match?.[1] ?? match?.[2] ?? match?.[3] ?? "").trim() || null;
 }
 
+let agentsWorking = false;
+export function setUpdateAgentsWorking(working: boolean): void {
+  if (agentsWorking === working) return;
+  agentsWorking = working;
+  if (currentStatus.kind === "ready" && !currentStatus.installing)
+    publish({ kind: "ready", version: currentStatus.version });
+}
+
 function publish(status: UpdaterStatusState): void {
+  if (installing && status.kind !== "idle" && status.kind !== "error") status = { ...status, installing: true };
+  if (status.kind === "ready" && agentsWorking) status = { ...status, agentsWorking };
   if (status.kind === "ready" && onlyByHand) status = { ...status, onlyByHand };
   currentStatus = { ...status, revision: ++statusRevision, ...(requiredUpgrade ? { required: requiredUpgrade } : {}) };
   emitEvent("updater-status", currentStatus);
@@ -245,10 +264,24 @@ function markUpdateStaged(version: string): void {
   updateDownloaded = true;
   stagedReplacementFallback = "";
   publish({ kind: "ready", version: stagedVersion });
-  if (installWhenReady) {
+  if (installing?.downloading) {
+    delete installing.downloading;
+    startInstall(installing);
+  } else if (installWhenReady) {
     installWhenReady = false;
     applyAndRelaunch();
   }
+}
+
+/** The size of a file whose checksum was just verified. */
+function fileOf(path: unknown): typeof stagedFile {
+  if (typeof path !== "string") return null;
+  try { return { path, size: statSync(path).size }; } catch { return null; }
+}
+
+function stagedFileLost(): boolean {
+  if (!stagedFile) return false;
+  try { return statSync(stagedFile.path).size !== stagedFile.size; } catch { return true; }
 }
 
 /** The version on disk when it is newer than this running app: another person
@@ -265,7 +298,10 @@ function newerOnDisk(): string | null {
 function offerNewerOnDisk(): boolean {
   const version = newerOnDisk();
   if (!version || (requiredUpgrade?.minimumVersion && isVersionNewer(requiredUpgrade.minimumVersion, version))) return false;
-  if (currentStatus.kind !== "ready" || stagedVersion !== version) markUpdateStaged(version);
+  if (currentStatus.kind !== "ready" || stagedVersion !== version) {
+    stagedFile = null;
+    markUpdateStaged(version);
+  }
   return true;
 }
 
@@ -298,34 +334,11 @@ async function feedVersion(url: string): Promise<string | null> {
   return parseFeedVersion(await response.text());
 }
 
-/** The newest version a stable build may take: Latest, or `rc` when opted in and newer. */
-async function stableCandidateVersion(): Promise<{ feed: "rc" | "latest"; version: string | null }> {
-  const latest = await feedVersion(STABLE_FEED_METADATA_URL);
-  if (!releaseCandidates) return { feed: "latest", version: latest };
-  // A missing or broken candidate feed must never stop ordinary updates.
-  const candidate = await feedVersion(RELEASE_CANDIDATE_FEED.metadataUrl).catch(() => null);
-  return candidate && (!latest || isVersionNewer(candidate, latest)) ? { feed: "rc", version: candidate } : { feed: "latest", version: latest };
-}
-
-const followsSelectedFeed = () => channel() === "stable" && (releaseCandidates || stableFeedOverride !== null);
-
-/** Point a stable build at `rc` or Latest before a check. Once overridden, Latest is
- * the same generic feed the metadata preflight reads, never a return to the baked one. */
-async function selectStableFeed(): Promise<void> {
-  const feed = releaseCandidates ? (await stableCandidateVersion().catch(() => ({ feed: "latest" as const }))).feed : "latest";
-  if (feed === stableFeedOverride) return;
-  const target = feed === "rc" ? RELEASE_CANDIDATE_FEED : UPDATER_FEED_BY_CHANNEL.stable!;
-  autoUpdater.setFeedURL({ provider: "generic", url: target.url, channel: target.channel });
-  autoUpdater.allowDowngrade = false;
-  stableFeedOverride = feed;
-  console.log(`[updater] following the ${feed === "rc" ? "release candidate" : "Latest"} feed`);
-}
-
 function checkForUpdatesShared(): Promise<CheckResult> {
   if (checkInFlight) return checkInFlight;
   clearAutomaticCheckTimer();
   lastCheckStartedAt = Date.now();
-  const request = followsSelectedFeed() ? selectStableFeed().then(() => autoUpdater.checkForUpdates()) : autoUpdater.checkForUpdates();
+  const request = autoUpdater.checkForUpdates();
   checkInFlight = request;
   const clear = () => {
     if (checkInFlight !== request) return;
@@ -370,9 +383,7 @@ function checkForNewerThanStaged(reason: string, force = false): void {
   lastStagedFeedPollAt = Date.now();
   const previousVersion = stagedVersion;
   stagedFeedPollInFlight = (async () => {
-    const candidate = channel() === "stable"
-      ? (await stableCandidateVersion()).version
-      : await feedVersion(UPDATER_FEED_BY_CHANNEL[channel()]?.metadataUrl ?? STABLE_FEED_METADATA_URL);
+    const candidate = await feedVersion(UPDATER_FEED_BY_CHANNEL[channel()]?.metadataUrl ?? STABLE_FEED_METADATA_URL);
     if (candidate) lastStagedFeedSucceededAt = Date.now();
     if (!candidate || !isVersionNewer(candidate, previousVersion)) return;
     if (!stagedReplacementDue(previousVersion)) return;
@@ -446,7 +457,7 @@ function checkAutomatically(reason: string): void {
   // The interval timer is itself the cadence: it is armed only when a check
   // completes, so its own tick is never throttled. A small wall-clock step
   // could otherwise read the tick as "too soon" and end the background chain.
-  const due = reason === "required" || reason === "interval" || reason === "feed" || reason === "retry";
+  const due = reason === "required" || reason === "interval" || reason === "retry";
   if (updateDownloaded) {
     checkForNewerThanStaged(reason, due);
     return;
@@ -539,6 +550,7 @@ export function needsAdministrator(executable = process.execPath): boolean {
  *  stale click raced a state change and should do nothing. */
 export function installStagedUpdate(): boolean {
   logRestartChosen();
+  if (installing) return true;
   if (!updateDownloaded) return false;
   if (requiredUpgrade?.minimumVersion && isVersionNewer(requiredUpgrade.minimumVersion, stagedVersion)) return false;
   applyAndRelaunch();
@@ -565,21 +577,25 @@ function armRelaunchGuard(reopen = false): ChildProcess | null {
 /** Run quitAndInstall off the current event-loop tick (electron-updater's own
  *  guidance — calling it synchronously inside an event handler can race the
  *  download cleanup). isForceRunAfter relaunches into the new version. */
-function applyAndRelaunch(): void {
+function applyAndRelaunch(pressed = true): void {
   // A second Restart during the quit steps or Squirrel's ingest is the same
   // install: another quitAndInstall would start a second native fetch.
   if (installing) return;
-  const started: Install = { ownsGuard: false, timer: null };
-  installing = started;
-  publish({ kind: "ready", version: stagedVersion, installing: true });
+  installing = { ownsGuard: false, timer: null, pressed };
+  publish({ kind: "ready", version: stagedVersion });
+  startInstall(installing);
+}
+
+function startInstall(started: Install): void {
   // First the quit steps (a refresh in flight stores its rotated refresh token), each bounded.
   setImmediate(() => { void runQuitSteps().then(install); });
   function install(): void {
     if (installing !== started || reopenNewerOnDisk(started)) return;
-    const armedEarlier = relaunchGuard !== null;
-    const guard = armRelaunchGuard();
-    started.ownsGuard = !!guard && !armedEarlier;
-    boundInstall(started);
+    if (stagedFileLost()) {
+      downloadAgain(started);
+      return;
+    }
+    guardInstall(started);
     try {
       skipQuitConfirm();
       autoUpdater.quitAndInstall(false, true);
@@ -587,6 +603,69 @@ function applyAndRelaunch(): void {
       abortInstall(err instanceof Error ? err.message : String(err));
     }
   }
+}
+
+function guardInstall(install: Install): void {
+  dropGuard(install);
+  const armedEarlier = relaunchGuard !== null;
+  const guard = armRelaunchGuard();
+  install.ownsGuard = !!guard && !armedEarlier;
+  boundInstall(install);
+}
+
+function dropGuard(install: Install): void {
+  if (install.timer) clearTimeout(install.timer);
+  install.timer = null;
+  if (!install.ownsGuard || !relaunchGuard) return;
+  relaunchGuard.kill();
+  relaunchGuard = null;
+  install.ownsGuard = false;
+}
+
+/** The staged file is gone or cut short. Handing it over would only fail: the
+ * local server sends nothing, and Squirrel gives up when that connection ends. */
+function downloadAgain(install: Install): void {
+  if (install.downloadedAgain) {
+    failInstall(INSTALL_FAILED_MESSAGE);
+    return;
+  }
+  console.warn(`[updater] the downloaded file of ${stagedVersion} is gone: downloading it again`);
+  install.downloadedAgain = true;
+  dropGuard(install);
+  // The app stays in use meanwhile, so nothing of the quit holds yet.
+  resumeAfterAbortedQuit();
+  resumeQuitConfirm();
+  // electron-updater takes any file of that name for the finished download.
+  if (stagedFile) rmSync(stagedFile.path, { force: true });
+  stagedFile = null;
+  updateDownloaded = false;
+  if (install.pressed) install.downloading = true;
+  // Nobody waits for a restart that Zeros chose itself. It is offered again and has to find the app idle again.
+  else installing = null;
+  publish({ kind: "checking" });
+  void checkForUpdatesShared().then((result) => {
+    if (!result?.isUpdateAvailable && installing === install && install.downloading) abortInstall(INSTALL_FAILED_MESSAGE);
+  }, () => { /* the error event ends the install */ });
+}
+
+/** One failed hand-over costs no second press: once more, with the same file.
+ * An administrator would have to type the password again, so not there. */
+function handOverAgain(install: Install): boolean {
+  if (install.handedOverAgain || needsAdministrator()) return false;
+  install.handedOverAgain = true;
+  if (stagedFileLost()) {
+    downloadAgain(install);
+    return true;
+  }
+  console.warn("[updater] the installer lost the update: handing it over once more");
+  dropGuard(install);
+  install.timer = setTimeout(() => {
+    if (installing !== install) return;
+    guardInstall(install);
+    // quitAndInstall still waits for the installer; a second call would close the app twice.
+    try { squirrel.checkForUpdates(); } catch (err) { failInstall(err instanceof Error ? err.message : String(err)); }
+  }, HAND_OVER_AGAIN_MS);
+  return true;
 }
 
 function boundInstall(install: Install): void {
@@ -625,13 +704,8 @@ function failInstall(message: string): void {
 
 /** The chosen install could not finish: the app keeps running and says why. */
 function abortInstall(message: string): void {
-  const aborted = installing;
+  if (installing) dropGuard(installing);
   installing = null;
-  if (aborted?.timer) clearTimeout(aborted.timer);
-  if (aborted?.ownsGuard && relaunchGuard) {
-    relaunchGuard.kill();
-    relaunchGuard = null;
-  }
   console.warn("[updater] install failed:", message);
   // What paused for this quit (a sign-in refresh) resumes.
   resumeAfterAbortedQuit();
@@ -710,8 +784,6 @@ export function setupUpdater(): void {
   // Stable deliberately keeps the baked app-update.yml as its feed source, so only
   // the downgrade policy is applied here.
   autoUpdater.allowDowngrade = feed?.allowDowngrade ?? true;
-  // The staff opt-in applies from the launch check, before the renderer reports it again.
-  if (channel() === "stable") releaseCandidates = readReleaseCandidatesEnabled();
 
   autoUpdater.on("checking-for-update", () =>
     publishUnlessReady({ kind: "checking" }),
@@ -730,6 +802,7 @@ export function setupUpdater(): void {
   });
 
   autoUpdater.on("update-not-available", () => {
+    if (installing) return;
     publishUnlessReady({ kind: "idle" });
   });
 
@@ -745,6 +818,7 @@ export function setupUpdater(): void {
   // The zip is downloaded and its checksum verified. On macOS, Squirrel ingests
   // it from electron-updater's loopback proxy only once Restart is chosen.
   autoUpdater.on("update-downloaded", (info) => {
+    stagedFile = fileOf(info?.downloadedFile);
     markUpdateStaged(info?.version ?? pendingVersion);
   });
 
@@ -755,7 +829,10 @@ export function setupUpdater(): void {
     console.warn("[updater] error:", err?.message ?? err);
     if (installing) {
       if (installing.reopening || reopenNewerOnDisk(installing)) return;
-      failInstall(isDiskFullError(err) ? DISK_FULL_MESSAGE : INSTALL_FAILED_MESSAGE);
+      const message = isDiskFullError(err) ? DISK_FULL_MESSAGE : INSTALL_FAILED_MESSAGE;
+      // The next automatic check downloads it, as after any failed download.
+      if (installing.downloading) abortInstall(message);
+      else if (message === DISK_FULL_MESSAGE || !handOverAgain(installing)) failInstall(message);
       return;
     }
     if (!updateDownloaded) {
@@ -834,11 +911,13 @@ export const updaterCheck: CommandHandler = async () => {
 export const updaterInstall: CommandHandler = async (args) => {
   if (args.requireReady !== undefined && typeof args.requireReady !== "boolean") throw new Error("Invalid update restart request");
   if (!updaterEnabled()) return;
+  if (args.whenIdle === true && agentsWorking) return;
   logRestartChosen();
+  if (installing) return;
   if (!updateDownloaded && (requiredUpgrade || args.requireReady === true)) throw new Error("The update must be staged before restarting");
   if (updateDownloaded && requiredUpgrade?.minimumVersion && isVersionNewer(requiredUpgrade.minimumVersion, stagedVersion)) throw new Error("A compatible update must be staged before restarting");
   if (updateDownloaded) {
-    applyAndRelaunch();
+    applyAndRelaunch(args.whenIdle !== true);
     return;
   }
   // Not staged yet (still in flight via autoDownload). Arm the
@@ -868,19 +947,6 @@ export const updaterStatus: CommandHandler = () => currentStatus;
 /** Seconds since the last keyboard, mouse or trackpad input anywhere on the Mac. */
 export const systemIdleTime: CommandHandler = () => powerMonitor.getSystemIdleTime();
 export const updaterRequire: CommandHandler = (args) => requireClientUpgrade(args);
-/** `updater_release_candidates` — the renderer reports the effective staff opt-in
- * (staff role AND the Internal flag) once the role is known. Stable builds only:
- * Alpha and Dev have their own feeds. Turning it off never downgrades. */
-export const updaterReleaseCandidates: CommandHandler = (args) => {
-  const enabled = (args as { enabled?: unknown } | undefined)?.enabled;
-  if (typeof enabled !== "boolean") throw new Error("Invalid release candidate choice");
-  if (channel() !== "stable") return { applied: false };
-  if (enabled === releaseCandidates) return { applied: true, enabled };
-  releaseCandidates = enabled;
-  writeReleaseCandidatesEnabled(enabled);
-  if (wired) checkAutomatically("feed");
-  return { applied: true, enabled };
-};
 
 /** Explicit process relaunch. Kept for any caller that still needs an in-place
  *  restart after external state change. */

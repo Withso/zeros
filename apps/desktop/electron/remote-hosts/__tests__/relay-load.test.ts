@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { WebSocket } from "ws";
 import type { Pass } from "@zeros/protocol/relay/passes";
 import { mf, start } from "../../../../../apps/relay/test/harness";
 import { inspect } from "../../../../../apps/relay/test/client";
@@ -11,12 +12,12 @@ import { HostRelaySockets } from "../../../src/engine/transport/relay-sockets";
 import { RelayOpenError } from "../relay-carrier";
 import { relayFixture } from "./relay-fixture";
 
-async function computer() {
+async function computer(count = 32) {
   await mf.dispose();
-  await start("1", "dev", { MANY_DEVICES: "1" });
+  await start();
   const { authority, open, h, connector, ingress } = await relayFixture();
   const devices: { signer: ReturnType<typeof generateDeviceKey>["signer"]; controllerId: string; session: Pass }[] = [];
-  for (let number = 0; number < 32; number++) {
+  for (let number = 0; number < count; number++) {
     const signer = generateDeviceKey().signer;
     const grant = h.controllers.register({ deviceKey: signer.publicKey, displayName: "Device " + number, repositories: { web: FULL } });
     const { session } = await authority.issueFor(grant, () => true);
@@ -30,7 +31,8 @@ async function computer() {
     connection.link.admit();
     return connection;
   }
-  return { h, devices, admit, connector, ingress };
+  const room = await inspect(devices[0]!.session.roomId);
+  return { h, devices, admit, connector, ingress, room };
 }
 
 type Device = Awaited<ReturnType<Awaited<ReturnType<typeof computer>>["admit"]>>;
@@ -141,7 +143,7 @@ it("leaves room to renew while active devices continuously fill the control lane
 
 it("keeps a working pair at capacity and frees another device's places when it is removed", async () => {
   await mf.dispose();
-  await start("1", "dev", { MANY_DEVICES: "1", MANY_PASSES: "1" });
+  await start();
   const { authority, open, h } = await relayFixture();
   async function register(name: string) {
     const signer = generateDeviceKey().signer;
@@ -166,4 +168,73 @@ it("keeps a working pair at capacity and frees another device's places when it i
   vi.spyOn(h.adapter, "read").mockResolvedValue({ ok: true, result: { data: "ok" } });
   await download(device, 2);
   expect(device.link.closed).toBe(false);
+}, 20_000);
+
+const told = (device: Device) => JSON.stringify(device.messages).includes("access-ended");
+/** The passes of the lines that are open now, by device. */
+const held = (ingress: Awaited<ReturnType<typeof computer>>["ingress"]) =>
+  new Map([...ingress["admitted"]].map(([wire, id]) => [id, { wire, passId: (wire.sink as { info?: { passId: string } }).info!.passId }]));
+
+it("tells a removed device that access ended while others fill the control lane", async () => {
+  const { devices, h, admit, connector, ingress } = await computer(6);
+  const active = await Promise.all(devices.map(admit));
+  const lines = held(ingress);
+  for (const { controllerId } of devices.slice(1, 5)) for (let i = 0; i < 48; i++)
+    lines.get(controllerId)!.wire.writeControl(encodeRemoteFrame({ type: "result", id: String(i), result: { ok: true } }));
+  await expect.poll(() => connector["waiting"].control.size).toBeGreaterThan(0);
+  const from = performance.now();
+  h.controllers.revoke(devices[0]!.controllerId);
+  await active[0]!.link.ended;
+  expect(performance.now() - from).toBeLessThan(2_600);
+  expect(told(active[0]!)).toBe(true);
+  expect(active.slice(1).some(device => device.link.closed || told(device))).toBe(false);
+}, 20_000);
+
+it("ends each removed device's pass in time, also behind one whose records can't leave", async () => {
+  const { devices, h, admit, connector, ingress, room } = await computer(3);
+  const [stuck, next, kept] = await Promise.all(devices.map(admit)) as [Device, Device, Device];
+  const lines = held(ingress), passes = devices.map(({ controllerId }) => lines.get(controllerId)!.passId);
+  vi.spyOn(h.adapter, "read").mockResolvedValue({ ok: true, result: { data: "a" } });
+  const pace = connector["pace"]!, original = pace.wait.bind(pace);
+  const wait = vi.spyOn(pace, "wait").mockImplementation((lane, bytes) => lane === "bulk" ? 5_000 : original(lane, bytes));
+  stuck.send({ id: "file", type: "read", request: { operation: "checkout.read", params: { maxBytes: 1 } } });
+  await expect.poll(() => connector["waiting"].bulk.size).toBe(1);
+  const from = performance.now();
+  h.controllers.revoke(devices[0]!.controllerId);
+  await delay(200);
+  h.controllers.revoke(devices[1]!.controllerId);
+  await next.link.ended;
+  expect(performance.now() - from).toBeLessThan(1_000);
+  expect(told(next)).toBe(true);
+  await expect.poll(async () => { const left = await room.passes(); return passes.map(id => id in left); }, { timeout: 4_000 }).toEqual([false, false, true]);
+  expect(performance.now() - from).toBeLessThan(3_000);
+  await stuck.link.ended;
+  expect(told(stuck)).toBe(false);
+  wait.mockRestore();
+  connector["flush"]();
+  await download(kept, 1);
+}, 20_000);
+
+it("cuts a removed device that reads nothing at the limit", async () => {
+  const { devices, h, admit, connector, ingress, room } = await computer(2);
+  const [deaf, kept] = await Promise.all(devices.map(admit)) as [Device, Device];
+  const { wire, passId } = held(ingress).get(devices[0]!.controllerId)!;
+  const sends = vi.spyOn(WebSocket.prototype, "send");
+  deaf.send({ id: "file", type: "read", request: { operation: "checkout.read", params: { maxBytes: 1 } } });
+  await expect.poll(() => sends.mock.contexts.some(ws => ws !== connector["ws"])).toBe(true);
+  const line = sends.mock.contexts.find(ws => ws !== connector["ws"]) as WebSocket;
+  line.pause();
+  sends.mockRestore();
+  // Until its window has no place left, not even for the last word.
+  for (let i = 0; i < 40; i++) wire.writeControl(encodeRemoteFrame({ type: "result", id: String(i), result: { ok: true, text: "a".repeat(i < 15 ? 3_900 : 1) } }));
+  await expect.poll(() => wire.stream.fits("control", 0), { timeout: 8_000 }).toBe(false);
+  const from = performance.now();
+  h.controllers.revoke(devices[0]!.controllerId);
+  await expect.poll(async () => [connector["links"].size, passId in await room.passes()], { timeout: 4_000 }).toEqual([1, false]);
+  expect(performance.now() - from).toBeLessThan(2_600);
+  line.resume();
+  await deaf.link.ended;
+  expect(told(deaf)).toBe(false);
+  vi.spyOn(h.adapter, "read").mockResolvedValue({ ok: true, result: { data: "a" } });
+  await download(kept, 1);
 }, 20_000);

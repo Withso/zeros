@@ -179,9 +179,9 @@ describe("a workspace of a computer that is off", () => {
     expect(findProjectForFolder(key, [])).toMatchObject({ name: "web" });
   });
 
-  it("says why it doesn't open past the limit", async () => {
+  it.each([key, chatKey(1)])("says why it doesn't open past the limit (%s)", async destination => {
     report({ connected: false, expired: true });
-    expect(await openRemoteWorkspace(key)).toBe(false);
+    expect(await openRemoteWorkspace(destination)).toBe(false);
     expect(gate.toast).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("offline too long"));
   });
 });

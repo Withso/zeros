@@ -1,5 +1,6 @@
 import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { setRemoteRouter, type RemoteRouter } from "../../../platform/bridge/remote-router";
 import { RunPreviewCache, findRunPreviewUrl } from "../run-preview-cache";
 
 const target = {
@@ -9,7 +10,22 @@ const target = {
   startedAt: 1,
 };
 
+afterEach(() => setRemoteRouter(null));
+
 describe("run preview addresses", () => {
+  it("knows each run's own address on a computer that opens its pages here", () => {
+    setRemoteRouter({ opensPages: () => true } as unknown as RemoteRouter);
+    const cache = new RunPreviewCache(), key = remoteWorkspaceKey({ hostId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", workspaceId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" });
+    const run = (operation: string) => ({ folderKey: key, workspaceId: key, sessionId: "run-test", startedAt: null, run: operation });
+    cache.show(run("first"), "> vite\n");
+    expect(cache.peek(run("first"))).toBeNull();
+    cache.show(run("first"), "> vite\nLocal: http://localhost:5173/\n");
+    expect([cache.peek(run("first")), cache.peek(run("second"))]).toEqual(["http://localhost:5173/", null]);
+    // The same output again, later cut at its start, keeps what was found.
+    cache.show(run("first"), "GET /\n");
+    expect(cache.peek(run("first"))).toBe("http://localhost:5173/");
+  });
+
   it("never opens a paired run's localhost address on this computer", async () => {
     const cache = new RunPreviewCache();
     const key = remoteWorkspaceKey({ hostId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", workspaceId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" });

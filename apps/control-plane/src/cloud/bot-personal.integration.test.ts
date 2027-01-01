@@ -16,6 +16,10 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Personal Cloud Bots", () => {
   beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL }); });
   beforeEach(async () => {
     f = await executionFixture(pool, { personal: true, readyCopies: true, botsEnabled: true, lifecycle: true });
+    // A real developer role also grants staff Pro. Exercise the expiring
+    // account entitlement on its own, while retaining the real Bot role.
+    await pool.query("DELETE FROM staff_pro_benefits WHERE user_id=$1", [f.creator.id]);
+    f.creator.accountRevision = Number((await pool.query("SELECT auth_revision FROM users WHERE id=$1", [f.creator.id])).rows[0].auth_revision);
     await f.login(f.creator, "cursor");
     base = `/v1/cloud-v2/organizations/${f.organizationId}/bots`;
   });
@@ -52,7 +56,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Personal Cloud Bots", () => {
       { token, boot, features: features + ",history-batch-v1,turn-events-v1" });
     const answer = () => worker("bot-reply", { ...delivery, chatId, text: "Verified" });
     const finish = (state = "completed") => worker("prompts/outcome", { userMessageId, dispatchId, state });
-    return { id, answer, finish, batch };
+    return { id, answer, finish, batch, boot, token, dispatchId, userMessageId };
   }
 
   it("lists only with the Personal switch and an internal owner", async () => {
@@ -175,6 +179,22 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Personal Cloud Bots", () => {
       advance() { now += CLOUD_SOURCE_ADMISSION_MS; },
       resetCache() { source = authority(); } };
   }
+  it("checks project reads on a hidden retry attempt before showing history or the report", async () => {
+    const { messages, file, respond } = await protectedHistory();
+    const { rows: [original] } = await pool.query(`UPDATE cloud_v2_bot_turns SET reply=NULL,delivery_id=NULL,replied_at=NULL,
+      file_name=NULL,file_markdown=NULL WHERE ordinal=2 RETURNING id,message`);
+    await pool.query("UPDATE cloud_v2_bot_turns SET request_id=$1,message=$2 WHERE ordinal=3", ["retry/" + original.id, original.message]);
+    await expire();
+    const page = await (await f.call(messages)).json();
+    expect(page.messages.map((row: { text: string }) => row.text)).toEqual(["Hello", "Verified", "Ask 2", "Protected 3"]);
+    expect(page.messages[2].id).toBe(original.id);
+    expect(page.messages[3].file.id).toBe(file.split("/").at(-2));
+    expect((await f.call(file)).status).toBe(200);
+    respond(403);
+    expect((await f.call(messages)).status).toBe(403);
+    expect((await f.call(file)).status).toBe(403);
+  });
+
   it("checks earlier machines before opening a Personal report without Pro", async () => {
     const { file, respond } = await protectedHistory();
     await pool.query("UPDATE cloud_v2_bot_turns SET workspace_id=gen_random_uuid(),chat_id=gen_random_uuid() WHERE id=$1",
@@ -296,6 +316,20 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Personal Cloud Bots", () => {
     expect((await submit()).status).toBe(200);
     expect(await sent()).toBe(1);
     expect((await history(path)).queue).toEqual([]);
+  });
+
+  it("records a refused login when Pro ends during a Bot answer without leaving work running", async () => {
+    const path = await make();
+    const { boot, token, dispatchId, userMessageId } = await running(path);
+    await expire();
+    const response = await f.worker("prompts/outcome", { dispatchId, userMessageId, state: "failed" },
+      { boot, token, botFailureReason: "auth-required" });
+    expect(response.status).toBe(200);
+    expect(await history(path)).toMatchObject({ activity: "failed", retryMessageId: null,
+      messages: [{ status: "failed", failureReason: "auth-required" }] });
+    expect((await post(path + "/messages/" + userMessageId + "/retry", {})).status).toBe(403);
+    await renew();
+    expect((await history(path)).retryMessageId).toBe(userMessageId);
   });
 
   it("shows a refused late answer as failed and never auto-sends on replay after renewal", async () => {

@@ -331,6 +331,7 @@ export interface WorkspaceRepository {
 }
 
 export interface WorkspaceSetupInfo {
+  setupRestoreId?: string;
   operationId?: string;
   mayStop?: boolean;
   blocked?: string;
@@ -1200,6 +1201,7 @@ export interface ArchiveResult {
 }
 
 export interface RestoreResult {
+  setupRestoreId?: string;
   restoredAt: number;
   /** Checkpoint conflicts are reported as paths even when restore succeeds. */
   conflicts: string[];
@@ -1340,6 +1342,7 @@ export async function workspaceSetupInfo(args: {
 
 /** Pass repoRoot for rowless trunk setup; hasCommand=false means no configured command ran. */
 export async function workspaceRerunSetup(args: {
+  setupRestoreId?: string;
   workspaceId: string;
   repoRoot?: string;
 }): Promise<{ ok: boolean; hasCommand: boolean }> {
@@ -1821,6 +1824,7 @@ export interface RepoRemote {
   name: string;
   url: string;
   isGitHub: boolean;
+  githubUrl?: string;
 }
 
 export interface CatalogBranch {
@@ -2447,6 +2451,18 @@ export interface PrChecksPartial {
   refused: Array<"actions" | "statuses">;
   /** Required checks missing from the list: not reported yet, or not readable with this token. */
   unseen: string[];
+}
+
+/** One look at a pull request, as this Mac's engine keeps the newest of each. */
+export interface PullRequestReading {
+  workspaceId: string;
+  prNumber: number;
+  /** When the look began. */
+  readAt: number;
+  source: "engine" | "window";
+  pr: Pick<PR, "number" | "url" | "title" | "state" | "headSha" | "baseBranch" | "mergeableState" | "isMergeable" | "mergedAt" |
+    "reviewDecision" | "mergeQueue" | "autoMerge" | "canEnableAutoMerge" | "canDisableAutoMerge">;
+  checks: PrChecksResult | null;
 }
 
 export interface PrChecksResult {

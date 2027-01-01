@@ -18,6 +18,7 @@ import type { EngineMessage } from "../types";
 import type { TransportClient } from "../transport/types";
 import type { WorkspaceService } from "../workspace/service";
 import type { MessageRouter } from "../transport/router";
+import { settleOrphanRunningTurns } from "../git/turn-recovery";
 import * as turnsGit from "../git/turns-git";
 
 interface Internals {
@@ -103,6 +104,39 @@ afterEach(() => {
   closeZerosDb();
   setZerosDbPathForTesting(null);
   rmSync(root, { recursive: true, force: true });
+});
+
+it("recovers a prompt interrupted inside the first pre-snapshot without attributing or rewinding files", async () => {
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  upsertChat(chat("a", "codex"));
+  const sessionId = route("a", "codex");
+  const file = path.join(root, "mine.txt");
+  writeFileSync(file, "mine");
+  const provider = vi.spyOn(state.agents, "prompt").mockResolvedValue({ stopReason: "cancelled" });
+  let entered!: () => void, release!: () => void;
+  const reached = new Promise<void>(resolve => { entered = resolve; });
+  const snapshot = new Promise<null>(resolve => { release = () => resolve(null); });
+  vi.spyOn(turnsGit, "snapshotWorkingTree").mockImplementationOnce(() => {
+    entered();
+    return snapshot;
+  });
+  const send = state.handleMessage({ type: "AGENT_PROMPT", id: "send", timestamp: 1, source: "browser",
+    sessionId, agentId: "codex", userMessageId: "first", prompt: [{ type: "text", text: "original" }] }, client);
+  await reached;
+  expect(provider).not.toHaveBeenCalled();
+  expect(getTurn("a", "first")).toMatchObject({ status: "running", preSnapshot: null, files: [] });
+  state.sessionChat.delete(sessionId);
+  expect(await settleOrphanRunningTurns(5000)).toBe(1);
+  release();
+  await send;
+  expect(getTurn("a", "first")).toMatchObject({ status: "failed", preSnapshot: null, postSnapshot: null, files: [] });
+  expect(windowChatMessages("a", 10).map(row => JSON.parse(row.payload))).toMatchObject([
+    { role: "user", text: "original" }, { kind: "error_notice", message: "Zeros closed before this turn finished." },
+  ]);
+  expect(await request("turns.diff", { chatId: "a", turnId: "first" })).toEqual({ patch: "" });
+  await request("turns.reset", { chatId: "a", turnId: "first" });
+  expect(readFileSync(file, "utf8")).toBe("mine");
+  expect(getTurn("a", "first")).toBeNull();
 });
 
 it.for([false, true])("never resets an unreadable pre-image after a retry (tracked: %s)", async (tracked, { skip }) => {

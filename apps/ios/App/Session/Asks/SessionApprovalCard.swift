@@ -143,11 +143,19 @@ private struct SessionWayButton: View {
 
     var body: some View {
         switch way.kind {
-        case .chat:
-            Button { choose(.chat) } label: { Label("Allow for this chat", image: "lucide-message-square") }
+        case .chat(let name):
+            Button { choose(.chat) } label: {
+                Label { Text(verbatim: name) } icon: { Image("lucide-message-square") }
+            }
         case .project(let name):
             Button { choose(.option(way.option)) } label: {
-                Label { name.map { Text(verbatim: $0) } ?? Text("Allow for this project") } icon: { Image("lucide-folder") }
+                if let split = name.range(of: ": ") {
+                    Text(verbatim: String(name[..<split.lowerBound]))
+                    Text(verbatim: String(name[split.upperBound...]))
+                } else {
+                    Text(verbatim: name)
+                }
+                Image("lucide-folder")
             }
         case .command(let words):
             Button { choose(.option(way.option)) } label: {
@@ -178,7 +186,7 @@ struct SessionValueRows: View {
                     Text(String(localized: "\(values.count - shown.count) more")).boardFont(16, relativeTo: .callout)
                         .foregroundStyle(ZerosColor.quietInRows)
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .padding(.horizontal, 14).contentShape(.rect)
+                        .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("ask-values-more")
@@ -195,20 +203,19 @@ private struct SessionValueRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        // The frame's 52 points hold six letters. A longer name wraps before it takes the value's room.
-        let column = min(max(52, CGFloat(widest) * 8.6), 116) * scale
+        let column = min(max(56, CGFloat(widest) * 8.6), 116) * scale
         let large = typeSize.isAccessibilitySize
         let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
         layout {
-            Text(verbatim: value.name).foregroundStyle(ZerosColor.ink)
+            Text(verbatim: value.name).foregroundStyle(ZerosColor.quietInRows)
                 .frame(width: large ? nil : column, alignment: .leading)
-            Text(verbatim: value.text).foregroundStyle(ZerosColor.quietInRows)
+            Text(verbatim: value.text).foregroundStyle(ZerosColor.ink)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .boardFont(16, relativeTo: .callout)
         .fixedSize(horizontal: false, vertical: true)
-        .padding(.horizontal, 14).padding(.vertical, 11)
+        .padding(.vertical, 11)
         .accessibilityElement(children: .combine)
     }
 }

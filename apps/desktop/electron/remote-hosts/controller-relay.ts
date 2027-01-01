@@ -19,8 +19,9 @@ function check(condition: unknown): asserts condition {
   if (!condition) throw new Error("relay-unavailable");
 }
 
-function failed(evidence: RemoteHostEvidence = { kind: "relay-unavailable" }) {
-  return { ok: false as const, reading: remoteHostStateOf(evidence, { paired: true }) };
+function failed(evidence?: RemoteHostEvidence) {
+  const reading = evidence ? remoteHostStateOf(evidence, { paired: true }) : { state: "unreachable" as const, cause: "relay-unknown" };
+  return { ok: false as const, reading };
 }
 
 /** A single reader owns the handshake until the signed welcome is verified.
@@ -112,6 +113,7 @@ class SessionReader {
       },
       close: () => link.close(),
       get slow() { return link.slow; },
+      get onTheWay() { return link.onTheWay; },
       ended: link.ended.then(evidence => this.terminal ?? evidence),
     };
   }

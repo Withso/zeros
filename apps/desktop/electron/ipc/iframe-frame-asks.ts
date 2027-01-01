@@ -58,7 +58,7 @@ export interface IframeFrameAsks {
   popup(details: Pick<HandlerDetails, "url" | "referrer">): void;
 }
 
-function macMediaAccess(): FrameMediaSystemAccess | null {
+export function macMediaAccess(): FrameMediaSystemAccess | null {
   if (process.platform !== "darwin") return null;
   return {
     status(kind) {

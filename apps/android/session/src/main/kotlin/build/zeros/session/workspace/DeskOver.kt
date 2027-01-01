@@ -5,24 +5,32 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import build.zeros.core.changes.Comparison
 import build.zeros.core.changes.FileChange
+import build.zeros.core.changes.Wakefulness
 import build.zeros.core.changes.checkout
+import build.zeros.core.home.Connection
 import build.zeros.core.home.OpenWorkspace
 import build.zeros.core.known
 import build.zeros.core.pulls.CheckLog
 import build.zeros.core.pulls.ConflictFiles
 import build.zeros.core.pulls.MergeMethod
 import build.zeros.core.pulls.PullRequestCheck
+import build.zeros.core.pulls.PullRequestFailure
 import build.zeros.core.pulls.PullRequestFix
 import build.zeros.core.pulls.PullRequestRevision
+import build.zeros.core.pulls.details
 import build.zeros.core.pulls.pullRequestPlace
 import build.zeros.core.rooms.Details
 import build.zeros.core.rooms.DetailsChange
@@ -43,18 +51,63 @@ import build.zeros.core.pulls.PullRequestPage as CorePullRequestPage
 public fun WorkspaceDesk.Over() {
     val pages = opened.pages
     val top = pages.lastOrNull()
-    ZerosBack(
-        current = Layer(top),
-        behind = if (top == null) null else Layer(pages.getOrNull(pages.size - 2)),
-        onBack = ::closePage,
-        isEnabled = opened.menu == null && opened.sheet == null,
-        isMoving = true,
-    ) { layer ->
-        // Nothing stands for the session, which shows through.
-        layer.page?.let {
-            // What isn't a button here must not reach the session below.
-            Box(Modifier.fillMaxSize().pointerInput(Unit) {}) { Page(it) }
+    val status = top == DeskPage.PullRequest || top == DeskPage.Changes
+    val comments = remember(this, top, visit.repository) { PullCommentActions(this) }
+    val pagesContent = @Composable {
+        ZerosBack(
+            current = Layer(top),
+            behind = if (top == null) null else Layer(pages.getOrNull(pages.size - 2)),
+            onBack = ::closePage,
+            isEnabled = opened.menu == null && opened.sheet == null,
+            isMoving = !status,
+        ) { layer ->
+            // Nothing stands for the session, which shows through.
+            layer.page?.let {
+                // What isn't a button here must not reach the session below.
+                Box(Modifier.pointerInput(Unit) {}) { Page(it, comments) }
+            }
         }
+    }
+    if (status) {
+        val changes =
+            around
+                ?.changes
+                ?.state
+                ?.collectAsState()
+                ?.value
+        val pagesByRepo =
+            around
+                ?.pullRequests
+                ?.collectAsState()
+                ?.value
+                .orEmpty()
+        val page = pagesByRepo[visit.repository?.lowercase()] ?: pagesByRepo.values.firstOrNull()
+        val state = page?.state?.collectAsState()?.value
+        val compact =
+            top == DeskPage.PullRequest && pagesByRepo.size == 1 &&
+                state?.failure == PullRequestFailure.NotFound && changes?.files != null
+        StatusSheet(
+            ::closeAll,
+            compact = compact,
+            expanded = top == DeskPage.Changes || comments.opensComment,
+            several = pagesByRepo.size > 1 && visit.repository == null,
+        ) {
+            Box(if (comments.isChoosing) Modifier.clearAndSetSemantics {} else Modifier) {
+                pagesContent()
+            }
+        }
+        // The comment reader and chat picker need the window, not the visible fraction of the status sheet.
+        if (top == DeskPage.PullRequest && page != null && state != null &&
+            (pagesByRepo.size == 1 || visit.repository != null)
+        ) {
+            val actions = remember(this, page) { PageActions(this, page) }
+            val reading = comments.reading
+            val rows = commentRows(state, reading, comments, actions)
+            CommentOver(reading.active.takeUnless { state.isViewOnly }, reading, rows, actions::open)
+            comments.Over(state)
+        }
+    } else {
+        pagesContent()
     }
     Menus()
     Sheets()
@@ -66,12 +119,15 @@ private data class Layer(
 )
 
 @Composable
-private fun WorkspaceDesk.Page(page: DeskPage) {
+private fun WorkspaceDesk.Page(
+    page: DeskPage,
+    comments: PullCommentActions,
+) {
     val around = around ?: return
     when (page) {
         DeskPage.Sessions -> SessionsPage(around)
         DeskPage.Changes -> Changes(around)
-        DeskPage.PullRequest -> PullRequest(around)
+        DeskPage.PullRequest -> PullRequest(around, comments)
     }
 }
 
@@ -108,6 +164,10 @@ private fun WorkspaceDesk.Changes(around: OpenWorkspace) {
     val pages by around.pullRequests.collectAsState()
     val place = workspace.pullRequestPlace(visit.repository.takeIf { DeskPage.PullRequest in opened.pages })
     val review = place?.let { pages[it.repository.lowercase()] }
+    if (place == null && visit.repository != null && DeskPage.PullRequest in opened.pages) {
+        LaunchedEffect(visit.repository) { closePage() }
+        return
+    }
     if (place?.known?.state == "merged") {
         // The first read in the chat may have failed before it learned the merged head.
         review?.let { page ->
@@ -133,10 +193,43 @@ private fun WorkspaceDesk.Changes(around: OpenWorkspace) {
             around.changes.latest(current.address.chatId, transcript)
         }
     }
+    val changes by around.changes.state.collectAsState()
+    var publishedPath by rememberSaveable(review) { mutableStateOf<String?>(null) }
+    var cached by rememberSaveable(around, changes.checkout) { mutableStateOf(false) }
+    // Sleep must not replace an open branch list with the published diff, even after Back from a file.
+    if (!cached && publishedPath == null && changes.wakefulness == Wakefulness.Awake &&
+        changes.comparison == Comparison.WholeBranch && changes.files != null
+    ) {
+        SideEffect { cached = true }
+    }
+    val sleeping = changes.wakefulness == Wakefulness.Asleep || changes.wakefulness == Wakefulness.Closed
+    if (review != null && (sleeping || publishedPath != null) && (!cached || changes.files == null) &&
+        changes.comparison == Comparison.WholeBranch && changes.file == null
+    ) {
+        val state by review.state.collectAsState()
+        val online = connection != Connection.Offline
+        if (!state.isViewOnly && online) WhileStarted(review, connection) { review.stayCurrent() }
+        if (state.pull != null && !state.isViewOnly) {
+            val start = if (rights?.mayStart == true && online) around.sleep::start else null
+            ReviewChanges(
+                review,
+                state,
+                online,
+                publishedPath,
+                { publishedPath = it },
+                if (changes.files != null) ({ cached = true }) else null,
+                textSize,
+                start,
+                ::closePage,
+            )
+            return
+        }
+    }
     ChangesScreen(
         opened = around,
         workspace = workspace,
         textSize = textSize,
+        fromReview = DeskPage.PullRequest in opened.pages,
         onCreatePullRequest = createPullRequest,
         onCopy = ::copy,
         onLink = ::browse,
@@ -163,12 +256,44 @@ private fun WorkspaceDesk.FollowChanges(
 }
 
 @Composable
-private fun WorkspaceDesk.PullRequest(around: OpenWorkspace) {
+private fun WorkspaceDesk.PullRequest(
+    around: OpenWorkspace,
+    comments: PullCommentActions,
+) {
     val pages by around.pullRequests.collectAsState()
+    if (pages.size > 1 && (visit.repository == null || visit.fromOverview)) {
+        val back = {
+            visit.repository = null
+            visit.fromOverview = false
+        }
+        ZerosBack(
+            current = visit.repository != null,
+            behind = false.takeIf { visit.fromOverview },
+            onBack = back,
+        ) { detail ->
+            if (detail) Review(around, pages, comments) else Repositories(around, pages)
+        }
+    } else {
+        Review(around, pages, comments)
+    }
+}
+
+@Composable
+private fun WorkspaceDesk.Review(
+    around: OpenWorkspace,
+    pages: Map<String, CorePullRequestPage>,
+    comments: PullCommentActions,
+) {
     val repository = visit.repository
     val page = if (repository == null) pages.values.firstOrNull() else pages[repository.lowercase()]
     val link = opened.reviewLink
-    val state = page?.state?.collectAsState()?.value
+    val snapshot = page?.state?.collectAsState()?.value
+    val state =
+        if (snapshot?.isViewOnly == true) {
+            snapshot.copy(pull = workspace?.pullRequestPlace(repository)?.details())
+        } else {
+            snapshot
+        }
     val pull = state?.pull
     // The ordinary workspace page follows a replacement. A link is to one particular review, even after rotation.
     if (link != null && (
@@ -204,7 +329,6 @@ private fun WorkspaceDesk.PullRequest(around: OpenWorkspace) {
         }
     val revision = state.pull?.takeIf { it.hasConflicts }?.revision
     var preview by remember(page, revision) { mutableStateOf<ConflictFiles?>(null) }
-    val comments = remember(page, this) { PullCommentActions(this) }
     WhileStarted(page) { page.stayCurrent { comments.hasRead = true } }
     DisposableEffect(page) {
         // The page is also gone from the screen for a moment when the phone is turned.
@@ -212,28 +336,55 @@ private fun WorkspaceDesk.PullRequest(around: OpenWorkspace) {
     }
     if (state.pull?.hasConflicts == true && opened.pages.lastOrNull() == DeskPage.PullRequest) {
         if (revision != null) {
-            WhileStarted(page, revision, changes.wakefulness) { preview = page.conflicts(revision) }
+            WhileStarted(page, revision, changes.wakefulness) {
+                preview = page.conflicts(revision)
+                // The branch may have entered a conflict since the file list was read.
+                if (preview == null && changes.wakefulness == Wakefulness.Awake) around.changes.refresh()
+            }
         }
-        FollowChanges(around, repository = repository)
     }
+    if (!state.isViewOnly) FollowChanges(around, repository = repository)
+    val progress by around.details.state.collectAsState()
     PullRequestPage(
         state = state,
+        nested = visit.fromOverview,
         comments = comments,
+        changes = changes.takeIf { it.checkout?.repository.equals(repository ?: workspace?.repository, true) },
+        offline = connection == Connection.Offline,
+        onCreate = createPullRequest.takeIf { rights?.mayWrite == true },
+        onReady = page::markReady,
+        onArchive =
+            if (rights?.mayArchive == true && progress.running == null) {
+                (
+                    {
+                        workspace?.let { around.details.ask(DetailsChange.Archive, it) }
+                        closeAll()
+                    }
+                )
+            } else {
+                null
+            },
         actions = remember(this, page) { PageActions(this, page) },
         conflictingFiles = preview?.paths ?: conflicts,
         conflictsTruncated = preview?.truncated == true,
         isAgentWorking = isAgentWorking,
         // A job for a workspace that can't work, such as an archived one, would wait where nobody sees it.
-        isFixHidden = requests.send == null || rights?.mayWrite != true,
+        isFixHidden = fixCheckout(pull) == null,
     )
-    comments.Over(state)
 }
 
 private class PageActions(
     private val desk: WorkspaceDesk,
     private val page: CorePullRequestPage,
 ) : PullRequestActions {
-    override fun back() = desk.closePage()
+    override fun back() {
+        if (desk.visit.fromOverview) {
+            desk.visit.repository = null
+            desk.visit.fromOverview = false
+        } else {
+            desk.closePage()
+        }
+    }
 
     override fun open(url: String) = desk.browse(url)
 
@@ -248,11 +399,7 @@ private class PageActions(
         saw: PullRequestRevision,
     ) = page.merge(method, saw)
 
-    override fun fix(fix: PullRequestFix) =
-        desk.give { around ->
-            val instructions = around.instructions
-            fix.job(instructions.resolveConflicts(), instructions.fixErrors())
-        }
+    override fun fix(fix: PullRequestFix) = desk.fix(page, fix)
 
     /** The line about it stands below the messages. */
     override fun merged() = desk.closeAll()
@@ -316,6 +463,7 @@ private fun WorkspaceDesk.menuActions(room: Room?) =
         onNew = ::start,
         onMessages = if (requests.goTo == null) null else ({ open(DeskSheet.Messages) }),
         onChanges = if (rights?.isViewOnly == true) null else ({ openChanges() }),
+        onPullRequest = if (around != null) ::openWorkspaceStatus else null,
         onContext = requests.openContext,
         onTools = requests.openTools.takeIf { rights?.mayReadTools == true },
         onRename = { opened.renaming = room?.id },

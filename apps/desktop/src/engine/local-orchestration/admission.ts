@@ -1,3 +1,4 @@
+import { localDriveEnabled } from "../drive/availability";
 // ──────────────────────────────────────────────────────────
 // Local orchestration — per-execution admission
 // ──────────────────────────────────────────────────────────
@@ -33,7 +34,7 @@ import { DesignAgentMcpServer } from "../design/design-agent-mcp";
 import { randomBytes } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import * as path from "node:path";
-import { localCliHelp, localDriveEnabled, parseLocalCliArgs } from "./cli-parse";
+import { localCliHelp, parseLocalCliArgs } from "./cli-parse";
 import { LocalOwnerIndex, requireLocalOwner } from "./owners";
 import { openLocalFile, readLocalText } from "./filesystem";
 import type { LocalDropbox } from "./dropbox";
@@ -284,8 +285,9 @@ export class LocalOrchestrationAdmissions {
       [LOCAL_ORCHESTRATION_ENV.toolsCapability]: `Bearer ${toolToken}`,
       [LOCAL_ORCHESTRATION_ENV.waitMs]: String(LOCAL_WAIT_SUGGESTION_MS[localAgentFamily(input.agentId) ?? ""] ?? 5_000),
     };
-    if (localDriveEnabled()) env[LOCAL_ORCHESTRATION_ENV.drive] = "1";
     if (binDir) env[LOCAL_ORCHESTRATION_ENV.cli] = `${binDir}/zeros`;
+    // Per-execution discovery hint. The paired host profile is stripped from child processes.
+    if (localDriveEnabled()) env[LOCAL_ORCHESTRATION_ENV.drive] = "1";
     if (box) env[LOCAL_ORCHESTRATION_ENV.dropbox] = box.dir;
     const skill = this.options.skillFile();
     if (skill) env[LOCAL_ORCHESTRATION_ENV.skill] = skill;

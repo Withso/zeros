@@ -5,7 +5,7 @@ import type { HostGitActor } from "./git-actor";
 import { accountGitAuthor, hasGitAuthor, missingGitAuthor, writesCommit, type GitAuthor } from "./git-author";
 import type { TerminalChange, TerminalQuery } from "../../../shared/remote-terminal-contract";
 import type { TerminalIsolation } from "./launch-decision";
-import { accountShell } from "./account-shell";
+import { accountShell, accountShellRuns } from "./account-shell";
 import type { HostGithubCommands } from "./github-commands";
 import type { HostSpaces } from "./spaces";
 import { HostCheckoutArchive } from "./checkout-archive";
@@ -29,6 +29,7 @@ import { branchChange, observeBranches, rememberBranches } from "./observed-bran
 import { changeOwnedRef, isRefChange } from "./checkout-refs";
 import { changeFile } from "./checkout-files";
 import { branchOrigins, sharedGitDir } from "./branch-origins";
+import { CheckoutLists } from "./checkout-lists";
 import { branchKnown, branchStart, bufferContent, digestAt, openedAt, readCheckout, readDiff, regularPath, stageArguments, takeRoom, textAt, trackedFiles, type CheckoutContent, type ShownNames } from "./checkout";
 import type { ContinuedHere, SeenWorkspaces } from "./adapter";
 import { commitEverything, publishFacts, type PublishCommit, type PublishFacts } from "./publish-request";
@@ -182,6 +183,7 @@ const chatWorkspaceId = (chatId: string) => {
  * and a gateway for the providers' own sessions.
  */
 export class RealHostEnginePort implements HostEnginePort {
+  private readonly checkoutLists = new CheckoutLists();
   readonly provider: FixtureProvider;
   readonly scriptDetector?: HostSessionsOptions["tripwire"];
   /** Edits the provider asked for and the host has not decided yet, by provider request id. */
@@ -1099,8 +1101,12 @@ export class RealHostEnginePort implements HostEnginePort {
     const proof = command.operation === "PTY_CREATE" ? await this.programCheckout(native, repository) : await this.ownedCheckout(native, repository, true);
     if (!proof || !authorized()) return null;
     const valid = () => this.sameWorktree(proof) && authorized();
-    if (command.operation === "PTY_CREATE") return this.terminals.open(scope, proof.path, command.params, valid,
-      scope.space ? { spawn: this.spaces!.shell(native, scope.space), readyMs: 60_000 } : scope.fullTerminal ? { spawn: accountShell(this.github) } : undefined);
+    if (command.operation === "PTY_CREATE") {
+      if ("terminalId" in command.params) return this.terminals.show(scope, command.params);
+      const { cols, rows } = command.params, first = "command" in command.params ? { command: command.params.command } : undefined;
+      return this.terminals.open(scope, proof.path, { cols, rows }, valid,
+        scope.space ? { spawn: this.spaces!.shell(native, scope.space), readyMs: 60_000, ...first } : scope.fullTerminal ? { spawn: accountShell(this.github), ...first } : first);
+    }
     if (command.operation === "PTY_LIST") return this.terminals.list(scope, command.params);
     return this.terminals.control(scope, command);
   }
@@ -1175,7 +1181,7 @@ export class RealHostEnginePort implements HostEnginePort {
       moved();
       return false;
     };
-    if (!current()) return null;
+    if (!index || !current()) return null;
     const untracked = seesNewFiles ?? (() => !!controllerId && this.repositories.permitsUntracked(controllerId));
     const allowed = untracked();
     const result = await readCheckout(proof.path, request, current, openedAt, async () => {
@@ -1185,7 +1191,7 @@ export class RealHostEnginePort implements HostEnginePort {
     }, () => {
       const workspaceId = hostWorkspaceId(nativeWorkspaceId);
       return workspaceId ? this.repositories.refs.stashes({ workspaceId, repositoryId }) : new Set<string>();
-    }, this.shown(proof.path, repositoryId, seen), allowed, getWorkspaceById(nativeWorkspaceId)?.baseBranch);
+    }, { cache: this.checkoutLists, version: index }, this.shown(proof.path, repositoryId, seen), allowed, getWorkspaceById(nativeWorkspaceId)?.baseBranch);
     return this.stillOwned(proof) && current() && (!allowed || untracked()) ? result : null;
   }
 
@@ -1194,6 +1200,8 @@ export class RealHostEnginePort implements HostEnginePort {
   terminalConnection(id: string, connected: boolean) { this.terminals.connectionChanged(id, connected); }
   recheckTerminals() { this.terminals.recheck(); }
   readonly fullTerminalsEnabled = true;
+  /** Asked of the account's own shell. Closed spaces and separated shells always run Bash. */
+  readonly terminalCommandsEnabled = accountShellRuns();
   /** Zeros' own copies of the agents follow the versions it comes with. */
   keepAgentsCurrent() { this.installs?.keepCurrent(provider => !!this.sessions?.runs(provider)); }
 

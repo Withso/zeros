@@ -17,18 +17,16 @@ import { normalizeProviderError } from "../shared/provider-error";
 import { retainProviderFailure } from "../../provider-failure";
 import { WorkspaceError } from "../../workspace/scope";
 import { unsupportedInputNotice } from "../shared/unsupported-input";
-import { CLOUD_INPUT_TIMEOUT_MS, cleanInteraction, nativeInputResponse } from "../shared/native-input";
-import { answerMcpElicitation, buildMcpElicitationQuestion, mcpElicitationAuditInput, type McpElicitationRequestLike } from "@zeros/protocol/mcp-elicitation";
+import { CLOUD_INPUT_TIMEOUT_MS, MCP_INPUT_BUDGET_MS, cleanInteraction, nativeInputResponse } from "../shared/native-input";
+import { answerMcpElicitation, codexFullAccessElicitation, buildMcpElicitationQuestion, mcpElicitationAuditInput, type McpElicitationRequestLike } from "@zeros/protocol/mcp-elicitation";
 import { driverTiming } from "../../agent-timings";
 import { JsonRpcProcess, RpcError } from "../shared/json-rpc-process";
 import { agentEnvironment, mergeGitEnvironment } from "../shared/agent-environment";
 import { CodexEventMapper } from "./event-mapper";
 import { WORKSPACE_TOOLS_MCP_KEY, WORKSPACE_TOOL_TIMEOUT_MS } from "../../mcp/workspace-tools";
 import { CodexBackgroundWork } from "./background-work";
-/** D52: the worker gateway asks the chat before a user server's tool set to
- * Ask runs, so Codex does not ask again; and it waits as long as that card
- * may (CLOUD_INPUT_TIMEOUT_MS) plus a tool's own two minutes, not its 300 s. */
-const GATEWAY_TOOL_APPROVAL = { default_tools_approval_mode: "approve", tool_timeout_sec: CLOUD_INPUT_TIMEOUT_MS / 1000 + 120 } as const;
+// The gateway owns tool approval and counts only active work toward the two minutes.
+const GATEWAY_TOOL_APPROVAL = { default_tools_approval_mode: "approve", tool_timeout_sec: MCP_INPUT_BUDGET_MS / 1000 + 120 } as const;
 
 export const CODEX_VERSION = "0.180.0";
 
@@ -95,6 +93,8 @@ export class CodexDriver implements Driver {
   private fastCatalogAvailable = false;
   private loggedFastCatalogUnavailable = false;
   private active?: Turn;
+  // A child can still issue requests after the parent has completed.
+  private lastApprovalPolicy?: ReturnType<typeof codexModePolicy>["approvalPolicy"];
   private prompting = false;
   private lastTurnId?: string;
   /** A user's thread/compact/start: Codex runs it as its own native turn. */
@@ -167,12 +167,14 @@ export class CodexDriver implements Driver {
         throw new WorkspaceError("invalid-params", codexPolicyBlockedMessage(this.policyRequirements,
           codexAnyModeAllowed(this.policyRequirements, ["read-only", "full-access"]) && (requestedMode === "read-only" || requestedMode === "full-access") ? requestedMode : undefined));
       this.modeId = startMode;
+      const reviewer = codexApprovalsReviewer(this.policyRequirements, input.model, startMode);
+      const { approvalPolicy, sandboxMode } = codexModePolicy(startMode, this.policyRequirements, reviewer);
       const response = await this.rpc.request<{ thread: { id: string }; model?: string }>(input.nativeSessionId ? "thread/resume" : "thread/start", {
         ...(input.nativeSessionId ? { threadId: input.nativeSessionId, excludeTurns: true } : {}),
         cwd: input.cwd, ...(input.model ? { model: input.model } : {}),
         developerInstructions: cloudAgentInstructions(input),
-        modelProvider: "zeros_proxy", approvalPolicy: codexModePolicy(this.modeId).approvalPolicy, sandbox: codexModePolicy(this.modeId).sandboxMode,
-        ...codexApprovalsReviewer(this.policyRequirements, input.model),
+        modelProvider: "zeros_proxy", approvalPolicy, sandbox: sandboxMode,
+        ...reviewer,
         ...(input.mcpServers ? { config: { mcp_servers: Object.fromEntries(Object.entries(input.mcpServers).map(([name, server]) => [name, { url: server.url, http_headers: server.headers,
           ...(name === WORKSPACE_TOOLS_MCP_KEY ? { tool_timeout_sec: WORKSPACE_TOOL_TIMEOUT_MS / 1000 } : GATEWAY_TOOL_APPROVAL) }])) } } : {}),
       });
@@ -288,6 +290,9 @@ export class CodexDriver implements Driver {
     this.fileEditPathsByItemId.clear();
     this.mapper!.startTurn({ allowRetryBeforeOutput: allowRetry, retrying: !allowRetry });
     if (allowRetry) driverTiming(this.input, "turn_sent");
+    const reviewer = codexApprovalsReviewer(this.policyRequirements, turn.model ?? this.model, this.modeId);
+    const { approvalPolicy, sandboxPolicy } = codexModePolicy(this.modeId, this.policyRequirements, reviewer);
+    if (!turn.review) this.lastApprovalPolicy = approvalPolicy;
     void this.rpc!.request<{ turn: { id: string; status?: string } }>(turn.review ? "review/start" : "turn/start", turn.review ? {
       threadId: this.nativeSessionId, target: { type: "uncommittedChanges" }, delivery: "inline",
     } : {
@@ -299,8 +304,7 @@ export class CodexDriver implements Driver {
       ...(turn.model ? { collaborationMode: { mode: "default", settings: {
         model: turn.model, reasoning_effort: turn.effort ?? null, developer_instructions: null,
       } } } : {}),
-      approvalPolicy: codexModePolicy(this.modeId).approvalPolicy, sandboxPolicy: codexModePolicy(this.modeId).sandboxPolicy,
-      ...codexApprovalsReviewer(this.policyRequirements, turn.model ?? this.model),
+      approvalPolicy, sandboxPolicy, ...reviewer,
     }).then((response) => {
       if (this.active !== turn) return;
       if (typeof response?.turn?.id !== "string" || !response.turn.id) throw new Error("Codex returned an invalid turn.");
@@ -586,9 +590,20 @@ export class CodexDriver implements Driver {
       // Input can precede turn/start's bounded ACK; its ID must match before publication.
       await nativeInputResponse(() => turn.ack, turn.abort.signal, undefined);
     }
-    const current = !!input && this.state === "ready" && !!turn && this.active === turn && !turn.stopping && !turn.retryTimer &&
-      !turn.abort.signal.aborted && sameThread && (p.turnId === undefined || p.turnId === turn.id);
+    const running = !!input && this.state === "ready" && !!turn && this.active === turn && !turn.stopping && !turn.retryTimer &&
+      !turn.abort.signal.aborted;
+    // Codex can correlate an MCP question to a thread but report a null turn id.
+    const current = running && sameThread && (p.turnId === undefined || (elicitation && p.turnId === null) || p.turnId === turn.id);
     if (current && (question || approval || (elicitation && input.onQuestion))) this.mapper!.disallowTurnRetry();
+    const child = this.state === "ready" && !sameThread && typeof p.threadId === "string" && !turn?.stopping;
+    if ((current || child) && typeof this.lastApprovalPolicy === "object") {
+      if (approval) return defaultCodexApprovalResponse(method, "decline");
+      // Child threads can use tools, but only the owning thread can show a question.
+      if (elicitation) {
+        const response = codexFullAccessElicitation(p);
+        if (response) return response;
+      }
+    }
     if (question) {
       if (!current) return { answers: {} };
       if (!input.onQuestion) { this.unsupportedInput("question", params); return { answers: {} }; }
@@ -625,13 +640,13 @@ export class CodexDriver implements Driver {
         const answer = answerMcpElicitation(native, response, true);
         return answer.openUrl ? { action: "cancel", content: null, _meta: null } : answer.response;
       }
-      this.unsupportedInput("elicitation", params);
+      if (current) this.unsupportedInput(p.mode === "url" ? "url" : "elicitation", params);
       return { action: "cancel", content: null, _meta: null };
     }
     throw new RpcError("Unsupported worker request.", -32601);
   }
 
-  private unsupportedInput(kind: "question" | "elicitation", params: unknown): void {
+  private unsupportedInput(kind: "question" | "elicitation" | "url", params: unknown): void {
     const threadId = params && typeof params === "object" && "threadId" in params ? params.threadId : undefined;
     if (!this.input || this.state !== "ready" || (threadId !== undefined && threadId !== this.nativeSessionId)) return;
     const event = unsupportedInputNotice(this.input.sessionId, kind);

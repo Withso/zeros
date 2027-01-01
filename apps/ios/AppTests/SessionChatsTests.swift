@@ -107,6 +107,44 @@ import ZerosCore
 
     // MARK: The list
 
+    @Test func onlyTheFirstVisibleWorkingChatMoves() {
+        let chats = ["idle", "a", "b", "c"].map { WorkspaceChat(id: $0, title: nil) }
+        var status: [String: WorkspaceChatStatus] = ["a": .working, "b": .working, "c": .working]
+        func moving(_ visible: Set<String>) -> String? {
+            SessionChatsSheet.movingChat(in: chats, visible: visible) { status[$0] ?? .idle }
+        }
+        #expect(moving([]) == nil)
+        #expect(moving(["b", "a", "idle"]) == "a")
+        #expect(moving(["c", "b"]) == "b")
+        status["b"] = .needsYou
+        #expect(moving(["b", "c"]) == "c")
+        status["c"] = .done
+        #expect(moving(["b", "c"]) == nil)
+        status["b"] = .working
+        #expect(moving(["b", "c"]) == "b")
+        #expect(moving(["idle", "a", "b"]) == "a")
+    }
+
+    @Test func onlyTheWorkingTitleMarkYieldsToTheRunningLine() {
+        #expect(SessionTitleLabel.mark(.working, liveVisible: true) == .idle)
+        #expect(SessionTitleLabel.mark(.working, liveVisible: false) == .working)
+        #expect(SessionTitleLabel.mark(.needsYou, liveVisible: true) == .needsYou)
+        #expect(SessionChatWords.word(.working) == "Working")
+    }
+
+    @Test func aCompactionMarkCanTakeOverBeforeThePreviousMarkLeaves() async throws {
+        let model = try await Place("chats").model
+        let old = UUID(), compact = UUID()
+        model.liveLine(old, visible: true)
+        model.liveLine(compact, visible: true)
+        model.liveLine(old, visible: false)
+        #expect(model.liveVisible)
+        #expect(SessionTitleLabel.mark(.working, liveVisible: model.liveVisible) == .idle)
+        model.liveLine(compact, visible: false)
+        #expect(!model.liveVisible)
+        #expect(SessionTitleLabel.mark(.working, liveVisible: model.liveVisible) == .working)
+    }
+
     @Test func theChatsStandWithTheirStatesTheLastOneFirst() async throws {
         let place = try await Place("chats"), model = place.model
         #expect(place.open == [SessionSample.chatID, "bottom-bar", "search-field", "release-notes", "first-look-at-the-code"])
@@ -328,6 +366,12 @@ import ZerosCore
         }
         await place.model.store.open()
         #expect(SessionOwnMessage.held(in: place.model.page).map(\.id) == ["real"])
+    }
+
+    @Test func theMessageLabelKeepsWordsBeyondThePreview() {
+        let words = String(repeating: "long note ", count: 70) + "last word"
+        let message = SessionOwnMessage(id: "note", text: words, date: nil)
+        #expect(message.label == words)
     }
 
     @Test func yourMessagesComeFromTheServerElseFromWhatIsHeld() async throws {

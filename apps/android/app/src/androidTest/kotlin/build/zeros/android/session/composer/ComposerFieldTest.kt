@@ -1,8 +1,11 @@
 package build.zeros.android.session.composer
 
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
+import androidx.compose.material3.Text
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
@@ -18,6 +21,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.test.pressKey
@@ -27,6 +31,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.session.composer.ComposerSamples.Companion.MATCH
 import build.zeros.android.session.composer.ComposerSamples.Companion.PARITY
 import build.zeros.android.session.composer.ComposerSamples.Companion.SIX
+import build.zeros.android.touch
 import build.zeros.composer.ComposerHint
 import build.zeros.composer.ComposerLook
 import build.zeros.composer.SendLook
@@ -88,8 +93,8 @@ class ComposerFieldTest {
         screen.write()
         field().assertIsFocused()
         button("Send").assertIsNotEnabled()
-        rule.onNodeWithText("Opus 5.6 High").assertExists()
-        rule.onNodeWithText("Full access").assertExists()
+        rule.onNodeWithText("Opus 5.6").assertExists()
+        rule.onNodeWithText("Full access").assertDoesNotExist()
         screen.save(2)
     }
 
@@ -103,6 +108,21 @@ class ComposerFieldTest {
         button("Send").assertIsEnabled().performClick()
         assertEquals(listOf("send"), screen.actions.done)
         screen.save(3)
+    }
+
+    @Test
+    fun replacingTheModelControlsKeepsTheSameDraft() {
+        screen.write(MATCH, on)
+        screen.controls = { Text("Project") }
+        rule.onNodeWithText("Project").assertExists()
+        rule.onNodeWithText("Opus 5.6").assertDoesNotExist()
+        button("Add photos or files").assertExists()
+        field().assertIsFocused().performTextInput(" again")
+        screen.controls = null
+        rule.onNodeWithText("Opus 5.6").assertExists()
+        assertEquals("$MATCH again", screen.state.words.words.text)
+        button("Send").assertIsEnabled().performClick()
+        assertEquals(listOf("send"), screen.actions.done)
     }
 
     @Test
@@ -164,7 +184,27 @@ class ComposerFieldTest {
         assertEquals(listOf("stop", "send"), screen.actions.done)
         screen.look = screen.look.copy(stop = StopLook.Stopping)
         button("Stopping").assertExists()
+        button("Dictate").assertDoesNotExist()
         screen.save("composer-009-stopping")
+    }
+
+    @Test
+    fun anAccessibilitySendDoesNotInheritThePreviousTouch() {
+        screen.rest(on, Words("First"))
+        val point = button("Send").fetchSemanticsNode().boundsInWindow.center
+        val sent = rule.touch(point, SystemClock.uptimeMillis())
+        val working = screen.look.copy(send = SendLook.Off, stop = StopLook.Ready)
+        screen.rest(working)
+        check(button("Stop the agent").fetchSemanticsNode().boundsInWindow.contains(point))
+        rule.touch(point, sent + 80)
+        assertEquals(listOf("send"), screen.actions.done)
+
+        screen.rest(on, Words("Next"))
+        button("Send").performSemanticsAction(SemanticsActions.OnClick)
+        screen.rest(working)
+        check(button("Stop the agent").fetchSemanticsNode().boundsInWindow.contains(point))
+        rule.touch(point, sent + 240)
+        assertEquals(listOf("send", "send", "stop"), screen.actions.done)
     }
 
     @Test

@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const io = vi.hoisted(() => ({
-  user: null as { sub: string } | null,
+  user: null as { sub: string } | "unreadable" | null,
   token: null as Promise<{ access_token: string | null }> | null,
   events: new Map<string, (payload?: unknown) => unknown>(),
 }));
@@ -65,4 +65,31 @@ it("says so when no token comes, as without a network", async () => {
   await start();
   await (await signIn("ada"))(null);
   expect([document.body.textContent, seen]).toEqual(["app", ["ada: loading", "ada: unauthenticated"]]);
+});
+
+it("shows the same connection guidance when adding an account and keeps the current one", async () => {
+  await start();
+  await (await signIn("ada"))("fixture");
+  const { toast } = await import("../../../shared/ui/primitives/elements");
+  const error = vi.spyOn(toast, "error").mockReturnValue("fixture");
+  try {
+    await act(async () => { io.events.get("auth-signin-error")!({ reason: "exchange_unavailable" }); });
+    expect(error).toHaveBeenCalledExactlyOnceWith(
+      "We couldn't reach the sign-in service. Check your connection and click Sign in again.",
+    );
+    expect(seen.at(-1)).toBe("ada: authenticated");
+  } finally {
+    error.mockRestore();
+  }
+});
+
+it("leaves sign-in when main recovers the session the window could not read", async () => {
+  io.user = "unreadable";
+  await start();
+  expect(document.body.textContent).toBe("sign-in page");
+  io.user = account("ada");
+  io.token = Promise.resolve({ access_token: "fixture" });
+  await act(async () => { await io.events.get("auth-store-changed")!(); });
+  expect(document.body.textContent).toBe("app");
+  expect(seen.at(-1)).toBe("ada: authenticated");
 });

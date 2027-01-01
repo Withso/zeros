@@ -45,6 +45,22 @@ posixOnly("opens one space for a person's terminal and scripts, and ends it with
   expect([seen.exits, host.active, log]).toEqual([1, false, ["opens blue-fox.one", "ends", "door closed"]]);
 });
 
+posixOnly("leads pages only into the space that is open, for the person it belongs to, and takes their way in with it", async () => {
+  const root = folder(), checkout = folder(), ways: string[] = [];
+  const { host, live, options, terminal, ended } = notedSpaces(root, checkout, { pages: async path => { ways.push(path); writeFileSync(path, ""); return { path, call: async () => "failed", close: () => { ways.push("closed"); } }; } });
+  const { pty } = terminal(), openFor = (account = "one", native = "blue-fox") => host.openFor(native, account);
+  expect([openFor(), host.active]).toEqual([null, true]);
+  await pty.ready;
+  expect(openFor()).toBe(live[0]);
+  expect([openFor("two"), openFor("one", "red-fox"), options[0]!.pages!.path]).toEqual([null, null, ways[0]]);
+  expect(existsSync(ways[0]!)).toBe(true);
+  ended(live[0]!, "disk-full");
+  // While it ends, nothing new goes in.
+  expect(openFor()).toBeNull();
+  await settled();
+  expect([ways.slice(1), existsSync(ways[0]!), host.active]).toEqual([["closed"], false, false]);
+});
+
 posixOnly("ends one person's space before another person's opens in the same workspace", async () => {
   const { log, terminal } = made(), first = terminal("blue-fox", "one");
   await first.pty.ready;

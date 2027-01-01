@@ -7,7 +7,7 @@ import { RemoteHistoryEventSchema } from "@zeros/protocol/remote-history";
 import { RemoteQuestionsSchema } from "@zeros/protocol/remote-questions";
 import { RemoteRewoundEventSchema, RemoteRewoundSchema } from "@zeros/protocol/remote-rewinds";
 import {
-  RemoteDeferredEventSchema, RemoteAgentUpdateSchema, RemotePermissionOptionsSchema, RemoteStopReasonSchema, remoteUpdateText, type RemoteAgentUpdate, type RemoteStopReason,
+  RemoteDeferredEventSchema, RemoteAgentUpdateSchema, RemotePermissionOptionsSchema, RemoteInterruptionSchema, RemoteStopReasonSchema, remoteUpdateText, type RemoteAgentUpdate, type RemoteStopReason,
 } from "@zeros/protocol/remote-agents";
 
 /**
@@ -38,7 +38,7 @@ export const RemoteTranscriptEntrySchema = z.discriminatedUnion("kind", [
   z.object({ ...entry, kind: z.literal("user"), text: z.string(), sender: RemoteSenderSchema.nullable().optional() }).strict(),
   z.object({ ...entry, kind: z.literal("text"), text: z.string() }).strict(),
   z.object({ ...entry, kind: z.literal("update"), update: RemoteAgentUpdateSchema }).strict(),
-  z.object({ ...entry, kind: z.literal("done"), stopReason: z.string() }).strict(),
+  z.object({ ...entry, kind: z.literal("done"), stopReason: z.string(), interruption: RemoteInterruptionSchema }).strict(),
   z.object({ ...entry, kind: z.literal("gap"), missing: count }).strict(),
   z.object({ ...entry, kind: z.literal("refused"), capability: z.literal("edit"), reason: z.literal("capability-not-granted") }).strict(),
 ]);
@@ -56,7 +56,7 @@ const HostEventSchema = z.discriminatedUnion("kind", [
   z.object({ ...eventBase, kind: z.literal("text"), text: z.string() }).strict(),
   ...PromptSchema.options,
   z.object({ ...eventBase, kind: z.literal("update"), update: RemoteAgentUpdateSchema }).strict(),
-  z.object({ ...eventBase, kind: z.literal("done"), stopReason: RemoteStopReasonSchema }).strict(),
+  z.object({ ...eventBase, kind: z.literal("done"), stopReason: RemoteStopReasonSchema, interruption: RemoteInterruptionSchema }).strict(),
   z.object({ ...eventBase, kind: z.literal("refused"), capability: z.literal("edit"), reason: z.literal("capability-not-granted") }).strict(),
 ]);
 const SnapshotWorkspaceSchema = RemoteWorkspaceRowSchema.extend({

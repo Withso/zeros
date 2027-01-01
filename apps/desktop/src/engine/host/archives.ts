@@ -1,9 +1,11 @@
 import type { RemoteArchiveQuestion, RemoteWorkspaceArchiveResult, RemoteWorkspaceRestoreResult } from "@zeros/protocol/remote-archive";
 import type { RemotePerson } from "@zeros/protocol/remote-authority";
 import type { RemoteWorkspaceBinding } from "@zeros/protocol/remote-host";
+import { answeredScript, archiveHash as questionName } from "../git/archive-script-question";
+import { getWorkspaceMeta, SETUP_RESTORE_KEY } from "../git/state";
 import { GitError, isGitError } from "../git/errors";
 import type { HostWorkspaceBindings } from "./bindings";
-import { ArchiveFailure, lossIn, questionName, type ArchiveHow, type ArchiveScript, type HostCheckoutArchive } from "./checkout-archive";
+import { ArchiveFailure, lossIn, type ArchiveHow, type ArchiveScript, type HostCheckoutArchive } from "./checkout-archive";
 
 export interface ArchiveRequest {
   binding: RemoteWorkspaceBinding;
@@ -72,13 +74,15 @@ export class HostArchives {
   archive(request: ArchiveRequest): Promise<RemoteWorkspaceArchiveResult> {
     return this.inTurn(request.binding, async () => {
       const { workspaceId, nativeWorkspaceId: native } = request.binding, { checkouts } = this.deps;
+      const remoteAnswer = { workspaceId, confirmed: request.confirmed };
+      answeredScript({ workspaceId: native, remoteAnswer });
       if (checkouts.since(native) !== null) {
         await checkouts.settle(request.binding).catch(() => { throw new ArchiveFailure("archive-unfinished"); });
         return { workspaceId, archivedAt: checkouts.since(native)! };
       }
       const { command, required } = checkouts.script(native), script = command ? await request.script() : null;
       if (required && !script) throw new ArchiveFailure("archive-script-required");
-      let how: ArchiveHow = request.keepBranch ? { keepBranch: true } : {};
+      let how: ArchiveHow = { remoteAnswer, ...(request.keepBranch && { keepBranch: true }) };
       for (;;) {
         const ask = this.asks(request);
         if (ask) return { workspaceId, ask };
@@ -146,7 +150,10 @@ export class HostArchives {
     return this.inTurn(binding, async () => {
       const { workspaceId, nativeWorkspaceId: native } = binding, { bindings, checkouts } = this.deps;
       if (!allowed()) throw new ArchiveFailure("access-changed");
-      if (checkouts.since(native) === null) return { workspaceId, branch: checkouts.branch(native), conflicts: 0 };
+      if (checkouts.since(native) === null) {
+        const setupRestoreId = getWorkspaceMeta(native, SETUP_RESTORE_KEY);
+        return { workspaceId, branch: checkouts.branch(native), conflicts: 0, ...(setupRestoreId && { setupRestoreId }) };
+      }
       if (full()) throw new ArchiveFailure("workspace-limit");
       bindings.setAway(binding, "returning");
       try {

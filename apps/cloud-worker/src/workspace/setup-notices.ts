@@ -1,21 +1,49 @@
+import { setupPromptNote, type PromptSetup, type SetupReading } from "@zeros/protocol/workspace-read-tools";
 import type { WorkspaceSetup } from "./setup";
 
-export type SetupNotice = { keys: string[]; text: string };
-export async function setupNotice(setups: WorkspaceSetup[], previous: readonly string[], several: boolean): Promise<SetupNotice | undefined> {
+type Status = Awaited<ReturnType<WorkspaceSetup["agentStatus"]>>;
+
+function reading(setup: WorkspaceSetup, status: Status): SetupReading {
+  if (setup.starting && setup.agentCommand) return { state: "starting" };
+  if (!status) return { state: "not_run" };
+  if (status.state === "failed" && status.exitCode != null) return { state: "failed", exitCode: status.exitCode };
+  return { state: status.state === "succeeded" ? "passed" : status.state === "interrupted" ? "stopped" : status.state };
+}
+
+export async function setupDetails(setups: WorkspaceSetup[], several: boolean) {
+  const states = await Promise.all(setups.map(setup => setup.agentStatus()));
+  if (!several) return setups[0] ? reading(setups[0], setups[0].liveAgentStatus ?? states[0]) : { state: "not_run" as const };
+  return { repositories: setups.map((setup, i) => ({ repository: setup.repository, ...reading(setup, setup.liveAgentStatus ?? states[i]) })) };
+}
+
+export type SetupNotice = { keys: string[]; text: string; waiting?: string[] };
+export async function setupNotice(setups: WorkspaceSetup[], previous: readonly string[], several: boolean, first = false): Promise<SetupNotice | undefined> {
+  const initial: PromptSetup[] = [], waiting: string[] = [];
   const keys: string[] = [], running: string[] = [], finished: string[] = [];
   const states = await Promise.all(setups.map(setup => setup.agentStatus()));
   for (const [index, setup] of setups.entries()) {
-    const status = states[index];
-    if (!status) continue;
+    // A run may have finished while another checkout was reading its status file.
+    const status = setup.liveAgentStatus ?? states[index];
     const name = setup.repository;
-    const key = JSON.stringify([name, status.startedAt, status.state]);
+    const pending = JSON.stringify([name, "starting"]);
+    const current = reading(setup, status);
+    const key = current.state === "starting" ? pending : status && JSON.stringify([name, status.startedAt, status.state]);
+    if (!key) continue;
     keys.push(key);
-    if (previous.includes(key)) continue;
-    if (status.state === "running") { running.push(name); continue; }
+    if (first) {
+      if (current.state === "starting" || current.state === "running") waiting.push(key);
+      if (setup.agentCommand) initial.push({ ...current, command: setup.agentCommand, ...(several && { repository: name }) });
+      continue;
+    }
+    if (previous.includes(key) || !status || current.state === "starting") continue;
+    if (status.state === "running") {
+      if (!previous.includes(pending)) running.push(name);
+      continue;
+    }
     const subject = several ? `Setup for ${name}` : "Workspace setup";
     if (status.state === "succeeded") {
-      // An old success only closes the wait in a chat that heard about this exact run.
-      if (previous.includes(JSON.stringify([name, status.startedAt, "running"]))) finished.push(`${subject} finished.`);
+      // An old success only closes the wait in a chat waiting for this exact run.
+      if (previous.includes(pending) || previous.includes(JSON.stringify([name, status.startedAt, "running"]))) finished.push(`${subject} finished.`);
     } else if (status.state === "interrupted") finished.push(`${subject} was interrupted.`);
     else {
       const code = status.exitCode == null ? "" : ` with exit code ${status.exitCode}`;
@@ -30,6 +58,7 @@ export async function setupNotice(setups: WorkspaceSetup[], previous: readonly s
     const subject = several ? `Setup for ${running.join(", ")}` : "The setup script of this workspace";
     finished.push(`${subject} is still running. Reading and editing files is fine. Wait for it before you run tests or install packages. Read its output with GetTerminalOutput using source \`setup\`.`);
   }
+  if (first && keys.length) return { text: setupPromptNote(initial), keys, waiting };
   return keys.some(key => !previous.includes(key)) ? { text: finished.join(" "), keys } : undefined;
 }
 

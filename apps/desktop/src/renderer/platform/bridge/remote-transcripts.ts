@@ -32,7 +32,8 @@ type Read = { entries: RemoteTranscriptEntry[]; left: RemoteRewound["ranges"]; h
 type Step = RemoteTranscriptEntry | { kind: "taken-back"; seq: number; by: string | null };
 type TurnEvent = { workspaceId: string; chatId: string; turnId: string; kind: string };
 /** Already checked by the stream. A message that waits, and a queue, have no turn. */
-export type RemoteChatEvent = Omit<TurnEvent, "turnId"> & { turnId?: string | null; state?: string; text?: string; update?: RemoteAgentUpdate; sender?: RemoteSender };
+export type RemoteChatEvent = Omit<TurnEvent, "turnId"> & { turnId?: string | null; state?: string; text?: string; interruption?: string; update?: RemoteAgentUpdate; sender?: RemoteSender };
+export type RemoteInterruption = "restart-saved" | "restart" | "unknown";
 /** A prompt as its computer recorded it, with who wrote it where that computer keeps it. */
 export type RemotePrompt = AgentTextMessage & { sender?: RemoteSender };
 export type RemoteHostNotice = AgentTextMessage & { hostNotice?: true };
@@ -106,7 +107,11 @@ export class RemoteTranscripts {
         if (hidden()) break;
       }
     }
-    if (held.bare.length) await (held.dressing ??= this.dress(host, held).finally(() => { held.dressing = undefined; }));
+    // What another reader asks for already can be from before the newest message.
+    for (let asked = false; held.bare.length && !asked;) {
+      asked = !held.dressing;
+      await (held.dressing ??= this.dress(host, held).finally(() => { held.dressing = undefined; }));
+    }
     return held.messages;
   }
 
@@ -323,7 +328,12 @@ function foldEntry(messages: AgentMessage[], entry: RemoteTranscriptEntry, prefi
   }
   const turnId = opened ?? entry.turnId;
   const row = { id, turnId, createdAt: at };
-  if (entry.kind === "gap") return [...messages, { ...row, kind: "text", role: "agent", phase: "commentary", text: "Part of this turn wasn't recorded on the other computer." }];
+  if (entry.kind === "gap") {
+    // A following unkeyed chunk must never coalesce with this removable row.
+    const gap = { ...row, kind: "text", role: "agent", phase: "commentary", messageId: id, remoteGap: true,
+      text: "Part of this turn wasn't recorded on the other computer." } as const;
+    return [...messages, gap];
+  }
   if (entry.kind === "done") return opened ? endTurn(messages, opened, entry, claude) : messages;
   if (entry.kind !== "text" && entry.kind !== "update") return messages;
   const update = entry.kind === "text" ? { sessionUpdate: "agent_message_chunk" as const, text: entry.text } : entry.update;
@@ -338,11 +348,29 @@ function foldEntry(messages: AgentMessage[], entry: RemoteTranscriptEntry, prefi
   });
 }
 
+export function savedReplyPart(message: AgentMessage) {
+  return message.kind === "tool" || message.kind === "thinking" ||
+    (message.kind === "text" && message.role === "agent" && !!message.text.trim());
+}
+
+export function interruptionOf(reason: string, saved: boolean): RemoteInterruption {
+  if (reason === "restart") return saved ? "restart-saved" : "restart";
+  return reason === "recovered" ? "restart" : "unknown";
+}
+
 /** What the end says stands on the message that opened the turn, as Cloud keeps it. A step that Stop or a failure cut off has no other end. */
-function endTurn(messages: AgentMessage[], opened: string, { stopReason, recordedAt }: Extract<RemoteTranscriptEntry, { kind: "done" }>, claude: boolean): AgentMessage[] {
+function endTurn(messages: AgentMessage[], opened: string, { stopReason, recordedAt, interruption }: Extract<RemoteTranscriptEntry, { kind: "done" }>, claude: boolean): AgentMessage[] {
+  let remoteInterruption: RemoteInterruption | undefined;
+  if (stopReason === "interrupted" && interruption) {
+    const kept = messages.filter(message => message.turnId !== opened || !("remoteGap" in message));
+    const saved = kept.length === messages.length && kept.some(message => message.turnId === opened && savedReplyPart(message));
+    messages = kept;
+    remoteInterruption = interruptionOf(interruption, saved);
+  }
   const status = stopReason === "end_turn" ? "completed" : stopReason === "cancelled" || (claude && stopReason === "interrupted") ? "cancelled" : "failed";
   return messages.map(message => {
     if (message.kind === "text" && message.id === opened) return { ...message, turnSummary: {
+      ...(remoteInterruption && { remoteInterruption }),
       agentId: null, ord: 0, summary: null, startedAt: message.createdAt, endedAt: recordedAt, stopReason: status === "failed" ? null : stopReason, status, files: [] } };
     if (status === "completed" || message.kind !== "tool" || message.turnId !== opened ||
         (message.status !== "pending" && message.status !== "in_progress")) return message;

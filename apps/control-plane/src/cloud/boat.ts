@@ -65,7 +65,7 @@ export function boatLabels(machine: BoatMachine, channel: string, requestKey?: s
 
 export interface CloudV2Compute {
   /** Present only when unattended starts need a fresh quote. */
-  readonly freeStarts?: { allow(): Promise<boolean> };
+  readonly freeStarts?: { allow(): Promise<boolean>; look?(): void };
   /** Idempotent per key: a retry after a lost reply returns the same sandbox. */
   /** From a named snapshot, or Boat's stock image without `from`. */
   create(input: BoatCreateInput): Promise<{ sandboxId: string }>;
@@ -99,14 +99,15 @@ export interface CloudV2Compute {
   snapshotExists?(name: string): Promise<boolean>;
   /** Three ways: present (ready), absent (an explicit 404) or unknown (any other status). Only absent proves it gone. */
   snapshotState?(name: string): Promise<"present" | "absent" | "unknown">;
-  /** Every named snapshot this Boat account holds, with its billed allowance. Read by the daily inventory only. */
-  listNamedSnapshots?(): Promise<BoatNamedSnapshotList>;
+  /** Every named snapshot this Boat account holds, with its billed allowance. Used for inventory and to confirm missing private bases. */
+  listNamedSnapshots?(timeoutMs?: number): Promise<BoatNamedSnapshotList>;
   hostPort(sandboxId: string, input: { port: number; localhost: true; title: string; key?: string; signal?: AbortSignal }): Promise<{ url: string; token: string }>;
   /** A sandbox with exactly this name created at or after `since`, newest first. */
   findSandbox(name: string, since: Date): Promise<string | null>;
 }
 
 export type BoatNamedSnapshotList = {
+  partial?: true;
   snapshots: { name: string; status: string; createdAt: string | null }[];
   /** Named snapshots are billed beyond `included`; `extra` is how many are billed now. */
   allowance: { included: number; used: number; extra: number; pricePerExtraMonthlyDollars: number | null } | null;
@@ -180,15 +181,20 @@ class FreeStarts {
   private starting = 0;
 
   private reported?: string;
+  private nextLook = 0;
+  private filling = false;
 
-  constructor(private readonly client: Pick<BoatApiClient, "request">, private readonly info: (line: string) => void) {}
+  constructor(private readonly client: Pick<BoatApiClient, "request">, private readonly info: (line: string) => void,
+    private readonly peopleWait: () => boolean) {}
 
   async allow(): Promise<boolean> {
+    // People before our upkeep: a place that comes free is theirs.
+    if (this.peopleWait()) return false;
     const now = Date.now();
     if (this.starting || now < this.until) return false;
     this.until = now + 30_000;
     const generation = ++this.generation;
-    const quote = await this.client.request("/limits", { method: "GET", timeoutMs: 3000 }).catch(() => null);
+    const quote = await this.limits();
     if (generation !== this.generation || Date.now() >= this.until) return false;
     const price = quote?.nextStartDollars;
     const kind = price === 0 ? "free" : price === null ? "would fail"
@@ -206,6 +212,25 @@ class FreeStarts {
     try { return await send(); }
     finally { this.starting--; this.until = 0; }
   }
+
+  /** After a person's start, at most once a minute: only a start can fill Boat. */
+  look(): void {
+    if (Date.now() < this.nextLook) return;
+    this.nextLook = Date.now() + 60_000;
+    void this.limits();
+  }
+
+  /** One line when more than 70 % of Boat's places are taken, and the next only after it was less. */
+  private async limits(): Promise<Record<string, unknown> | null> {
+    const quote = await this.client.request("/limits", { method: "GET", timeoutMs: 3000 }).catch(() => null);
+    const taken = quote?.activeSandboxes, places = quote?.maxActiveSandboxes;
+    if (typeof taken === "number" && typeof places === "number" && places > 0) {
+      const filling = taken / places > 0.7;
+      if (filling && !this.filling) this.info(`[cloud-v2] Boat is filling up: ${taken} of ${places} places taken`);
+      this.filling = filling;
+    }
+    return quote;
+  }
 }
 
 export class BoatCloudV2Compute implements CloudV2Compute {
@@ -215,10 +240,11 @@ export class BoatCloudV2Compute implements CloudV2Compute {
     private readonly client: Pick<BoatApiClient, "request">,
     private readonly machineType = "default",
     private readonly sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)),
-    private readonly settings: { channel: string; previewScope?: string; cleanMachines?: CleanMachinePolicy; largeMachines?: ReadonlySet<string>;
-      freeStartsOnly?: boolean; info?: (line: string) => void; recordDeletion?: RecordDeletion; unclaimed?: (sandboxId: string) => Promise<boolean>; warn?: (message: string) => void } = { channel: "development" },
+    private readonly settings: { channel: string; previewScope?: string; cleanMachines?: CleanMachinePolicy; largeMachines?: { has(org: string): boolean | Promise<boolean> };
+      snapshotRefused?: (name: string) => Promise<void>;
+      freeStartsOnly?: boolean; peopleWait?: () => boolean; info?: (line: string) => void; recordDeletion?: RecordDeletion; unclaimed?: (sandboxId: string) => Promise<boolean>; warn?: (message: string) => void } = { channel: "development" },
   ) {
-    if (settings.freeStartsOnly) this.freeStarts = new FreeStarts(client, settings.info ?? console.info);
+    if (settings.freeStartsOnly) this.freeStarts = new FreeStarts(client, settings.info ?? console.info, settings.peopleWait ?? (() => false));
   }
 
   private start<T>(send: () => Promise<T>): Promise<T> {
@@ -245,7 +271,7 @@ export class BoatCloudV2Compute implements CloudV2Compute {
     const labels = boatLabels(input, this.settings.previewScope ?? this.settings.channel, idempotencyKey);
     try {
       const large = !this.settings.previewScope && (input.kind === "workspace" || input.kind === "recovery") &&
-        this.settings.largeMachines?.has(input.organizationId.toLowerCase());
+        await this.settings.largeMachines?.has(input.organizationId.toLowerCase());
       return await this.withSizeFallback(large ? "large" : this.machineType, (type, fallback) => this.start(() => this.client.request(path, {
         method: "POST",
         // Boat can retain the refused body for two minutes. Only an explicit size
@@ -293,7 +319,11 @@ export class BoatCloudV2Compute implements CloudV2Compute {
     if (input.from !== undefined && !SNAPSHOT_NAME.test(input.from)) throw new Error("Invalid Boat snapshot name");
     const reply = await this.allocate("/sandboxes", input, {
       ...(input.from ? { from: input.from } : {}), name: input.name, ttlSeconds: CLOUD_V2_LEASE_SECONDS, env: input.env,
-    }, Boolean(input.from));
+    }, Boolean(input.from)).catch(error => {
+      // A refused create is a reason to check the inventory. It is never itself a sighting.
+      if (input.from && notFound(error)) void this.settings.snapshotRefused?.(input.from).catch(() => undefined);
+      throw error;
+    });
     return { sandboxId: Created.parse(reply).sandbox.id };
   }
 
@@ -507,9 +537,11 @@ export class BoatCloudV2Compute implements CloudV2Compute {
     }
   }
 
-  async listNamedSnapshots(): Promise<BoatNamedSnapshotList> {
-    const listed = NamedSnapshots.parse(await this.client.request("/saved-snapshots", { method: "GET" }));
+  async listNamedSnapshots(timeoutMs?: number): Promise<BoatNamedSnapshotList> {
+    const listed = NamedSnapshots.parse(await this.client.request("/saved-snapshots", { method: "GET", ...(timeoutMs ? { timeoutMs } : {}) }));
     return {
+      ...(listed.partial || listed.hasMore || listed.nextCursor || listed.pageInfo || listed.truncated ||
+        listed.snapshots.some(s => !SNAPSHOT_NAME.test(s.name) || !s.status.trim()) ? { partial: true as const } : {}),
       snapshots: listed.snapshots.map(snapshot => ({ name: snapshot.name, status: snapshot.status, createdAt: snapshot.createdAt ?? null })),
       allowance: listed.allowance ? { included: listed.allowance.included, used: listed.allowance.used, extra: listed.allowance.extra,
         pricePerExtraMonthlyDollars: listed.allowance.pricePerExtraMonthlyDollars ?? null } : null,

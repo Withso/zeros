@@ -5,14 +5,18 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -27,6 +31,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -34,19 +39,23 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import build.zeros.core.home.AgeUnit
+import build.zeros.core.home.RowAge
 import build.zeros.core.markdown.Block
 import build.zeros.core.markdown.Target
 import build.zeros.core.pulls.CommentMessage
 import build.zeros.core.pulls.PullComment
-import build.zeros.core.pulls.PullComments
+import build.zeros.core.pulls.PullCommit
+import build.zeros.core.pulls.PullRequestDetails
 import build.zeros.core.pulls.PullRequestPageState
+import build.zeros.core.pulls.descriptionBlocks
 import build.zeros.design.ZerosBack
 import build.zeros.design.ZerosButton
 import build.zeros.design.ZerosColors
+import build.zeros.design.ZerosIconButton
 import build.zeros.design.ZerosMenuItem
 import build.zeros.design.ZerosMenuLine
 import build.zeros.design.ZerosSheet
@@ -65,6 +74,8 @@ import build.zeros.session.chat.asWritten
 import build.zeros.session.chat.opensMenu
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.ZoneId
 import build.zeros.composer.R as ComposerR
 
 private val PullComment.key get() = "$repository#$number:$id"
@@ -151,22 +162,103 @@ internal fun commentRows(
     )
 }
 
-internal fun LazyListScope.comments(
-    comments: PullComments,
+private class ActivityItem(
+    val date: Long,
+    val comment: PullComment? = null,
+    val commit: PullCommit? = null,
+)
+
+@Composable
+internal fun ActivityRows(
+    pull: PullRequestDetails,
     rows: CommentRows,
+    now: () -> Instant,
 ) {
-    if (comments.items.isEmpty()) return
-    item {
-        val count = comments.items.size.toString() + if (comments.threadsTruncated) "+" else ""
-        WorkspaceHeading(stringResource(R.string.workspace_pull_comments), note = count)
+    val entries =
+        remember(pull.comments, pull.commits) {
+            (
+                pull.comments
+                    ?.items
+                    .orEmpty()
+                    .map { ActivityItem(it.createdAt, comment = it) } +
+                    pull.commits.orEmpty().map { ActivityItem(it.date, commit = it) }
+            ).sortedBy { it.date }
+        }
+    val time = rememberTime(now, true)
+    LazyColumn(Modifier.fillMaxWidth()) {
+        itemsIndexed(entries, key = { index, entry -> entry.comment?.key ?: index }) { _, item ->
+            val age = RowAge.short(Instant.ofEpochMilli(item.date), time.value, ZoneId.systemDefault())
+            item.comment?.let { CommentRow(it, rows, age) }
+            item.commit?.let {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 16.dp),
+                    Arrangement.spacedBy(12.dp),
+                    Alignment.CenterVertically,
+                ) {
+                    Icon(painterResource(R.drawable.ic_status_commit), null, Modifier.size(20.dp), ZerosColors.fg3)
+                    OneLine(
+                        it.message.substringBefore('\n').withShortWords(),
+                        Modifier.weight(1f),
+                        ZerosColors.fg2,
+                        ZerosType.text,
+                    )
+                    Text(it.abbreviatedSha.withShortWords(), color = ZerosColors.fg3, style = ZerosType.code)
+                    Text(age.brief(), color = ZerosColors.fg3, style = ZerosType.note)
+                }
+            }
+        }
+        if (pull.reviews == null || pull.commits == null) {
+            item { StatusNote(stringResource(R.string.workspace_pull_missed_part)) }
+        } else if (entries.isEmpty()) {
+            item { StatusNote(stringResource(R.string.status_empty_activity)) }
+        }
+        pull.reviews?.takeIf { it.isNotEmpty() }?.let { reviews(it) }
     }
-    items(comments.items, key = { it.key }) { CommentRow(it, rows) }
+}
+
+@Composable
+internal fun Description(
+    pull: PullRequestDetails,
+    open: (String) -> Unit,
+) {
+    val blocks by produceState<List<Block>>(emptyList(), pull.description) {
+        value = withContext(Dispatchers.Default) { pull.descriptionBlocks() }
+    }
+    var wide by remember { mutableStateOf<Block?>(null) }
+    val actions =
+        remember(open) {
+            AnswerActions(
+                open = { if (it is Target.Web) open(it.address) },
+                openWide = { wide = it },
+                openPicture = {},
+                pictures =
+                    Pictures {
+                        _,
+                        _,
+                        ->
+                        null
+                    },
+            )
+        }
+    LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp, 6.dp)) {
+        if (pull.description == null) {
+            item { StatusNote(stringResource(R.string.workspace_pull_missed_part)) }
+        } else if (pull.description?.isBlank() ==
+            true
+        ) {
+            item { StatusNote(stringResource(R.string.status_empty_description)) }
+        } else {
+            item { AnswerText(blocks, actions) }
+        }
+    }
+    WideReview(wide, actions) { wide = null }
 }
 
 @Composable
 private fun CommentRow(
     comment: PullComment,
     rows: CommentRows,
+    age: RowAge,
 ) {
     val add = stringResource(R.string.chat_add_to_chat)
     val copy = stringResource(R.string.chat_copy)
@@ -206,17 +298,24 @@ private fun CommentRow(
         Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
             val location = LocalResources.current.location(comment)
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(comment.first.author.withShortWords(), Modifier.weight(1f), ZerosColors.fg1, style = Name)
-                if (location != null) {
-                    Text(
-                        location,
-                        Modifier.weight(2f),
-                        ZerosColors.fg3,
-                        textAlign = TextAlign.End,
-                        style = ZerosType.note,
-                    )
-                }
+                Text(
+                    comment.first.author.withShortWords(),
+                    Modifier.weight(1f, fill = false),
+                    ZerosColors.fg1,
+                    style = Name,
+                )
+                val time =
+                    if (age.unit == AgeUnit.Now) {
+                        age.brief()
+                    } else {
+                        stringResource(
+                            R.string.status_ago,
+                            age.brief(),
+                        )
+                    }
+                Text(time, color = ZerosColors.fg3, style = ZerosType.note)
             }
+            if (location != null) Text(location, color = ZerosColors.fg3, style = ZerosType.note)
             AnswerWords(comment.preview, Preview, ZerosColors.fg2, onOpen = {}, maxLines = 4)
             val count = comment.replies.size
             if (count > 0 || comment.commentsTruncated) {
@@ -227,6 +326,9 @@ private fun CommentRow(
                     style = ZerosType.note,
                 )
             }
+        }
+        rows.add?.let {
+            ZerosIconButton(R.drawable.ic_status_comment, add, { it(comment) }, size = 18.dp, color = ZerosColors.fg2)
         }
     }
 }
@@ -295,8 +397,16 @@ internal fun CommentOver(
         item { Message(comment.first, actions) }
         items(comment.replies) { Message(it, actions) }
     }
+    WideReview(wide, actions) { wide = null }
+}
+
+@Composable
+private fun WideReview(
+    wide: Block?,
+    actions: AnswerActions,
+    close: () -> Unit,
+) {
     val block = wide ?: return
-    val close = { wide = null }
     ZerosBack(current = true, behind = false, onBack = close) { opened ->
         if (opened) {
             when (block) {

@@ -32,6 +32,7 @@ import { localWorkspaceCreationError } from "./local-workspace-policy";
 import { generateWorkspaceId } from "./naming";
 import { runGit, assertSafeGitRef } from "./git-exec";
 import { runWorktreeRegistryMutation } from "./worktree-registry";
+import { makingCheckout, refreshIndexLater } from "./index-refresh";
 import { refExists } from "./default-branch";
 import {
   adoptedPathOwner,
@@ -381,7 +382,7 @@ export function createWorkspaceFromBranch(
     ...(typeof opts.prNumber === "number"
       ? { prNumber: opts.prNumber, prUrl: opts.prUrl ?? null }
       : {}),
-    promise: createWorkspaceFromBranchInner(opts)
+    promise: makingCheckout(() => createWorkspaceFromBranchInner(opts))
       .then((result) => {
         // Another renderer may have opened the PR while this same branch create
         // was already running. Preserve one checkout/promise while still
@@ -417,7 +418,7 @@ interface HostBranchCreate {
 
 // A host request owns its own reservation. It cannot join a Local create flight or fetch a missing branch.
 export function createHostWorkspaceFromBranch(repoRoot: string, repoSlug: string, branchName: string, host: HostBranchCreate) {
-  return createWorkspaceFromBranchInner({ repoRoot, repoSlug, branchName, seedFiles: false }, host);
+  return makingCheckout(() => createWorkspaceFromBranchInner({ repoRoot, repoSlug, branchName, seedFiles: false }, host));
 }
 
 async function createWorkspaceFromBranchInner(
@@ -718,6 +719,7 @@ async function createWorkspaceFromBranchInner(
     throw err;
   }
 
+  refreshIndexLater(workspaceId, workspacePath);
   return {
     workspaceId,
     branch: opts.branchName,
@@ -909,6 +911,7 @@ async function adoptExistingWorktreeInner(
   });
   writeWorktreeSeed(ws);
 
+  refreshIndexLater(workspaceId, opts.worktreePath);
   return {
     workspaceId,
     branch: opts.branchName,

@@ -10,6 +10,15 @@ import {
 const base = { id: "1", timestamp: 0 } as const;
 
 describe("parseBridgeMessage — trust-boundary validation", () => {
+  it("admits only engine install events with a whole percent or a known phase", () => {
+    const event = { ...base, source: "engine", type: "AGENT_INSTALL_PROGRESS", agentId: "opencode" };
+    for (const progress of [null, "downloading", 0, 40, 100, "installing"])
+      expect(safeParseBridgeMessage({ ...event, progress })).toEqual({ ...event, progress });
+    for (const progress of [undefined, -1, 101, 4.5, "40%"])
+      expect(safeParseBridgeMessage({ ...event, progress })).toBeNull();
+    expect(safeParseClientBridgeMessage({ ...event, source: "browser", progress: 40 })).toBeNull();
+  });
+
   it("admits Local queue state before a provider execution exists", () => {
     const frame = { ...base, source: "browser", type: "LOCAL_CHAT_QUEUE_STATE", chatId: "chat", pending: true };
     expect(parseBridgeMessage(frame)).toEqual(frame);
@@ -162,6 +171,7 @@ describe("parseBridgeMessage — trust-boundary validation", () => {
     for (const request of [
       { type: "AGENT_PROMPT", executionId: "execution-1", prompt: [] },
       { type: "AGENT_STEER", executionId: "execution-1", prompt: [] },
+      { type: "AGENT_STEER", executionId: "execution-1", prompt: [], sendNow: true },
       { type: "AGENT_CANCEL", executionId: "execution-1" },
       { type: "AGENT_COMPACT", executionId: "execution-1" },
       { type: "AGENT_CLOSE_SESSION", executionId: "execution-1" },
@@ -878,6 +888,18 @@ describe("parseBridgeMessage — trust-boundary validation", () => {
       { outputStream: "x".repeat(65), outputOffset: 4 }, { outputStream: 5, outputOffset: 4 }, { outputStream: "stream", outputOffset: -1 },
       { outputStream: "stream", outputOffset: 1.5 }, { outputStream: "stream", outputOffset: 2 ** 53 }])
       expect(() => parseBridgeMessage({ ...b, ...fields })).toThrow(/output/);
+  });
+
+  it("accepts a command on PTY_CREATE only as one to run, attach to or show, in a shared terminal", () => {
+    const b = { ...base, source: "browser" as const, type: "PTY_CREATE", sessionId: "s" };
+    for (const command of [{ run: "ls\npwd" }, { attach: true }, { show: true }])
+      expect(parseBridgeMessage({ ...b, command })).toMatchObject({ command });
+    for (const fields of [{ command: "ls" }, { command: { run: " " } }, { command: { run: "a\0b" } }, { command: { run: "ls", show: true } }, { command: { attach: false } }, { command: {} },
+      { command: { run: "ls" }, ephemeral: true }, { command: { run: "ls" }, ephemeral: true, loginProvider: "claude" }])
+      expect(() => parseBridgeMessage({ ...b, ...fields })).toThrow(/command/);
+    const kill = { ...b, type: "PTY_KILL" };
+    expect(parseBridgeMessage({ ...kill, stop: true })).toMatchObject({ stop: true });
+    expect(() => parseBridgeMessage({ ...kill, stop: false })).toThrow(/stop/);
   });
 
   it("accepts a scrollback size on PTY_CREATE only as a whole byte count", () => {

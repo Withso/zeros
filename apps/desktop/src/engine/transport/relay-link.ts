@@ -28,6 +28,9 @@ const features = z.array(z.enum(["recovery", "many", "many-passes"])).min(1).max
 /** Sessions, concurrent handshakes and one pairing. Keep spare channels for control and closing links. */
 export const relayStreams = (many: boolean) => many ? 32 + 16 + 1 : 4 + 4 + 1;
 export const relayChannels = (many: boolean) => relayStreams(many) + 7;
+/** Sixteen concurrent renewals each issue a session and a re-entry pass.
+ * With many-passes, reserve one additional request for the serial revocation drain. */
+export const relayRequestLimit = (manyPasses: boolean, revoking: boolean) => 32 + (manyPasses && revoking ? 1 : 0);
 /** Why a room did not take a restored pass; the host keeps no pass it refused. */
 export const restoreRefusal = z.enum(["expired", "invalid", "conflict", "revoked", "limit"]);
 export type RestoreRefusal = z.infer<typeof restoreRefusal>;
@@ -63,6 +66,8 @@ export const connectorReply = z.discriminatedUnion("kind", [
   paceNotice,
   z.strictObject({ kind: z.literal("ack"), id: uuid, pass: passSchema.optional(), pair: z.strictObject({ session: passSchema, reentry: passSchema }).optional(), livePasses }),
   z.strictObject({ kind: z.literal("pass-limit"), id: uuid }),
+  // So many more records of this stream have left this computer.
+  route.extend({ kind: z.literal("arrived"), records: z.int().positive() }),
   z.strictObject({ kind: z.literal("refused"), id: uuid, reason: restoreRefusal.optional() }),
 ]);
 export const roomNotice = z.discriminatedUnion("kind", [
@@ -109,13 +114,18 @@ export function localFrames(socket: Duplex, receive: (value: unknown) => void) {
 }
 
 /** Length-delimited binary records. Bound before allocation even for a one-byte trickle. */
-export function records(socket: Duplex, receive: (bytes: Buffer) => void) {
+export function records(socket: Duplex, receive: (bytes: Buffer) => void, finished?: () => boolean) {
   let frame: Buffer | undefined;
   const header = Buffer.alloc(4);
   let offset = 0;
   return (chunk: Buffer) => {
     try {
       while (chunk.length && !socket.destroyed) {
+        // Even part of another length prefix after a final record is invalid.
+        if (finished?.()) {
+          socket.destroy(new Error("Data after relay close"));
+          return;
+        }
         const target = frame ?? header;
         const n = chunk.copy(target, offset);
         chunk = chunk.subarray(n);

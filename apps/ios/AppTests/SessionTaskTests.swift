@@ -142,6 +142,58 @@ struct SessionTaskWatchTests {
         }
     }
 
+    @Test func advertisedCommandsFollowOnlyTheirChatAgentAndExecution() async throws {
+        let server = SessionTestServer()
+        await server.begin([])
+        let screen = try SessionTestScreen(server, settings: .standard, agent: "claude", mode: "bypass", messages: 0)
+        let store = screen.store, chat = SessionChat()
+        func announce(_ name: String, id: String = "chat", agent: String = "claude", run: String = "run") throws {
+            let data = Data(#"""
+            {"type":"AGENT_SESSION_UPDATE","source":"engine","chatId":"\#(id)","executionId":"\#(run)","agentId":"\#(agent)",
+             "notification":{"sessionId":"\#(run)","update":{"sessionUpdate":"available_commands_update",
+             "availableCommands":[{"name":"\#(name)","kind":"command","description":"Use this command"}]}}}
+            """#.utf8)
+            guard case .news(let news) = try WorkspaceFrame.parse(data) else {
+                Issue.record("Missing session update")
+                return
+            }
+            chat.takeContext(news, store: store)
+        }
+        // The first update can arrive in an otherwise idle chat without an adoption.
+        try announce("cost")
+        try announce("other", id: "another")
+        try announce("other", agent: "codex")
+        try announce("other", run: "old")
+        #expect(store.context.commands(for: "claude").map(\.name) == ["cost"])
+        #expect(store.context.commands(for: "codex").isEmpty)
+        try announce("fast")
+        #expect(store.context.commands(for: "claude").map(\.name) == ["fast"])
+        let calls = TaskScript([load: [.success(loaded(run: "next")), expired, .success(loaded(run: "third"))]])
+        _ = try await calls.adopt(chatID: "chat", agent: "claude", context: store.context)
+        chat.takeContext(.session(chatID: "chat", update: ["sessionUpdate": "turn_state", "state": "running"],
+                                  agentID: "claude", executionID: "run"), store: store)
+        try announce("cost")
+        #expect(store.context.commands(for: "claude").isEmpty)
+        try announce("cost", run: "next")
+        #expect(store.context.commands(for: "claude").map(\.name) == ["cost"])
+        do {
+            _ = try await calls.adopt(chatID: "chat", agent: "claude", context: store.context)
+            Issue.record("Expected the session to have expired")
+        } catch WorkspaceRequestFailure.refused(code: "session-expired", _) {}
+        try announce("cost", run: "next")
+        try announce("fast", run: "third")
+        #expect(store.context.commands(for: "claude").isEmpty)
+        _ = try await calls.adopt(chatID: "chat", agent: "claude", context: store.context)
+        try announce("fast", run: "third")
+        #expect(store.context.commands(for: "claude").map(\.name) == ["fast"])
+        let (stream, news) = AsyncStream<WorkspaceNews>.makeStream()
+        news.yield(.disconnected(asleep: true))
+        news.finish()
+        await chat.follow(stream, chatID: "chat", agent: "claude", calls: TaskScript([:]), store: store) { [] }
+        try announce("fast", run: "third")
+        #expect(store.context.commands(for: "claude").isEmpty)
+    }
+
     @Test func usageFollowsTheDeliveredTurnWhileTheSummaryStillNamesTheOldModel() async throws {
         let server = SessionTestServer()
         await server.begin([])

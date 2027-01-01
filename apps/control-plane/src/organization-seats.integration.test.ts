@@ -3,7 +3,6 @@ import pg from "pg";
 import { Hono } from "hono";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ensureUser, type AuthedUser } from "./auth.js";
-import { configureOrganizationPlans } from "./db-context.js";
 import { withPlanOperator } from "./test-organization-plan.js";
 import { HttpError } from "./authz.js";
 import { withSystemTx, withUserTx } from "./db.js";
@@ -148,35 +147,32 @@ d("Pro organization seats", () => {
   it("applies the same limit to pending invitations, acceptance and the member list", async () => {
     const plan = (value: string) => withPlanOperator(pool, actor.id, client => client.query(
       `INSERT INTO organization_plans(org_id,plan) VALUES($1,$2) ON CONFLICT(org_id) DO UPDATE SET plan=excluded.plan`, [org, value]));
-    configureOrganizationPlans(pool, true);
-    try {
-      const one = await member("one", 10);
-      const joiner = await account("joiner");
-      await plan("lite");
-      const pending = await invite(joiner.email);
-      expect(pending.status).toBe(201);
-      expect(await invite("extra@example.test")).toMatchObject({ status: 409, body: { error: { message: expect.stringContaining("3 members") } } });
-      const accept = () => request("/v1/invitations/accept", { method: "POST", body: { token: pending.body.invitation!.token }, as: joiner });
-      await member("two", 9);
-      const full = await accept();
-      expect(full.status).toBe(409);
-      expect(await full.json()).toMatchObject({ error: { message: "This organization already has 3 members" } });
-      await plan("pro");
-      expect((await accept()).status).toBe(200);
-      const list = async () => (await request(`/v1/organizations/${org}/members`)).json();
-      expect((await list()).seats).toEqual({ members: 4, memberLimit: 10, unlimitedMembers: true, freeMembers: 0,
-        freeMemberLimit: 0, heldMembers: 0, pendingInvitations: 0 });
-      await plan("lite");
-      expect((await list()).seats).toEqual({ members: 4, memberLimit: 3, freeMembers: 0,
-        freeMemberLimit: 0, heldMembers: 1, pendingInvitations: 0 });
-      for (const [user, seat] of [[one, "pro"], [joiner, "hold"]] as const) {
-        const me = await (await request("/v1/me", { as: user })).json();
-        expect(me.organizations.find((item: { id: string }) => item.id === org).seat).toBe(seat);
-        expect(me.capabilities).toEqual({ pro: false, createOrganization: false });
-      }
-      await plan("free");
-      expect(await seats()).toMatchObject({ owner: "free", one: "hold", two: "hold", joiner: "hold" });
-    } finally { configureOrganizationPlans(pool, false); }
+    const one = await member("one", 10);
+    const joiner = await account("joiner");
+    await plan("lite");
+    const pending = await invite(joiner.email);
+    expect(pending.status).toBe(201);
+    expect(await invite("extra@example.test")).toMatchObject({ status: 409, body: { error: { message: expect.stringContaining("3 members") } } });
+    const accept = () => request("/v1/invitations/accept", { method: "POST", body: { token: pending.body.invitation!.token }, as: joiner });
+    await member("two", 9);
+    const full = await accept();
+    expect(full.status).toBe(409);
+    expect(await full.json()).toMatchObject({ error: { message: "This organization already has 3 members" } });
+    await plan("pro");
+    expect((await accept()).status).toBe(200);
+    const list = async () => (await request(`/v1/organizations/${org}/members`)).json();
+    expect((await list()).seats).toEqual({ members: 4, memberLimit: 10, unlimitedMembers: true, freeMembers: 0,
+      freeMemberLimit: 0, heldMembers: 0, pendingInvitations: 0 });
+    await plan("lite");
+    expect((await list()).seats).toEqual({ members: 4, memberLimit: 3, freeMembers: 0,
+      freeMemberLimit: 0, heldMembers: 1, pendingInvitations: 0 });
+    for (const [user, seat] of [[one, "pro"], [joiner, "hold"]] as const) {
+      const me = await (await request("/v1/me", { as: user })).json();
+      expect(me.organizations.find((item: { id: string }) => item.id === org).seat).toBe(seat);
+      expect(me.capabilities).toEqual({ pro: false, createOrganization: false });
+    }
+    await plan("free");
+    expect(await seats()).toMatchObject({ owner: "free", one: "hold", two: "hold", joiner: "hold" });
   });
 
   it("gives five members without Pro a free seat in join order and holds the rest", async () => {

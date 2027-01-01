@@ -16,6 +16,10 @@ import { createFindReader } from "../find/find-rows";
 import { collectRowText, FIND_BREAK, FIND_ROW, findMatches } from "../find/find-text";
 
 vi.mock("@xterm/xterm", () => ({ Terminal: class {} }));
+vi.mock("@/renderer/shared/visualize/diagrams", async (original) => {
+  const diagram = { width: 300, height: 200, name: "Cookie flow" };
+  return { ...await original<object>(), knownDiagram: () => diagram, diagramPicture: () => "data:image/svg+xml," };
+});
 const { EventStripe } = await import("../renderers/event-stripe");
 
 const tool = (fields: Partial<AgentToolMessage>): AgentToolMessage => ({
@@ -90,6 +94,9 @@ describe("the words of a row, in the data and in the page", () => {
       ["Thinking", "The cookie is late. | Move it before the redirect."]],
     ["an answer with a list, a table and code", [text({ text: "I kept **both** cookies.\nThe `Session` one:\n\n- lasts 30 days\n- renews\n\n| Name | Days |\n| --- | --- |\n| cookie | 30 |\n\n```ts\nconst cookie = \"a & b\";\n```\n\nDone &amp; dusted." })],
       ["I kept both cookies. | The Session one: | lasts 30 days | renews | Name | Days | cookie | 30 | const cookie = \"a & b\"; | Done & dusted."]],
+    // A drawn diagram is its code here, without its name or its buttons.
+    ["an answer with a diagram", [text({ text: "The flow:\n\n```mermaid\nflowchart TD\n  A[Set cookie] --> B[Home]\n```\n\nDone." })],
+      ["The flow: | flowchart TD\n  A[Set cookie] --> B[Home] | Done."]],
     // A formula's letters are its drawing, so Find leaves it out on both sides.
     ["an answer with formulas", [text({ text: "The cookie of try $n$ waits\n\n\\[\nd_n = 2^{n} \\text{ cookie}\n\\]\n\nand \\cancel stays. A bad one: \\(\\cancel{x}\\), for $5 a cookie." })],
       ["The cookie of try  waits | and \\cancel stays. A bad one: , for $5 a cookie."]],

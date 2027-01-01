@@ -62,7 +62,7 @@ final class ComposerListTests: XCTestCase {
         let all = rows(app).allElementsBoundByIndex
         XCTAssertEqual(all.map(\.isSelected), [false, false, false, true])
         XCTAssertEqual(all.map(\.frame.minY), all.map(\.frame.minY).sorted())
-        for row in all { XCTAssertEqual(row.frame.height, 50, accuracy: 0.5) }
+        for row in all { XCTAssertEqual(row.frame.height, 44, accuracy: 0.5) }
         XCTAssertLessThan(all[3].frame.maxY, app.textViews["composer-text"].frame.minY)
         shoot("composer-52-files")
 
@@ -111,25 +111,28 @@ final class ComposerListTests: XCTestCase {
         XCTAssertFalse(line.exists)
     }
 
-    @MainActor func testCommandsTheirTabsAndWhatTheyDo() {
+    @MainActor func testCommandsAndWhatTheyDo() {
         let app = launch("list-57")
         expect(["/pr-comments", "/cost", "/context", "/compact"], app)
         XCTAssertTrue(rows(app).element(boundBy: 3).isSelected)
-        XCTAssertTrue(app.buttons["composer-list-tab-All"].isSelected)
+        for tab in ["All", "Commands", "Skills"] {
+            XCTAssertFalse(app.buttons["composer-list-tab-" + tab].exists)
+        }
         shoot("composer-57-commands")
+        for (index, detail) in [(1, "What this chat has used"), (2, "What fills the model’s memory"),
+                                (3, "Make room in a long chat")] {
+            let row = rows(app).element(boundBy: index)
+            XCTAssertTrue(row.label.contains(detail))
+            XCTAssertEqual(row.frame.height, 44, accuracy: 0.5)
+            XCTAssertTrue(row.isHittable)
+        }
 
-        app.buttons["composer-list-tab-Skills"].tap()
         let line = app.staticTexts["composer-list-line"]
-        XCTAssertTrue(line.waitForExistence(timeout: 5))
-        XCTAssertEqual(line.label, "No skills match")
-        app.buttons["composer-list-tab-Commands"].tap()
-        expect(["/pr-comments", "/cost", "/context", "/compact"], app)
         type("x", app)
         XCTAssertTrue(line.waitForExistence(timeout: 5))
-        XCTAssertEqual(line.label, "No commands match")
+        XCTAssertEqual(line.label, "No matches")
         shoot("composer-54-no-commands")
 
-        // Compact waits in the field for Send, unless you typed its whole name.
         type(XCUIKeyboardKey.delete.rawValue, app)
         expect(["/pr-comments", "/cost", "/context", "/compact"], app)
         choose(rows(app).element(boundBy: 3))
@@ -139,15 +142,15 @@ final class ComposerListTests: XCTestCase {
         type("then /compact", app)
         expect(["/compact"], app)
         choose(rows(app).firstMatch)
-        XCTAssertTrue(app.staticTexts["lab-action"].waitForExistence(timeout: 5))
-        XCTAssertEqual(app.staticTexts["lab-action"].label, "compact")
+        XCTAssertTrue(rows(app).firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(sent(app).trimmingCharacters(in: .whitespaces), "/compact then /compact")
+        XCTAssertFalse(app.staticTexts["lab-action"].exists)
     }
 
     @MainActor func testASkillBecomesAPill() {
         let app = launch("list-58")
         expect(["zeros-workspaces", "zeros-ui"], app)
-        app.buttons["composer-list-tab-Skills"].tap()
-        expect(["zeros-workspaces", "zeros-ui"], app)
+        XCTAssertFalse(app.buttons["composer-list-tab-Skills"].exists)
         shoot("composer-58-skills")
         choose(rows(app).element(boundBy: 1))
         XCTAssertTrue(rows(app).firstMatch.waitForNonExistence(timeout: 5))

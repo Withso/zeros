@@ -9,7 +9,7 @@ import { packagingPlan } from "../electron-builder-run.mjs";
 import { installedDevEngineEnvironment } from "../installed-dev-engine.mjs";
 import { PREVIEW_APP_ORIGIN, PREVIEW_API_ORIGIN, PREVIEW_DESKTOP_CLIENT_ID, PREVIEW_WEB_CLIENT_ID } from "../dev-preview-profile.mjs";
 
-function sign(channel: Channel, baseScheme = "zeros", signed = false, id = "com.zeros.dev") {
+function sign(channel: Channel, baseScheme = "zeros", signed = false, id = "com.zeros.dev", feed: { yaml: string | null } = { yaml: null }) {
   const commands: string[] = [];
   let scheme = baseScheme;
   const execFileSync = (program: string, args: string[]) => {
@@ -25,23 +25,38 @@ function sign(channel: Channel, baseScheme = "zeros", signed = false, id = "com.
   const hook = {} as { default(context: object): Promise<void> };
   runInNewContext(readFileSync("scripts/electron-after-pack.cjs", "utf8"), {
     exports: hook,
-    require: (id: string) => id === "node:path" ? { join } : { execFileSync },
+    require: (id: string) => id === "node:path" ? { join } : id === "node:fs"
+      ? { readFileSync: () => { if (feed.yaml === null) throw Object.assign(new Error("no such file"), { code: "ENOENT" }); return feed.yaml; }, writeFileSync: (_file: string, yaml: string) => { commands.push("feed"); feed.yaml = yaml; } }
+      : { execFileSync },
     process: { env: { ZEROS_CHANNEL: channel, CSC_LINK: signed ? "configured" : "" } },
     console: { log: vi.fn() },
   });
   return hook.default({
-    electronPlatformName: "darwin", appOutDir: "/tmp/out",
+    electronPlatformName: "darwin", appOutDir: "/tmp/out", targets: [{ name: channel === "dev" ? "dir" : "zip" }],
     packager: { appInfo: { id, productFilename: channel === "dev" ? "Zeros Dev" : "Zeros" } },
   }).then(() => ({ scheme, commands }));
 }
 
 describe("channel-specific Mac packaging", () => {
   it.each(["dev", "alpha", "stable"] as const)("seals the %s callback in the bundle before signing", async channel => {
-    const { scheme, commands } = await sign(channel);
+    const feed = { yaml: channel === "dev" ? null : "updaterCacheDirName: zeros-updater\n" };
+    const { scheme, commands } = await sign(channel, "zeros", false, "com.zeros.dev", feed);
     expect(scheme).toBe(schemeForChannel(channel));
     expect(commands.at(-1)).toBe("sign");
     if (channel === "stable") expect(commands).toEqual(["sign"]);
     else expect(commands).toContain(`Set :CFBundleURLTypes:0:CFBundleURLName Zeros ${channel === "dev" ? "Dev" : "Alpha"}`);
+  });
+
+  it("gives Alpha its own download folder, so that neither app empties the other's", async () => {
+    const stable = "provider: generic\nupdaterCacheDirName: zeros-updater\n", feed = { yaml: stable as string | null };
+    const { commands } = await sign("alpha", "zeros", false, "com.zeros.alpha", feed);
+    expect(feed.yaml).toBe("provider: generic\nupdaterCacheDirName: zeros-alpha-updater\n");
+    expect(commands.indexOf("feed")).toBeLessThan(commands.indexOf("sign"));
+    feed.yaml = stable;
+    await sign("stable", "zeros", false, "com.zeros", feed);
+    expect(feed.yaml).toBe(stable);
+    await expect(sign("alpha", "zeros", false, "com.zeros.alpha", { yaml: "updaterCacheDirName: another\n" })).rejects.toThrow(/no known updaterCacheDirName/);
+    await expect(sign("alpha")).rejects.toThrow(/is missing/);
   });
 
   it("refuses unexpected URL registrations and preserves a configured signature", async () => {

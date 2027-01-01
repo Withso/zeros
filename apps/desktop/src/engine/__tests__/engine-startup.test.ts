@@ -1,4 +1,5 @@
 import { HandoverLine } from "../local-orchestration/handover-line";
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -10,13 +11,14 @@ const maintenance = vi.hoisted(() => ({
   branchRefs: vi.fn(),
   cleanup: vi.fn(),
   cleanupDue: vi.fn((_path: string) => true),
+  indexLocks: vi.fn(),
   transition: vi.fn(),
   workspaces: [] as Workspace[],
 }));
 
 vi.mock("../pty/node-pty-spawn", () => ({ createNodePtyShell: vi.fn(), createTerminalMirror: vi.fn(), disposePtyHost: vi.fn() }));
 vi.mock("../agents/adapters/cursor-sdk/host/host-client", () => ({ disposeCursorHost: vi.fn() }));
-vi.mock("../git/credential-broker", () => ({ agentGitCredentialsMode: () => "zeros", closeGitCredentialBroker: vi.fn(), prepareGitCredentialShellEnvironment: vi.fn(), setAgentGitCredentials: vi.fn(), setGitCredentialSource: vi.fn(), terminalGitCredentialEnvironment: vi.fn(), withoutAgentGitCredentialBroker: (env: Record<string, string>) => env }));
+vi.mock("../git/credential-broker", async original => ({ ...await original<object>(), agentGitCredentialsMode: () => "zeros", closeGitCredentialBroker: vi.fn(), prepareGitCredentialShellEnvironment: vi.fn(), setAgentGitCredentials: vi.fn(), setGitCredentialSource: vi.fn(), terminalGitCredentialEnvironment: vi.fn(), withoutAgentGitCredentialBroker: (env: Record<string, string>) => env }));
 vi.mock("../settings/files", async original => ({ ...await original<object>(), seedUserSettingsFromLegacyRoot: vi.fn() }));
 vi.mock("../settings/watch", () => ({ startSettingsWatcher: () => ({ stop: vi.fn() }) }));
 vi.mock("../git/watch", () => ({ startGitWatcher: () => ({ stop: vi.fn() }), onWorktreeContentChange: () => () => {} }));
@@ -39,11 +41,15 @@ vi.mock("../git/worktree", async original => ({ ...await original<object>(),
   migrateWorktreesToNewRoot: vi.fn(), pruneOrphanArchiveSnapshots: maintenance.archiveRefs, pruneOrphanWorkspaceBranchOwnershipRefs: maintenance.branchRefs,
 }));
 vi.mock("../git/cleanup", async original => ({ ...await original<object>(), pruneStaleHeavyDirTrash: async () => 0 }));
+vi.mock("../git/index-refresh", async original => ({ ...await original<object>(), clearLeftIndexLocks: maintenance.indexLocks }));
 vi.mock("../git/turn-recovery", () => ({ settleOrphanRunningTurns: async () => 0, repairUnattributedFinishedTurns: async () => 0 }));
 vi.mock("../git/design-mode", async original => ({ ...await original<object>(), reconcileDesignModeTransition: maintenance.transition }));
 vi.mock("../design/workspace-lock", async original => ({ ...await original<object>(), cleanupLegacyDesignFilesystemGuards: maintenance.cleanup,
   legacyDesignAclCleanupDue: maintenance.cleanupDue }));
 
+import { WorkspaceService } from "../workspace/service";
+import { loginShellEnv } from "../env/login-shell-env";
+import { configureLoginShellPathRunner, getLoginShellPath, pendingLoginShellRefresh, resetLoginShellPathForTests } from "../agents/adapters/shared/login-shell-path";
 import { ZerosEngine } from "../zeros-engine";
 import { McpVaultConfirmation } from "../agents/gateway/vault-confirmation";
 import { engineGithubTokenStore, seedGithubCredential } from "../git/engine-token-store";
@@ -51,6 +57,7 @@ import { McpGateway } from "../agents/gateway/server";
 import * as registry from "../agents/mcp-registry";
 import { RoutingExecutionBoundary } from "../agents/containment/routing-boundary";
 import * as mutations from "../git/mutation-lock";
+import { refreshIndexLater, stopIndexRefresh } from "../git/index-refresh";
 
 function fixture() {
   const local = { start: vi.fn(), stop: vi.fn(), actualPort: 39393 };
@@ -70,10 +77,59 @@ function fixture() {
     pendingPermissionRequests: new Map(),
     agents: { revokeSessionTools: vi.fn(), dispose: vi.fn() },
     workspace: { stopDesignPreviews: vi.fn() },
-    pty: { killAll: vi.fn() }, terminals: { clear: vi.fn() }, watcher: { stop: vi.fn() },
+    commands: { dispose: vi.fn() }, pty: { killAll: vi.fn() }, terminals: { clear: vi.fn() }, watcher: { stop: vi.fn() },
     removePortFile: vi.fn(), clearBusy: vi.fn(),
   });
 }
+
+it("keeps the confirmed desktop PATH through the delayed shell warmup", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "zeros-shell-warm-"));
+  vi.stubEnv("PATH", process.env.PATH);
+  vi.stubEnv("ZEROS_LOGIN_SHELL_PENDING", "1");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const engine = new ZerosEngine({ root, port: 29886 }) as unknown as { handleHostControlLine(line: string): void };
+    const run = vi.fn(async () => ({ stdout: "/second-probe" }));
+    configureLoginShellPathRunner({ cacheKey: "warmup", run });
+    const data = { path: "/fresh:/usr/bin", variables: {}, confirmed: true };
+    engine.handleHostControlLine(JSON.stringify({ type: "host.loginShell", data }));
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(run).not.toHaveBeenCalled();
+    expect(await getLoginShellPath()).toBe(data.path);
+  } finally {
+    vi.useRealTimers();
+    resetLoginShellPathForTests();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("serves local Files and Git while agent launches await the desktop shell message", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "zeros-shell-start-"));
+  vi.stubEnv("PATH", process.env.PATH);
+  try {
+    execFileSync("git", ["init", "-q", root]);
+    maintenance.workspaces = [storedWorkspace(root)];
+    await writeFile(path.join(root, "README.md"), "ready");
+    vi.stubEnv("ZEROS_LOGIN_SHELL_PENDING", "1");
+    const engine = new ZerosEngine({ root, port: 29886 }) as unknown as { handleHostControlLine(line: string): void };
+    expect(process.env.ZEROS_LOGIN_SHELL_PENDING).toBeUndefined();
+    expect(pendingLoginShellRefresh()).toBeDefined();
+    const launch = getLoginShellPath();
+    const workspace = new WorkspaceService(root);
+    expect(await workspace.handle("file.tree", { workspaceId: "local-main" })).toMatchObject({ files: ["README.md"] });
+    expect(await workspace.handle("git.status", { workspaceId: "ws_local", includeTracking: false }))
+      .toMatchObject({ untracked: ["README.md"] });
+    const data = { path: "/updated:/usr/bin", variables: { TOOL_REGION: "fresh" }, confirmed: true };
+    engine.handleHostControlLine(JSON.stringify({ type: "host.loginShell", data }));
+    expect(await launch).toBe(data.path);
+    expect(loginShellEnv().TOOL_REGION).toBe("fresh");
+  } finally {
+    resetLoginShellPathForTests();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 function storedWorkspace(root: string, options: Partial<Workspace> = {}): Workspace {
   return {
@@ -90,6 +146,7 @@ beforeEach(() => {
   maintenance.cleanup.mockReset().mockResolvedValue(undefined);
   maintenance.cleanupDue.mockReset().mockImplementation(() => true);
   maintenance.transition.mockReset().mockResolvedValue(undefined);
+  maintenance.indexLocks.mockReset().mockResolvedValue(undefined);
   maintenance.workspaces = [];
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -97,6 +154,34 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("engine startup readiness", () => {
+  it("discards a detached desktop's pending shell read and accepts its replacement", async () => {
+    const engine = fixture();
+    Object.assign(engine, { independent: true, running: true, mcpHost: { reset: vi.fn(), accept: () => false },
+      vaultConfirmation: { accept: () => false, close: vi.fn() } });
+    engine.local.replaceDesktopAuthority = vi.fn();
+    vi.stubEnv("PATH", process.env.PATH);
+    const desktop = engine.desktopEndpoint();
+    const pending = JSON.stringify({ type: "host.loginShellPending" });
+    const update = (path: string) => JSON.stringify({ type: "host.loginShell", data: { path, variables: {}, confirmed: true } });
+    try {
+      const first = desktop.attach(vi.fn(), {});
+      first.accept(pending);
+      const abandoned = getLoginShellPath();
+      first.detach();
+      const next = desktop.attach(vi.fn(), {});
+      next.accept(pending);
+      first.accept(update("/stale"));
+      const active = getLoginShellPath();
+      next.accept(update("/current"));
+      await expect(abandoned).rejects.toMatchObject({ code: "LOGIN_SHELL_PATH_TIMEOUT" });
+      expect(await active).toBe("/current");
+      next.detach();
+    } finally {
+      resetLoginShellPathForTests();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("leaves the Mac host unloaded until the attached desktop explicitly asks, and ignores a detached window", () => {
     const engine = fixture(), remote = vi.fn(), write = vi.fn(), ports = {};
     Object.assign(engine, { independent: true, running: true, localOrchestration: { ports },
@@ -409,6 +494,42 @@ describe("engine startup readiness", () => {
       await started;
       await engine.stop();
     }
+  });
+
+  it("looks for locks that a killed engine left before other maintenance, without holding readiness", async () => {
+    const engine = fixture();
+    let release!: () => void;
+    maintenance.workspaces = [storedWorkspace("/unused/one")];
+    maintenance.indexLocks.mockReturnValue(new Promise<void>((resolve) => { release = resolve; }));
+    const started = engine.start();
+    try {
+      await vi.waitFor(() => expect(maintenance.indexLocks).toHaveBeenCalledOnce());
+      const [roots, signal] = maintenance.indexLocks.mock.calls[0]!;
+      expect([[...roots].includes("/unused/one"), signal]).toEqual([true, expect.any(AbortSignal)]);
+      expect(engine.running).toBe(true);
+      expect(maintenance.archiveRefs).not.toHaveBeenCalled();
+      release();
+      await vi.waitFor(() => expect(maintenance.archiveRefs).toHaveBeenCalledOnce());
+    } finally {
+      release();
+      await started;
+      await engine.stop();
+    }
+  });
+
+  it("goes on with other maintenance while drives don't answer the search for locks", async () => {
+    const engine = fixture();
+    maintenance.indexLocks.mockReturnValue(new Promise(() => {}));
+    await engine.start();
+    try { await vi.waitFor(() => expect(maintenance.archiveRefs).toHaveBeenCalledOnce(), { timeout: 10_000 }); } finally { await engine.stop(); }
+  });
+
+  it("refreshes Git's list in new workspaces from its start until it stops", async () => {
+    const engine = fixture(), begins = () => { refreshIndexLater("ws_local", "/unused/one"); return stopIndexRefresh("ws_local") !== undefined; };
+    expect(begins()).toBe(false);
+    await engine.start();
+    try { expect(begins()).toBe(true); } finally { await engine.stop(); }
+    expect(begins()).toBe(false);
   });
 
   it("retires maintenance on shutdown before starting another repository scan", async () => {

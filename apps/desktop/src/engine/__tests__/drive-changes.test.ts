@@ -1,3 +1,4 @@
+import { setDrivePlatform } from "./drive-platform";
 import {
   existsSync,
   mkdirSync,
@@ -47,7 +48,7 @@ it.each([1, 2, 3, 4])(
     root = mkdtempSync(join(tmpdir(), "drive-read-"));
     setStateRootForTesting(join(root, "data"));
     mkdirSync(join(root, "data/.appdata"), { recursive: true });
-    vi.stubEnv("ZEROS_DRIVE_ENABLED", "1");
+    setDrivePlatform("darwin");
     const repos = ["one", "two"].map((n) => join(root, n));
     for (const repoRoot of repos) {
       mkdirSync(repoRoot);

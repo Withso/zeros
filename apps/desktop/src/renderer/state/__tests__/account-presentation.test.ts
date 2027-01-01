@@ -48,13 +48,12 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 async function modules() {
-  const [identity, team, catalog, selection, workspace, cache, account, boot, sidebar] = await Promise.all([
+  const [identity, team, catalog, selection, workspace, cache, account, boot] = await Promise.all([
     import("../account-presentation"), import("../../features/team/team-store"), import("../cloud-workspace-catalog"),
     import("../../features/team/active-team"), import("../store"), import("../cloud-chat-cache"),
     import("../../platform/account-presentation-cache"), import("../chat-boot-cache"),
-    import("../../shell/sidebar-resource-summary-eligibility"),
   ]);
-  return { identity, team, catalog, selection, workspace, cache, account, boot, sidebar };
+  return { identity, team, catalog, selection, workspace, cache, account, boot };
 }
 
 async function seed() {
@@ -98,13 +97,9 @@ it("restores org, catalog, chat and panels before a live session, without member
 
 it.each(["sign-out", "account", "backend"])("purges account presentation on %s while preserving Local rows", async boundary => {
   let m = await seed();
-  m.sidebar.writeSidebarResourceSummaryHint({
-    accountId: user.sub,
-    backendOrigin: "https://api.example.test",
-  }, true);
+  storage.set("zeros:sidebar-resource-summary:v1", JSON.stringify({ showResourceSlot: true }));
   if (boundary === "backend") { io.backend = "https://other.example.test"; vi.resetModules(); m = await modules(); }
   m.identity.installAccountPresentationIdentity(boundary === "sign-out" ? null : boundary === "account" ? { ...user, sub: "account-b" } : user);
-  expect(m.sidebar.readSidebarResourceSummaryHint()).toBe(false);
   expect(storage.get("zeros:sidebar-resource-summary:v1")).toBeUndefined();
   expect(m.team.getTeamStoreState().presentation).toBeNull();
   expect(m.team.getTeamStoreState().me).toBeNull();
@@ -130,7 +125,6 @@ it("fences a held membership read and chat write across account A → B → A", 
   m.cache.persistWorkspaceChatCache("chats-v1", oldChats, generation);
   expect(m.team.getTeamStoreState().me).toBeNull();
   expect(m.team.getTeamStoreState().presentation).toBeNull();
-  expect(m.sidebar.readSidebarResourceSummaryHint()).toBe(false);
   expect(m.cache.loadCloudChatCache()).toEqual([]);
   expect(io.reconcile).not.toHaveBeenCalled();
 });
@@ -143,17 +137,15 @@ it("does not clear restored metadata when the same stored identity is read again
   expect(m.workspace.useWorkspaceStore.getState().chats).toBe(chats);
 });
 
-it("persists only developer sidebar display eligibility and clears it on revocation or sign-out", async () => {
+it("does not persist role-specific resource summary hints", async () => {
   const m = await modules();
   m.identity.installAccountPresentationIdentity(user);
   const developer = { ...me, user: { ...me.user, staffRole: "developer" as const } };
   m.team.acceptOrganizationSnapshot(developer);
-  expect(m.sidebar.readSidebarResourceSummaryHint()).toBe(true);
+  expect(storage.get("zeros:sidebar-resource-summary:v1")).toBeUndefined();
 
   m.team.acceptOrganizationSnapshot(me);
-  expect(m.sidebar.readSidebarResourceSummaryHint()).toBe(false);
   expect(m.identity.installAccountPresentationIdentity(null)).toBeUndefined();
-  expect(m.sidebar.readSidebarResourceSummaryHint()).toBe(false);
 });
 
 it("starts the boot transcript disk read during identity installation before asking for a live session", async () => {

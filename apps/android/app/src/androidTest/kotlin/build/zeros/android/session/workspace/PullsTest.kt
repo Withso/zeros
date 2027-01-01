@@ -1,5 +1,6 @@
 package build.zeros.android.session.workspace
 
+import android.content.ClipboardManager
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -97,27 +98,31 @@ class PullsTest {
     @Test
     fun barAndFilesLeadOn() {
         show(PullRequestPageState(PullsSamples.open))
-        button("Back").performClick()
-        button("Open on GitHub").performClick()
-        text("5 files changed").performClick()
+        button("Close").performClick()
+        text("#412").performClick()
+        text("Files changed").performClick()
         assertEquals(listOf("back", "open ${PullsSamples.URL}", "changes"), takeCalls())
-        for (name in listOf("Working rows use the run stream", "Checks", "Reviews")) text(name).assert(isHeading())
+        for (name in listOf("Working rows use the run stream", "Workspace status")) text(name).assert(isHeading())
         // Nothing to do here but to read.
-        isGone("Merge")
-        isGone("Let the agent fix it")
+        compose.onNodeWithText("Merge").assertDoesNotExist()
+        isGone("Resolve")
     }
 
     @Test
     fun aScreenReaderHearsWhatTheIconsShow() {
         show(PullRequestPageState(PullsSamples.open))
+        compose.onNodeWithText("Checks").performClick()
         text("Unit tests").assert(hasStateDescription("Passed")).assert(hasText("48s", substring = true))
         text("Android build").assert(hasStateDescription("Running")).assert(hasText("1m 40s", substring = true))
+        compose.pressBack()
+        text("Activity").performClick()
         text("Maya").assert(hasText("Asked", substring = true))
     }
 
     @Test
     fun aRunningCheckCountsUp() {
         show(PullRequestPageState(PullsSamples.open))
+        compose.onNodeWithText("Checks").performClick()
         text("2m 04s").assertIsDisplayed()
         pulls.now = PullsSamples.NOW.plusSeconds(3)
         compose.mainClock.advanceTimeBy(1_100)
@@ -137,7 +142,8 @@ class PullsTest {
                 PullRequestCheck("Review", CheckOutcome.Expected),
             )
         show(PullRequestPageState(PullsSamples.pull(PullRequestStanding.NeedsAttention, checks)))
-        text("1 of 6").assertIsDisplayed()
+        text("1/6").assertIsDisplayed()
+        compose.onNodeWithText("Checks").performClick()
         val words =
             mapOf(
                 "Long" to "failed after 1h 04m",
@@ -146,7 +152,7 @@ class PullsTest {
                 "Deploy" to "waiting for approval",
                 "Review" to "not started yet",
             )
-        for ((name, end) in words) text(name).assert(hasText(end))
+        for ((name, end) in words) text(name).assert(hasStateDescription(end))
         text("Skipped").assert(!hasText("0s")).assert(hasStateDescription("Passed"))
     }
 
@@ -159,6 +165,7 @@ class PullsTest {
                 PullsSamples.pull(PullRequestStanding.Open, reviews = verdicts + unknown + PullRequestReview("", null)),
             ),
         )
+        text("Activity").performClick()
         for (word in listOf("Changes requested", "Commented", "Dismissed", "Asked")) {
             compose.onNode(hasText(word)).assertIsDisplayed()
         }
@@ -188,13 +195,13 @@ class PullsTest {
     @Test
     fun theAgentGetsTheJob() {
         show(PullRequestPageState(PullsSamples.needsAttention))
-        text("Let the agent fix it").performClick()
+        text("Resolve").performClick()
         assertEquals(1, takeCalls().size)
-        isGone("Merge")
+        compose.onNodeWithText("Merge").assertDoesNotExist()
 
         pulls.isAgentWorking = true
         compose.waitForIdle()
-        text("Let the agent fix it").assertIsNotEnabled()
+        text("Resolve").assertDoesNotExist()
         text("when the agent is done").assertIsDisplayed()
     }
 
@@ -202,26 +209,38 @@ class PullsTest {
 
     @Test
     fun aFailedCheckOpensItsLastLines() {
-        val lines = CheckLog.Lines(List(300) { CheckLogLine("line ${it + 1}") } + PullsSamples.log.lines)
+        val lines = CheckLog.Lines(List(1000) { CheckLogLine("line ${it + 1}") } + PullsSamples.log.lines)
         val answer = CompletableDeferred<CheckLog>()
         pulls.onLog = { answer.await() }
         show(PullRequestPageState(PullsSamples.needsAttention))
+        compose.onNodeWithText("Checks").performClick()
         text("Simulator UI").performClick()
-        text("Simulator UI").assertIsDisplayed().assert(isHeading())
+        text("Simulator UI").assertIsDisplayed().assertHasClickAction()
         text("2 of 51 tests failed.").assertIsDisplayed()
         // The page behind it is out of reach, and the one of the check isn't.
-        isGone("Let the agent fix it")
-        text("Open on GitHub").performClick()
+        isGone("Resolve")
+        button("Open on GitHub").performClick()
         assertEquals(listOf("log Simulator UI", "open ${PullsSamples.CHECK_URL}"), takeCalls())
         button("Loading the log").assertIsDisplayed()
         answer.complete(lines)
         compose.waitForIdle()
         text("Error: Process completed with exit code 65.").assertIsDisplayed()
-        text("Open on GitHub").assertIsDisplayed()
+        button("Open on GitHub").assertIsDisplayed()
+        text("${lines.lines.size} lines").assertIsDisplayed()
+        isGone("Partial log")
         compose.onAllNodesWithText("line 1").assertCountEquals(0)
+        button("Copy").performClick()
+        val clipboard = compose.activity.getSystemService(ClipboardManager::class.java)
+        assertEquals(
+            lines.lines.joinToString("\n") { it.text },
+            clipboard.primaryClip
+                ?.getItemAt(0)
+                ?.text
+                .toString(),
+        )
         compose.pressBack()
         isGone("2 of 51 tests failed.")
-        text("Let the agent fix it").assertIsDisplayed()
+        text("Resolve").assertIsDisplayed()
         assertEquals(emptyList<String>(), takeCalls())
     }
 
@@ -230,23 +249,29 @@ class PullsTest {
         var answer: CheckLog = CheckLog.Missed
         pulls.onLog = { answer }
         show(PullRequestPageState(PullsSamples.needsAttention))
+        compose.onNodeWithText("Checks").performClick()
         text("Simulator UI").performClick()
         text("Couldn’t load the log").assertIsDisplayed()
         answer = CheckLog.TooLong
         text("Try again").performClick()
         text("This log is too large to show here").assertIsDisplayed()
-        compose.pressBack()
+        text("Simulator UI").performClick()
 
         answer = CheckLog.Lines(emptyList())
         text("Simulator UI").performClick()
         text("No output").assertIsDisplayed()
-        assertEquals(List(3) { "log Simulator UI" }, takeCalls())
+        text("Simulator UI").performClick()
+        answer = CheckLog.Lines(listOf(CheckLogLine("end")), truncated = true)
+        text("Simulator UI").performClick()
+        text("Partial log").assertIsDisplayed()
+        assertEquals(List(4) { "log Simulator UI" }, takeCalls())
     }
 
     @Test
     fun aCheckWithOnlyAReasonAsksForNoLog() {
         val failed = PullsSamples.check("Types", 5, CheckOutcome.Failed, reason = "3 errors")
         show(PullRequestPageState(PullsSamples.pull(PullRequestStanding.NeedsAttention, listOf(failed))))
+        compose.onNodeWithText("Checks").performClick()
         text("Types").performClick()
         text("3 errors").assertIsDisplayed()
         assertEquals(emptyList<String>(), takeCalls())
@@ -254,10 +279,11 @@ class PullsTest {
     }
 
     @Test
-    fun theSheetClosesWithItsButton() {
+    fun theLogFoldsWithItsCheck() {
         show(PullRequestPageState(PullsSamples.needsAttention))
+        compose.onNodeWithText("Checks").performClick()
         text("Simulator UI").performClick()
-        button("Close").performClick()
+        text("Simulator UI").performClick()
         compose.waitForIdle()
         isGone("2 of 51 tests failed.")
         text("Simulator UI").assertHasClickAction()
@@ -272,6 +298,7 @@ class PullsTest {
                 PullsSamples.pull(PullRequestStanding.NeedsAttention, listOf(failed, plain, PullsSamples.lint)),
             ),
         )
+        compose.onNodeWithText("Checks").performClick()
         text("Simulator UI").performClick()
         assertEquals(listOf("open ${PullsSamples.CHECK_URL}"), takeCalls())
         text("Types").assertHasNoClickAction()
@@ -282,7 +309,8 @@ class PullsTest {
 
     @Test
     fun mergeAsksOnceMoreAndSendsWhatWasShown() {
-        show(PullRequestPageState(PullsSamples.ready))
+        val ready = PullsSamples.ready.copy(revision = PullsSamples.REVISION)
+        show(PullRequestPageState(ready))
         text("Merge").performClick()
         text("Merge #412 into main?").assertIsDisplayed()
         text("Working rows use the run stream. This can’t be\u00A0undone.").assertIsDisplayed()
@@ -291,12 +319,23 @@ class PullsTest {
         assertEquals(emptyList<String>(), takeCalls())
 
         text("Merge").performClick()
-        // What comes in while the question is open is not what the person looked at.
-        val ways = PullsSamples.ready.merge as MergeOffer.Ways
-        pulls.show(PullsSamples.ready.copy(merge = ways.copy(revision = PullsSamples.REVISION.copy(head = "newer"))))
-        compose.waitForIdle()
-        inDialog("Merge").performClick()
+        inDialog("Merge").assertIsDisplayed().assertIsEnabled().performClick()
         assertEquals(listOf("merge Squash head"), takeCalls())
+        compose.onAllNodes(isDialog()).assertCountEquals(0)
+
+        text("Merge").performClick()
+        inDialog("Merge").assertIsDisplayed().assertIsEnabled()
+        val ways = ready.merge as MergeOffer.Ways
+        val newer = ways.revision.copy(head = "newer")
+        pulls.show(ready.copy(revision = newer, merge = ways.copy(revision = newer)))
+        compose.onAllNodes(isDialog()).assertCountEquals(0)
+        assertEquals(emptyList<String>(), takeCalls())
+
+        text("Merge").performClick()
+        text("Merge #412 into main?").assertIsDisplayed()
+        assertEquals(emptyList<String>(), takeCalls())
+        inDialog("Merge").assertIsDisplayed().assertIsEnabled().performClick()
+        assertEquals(listOf("merge Squash newer"), takeCalls())
         compose.onAllNodes(isDialog()).assertCountEquals(0)
     }
 
@@ -313,6 +352,21 @@ class PullsTest {
             inDialog("Cancel").performClick()
             assertEquals(emptyList<String>(), takeCalls())
         }
+    }
+
+    @Test
+    fun revalidationDisablesMergeAndAnOpenConfirmation() {
+        val ready = PullRequestPageState(PullsSamples.ready)
+        show(ready.copy(isLoading = true))
+        text("Merge").assertIsNotEnabled()
+        button("More ways to merge").assertIsNotEnabled()
+        pulls.state = ready
+        text("Merge").assertIsEnabled().performClick()
+        pulls.state = ready.copy(isLoading = true)
+        inDialog("Merge").assertIsNotEnabled()
+        pulls.state = ready
+        inDialog("Merge").assertIsEnabled().performClick()
+        assertEquals(listOf("merge Squash head"), takeCalls())
     }
 
     @Test
@@ -354,7 +408,7 @@ class PullsTest {
         text("Rebase and merge").assertIsDisplayed()
         isGone("Squash and merge")
         // The page behind it is out of reach.
-        compose.onAllNodesWithContentDescription("Back").assertCountEquals(0)
+        compose.onAllNodesWithContentDescription("Close").assertCountEquals(0)
         compose.pressBack()
         isGone("Rebase and merge")
 
@@ -431,8 +485,8 @@ class PullsTest {
     fun nothingIsMergedWhileTheAgentWorks() {
         pulls.isAgentWorking = true
         show(PullRequestPageState(PullsSamples.ready))
-        text("Merge").assertIsNotEnabled()
-        button("More ways to merge").assertIsNotEnabled()
+        text("Merge").assertDoesNotExist()
+        button("More ways to merge").assertDoesNotExist()
         text("when the agent is done").assertIsDisplayed()
     }
 
@@ -450,8 +504,8 @@ class PullsTest {
         for (gap in BranchGap.entries) {
             pulls.show(PullsSamples.ready.copy(standing = PullRequestStanding.Open, gap = gap))
             compose.waitForIdle()
-            text("Merge").assertIsNotEnabled()
-            button("More ways to merge").assertIsNotEnabled()
+            text("Merge").assertDoesNotExist()
+            button("More ways to merge").assertDoesNotExist()
             text(words.getValue(gap)).assertIsDisplayed()
         }
         // The agent may be about to do just that.
@@ -512,6 +566,7 @@ class PullsTest {
         val restoration = StateRestorationTester(compose)
         pulls.show(PullsSamples.needsAttention)
         restoration.setContent { ZerosTheme { pulls.Page() } }
+        compose.onNodeWithText("Checks").performClick()
         text("Simulator UI").performClick()
         text("Error: Process completed with exit code 65.").assertIsDisplayed()
         restoration.emulateSavedInstanceStateRestore()
@@ -546,10 +601,13 @@ class PullsTest {
         }
         show(PullRequestPageState(PullsSamples.ready))
         val some = "Some checks may be missing. This GitHub token can’t read every check."
+        text("Checks").performClick()
         assertSays(missing(hasTrouble = false, emptyList()), some)
         // Then it isn't said that all of them passed.
         text("Lint").assertIsDisplayed()
+        compose.pressBack()
         text("Merge").assertIsEnabled()
+        text("Checks").performClick()
         assertSays(
             missing(hasTrouble = true, listOf("Build"), CheckPermission.CommitStatuses),
             "A check hasn’t passed. This GitHub token can’t read every check. " +
@@ -573,7 +631,7 @@ class PullsTest {
         show(PullRequestPageState(isLoading = true))
         button("Loading the pull request").assertIsDisplayed()
         for ((failure, words) in mapOf(
-            PullRequestFailure.NotFound to "This branch has no pull request",
+            PullRequestFailure.NotFound to "No pull request yet",
             PullRequestFailure.Missed to "Couldn’t load the pull request",
             PullRequestFailure.NoAccess to "Your GitHub account can’t open this repository",
             PullRequestFailure.NoConnection to "Connect GitHub again in Zeros on your Mac",
@@ -600,7 +658,9 @@ class PullsTest {
         pulls.state = PullRequestPageState(PullsSamples.open.copy(checks = null))
         compose.waitForIdle()
         text("Couldn’t load everything").assertIsDisplayed()
+        text("Activity").performClick()
         text("Maya").assertIsDisplayed()
+        compose.pressBack()
         text("Try again").performClick()
         assertEquals(listOf("refresh"), takeCalls())
     }
@@ -608,7 +668,9 @@ class PullsTest {
     @Test
     fun oldDataSaysSoAndIsReadAgain() {
         show(PullRequestPageState(PullsSamples.open, failure = PullRequestFailure.Missed, isMissed = true))
+        text("Checks").performClick()
         text("Unit tests").assertIsDisplayed()
+        compose.pressBack()
         text("Not up to date").performClick()
         assertEquals(listOf("refresh"), takeCalls())
     }
@@ -632,16 +694,18 @@ class PullsTest {
         text("Working rows use the run stream").assertIsDisplayed()
         text("Only people who can edit this workspace").assertIsDisplayed()
         isGone("Try again")
-        isGone("Merge")
-        button("Open on GitHub").assertHasClickAction()
+        compose.onNodeWithText("Merge").assertDoesNotExist()
+        text("#412").assertHasClickAction()
     }
 
     @Test
     fun aPullRequestWithoutChecksAndReviewsHasNoEmptyParts() {
         show(PullRequestPageState(PullsSamples.pull(PullRequestStanding.Open, checks = emptyList())))
-        isGone("Checks")
+        text("Checks").performClick()
+        text("No checks").assertIsDisplayed()
+        compose.pressBack()
         isGone("Reviews")
-        text("5 files changed").assertIsDisplayed()
+        text("Files changed").assertIsDisplayed()
     }
 
     // Size
@@ -659,15 +723,17 @@ class PullsTest {
                     .copy(title = "$name again", branch = "feature/$name", fix = PullsSamples.needsAttention.fix),
             ),
         )
-        text("Let the agent fix it").assertIsDisplayed().assertHeightIsAtLeast(40.dp)
-        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("failed after 3m 12s"))
+        text("Fix checks").assertIsDisplayed().assertHeightIsAtLeast(40.dp)
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Checks"))
+        text("Checks").performClick()
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasStateDescription("failed after 3m 12s"))
         compose
-            .onNode(hasText("failed after 3m 12s"))
+            .onNode(hasStateDescription("failed after 3m 12s"))
             .assertIsDisplayed()
             .assert(hasText(name))
             .performClick()
         text("Error: Process completed with exit code 65.").assertIsDisplayed()
-        text("Open on GitHub").assertIsDisplayed()
+        button("Open on GitHub").assertIsDisplayed()
     }
 
     @Test
@@ -690,7 +756,12 @@ class PullsTest {
             compose.assertHugeWordIsBroken()
         }
         pulls.show(pull.copy(title = null, branch = null, hasConflicts = false, changedFiles = null))
+        text("Checks").performClick()
         compose.assertHugeWordIsBroken()
+        compose.pressBack()
+        text("Activity").performClick()
+        compose.assertHugeWordIsBroken()
+        compose.pressBack()
         pulls.show(pull.copy(merge = MergeOffer.NoPermission))
         compose.assertHugeWordIsBroken()
     }
@@ -699,12 +770,14 @@ class PullsTest {
     fun aHugeLineOfALogNeedsNoHugeMemory() {
         pulls.onLog = { CheckLog.Lines(listOf(CheckLogLine(HUGE_WORD))) }
         show(PullRequestPageState(PullsSamples.needsAttention))
+        compose.onNodeWithText("Checks").performClick()
         text("Simulator UI").performClick()
         compose.assertHugeWordIsBroken()
         compose.pressBack()
 
         val check = PullsSamples.failed.copy(name = "Other", reason = HUGE_WORD)
         pulls.show(PullsSamples.pull(PullRequestStanding.NeedsAttention, listOf(check)))
+        compose.onNodeWithText("Checks").performClick()
         text("Other").performClick()
         compose.assertHugeWordIsBroken()
     }
@@ -722,20 +795,21 @@ class PullsTest {
     @Test
     fun everyButtonHasANameAndRoomForAFinger() {
         show(PullRequestPageState(PullsSamples.needsAttention))
-        assertButtons(count = 5)
+        assertButtons(count = 7)
+        compose.onNodeWithText("Checks").performClick()
         text("Simulator UI").performClick()
-        assertButtons(count = 2)
+        assertButtons(count = 6)
         compose.pressBack()
 
         pulls.state = PullRequestPageState(PullsSamples.open.copy(checks = null))
-        assertButtons(count = 4)
+        assertButtons(count = 7)
 
         pulls.show(PullsSamples.ready)
-        assertButtons(count = 5)
+        assertButtons(count = 8)
         button("More ways to merge").performClick()
         text("Rebase and merge").performClick()
         // Those of the page and of the question over it.
-        assertButtons(count = 7)
+        assertButtons(count = 10)
     }
 
     private fun assertButtons(count: Int) {

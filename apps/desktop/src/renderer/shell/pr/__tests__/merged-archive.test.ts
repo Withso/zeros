@@ -75,6 +75,34 @@ describe("background archive on merge", () => {
     expect(deps.sync).not.toHaveBeenCalled();
   });
 
+  it("archives once when the engine's own reader saw the merge first", async () => {
+    const sync = vi.fn().mockResolvedValueOnce({ ...merged, state: "ready" }).mockResolvedValue(merged);
+    const { deps, coordinator, advance } = setup({ sync });
+    coordinator.reconcile([workspace]);
+    await flush();
+    const recorded = { ...workspace, prState: "merged" } as Workspace;
+    coordinator.reconcile([recorded]);
+    coordinator.reconcile([recorded]);
+    await flush();
+    coordinator.reconcile([{ ...recorded, status: "done" } as Workspace]);
+    advance(600_000);
+    await coordinator.recheck();
+    await flush();
+    expect(sync).toHaveBeenCalledTimes(2);
+    expect(deps.archive).toHaveBeenCalledExactlyOnceWith(recorded, expect.objectContaining({ mergedPullRequest: { number: 7, head: "abc" } }));
+  });
+
+  it("leaves a workspace alone that was archived while its setting was read", async () => {
+    let answer!: (on: boolean) => void;
+    const { deps, coordinator } = setup({ archiveOnMerge: vi.fn(() => new Promise<boolean>((resolve) => { answer = resolve; })) });
+    coordinator.reconcile([workspace]);
+    await flush();
+    coordinator.reconcile([]);
+    answer(true);
+    await flush();
+    expect(deps.archive).not.toHaveBeenCalled();
+  });
+
   it("retries while an agent is still working, then archives once", async () => {
     const { deps, coordinator, timers } = setup();
     deps.archive.mockImplementationOnce(async (_workspace, opts) => { opts.onDeferred(); });

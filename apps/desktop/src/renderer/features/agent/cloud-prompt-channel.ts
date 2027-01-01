@@ -11,8 +11,10 @@ export const promptOwnerKey = (owner: CloudPromptOwner) => JSON.stringify([
 ]);
 export const promptTerminal = (state?: CloudV2PromptState) => !!state && ["completed", "failed", "cancelled", "interrupted"].includes(state);
 const RANK: Record<CloudV2PromptState, number> = { queued: 0, inboxed: 1, dispatching: 2, accepted: 3, completed: 4, failed: 4, cancelled: 4, interrupted: 4 };
+/** Waiting in the workspace, or handed to a turn: a follow-up that its turn did not take goes back from the second to the first. */
+const eitherWay = (state?: CloudV2PromptState) => state === "inboxed" || state === "dispatching";
 /** A server status replaces a saved entry's only while it moves forward: a terminal state is final and a
- * state never moves to a lower rank. Status reads and pushed receipts both apply it. */
+ * state never moves to a lower rank (but see `reported`). Status reads and pushed receipts both apply it. */
 function promptStatusAdvances(previous: PromptJournalEntry | undefined, state: CloudV2PromptState, cancelRequested: boolean): boolean {
   if (previous && promptTerminal(previous.state)) return false;
   if (previous?.state && RANK[previous.state] > RANK[state]) return false;
@@ -21,13 +23,16 @@ function promptStatusAdvances(previous: PromptJournalEntry | undefined, state: C
 export interface PromptJournalEntry {
   payload: CloudV2Prompt;
   order: number;
+  takeBack?: CloudV2PromptStatus["takeBack"];
+  /** This device requested Edit. Keep the original payload until a confirmed withdrawal is claimed. */
+  editRequested?: true;
   phase: "pending" | "uncertain" | "saved" | "refused";
   receipt?: CloudV2PromptReceipt;
   state?: CloudV2PromptState;
   failure?: string;
-  /** Team sharing: the control plane refused this message for a missing agent login. Creator pays: loginRequiredFrom names
-   * whose (absent from an older control plane: the sender's own); workspace_creator_required means there is no Creator. */
-  refusal?: { code: "agent_login_required"; agent: "claude" | "codex" | "cursor"; loginRequiredFrom?: "self" | "creator" } | { code: "workspace_creator_required" };
+  /** Older journals lack a reason. An omitted loginRequiredFrom means the sender's account. */
+  refusal?: { code: "agent_login_required"; agent: "claude" | "codex" | "cursor"; loginRequiredFrom?: "self" | "creator" } |
+    { code: "workspace_creator_required" } | { code: "workspace_unavailable" };
   cancelRequested?: boolean;
   /** Cancelled because the workspace failed to start, not by a Stop. */
   startFailed?: true;
@@ -58,6 +63,7 @@ export interface CloudPromptJournal {
 export interface CloudPromptApi {
   enqueue(payload: CloudV2Prompt, lastStop?: string | null): Promise<CloudV2PromptReceipt>;
   list(after: string, includePayload: boolean): Promise<{ epoch: string; items: CloudV2PromptStatus[]; nextAfter: string | null; queueRevision?: number }>;
+  takeBack?(userMessageId: string): Promise<boolean>;
   stop(throughEpoch: string): Promise<{ chatId: string; epoch: string }>;
 }
 const httpStatus = (error: unknown) => Number(error && typeof error === "object" && "status" in error ? error.status : 0);
@@ -67,25 +73,25 @@ const RESUME_EXPIRES_MS = 24 * 60 * 60_000;
 const stoppedSince = (error: unknown) => httpStatus(error) === 409 && (error as { code?: unknown }).code === "workspace_stopped";
 const refusal = (error: unknown) => [401, 403].includes(httpStatus(error))
   ? "This message wasn't sent. Check your cloud access and retry."
+  : httpStatus(error) === 413 ? "This message is too large."
   : "This message wasn't accepted. Retry to send it again.";
 const AGENT_NAMES = { claude: "Claude", codex: "Codex", cursor: "Cursor" } as const;
-/** 409 agent_login_required (never inboxed): the sender connects their own account, or (Creator pays) the Creator must.
- * 409 workspace_creator_required: no Creator, so an admin reassigns it. */
-const ownAccountRefusal = (error: unknown): PromptJournalEntry["refusal"] => {
+const promptRefusal = (error: unknown): PromptJournalEntry["refusal"] => {
   const value = error as { status?: unknown; code?: unknown; agent?: unknown; loginRequiredFrom?: unknown } | null;
-  if (value?.status === 409 && value.code === "workspace_creator_required") return { code: "workspace_creator_required" };
+  if (value?.status === 409 && (value.code === "workspace_creator_required" || value.code === "workspace_unavailable")) return { code: value.code };
   return value && value.status === 409 && value.code === "agent_login_required" && (value.agent === "claude" || value.agent === "codex" || value.agent === "cursor")
     ? { code: "agent_login_required", agent: value.agent, ...(value.loginRequiredFrom === "self" || value.loginRequiredFrom === "creator" ? { loginRequiredFrom: value.loginRequiredFrom } : {}) }
     : undefined;
 };
 /** The refusal's stored copy. The Creator's name is filled in where the workspace and roster are known (turnFailureDisplay). */
-const refusalCopy = (value: NonNullable<PromptJournalEntry["refusal"]>): string =>
-  value.code === "workspace_creator_required" ? "This workspace has no Creator. An admin can reassign it."
+const refusalCopy = (value: PromptJournalEntry["refusal"], error: unknown): string =>
+  !value || value.code === "workspace_unavailable" ? refusal(error)
+    : value.code === "workspace_creator_required" ? "This workspace has no Creator. An admin can reassign it."
     : value.loginRequiredFrom === "creator" ? `The workspace's Creator needs to connect ${AGENT_NAMES[value.agent]} before messages can run here.`
       : `Connect your ${AGENT_NAMES[value.agent]} account to send messages in this workspace.`;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-const causeOf = (row: CloudV2PromptStatus): Pick<PromptJournalEntry, "startFailed" | "cancelCause" | "begun"> =>
-  ({ ...(row.startFailed ? { startFailed: true as const } : {}), ...(row.cancelCause ? { cancelCause: row.cancelCause } : {}),
+const causeOf = (row: CloudV2PromptStatus): Pick<PromptJournalEntry, "takeBack" | "startFailed" | "cancelCause" | "begun"> =>
+  ({ ...(row.takeBack ? { takeBack: row.takeBack } : {}), ...(row.startFailed ? { startFailed: true as const } : {}), ...(row.cancelCause ? { cancelCause: row.cancelCause } : {}),
     ...(row.begun && row.state === "failed" ? { begun: true as const } : {}) });
 /** Ended without a stated cause: a cancellation without its cause, or a failure without whether its turn began. */
 const causeless = (entry: Pick<PromptJournalEntry, "state" | "startFailed" | "cancelCause" | "begun">) =>
@@ -120,6 +126,8 @@ export class CloudPromptChannel {
   /** Cancellations without a cause this channel already re-read once. In memory, so a relaunch (after a control-plane
    * backfill, say) asks once more. */
   private readonly causeReread = new Set<string>();
+  /** The newest queue revision that named each message as waiting or handed over, in memory only. */
+  private readonly told = new Map<string, number>();
   private receipts: Promise<unknown> = Promise.resolve();
   constructor(readonly owner: CloudPromptOwner, private readonly journal: CloudPromptJournal, private readonly api: CloudPromptApi,
     private readonly current: () => boolean, private readonly changed: (record: PromptJournalRecord) => void,
@@ -164,11 +172,56 @@ export class CloudPromptChannel {
         const existing = record.entries.find(entry => entry.payload.userMessageId === payload.userMessageId);
         if (existing) { if (!same(existing.payload, payload)) throw new Error("The saved message payload changed."); return record; }
         return { ...record, nextOrder: record.nextOrder + 1, entries: [...record.entries,
-          { payload, order: record.nextOrder, phase: "pending", ...(options?.lastStop !== undefined ? { lastStop: options.lastStop } : {}), updatedAt: Date.now() }] };
+          { payload, order: record.nextOrder, phase: "pending", takeBack: "available", ...(options?.lastStop !== undefined ? { lastStop: options.lastStop } : {}), updatedAt: Date.now() }] };
       });
       return payload.userMessageId;
     }).finally(() => this.cancellablePreparations.delete(controller));
   }
+  async takeBack(id: string, edit = false): Promise<boolean> {
+    await this.load();
+    let local = false, remote = false;
+    await this.edit(record => {
+      const entry = record.entries.find(item => item.payload.userMessageId === id);
+      if (!entry || entry.takeBack !== "available" || entry.payload.mode === "steer" || entry.cancelRequested ||
+          entry.phase === "refused" || entry.state && !["queued", "inboxed"].includes(entry.state)) return record;
+      // Only a pending entry is known never to have left this device. The delivery claim uses the same transaction.
+      if (entry.phase === "pending") {
+        local = true;
+        if (!edit) return { ...record, entries: record.entries.filter(item => item !== entry) };
+        return { ...record, entries: record.entries.map(item => item !== entry ? item : {
+          ...entry, phase: "saved", state: "cancelled", takeBack: "withdrawn", editRequested: true,
+        }) };
+      }
+      remote = true;
+      if (!edit && !entry.editRequested) return record;
+      return { ...record, entries: record.entries.map(item => item === entry ? { ...entry, editRequested: edit || undefined } : item) };
+    });
+    if (!remote) return local;
+    this.assertOwner();
+    if (!await this.api.takeBack?.(id)) {
+      if (edit) await this.edit(record => ({ ...record, entries: record.entries.map(entry =>
+        entry.payload.userMessageId === id && entry.takeBack !== "withdrawn" ? { ...entry, editRequested: undefined } : entry) }));
+      return false;
+    }
+    await this.edit(record => ({ ...record, entries: record.entries.map(entry => entry.payload.userMessageId === id
+      ? { ...entry, phase: "saved", state: "cancelled", cancelRequested: true, cancelCause: "user", takeBack: "withdrawn", updatedAt: Date.now() }
+      : entry) }));
+    return true;
+  }
+
+  /** The journal transaction lets only one window return the original message. */
+  async claimEdit(id: string): Promise<CloudV2Prompt | undefined> {
+    let payload: CloudV2Prompt | undefined;
+    await this.edit(record => {
+      const entry = record.entries.find(item => item.payload.userMessageId === id);
+      if (!entry?.editRequested || entry.takeBack !== "withdrawn") return record;
+      payload = entry.payload;
+      if (!entry.receipt && !entry.cancelRequested) return { ...record, entries: record.entries.filter(item => item !== entry) };
+      return { ...record, entries: record.entries.map(item => item === entry ? { ...entry, editRequested: undefined } : item) };
+    });
+    return payload;
+  }
+
   stop(intent?: { id: string; turnId: string | null; requestedAt: number; startedAt: number }): Promise<void> {
     const oldStop = intent && this.snapshot.entries.some(entry => entry.cancelRequested && entry.payload.userMessageId === intent.turnId);
     if (!this.stopsPreparing && !this.snapshot.stop && !oldStop) {
@@ -238,8 +291,9 @@ export class CloudPromptChannel {
         if (entry.lastStop !== undefined && !entry.receipt && Date.now() - entry.payload.startedAt > RESUME_EXPIRES_MS) { await withdraw(); continue; }
         // A crash after this fsync retries the exact payload, including if the
         // control plane committed it before the response was lost.
-        await this.edit(record => ({ ...record, entries: record.entries.map(value => value.payload.userMessageId === id
+        await this.edit(record => ({ ...record, entries: record.entries.map(value => value.payload.userMessageId === id && value.phase === "pending"
           ? { ...value, phase: "uncertain", updatedAt: Date.now() } : value) }));
+        if (!this.snapshot.entries.some(value => value.payload.userMessageId === id && value.phase === "uncertain")) continue;
         try {
           this.assertOwner(); const receipt = await (entry.lastStop === undefined ? this.api.enqueue(entry.payload) : this.api.enqueue(entry.payload, entry.lastStop)); this.ownsReceipt(receipt, id);
           if (!this.current()) return;
@@ -249,10 +303,10 @@ export class CloudPromptChannel {
           if (!this.current()) return;
           // A person stopped the workspace. The message was never theirs, so nothing of it stays, and they can resume later.
           if (stoppedSince(error)) { await withdraw(); continue; }
-          await this.edit(record => ({ ...record, entries: record.entries.map(value => value.payload.userMessageId === id && !value.receipt
-            ? { ...value, phase: definitive(error) ? "refused" : "uncertain", failure: ownAccountRefusal(error)
-              ? refusalCopy(ownAccountRefusal(error)!) : definitive(error) ? refusal(error)
-              : "Saved on this device. Delivery will resume when connected.", ...(ownAccountRefusal(error) ? { refusal: ownAccountRefusal(error) } : {}), updatedAt: Date.now() } : value) }));
+          const reason = promptRefusal(error);
+          await this.edit(record => ({ ...record, entries: record.entries.map(value => value.payload.userMessageId === id && value.phase === "uncertain"
+            ? { ...value, phase: definitive(error) ? "refused" : "uncertain", failure: definitive(error) ? refusalCopy(reason, error)
+              : "Saved on this device. Delivery will resume when connected.", ...(reason ? { refusal: reason } : {}), updatedAt: Date.now() } : value) }));
           if (!definitive(error)) return;
         }
         continue;
@@ -303,6 +357,17 @@ export class CloudPromptChannel {
     if (this.refreshing) return this.refreshing;
     this.refreshing = this.readStatus(includePayload, cause).finally(() => { this.refreshing = undefined; }); return this.refreshing;
   }
+  /** Whether a report moves this entry. Between waiting and handed over both ways are real, so there the queue revision
+   * decides: an older report never does. Without one (an older control plane) nothing goes back, nor on the first report
+   * after the saved chat was opened again: it only sets the starting point. Asked once for each report. */
+  private reported(previous: PromptJournalEntry | undefined, id: string, state: CloudV2PromptState, cancelRequested: boolean, revision?: number): boolean {
+    if (revision === undefined || !eitherWay(state)) return promptStatusAdvances(previous, state, cancelRequested);
+    const told = this.told.get(id);
+    this.told.set(id, Math.max(told ?? 0, revision));
+    if (!previous || previous.state === state || !eitherWay(previous.state) || previous.cancelRequested) return promptStatusAdvances(previous, state, cancelRequested);
+    // One transaction can do both, first back and then on again.
+    return state === "inboxed" ? told !== undefined && revision > told : revision >= (told ?? 0);
+  }
   /** One pushed receipt. Ordered by arrival; resolves with what this Mac still owes a read for. */
   applyReceipt(frame: CloudPromptReceiptFrame): Promise<{ outcome: CloudPromptFrameOutcome; repair?: CloudPromptRepairCause }> {
     // One transaction can change several receipts under one revision: siblings at `seen` still apply.
@@ -316,8 +381,9 @@ export class CloudPromptChannel {
       const unknown = id !== undefined && !this.snapshot.entries.some(entry => entry.payload.userMessageId === id);
       const repair: CloudPromptRepairCause | undefined = unknown && "state" in frame && frame.state !== "completed" ? "unknown" : gap ? "gap" : undefined;
       if (BigInt(frame.epoch) < BigInt(this.snapshot.epoch)) return { outcome: "stale" as const, ...(repair ? { repair } : {}) };
-      const moves = (entry: PromptJournalEntry) => "state" in frame && entry.payload.userMessageId === id && entry.phase !== "refused" &&
-        (entry.state !== frame.state || entry.cancelRequested !== frame.cancelRequested) && promptStatusAdvances(entry, frame.state, frame.cancelRequested);
+      const names = (entry: PromptJournalEntry) => "state" in frame && entry.payload.userMessageId === id && entry.phase !== "refused";
+      const moves = (entry: PromptJournalEntry) => "state" in frame && names(entry) && (eitherWay(entry.state) && eitherWay(frame.state) ||
+        (entry.state !== frame.state || entry.cancelRequested !== frame.cancelRequested) && promptStatusAdvances(entry, frame.state, frame.cancelRequested));
       if (!this.snapshot.entries.some(moves) && frame.epoch === this.snapshot.epoch)
         return { outcome: !id ? "applied" as const : unknown ? "ignored" as const : "stale" as const, ...(repair ? { repair } : {}) };
       let applied = false, uncaused = false;
@@ -325,7 +391,8 @@ export class CloudPromptChannel {
         if (BigInt(frame.epoch) < BigInt(record.epoch)) return record;
         // Status only: a send's own reply still owns its receipt and phase (deliver keeps a state set here).
         const entries = record.entries.map(entry => {
-          if (!moves(entry) || !("state" in frame)) return entry;
+          if (!("state" in frame) || !names(entry) || !this.reported(entry, id!, frame.state, frame.cancelRequested, frame.revision) ||
+              entry.state === frame.state && entry.cancelRequested === frame.cancelRequested) return entry;
           applied = true;
           // A frame names no cause, so a cancellation or failure without one owes one read, even after this Mac's own Stop.
           uncaused ||= causeless({ ...entry, state: frame.state });
@@ -403,7 +470,9 @@ export class CloudPromptChannel {
           if (previous && lateCause(previous, row)) {
             entries[index] = { ...previous, ...causeOf(row), updatedAt: Date.now() }; continue;
           }
-          if (!promptStatusAdvances(previous, row.state, row.cancelRequested)) continue;
+          if (previous && row.takeBack === "available" && !previous.takeBack && previous.state === row.state)
+            entries[index] = { ...previous, takeBack: row.takeBack };
+          if (!this.reported(previous, row.receipt.userMessageId, row.state, row.cancelRequested, page.queueRevision)) continue;
           const next: PromptJournalEntry = { ...previous, payload, order: previous?.order ?? nextOrder++, phase: "saved", receipt: row.receipt,
             state: row.state, cancelRequested: row.cancelRequested, ...causeOf(row),
             failure: undefined, updatedAt: Date.now() };

@@ -1,8 +1,7 @@
-import type { AgentMessage, AgentTextMessageAttachment } from "@zeros/protocol/agent-messages";
-import { contextAttachmentPath } from "@zeros/protocol/attachment-policy";
+import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import { FILE_DOWNLOAD_MIME_TYPE } from "@zeros/protocol/file-media";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
-import { ATTACHMENT_LIMITS, attachmentFileName, type MessageAttachments, type MessageFile } from "../../../../shared/remote-attachment-contract";
+import { ATTACHMENT_LIMITS, AttachmentIdSchema, withFiles, type MessageAttachments, type MessageFile } from "../../../../shared/remote-attachment-contract";
 import type { PanelHost } from "./remote-panel-requests";
 import type { RemotePrompt } from "./remote-transcripts";
 
@@ -10,8 +9,7 @@ type Files = readonly MessageFile[];
 const NONE: Files = [];
 const MAX_MESSAGES = 5_000;
 
-/** Where a message's file lies in its workspace. */
-export const messageFilePath = ({ attachmentId, name }: Pick<MessageFile, "attachmentId" | "name">) => contextAttachmentPath(attachmentId, attachmentFileName(name));
+export { messageFilePath, withFiles } from "../../../../shared/remote-attachment-contract";
 
 const UNSAFE = /[/\\\p{Cc}\p{Cs}\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
 /** A file from the box, as its computer takes it: by the id at the end of its own, and with a name and a type that nothing refuses. */
@@ -23,23 +21,11 @@ export function messageFile({ id, contextAttachmentId = id, name, mimeType, size
   };
 }
 
-/** As a message here or in Cloud names its file. */
-const shownFile = (file: MessageFile): AgentTextMessageAttachment => ({
-  name: file.name, mimeType: file.mimeType, size: file.size, kind: file.mimeType.startsWith("image/") ? "image" : "file",
-  delivery: "reference", attachmentId: file.attachmentId, diskPath: messageFilePath(file),
-});
-
-/** Where a file stood in the text isn't kept, so they stand in front of it. */
-export function withFiles<M extends AgentMessage>(message: M, files: Files | undefined): M {
-  if (!files?.length || message.kind !== "text") return message;
-  const attachments = files.map(shownFile);
-  return { ...message, attachments, segments: [
-    ...attachments.map(file => ({ ...file, type: "attachment" as const })), ...(message.text ? [{ type: "text" as const, text: message.text }] : []),
-  ] };
+/** The operation that sent it. A shared Mac's history names no sender: a message of a paired device has that operation as its own id there. */
+export function messageSender(message: AgentMessage): string | undefined {
+  if (message.kind !== "text" || message.role !== "user") return undefined;
+  return (message as RemotePrompt).sender?.operationId ?? (message.attachments?.length && AttachmentIdSchema.safeParse(message.id).success ? message.id : undefined);
 }
-
-/** The operation that sent it. */
-export const messageSender = (message: AgentMessage) => message.kind === "text" && message.role === "user" ? (message as RemotePrompt).sender?.operationId : undefined;
 
 /** Which files each message came with, by the operation that sent it. That never changes, so a computer is asked once for each. */
 export class RemoteMessageFiles {

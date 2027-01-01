@@ -3,8 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { TERMINAL_PROMPT_MARK_COMMAND } from "@zeros/protocol/terminal-keyboard";
 import { zerosStateRoot } from "../db/paths";
-import { getLoginShellPath } from "../agents/adapters/shared/login-shell-path";
-import { stripEngineAuthorityEnv } from "../agents/adapters/shared/config-isolation";
+import { getLoginShellPath, LoginShellPathUnavailableError } from "../agents/adapters/shared/login-shell-path";
+import { ambientAgentEnv, stripEngineAuthorityEnv } from "../agents/adapters/shared/config-isolation";
+import { loginShellEnv } from "../env/login-shell-env";
 import { workspaceLinkEnv, workspaceScriptIdentity, type ScriptWorkspaceIdentity } from "../env/workspace-identity";
 import { pathFrontCommand, withoutZshFolder } from "../env/shell-path-front";
 import { gitShell } from "../host/system-git";
@@ -218,7 +219,12 @@ export function buildPtyEnv(opts?: {
       if (typeof v === "string") env[key] = v;
     }
   } else {
-    env = { ...src };
+    env = ambientAgentEnv();
+    // The Mac sidecar saves the user's value before enabling system trust for the engine.
+    if (src.NODE_USE_SYSTEM_CA !== undefined && env.NODE_USE_SYSTEM_CA === undefined) {
+      const userValue = loginShellEnv().NODE_USE_SYSTEM_CA;
+      if (userValue !== undefined) env.NODE_USE_SYSTEM_CA = userValue;
+    }
   }
   // Detect the launcher from the original environment: the remote allowlist has already removed its markers.
   pruneLauncherScriptEnv(env, src);
@@ -300,13 +306,16 @@ export async function buildRunCommandEnv(ctx: {
   /** Receives a one-line message for the Run tab, such as a blocked .envrc. */
   onNotice?: (text: string) => void;
 }): Promise<Record<string, string>> {
-  let env = buildPtyEnv({ cwd: ctx.cwd, workspaceId: ctx.workspaceId, workspace: ctx.workspace });
+  let loginPath: string | undefined;
   try {
-    const loginPath = sanitizeProbedPath(await getLoginShellPath());
-    if (loginPath) env.PATH = loginPath;
-  } catch {
+    loginPath = sanitizeProbedPath(await getLoginShellPath());
+  } catch (error) {
+    if (error instanceof LoginShellPathUnavailableError) throw error;
     /* keep the inherited PATH — the interactive login shell still fixes it */
   }
+  // The same shell refresh also supplies the user's certificate preference.
+  let env = buildPtyEnv({ cwd: ctx.cwd, workspaceId: ctx.workspaceId, workspace: ctx.workspace });
+  if (loginPath) env.PATH = loginPath;
   // A one-shot shell never reaches a prompt, so direnv's hook cannot load the workspace .envrc.
   const direnv = await loadDirenv(ctx.cwd, env);
   if (direnv.kind === "blocked") ctx.onNotice?.(DIRENV_BLOCKED_NOTICE);

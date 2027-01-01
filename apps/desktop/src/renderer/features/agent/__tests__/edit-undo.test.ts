@@ -2,10 +2,13 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { BLANK, useSessionsStore } from "../sessions-store";
 import { offerEditUndo } from "../edit-undo";
 
-const { toast, undo } = vi.hoisted(() => ({
+const { toast, undo, discard, refresh } = vi.hoisted(() => ({
+  discard: vi.fn(), refresh: vi.fn(),
   toast: { success: vi.fn(), error: vi.fn(), dismiss: vi.fn() }, undo: vi.fn(),
 }));
 vi.mock("@/renderer/shared/ui/primitives/elements", () => ({ toast }));
+vi.mock("@/renderer/shell/workbench/tabs/code-editor/draft-journal", () => ({ forgetEditorDraft: discard }));
+vi.mock("@/renderer/shell/use-git-refresh-key", () => ({ triggerGitRefresh: refresh }));
 vi.mock("@/renderer/platform/turns", () => ({ turnUndoReset: undo }));
 vi.mock("@/renderer/state/read-caches", () => ({ invalidateTurnRows: vi.fn() }));
 
@@ -29,7 +32,10 @@ it.each(["removed", "answer", "other", "workspace"])("retires the action after %
 });
 
 it("accepts one click, hydrates the restored chat and confirms it", async () => {
-  undo.mockResolvedValueOnce({ restored: [], transcriptRestored: true });
+  undo.mockResolvedValueOnce({
+    restored: [{ path: "a", result: "restored" }, { path: "b", result: "merged" }, { path: "c", result: "deleted" }],
+    transcriptRestored: true,
+  });
   const hydrate = vi.fn();
   offerEditUndo("chat", "/repo", "reset", "edit", 2, hydrate);
   const [label, { action }] = toast.success.mock.calls[0];
@@ -37,6 +43,8 @@ it("accepts one click, hydrates the restored chat and confirms it", async () => 
   action.onClick(); action.onClick();
   await vi.waitFor(() => expect(hydrate).toHaveBeenCalledOnce());
   expect(undo).toHaveBeenCalledOnce();
+  expect(discard).not.toHaveBeenCalled();
+  expect(refresh).toHaveBeenCalledExactlyOnceWith("/repo");
   expect(toast.success.mock.calls[1][0]).toBe("2 later messages are back");
 });
 

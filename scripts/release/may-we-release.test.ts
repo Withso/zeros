@@ -40,7 +40,7 @@ function fixture() {
   for (const row of runs) replies[`/actions/workflows/${row.path.split("/").at(-1)}/runs?head_sha=${sha}&per_page=100`] =
     { total_count: 1, workflow_runs: [row] };
   for (const status of ["waiting", "requested", "pending", "in_progress", "queued"])
-    for (const file of ["release-alpha.yml", "release.yml", "release-promote.yml", "runtime-release.yml", "controlled-cutover.yml", "relay-production.yml"])
+    for (const file of ["release-alpha.yml", "release.yml", "runtime-release.yml", "controlled-cutover.yml", "relay-production.yml"])
       replies[`/actions/workflows/${file}/runs?status=${status}&per_page=100`] = { total_count: 0, workflow_runs: [] };
 
   const receipt = { release: identityPin(alpha).release!, fingerprint: "1".repeat(64) };
@@ -111,11 +111,19 @@ test("a failed rerun of the selected Alpha commit still blocks", async () => {
     workflow_runs: [run, { ...run, run_attempt: 2, conclusion: "failure" }] };
   expect((await f.check()).text).toMatch(/Release \(alpha\).*latest attempt \(2\)[\s\S]*\nNO$/);
 });
-test("the newest matching Preflight overrides a previous success", async () => {
+test.each(["failure", "timed_out", "startup_failure", "action_required"])("reports the newest Preflight %s in the first lines", async conclusion => {
+  const outcome = conclusion === "failure" ? "failed" : conclusion;
   const f = fixture();
   f.replies[`/actions/workflows/preflight.yml/runs?head_sha=${sha}&per_page=100`] = { total_count: 2,
-    workflow_runs: [f.preflight, { ...f.preflight, id: 15, conclusion: "failure" }] };
-  expect((await f.check()).text).toMatch(/Preflight.*15[\s\S]*\nNO$/);
+    workflow_runs: [f.preflight, { ...f.preflight, id: 15, conclusion }] };
+  const report = await f.check();
+  expect(report.text.split("\n").slice(0, 3).join("\n")).toMatch(new RegExp(`Preflight.*15.*${outcome}.*13`));
+  expect(report.text).toMatch(/\nYES$/);
+  f.preflight.conclusion = "failure";
+  const stopped = await f.check();
+  expect(stopped.text.split("\n")[0]).toContain(outcome);
+  expect(stopped.text).toMatch(/^The newest Preflight run 15[\s\S]*\nNO$/);
+  expect(stopped.text.match(/Preflight/g)).toHaveLength(1);
 });
 test("unavailable proof fails closed and does not print upstream errors", async () => {
   const f = fixture();
@@ -174,9 +182,9 @@ test("a queue that disagrees three times stays unreadable", async () => {
 });
 test("an incomplete status page and a waiting release both fail closed", async () => {
   const f = fixture();
-  const pending = { total_count: 1, workflow_runs: [{ id: 9, path: ".github/workflows/release-promote.yml", status: "waiting" }] };
-  f.replies["/actions/workflows/release-promote.yml/runs?status=waiting&per_page=100"] = pending;
-  expect((await f.check()).text).toMatch(/release-promote.yml[\s\S]*\nNO$/);
+  const pending = { total_count: 1, workflow_runs: [{ id: 9, path: ".github/workflows/release.yml", status: "waiting" }] };
+  f.replies["/actions/workflows/release.yml/runs?status=waiting&per_page=100"] = pending;
+  expect((await f.check()).text).toMatch(/release\.yml[\s\S]*\nNO$/);
   pending.workflow_runs = [];
   expect((await f.check()).text).toMatch(/couldn't be read[\s\S]*\nNO$/);
 });

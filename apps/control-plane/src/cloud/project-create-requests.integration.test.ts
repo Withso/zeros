@@ -3,11 +3,16 @@
 // recent verification (the Create page's warm), before and after.
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { grantTestPro } from "../test-pro.js";
 import { CloudV2Store } from "./store.js";
+import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
+import { CloudProjects } from "./projects.js";
+import { CloudRepositoryLevels } from "./repository-levels.js";
 import { createCloudGithubServices } from "./github-composition.js";
+import { PostgresGithubVerificationStore } from "./github-verification-store.js";
+import { CloudV2SourceAuthority } from "./source-authority.js";
 
 const d = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const ids = (count: number) => Array.from({ length: count }, (_, index) => String(500 + index));
@@ -135,7 +140,7 @@ d("a project create's GitHub checks", () => {
     await pool.query(`UPDATE cloud_github_source_verifications SET verified_at=NULL, failure_code='github_repository_access_required', failure_status=403,
       retry_at=clock_timestamp()+interval '10 minutes' WHERE repository_id=501`);
     await expect((await services()).projectAccess(org, user, project(3))).rejects.toMatchObject({ status: 403,
-      message: expect.stringContaining("example/r501") });
+      details: { repository: "example/r501" }, message: expect.stringContaining("example/r501") });
     // A new connection is checked afresh: GitHub denies one repository now.
     denied.add("502");
     const github = await services(), scope = { organizationId: org, userId: user };
@@ -148,7 +153,201 @@ d("a project create's GitHub checks", () => {
 
   it("names a missing base branch and its repository", async () => {
     const repositories = project(2).map((entry, index) => index === 1 ? { ...entry, baseBranch: "gone" } : entry);
-    await expect((await services()).projectAccess(org, user, repositories)).rejects.toMatchObject({ code: "repository_branch_not_found",
-      message: "Branch gone does not exist in example/r501." });
+    await expect((await services()).projectAccess(org, user, repositories, true)).rejects.toMatchObject({ code: "repository_branch_not_found",
+      status: 404, message: "Branch gone does not exist in example/r501.", details: { repository: "example/r501", branch: "gone" } });
+  });
+});
+
+d("public project creation replies", () => {
+  let pool: pg.Pool, f: ExecutionFixture;
+  beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8 }); });
+  afterEach(async () => { vi.restoreAllMocks(); await f.close(); vi.unstubAllGlobals(); });
+  afterAll(() => pool.end());
+
+  const repositories = [{ repository: "example/project", repositoryId: "42", fetchSubmodules: true },
+    { repository: "example/snapshot", repositoryId: "43" }];
+  async function prepare(libResponse?: () => Response) {
+    f = await executionFixture(pool, { readyCopies: true });
+    const { creator, organizationId } = f;
+    creator.authentication.clientKind = "ios";
+    const fetch = f.fetcher.getMockImplementation()!;
+    f.fetcher.mockImplementation(async (value, init) => {
+      const path = new URL(String(value)).pathname;
+      if (path.endsWith("/branches/main")) return Response.json({ commit: { sha: sha("42") } });
+      if (path === "/repositories/42/contents/.gitmodules") {
+        const file = '[submodule "lib"]\npath = lib\nurl = ../lib\n[submodule "other"]\npath = other\n';
+        return Response.json({ type: "file", size: file.length, encoding: "base64", content: Buffer.from(file).toString("base64") });
+      }
+      if (path === "/repositories/42/contents/lib") return Response.json({ type: "submodule", sha: sha("50"), path: "lib" });
+      if (path === "/repos/example/lib" && libResponse) return libResponse();
+      if (path.includes("/branches/") || path === "/repos/example/lib") return Response.json({ message: "Not found" }, { status: 404 });
+      return fetch(value, init);
+    });
+    await new CloudRepositoryLevels(pool).connect(organizationId, creator.id, { installationId: 80, accountLogin: "example", level: "organization" });
+    const projects = new CloudProjects(pool);
+    const project = await projects.create(organizationId, creator.id, { name: "Example", level: "organization", repositories });
+    return { projects, organizationId, projectId: project.id };
+  }
+
+  it.each(["ios", "android", "desktop", "web"] as const)("returns the compatible missing second branch error for %s", async kind => {
+    const { organizationId, projectId } = await prepare();
+    const body = { organizationId, projectId, repositories: [{ repository: "Example/Snapshot", baseBranch: "release/gone" }] };
+    f.creator.authentication.clientKind = kind;
+    const phone = kind === "ios" || kind === "android";
+    const missing = await f.call("/v1/cloud-v2/workspaces", "POST", body, f.creator,
+      { "X-Zeros-Client": phone ? "desktop/stable/1" : "ios/stable/1" });
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({ error: { code: "repository_branch_not_found",
+      message: "Branch release/gone does not exist in example/snapshot.",
+      ...(phone && { details: { repository: "example/snapshot", branch: "release/gone" } }) } });
+
+    f.viewer.authentication.clientKind = kind;
+    f.denied.add(`${f.viewer.id}:43`);
+    const denied = await f.call("/v1/cloud-v2/workspaces", "POST", body, f.viewer);
+    expect(denied.status).toBe(404);
+    expect((await denied.json()).error.details).toEqual({ repository: "example/snapshot" });
+  });
+
+  it.each(["claiming", "reading", "committing"])("keeps a named denial when its notification reaches a sibling still %s", async stage => {
+    const { organizationId, projectId } = await prepare();
+    const viewer = f.viewer;
+    viewer.authentication.clientKind = "web";
+    f.denied.add(`${viewer.id}:43`);
+    const sibling = Promise.withResolvers<void>(), notified = Promise.withResolvers<void>();
+    const invalidate = CloudV2SourceAuthority.prototype.invalidate;
+    vi.spyOn(CloudV2SourceAuthority.prototype, "invalidate").mockImplementation(function (this: CloudV2SourceAuthority, ...args) {
+      invalidate.apply(this, args);
+      if (args[0]?.organizationId === organizationId && args[0].userId === viewer.id) notified.resolve();
+    });
+    const claim = PostgresGithubVerificationStore.prototype.backoffThenClaim;
+    vi.spyOn(PostgresGithubVerificationStore.prototype, "backoffThenClaim").mockImplementation(async function (this: PostgresGithubVerificationStore, ...args) {
+      const result = await claim.apply(this, args);
+      if (stage === "claiming" && args[0].userId === viewer.id && args[0].repositoryId === "42") {
+        sibling.resolve();
+        await notified.promise;
+      }
+      return result;
+    });
+    const fetch = f.fetcher.getMockImplementation()!;
+    f.fetcher.mockImplementation(async (value, init) => {
+      if (stage === "reading" && new URL(String(value)).pathname === "/repositories/42") {
+        sibling.resolve();
+        await notified.promise;
+      }
+      return fetch(value, init);
+    });
+    const finish = PostgresGithubVerificationStore.prototype.finish;
+    vi.spyOn(PostgresGithubVerificationStore.prototype, "finish").mockImplementation(async function (this: PostgresGithubVerificationStore, ...args) {
+      const [scope] = args;
+      if (scope.userId !== viewer.id) return finish.apply(this, args);
+      if (scope.repositoryId === "43") await sibling.promise;
+      const result = await finish.apply(this, args);
+      if (scope.repositoryId === "42") sibling.resolve();
+      // Hold the actual transaction result until the LISTEN connection has processed its commit.
+      await notified.promise;
+      return result;
+    });
+
+    const response = await f.call("/v1/cloud-v2/workspaces", "POST", { organizationId, projectId }, viewer);
+    const answer = await response.json();
+    expect.soft({ status: response.status, error: answer.error }).toEqual({ status: 404, error: {
+      code: "github_repository_unavailable", details: { repository: "example/snapshot" },
+      message: "You can't read example/snapshot on GitHub, so this workspace can't be created. Ask for access or remove it from the project." } });
+    const rows = await pool.query(`SELECT repository_id::text AS id, failure_code, failure_status, claim_id FROM cloud_github_source_verifications
+      WHERE org_id=$1 AND owner_user_id=$2 ORDER BY repository_id`, [organizationId, viewer.id]);
+    expect(rows.rows).toEqual([
+      { id: "42", failure_code: null, failure_status: null, claim_id: null },
+      { id: "43", failure_code: "github_repository_unavailable", failure_status: 404, claim_id: null },
+    ]);
+  });
+
+  it("does not pass a delayed denial to a replacement connection sharing the same revision", async () => {
+    const { organizationId, projectId } = await prepare();
+    const { viewer } = f, scope = { organizationId, userId: viewer.id };
+    f.denied.add(`${viewer.id}:43`);
+    const connections = f.github.connections.store, original = await connections.fingerprint(scope);
+    const notices: (() => void)[] = [];
+    const ready = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    const invalidate = CloudV2SourceAuthority.prototype.invalidate;
+    vi.spyOn(CloudV2SourceAuthority.prototype, "invalidate").mockImplementation(function (this: CloudV2SourceAuthority, ...args) {
+      if (args[0]?.organizationId !== organizationId || args[0].userId !== viewer.id) return invalidate.apply(this, args);
+      notices.push(() => invalidate.apply(this, args));
+      if (notices.length === 2) ready.resolve();
+    });
+    const store = PostgresGithubVerificationStore.prototype, finish = store.finish, read = store.read;
+    const committed = Promise.withResolvers<void>(), reading = Promise.withResolvers<void>();
+    vi.spyOn(store, "finish").mockImplementation(async function (this: PostgresGithubVerificationStore, ...args) {
+      const result = await finish.apply(this, args);
+      if (args[0].repositoryId === "43") {
+        committed.resolve();
+        await resume.promise;
+      }
+      return result;
+    });
+    const reads = new Set<string>();
+    vi.spyOn(store, "read").mockImplementation(async function (this: PostgresGithubVerificationStore, ...args) {
+      const result = await read.apply(this, args);
+      if (args[0].fingerprint !== original) {
+        reads.add(args[0].repositoryId);
+        if (reads.size === 2) reading.resolve();
+        await resume.promise;
+      }
+      return result;
+    });
+    const create = () => f.call("/v1/cloud-v2/workspaces", "POST", { organizationId, projectId }, viewer);
+    const first = create();
+    await committed.promise;
+    await connections.save(scope, original, { id: "12", login: "fixture" },
+      { method: "pat", accessToken: "synthetic-replacement", expiresAt: null });
+    const second = create();
+    await Promise.all([ready.promise, reading.promise]);
+    // Apply the committed denial then the login notice before either request resumes.
+    for (const deliver of notices) deliver();
+    resume.resolve();
+    for (const response of await Promise.all([second, first])) {
+      const { error } = await response.json();
+      expect.soft([response.status, error.code, error.details]).toEqual([409, "github_authorization_changed", undefined]);
+    }
+  });
+
+  it.each([
+    ["archived public repository", () => Response.json({ id: 50, name: "lib", owner: { login: "example" },
+      default_branch: "main", private: false, archived: true, permissions: { pull: true } })],
+    ["SSO required", () => Response.json({}, { status: 403, headers: { "x-github-sso": "required" } })],
+    ["rate limit", () => Response.json({}, { status: 403, headers: { "x-ratelimit-remaining": "0" } })],
+  ] as const)("keeps the notice without a count for a lookup by name with %s", async (_, response) => {
+    const { organizationId, projectId } = await prepare(response);
+    const post = () => f.call("/v1/cloud-v2/workspaces", "POST", { organizationId, projectId },
+      f.creator, { "Idempotency-Key": "unverified" });
+    const first = await post();
+    expect(first.status).toBe(201);
+    const original = await first.json();
+    expect(original.submoduleNotice).toBe("Some submodules weren't fetched: lib (no access), other (no url in .gitmodules).");
+    expect(await (await post()).json()).toEqual(original);
+    expect(original).not.toHaveProperty("unreadableSubmoduleCount");
+  });
+
+  it("replays the saved skip count after project settings change and accepts older receipts without it", async () => {
+    const { projects, organizationId, projectId } = await prepare();
+    const post = (extra = {}) => f.call("/v1/cloud-v2/workspaces", "POST", { organizationId, projectId, ...extra },
+      f.creator, { "Idempotency-Key": "same-create" });
+    const first = await post();
+    const original = await first.json();
+    expect(first.status).toBe(201);
+    expect(original).toMatchObject({ unreadableSubmoduleCount: 1,
+      submoduleNotice: "Some submodules weren't fetched: lib (no access), other (no url in .gitmodules)." });
+    await projects.update(organizationId, f.creator.id, projectId, { repositories: repositories.map(entry => ({ ...entry, fetchSubmodules: false })) });
+    f.creator.authentication.clientKind = "android";
+    const replay = await post();
+    expect(replay.status).toBe(201);
+    expect(await replay.json()).toEqual(original);
+    f.creator.authentication.clientKind = "desktop";
+    expect(await (await post()).json()).toEqual({ workspace: original.workspace, submoduleNotice: original.submoduleNotice });
+    f.creator.authentication.clientKind = "ios";
+    expect(await (await post()).json()).toEqual(original);
+    expect((await post({ name: "Different" })).status).toBe(409);
+
+    await pool.query("UPDATE cloud_v2_create_requests SET response=response-'unreadableSubmoduleCount' WHERE workspace_id=$1", [original.workspace.id]);
+    expect(await (await post()).json()).toEqual({ workspace: original.workspace, submoduleNotice: original.submoduleNotice });
   });
 });

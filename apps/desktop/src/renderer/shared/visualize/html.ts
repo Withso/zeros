@@ -2,32 +2,31 @@ import type { Visualization } from "@zeros/protocol/visualize";
 import base from "../../../../../../styles/tokens/base.tokens.json";
 import light from "../../../../../../styles/tokens/light.tokens.json";
 import styles from "./kit.css?raw";
+import diagramTheme from "./diagram-theme.js?raw";
 import kit from "./kit.js?raw";
 import charts from "./charts.js?raw";
 import geist from "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?inline";
 import echartsLicense from "../../../../../../node_modules/echarts/LICENSE?raw";
 import echartsNotice from "../../../../../../node_modules/echarts/NOTICE?raw";
 import mermaidLicense from "../../../../../../node_modules/mermaid/LICENSE?raw";
+import { visualColors } from "./colors";
 
-const colors = [
-  "bg1", "bg1-raised", "bg2", "bg2-hover", "border1", "border3", "fg1", "fg2", "fg3",
-  "accent", "accent-text", "accent-bg", "green-text", "violet-text", "orange-text", "red-text", "yellow-text",
-] as const;
+export { liveColors } from "./colors";
 
 function palette(tokens: typeof base.tokens | typeof light.tokens) {
-  return colors.map(name => {
+  return visualColors.map(name => {
     const { colorSpace, components } = tokens[name].$value;
     const [hue, saturation, lightness] = components;
     return `--${name}:${colorSpace}(${hue} ${saturation}% ${lightness}%);`;
   }).join("");
 }
 
-export function liveColors(root: CSSStyleDeclaration) {
-  return Object.fromEntries(colors.map(name => [name, root.getPropertyValue("--" + name)]));
-}
+export const face = '@font-face{font-family:"Geist Variable";font-weight:100 900;font-display:block;src:url(' + geist + ') format("woff2")}';
+export const defaults = face + ':root[data-theme="dark"]{' + palette(base.tokens) + '} :root[data-theme="light"]{' + palette(light.tokens) + '}';
 
-const face = '@font-face{font-family:"Geist Variable";font-weight:100 900;font-display:block;src:url(' + geist + ') format("woff2")}';
-const defaults = face + ':root[data-theme="dark"]{' + palette(base.tokens) + '} :root[data-theme="light"]{' + palette(light.tokens) + '}';
+export function nonceScript(nonce: string, source: string) {
+  return '<script nonce="' + nonce + '">' + source.replace(/<\/script/gi, "<\\/script") + '</script>';
+}
 
 export async function visualizationHtml(doc: Visualization, embedded = false, viewState: unknown = null) {
   const [chartLibrary, diagramLibrary] = await Promise.all([
@@ -36,7 +35,7 @@ export async function visualizationHtml(doc: Visualization, embedded = false, vi
   ]);
   // The snapshot is data. Only bundled kit code receives the execution nonce.
   const nonce = crypto.randomUUID();
-  const script = (source: string) => source && '<script nonce="' + nonce + '">' + source.replace(/<\/script/gi, "<\\/script") + '</script>';
+  const script = (source: string) => source && nonceScript(nonce, source);
   const snapshot = JSON.stringify(doc).replaceAll("<", "\\u003c");
   const view = JSON.stringify(viewState).replaceAll("<", "\\u003c");
   const notices = [chartLibrary && echartsLicense, chartLibrary && echartsNotice, diagramLibrary && mermaidLicense]
@@ -50,7 +49,7 @@ export async function visualizationHtml(doc: Visualization, embedded = false, vi
 <script type="application/json" id="snapshot">${snapshot}</script>
 <script type="application/json" id="view">${view}</script>
 <pre hidden>${notices}</pre>
-${script(chartLibrary)}${script(diagramLibrary)}${script(chartLibrary ? charts : "")}${script(kit)}</body></html>`;
+${script(chartLibrary)}${script(diagramLibrary)}${script(diagramLibrary && diagramTheme)}${script(chartLibrary ? charts : "")}${script(kit)}</body></html>`;
 }
 
 // An artifact owns its design: nothing here passes Zeros appearance to it.

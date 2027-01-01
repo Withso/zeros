@@ -67,6 +67,7 @@ import build.zeros.design.ZerosMenuRole
 import build.zeros.design.ZerosPill
 import build.zeros.design.ZerosQuiet
 import build.zeros.design.ZerosTopBar
+import build.zeros.home.create.NewSessions
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
@@ -137,6 +138,8 @@ public fun HomeScreens(
     clock: () -> ZonedDateTime = ZonedDateTime::now,
     /** Workspaces that something outside of these screens opens. */
     visits: Flow<WorkspaceAddress> = emptyFlow(),
+    sessions: NewSessions? = null,
+    organizationHome: build.zeros.core.home.OrganizationHome? = null,
     /** An open workspace, by its ID, with the way back. Null as long as the app can't open one. */
     workspace: (@Composable (id: String, onBack: () -> Unit) -> Unit)? = null,
 ) {
@@ -228,6 +231,8 @@ public fun HomeScreens(
                             InsideScreens(
                                 place = place,
                                 page = page,
+                                editor = sessions?.current?.takeIf { it.id == place.organization.id },
+                                home = organizationHome,
                                 onPage = { page = it },
                                 takesBack = !isMenuOpen && front == Front.Lists,
                                 connection = connection,
@@ -292,7 +297,7 @@ public fun HomeScreens(
     }
 }
 
-internal enum class Page { Home, Search, Reorder }
+internal enum class Page { Home, Search, Reorder, Create }
 
 /** What covers the whole screen. */
 private sealed interface Front {

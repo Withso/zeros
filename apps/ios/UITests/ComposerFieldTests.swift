@@ -39,7 +39,15 @@ final class ComposerFieldTests: SessionAsksCase {
         let app = planning()
         press(app.buttons["composer-add"])
         press(app.buttons["Another chat"])
-        press(app.buttons["chat-chat-2"].firstMatch)
+        let chat = app.buttons["chat-chat-2"].firstMatch
+        let heading = words(app, "This workspace")
+        XCTAssertTrue(heading.waitForExistence(timeout: 10))
+        waitUntilStill(heading)
+        let search = app.searchFields.firstMatch
+        XCTAssertEqual(heading.frame.midY - search.frame.midY, 71, accuracy: 5)
+        press(chat)
+        XCTAssertTrue(chat.isSelected)
+        shoot(app, "add-chat", settled: chat)
         press(app.buttons["chats-done"])
         let tile = element(app, "composer-tile")
         XCTAssertTrue(tile.waitForExistence(timeout: 10))
@@ -145,6 +153,6 @@ final class ComposerFieldTests: SessionAsksCase {
         XCTAssertGreaterThan(right, middle)
         XCTAssertLessThan(max(middle - left, right - middle), radius * 4 / 5)
         press(more)
-        XCTAssertTrue(app.buttons["Allow for this chat"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Allow all commands in this chat"].waitForExistence(timeout: 5))
     }
 }

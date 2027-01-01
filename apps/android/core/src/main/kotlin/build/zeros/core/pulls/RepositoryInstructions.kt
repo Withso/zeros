@@ -22,6 +22,9 @@ public class RepositoryInstructions(
     private val reading = Mutex()
     private var known: RepositoryPrompts? = null
 
+    public fun forRepository(name: String): RepositoryInstructions =
+        if (name.equals(repository, true)) this else RepositoryInstructions(organizationId, name, client)
+
     public suspend fun createPullRequest(): String? = prompts()?.createPullRequest.written
 
     public suspend fun resolveConflicts(): String? = prompts()?.resolveConflicts.written

@@ -15,6 +15,7 @@ import {
 } from "../features/settings/settings-section-availability";
 import type { Project } from "../state/projects-store";
 import type { OwnSection } from "../state/sidebar-sections";
+import { parsePrSearch, workspaceMatchesPr } from "./pr/pr-url-match";
 import { projectDisplayName } from "../state/project-identity";
 import type { ShortcutId } from "../../../shared/shortcut-table";
 import { shortcutText } from "../state/shortcuts";
@@ -33,6 +34,7 @@ import { workspaceNumberName } from "../shared/lib/workspace-name";
 import { branchDisplayName } from "../shared/lib/branch-name";
 import { searchWorkspaceFiles } from "./workbench/quick-open";
 import { textSearchObstacle } from "./file-search/text-search-obstacle";
+import { AUTO_FIX_WORDS } from "../../../shared/auto-fix";
 import { GIT_SHORTCUTS, type GitShortcut } from "./pr/git-shortcuts";
 import type { DesignPaletteEntry, DesignPaletteIcon } from "../features/design-workspace/state/design-palette-source";
 
@@ -117,6 +119,8 @@ export interface PaletteCapabilities {
   gitPull: boolean;
   gitMerge: boolean;
   gitFixChecks: boolean;
+  turnOnAutoFix: boolean;
+  turnOffAutoFix: boolean;
   gitOpenOnGithub: boolean;
   gitShowUncommitted: boolean;
   archive: boolean;
@@ -148,6 +152,8 @@ export function paletteCapabilities(input: {
   sidebar?: boolean;
   /** Git steps the side panel's PR row and Changes can take (git-shortcuts.ts). */
   gitShortcuts?: ReadonlySet<GitShortcut>;
+  /** Auto-fix for the workspace's open pull request; absent where it doesn't exist. */
+  autoFix?: "on" | "off" | null;
   /** The workspace's own manage right (cloud Team sharing); absent counts as yes. */
   canManage?: boolean;
   /** Another computer can archive its workspace now, and this person may. */
@@ -199,6 +205,8 @@ export function paletteCapabilities(input: {
     gitPull: git("pull"),
     gitMerge: git("merge"),
     gitFixChecks: git("fix-checks"),
+    turnOnAutoFix: codeWorkspace && input.autoFix === "off",
+    turnOffAutoFix: codeWorkspace && input.autoFix === "on",
     gitOpenOnGithub: git("open-on-github"),
     gitShowUncommitted: git("show-uncommitted"),
     // The right-click menu's rules: the folder row has nothing to archive.
@@ -480,6 +488,22 @@ const ACTIONS = [
     shortcutId: "git-fix-checks",
     when: "gitFixChecks",
     keywords: ["ci", "failing", "errors", "tests"],
+  },
+  {
+    id: "auto-fix-on",
+    label: AUTO_FIX_WORDS.turnOn,
+    group: "Git",
+    icon: "review",
+    when: "turnOnAutoFix",
+    keywords: ["ci", "failing", "checks", "tests"],
+  },
+  {
+    id: "auto-fix-off",
+    label: AUTO_FIX_WORDS.turnOff,
+    group: "Git",
+    icon: "review",
+    when: "turnOffAutoFix",
+    keywords: ["ci", "failing", "checks", "tests"],
   },
   {
     id: "git-open-on-github",
@@ -1299,6 +1323,7 @@ export function selectPaletteEntries(
   category: PaletteCategory,
   query: string,
 ): PaletteEntry[] {
+  const pr = parsePrSearch(query);
   const words = foldSearchText(query).split(/\s+/).filter(Boolean);
   const phrase = words.join(" ");
   const searching = words.length > 0;
@@ -1322,6 +1347,11 @@ export function selectPaletteEntries(
   for (const entry of entries) {
     if (!everywhere && entry.category !== category) continue;
     if (!searching && (entry.searchOnly || (everywhere && entry.category === "design"))) continue;
+    if (pr && entry.target.type === "workspace") {
+      if (workspaceMatchesPr(pr, entry.target.workspace, entry.workspace?.project?.originUrl))
+        matches.push({ entry, index: matches.length, rank: -1 });
+      continue;
+    }
     let rank = !searching
       ? 0
       : entry.matched

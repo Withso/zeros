@@ -1,3 +1,4 @@
+import { setDrivePlatform } from "./drive-platform";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -34,7 +35,7 @@ function project(folder: string, originUrl: string | null = null) {
 }
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "zeros-drive-"));
-  vi.stubEnv("ZEROS_DRIVE_ENABLED", "1");
+  setDrivePlatform("darwin");
   vi.stubEnv("ZEROS_DATA_DIR", root);
   setZerosDbPathForTesting(join(root, "zeros.db"));
 });
@@ -57,12 +58,19 @@ it("keeps both authors' actual saves when two appends race", async () => {
   expect(String(await store.read(b.second_parent_id!))).toBe("start\nb\n");
 });
 
-it.each([
-  ["0", undefined],
-  ["true", undefined],
-  ["1", "host"],
-])("does nothing with switch %s and host %s", (flag, host) => {
+it.each(["0", "1", undefined])("opens Personal Drive on Mac despite a legacy switch of %s", async flag => {
   vi.stubEnv("ZEROS_DRIVE_ENABLED", flag);
+  expect(openDriveStore()).not.toBeNull();
+  expect(process.env.ZEROS_DRIVE_ENABLED).toBe(flag);
+});
+
+it.each([
+  ["linux", undefined],
+  ["win32", undefined],
+  ["darwin", "host"],
+] as const)("keeps Drive closed on %s with host %s despite old settings", (platform, host) => {
+  setDrivePlatform(platform);
+  vi.stubEnv("ZEROS_DRIVE_ENABLED", "1");
   vi.stubEnv("ZEROS_HOST_PROFILE", host);
   const db = openZerosDb();
   expect(openDriveStore()).toBeNull();

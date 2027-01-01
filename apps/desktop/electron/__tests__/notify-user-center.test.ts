@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { NotifyUserCenter, type NotifyUserArrival } from "../notify-user/center";
 
 const arrival: NotifyUserArrival = { notificationId: "0f0e0d0c-0b0a-4908-8706-050403020100", workspaceId: "11111111-1111-4111-8111-111111111111",
@@ -58,4 +58,24 @@ describe("NotifyUserCenter", () => {
     f.center.receive("app", { ...arrival, kind: "blocked" });
     expect(f.shown[0]!.body).toBe("Has a question");
   });
+});
+
+it("a brief visit never counts, and unrelated view changes never restart a continuous visit", () => {
+  vi.useFakeTimers();
+  try {
+    const dismiss = vi.fn();
+    const center = new NotifyUserCenter({ now: Date.now, focused: () => true, show: vi.fn(), attention: vi.fn(), dismiss });
+    center.setChatsInView(["a", "b"]);
+    vi.advanceTimersByTime(400);
+    center.setChatsInView(["b"]);
+    center.setChatsInView(["a", "b"]);
+    vi.advanceTimersByTime(100);
+    expect(dismiss.mock.calls).toEqual([["b"]]);
+    vi.advanceTimersByTime(399);
+    expect(dismiss).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    center.setChatsInView(["a", "b"]);
+    vi.advanceTimersByTime(500);
+    expect(dismiss.mock.calls).toEqual([["b"], ["a"]]);
+  } finally { vi.useRealTimers(); }
 });

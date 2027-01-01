@@ -23,6 +23,7 @@ async function fixture(wrap?: (run: CommandRunner) => CommandRunner) {
   workers.push(worker);
   worker.start();
   const heartbeat = intervals.mock.calls.find(([, delay]) => delay === 55_000)![0] as () => void;
+  const minuteCheck = intervals.mock.calls.find(([, delay]) => delay === 60_000)![0] as () => void;
   await relay.receive({ ...config, workspace: files.scope.workspace });
   await relay.receive({ t: "open", clientId: CLIENT_A });
   const idle = () => relay.frames.filter(frame => frame.t === "idle").at(-1);
@@ -32,7 +33,7 @@ async function fixture(wrap?: (run: CommandRunner) => CommandRunner) {
     return relay.response(request.id);
   }
   expect(idle()).toEqual({ t: "idle", idle: true });
-  return { ...files, relay, worker, heartbeat, idle, op };
+  return { ...files, relay, worker, heartbeat, minuteCheck, idle, op };
 }
 
 it("does not classify a Files save as agent work before returning the successful write", async () => {
@@ -71,4 +72,27 @@ it("keeps runtime adoption fenced during a Git mutation without reporting agent 
   vi.setSystemTime(new Date("2026-11-03T00:12:00Z"));
   heartbeat();
   await expect.poll(idle).toEqual({ t: "idle", idle: true });
+});
+
+it("says within a minute that a step runs long, and that it's over", async () => {
+  let release!: () => void, entered = false;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  const { op, relay, minuteCheck } = await fixture(run => async (program, args, options) => {
+    if (program === "git" && args[0] === "add") { entered = true; await hold; }
+    return run(program, args, options);
+  });
+  const reports = () => relay.frames.flatMap(frame => frame.t === "idle" ? [frame.idle] : []);
+  minuteCheck();
+  expect(reports()).toEqual([true]);
+  const writing = op("git.stage", { paths: ["readme.txt"] });
+  try {
+    await expect.poll(() => entered).toBe(true);
+    expect(reports()).toEqual([true]);
+    minuteCheck();
+    await expect.poll(reports).toEqual([true, false]);
+    minuteCheck();
+    expect(reports()).toEqual([true, false]);
+  } finally { release(); await writing; }
+  minuteCheck();
+  await expect.poll(reports).toEqual([true, false, true]);
 });

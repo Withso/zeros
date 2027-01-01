@@ -55,6 +55,7 @@ import type {
   PrState,
 } from "./types";
 import { workspaceViewMode } from "./types";
+import { stopIndexRefreshes } from "./index-refresh";
 import { setManagedWorkspaceRootsForTesting } from "./workspace-ceiling";
 
 export const WORKSPACE_OWNERSHIP_META_KEY = "workspace.ownership.v1";
@@ -175,6 +176,7 @@ function open(): Database.Database {
 
 /** Close on app exit. Best-effort — closes the shared engine DB. */
 export function closeState(): void {
+  void stopIndexRefreshes();
   closeZerosDb();
 }
 
@@ -921,6 +923,21 @@ export function finishWorkspaceLifecycle(
   tx();
 }
 
+/** How many starts could not finish this operation. */
+export function workspaceRecoveryFailures(entry: WorkspaceLifecycleJournal): number {
+  const failures = entry.payload.recoveryFailures;
+  return typeof failures === "number" && Number.isSafeInteger(failures) && failures > 0 ? failures : 0;
+}
+
+/** Keeps that number with the operation's payload, which earlier versions carry along unread. */
+export function setWorkspaceRecoveryFailures(workspaceId: string, recoveryFailures: number): void {
+  const entry = getWorkspaceLifecycle(workspaceId);
+  if (!entry) return;
+  open()
+    .prepare(`UPDATE workspace_lifecycle_journal SET payload_json = ? WHERE workspace_id = ?`)
+    .run(JSON.stringify({ ...entry.payload, recoveryFailures }), workspaceId);
+}
+
 /** Used only when no destructive step occurred and abandoning the intent is
  * therefore safe (for example, snapshot creation succeeded but journaling did
  * not). */
@@ -972,6 +989,18 @@ export function coerceLifecycleStatus(raw: unknown): WorkspaceStatus {
 // that don't deserve their own column (e.g. setup-script paths, last
 // known model id, list of recently-touched paths).
 // ──────────────────────────────────────────────────────────
+
+// Older apps understand a null setup_state. Only the current checkout's
+// restore id may start setup from a restore notification.
+export const SETUP_RESTORE_KEY = "setup.restore.v1";
+
+export function recordSetupStart(workspaceId: string, save: () => void): void {
+  const db = open();
+  db.transaction(() => {
+    save();
+    db.prepare("DELETE FROM workspace_meta WHERE workspace_id = ? AND key = ?").run(workspaceId, SETUP_RESTORE_KEY);
+  })();
+}
 
 export function setWorkspaceMeta(
   workspaceId: string,

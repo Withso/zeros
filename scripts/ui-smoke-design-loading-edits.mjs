@@ -1,3 +1,4 @@
+import { expect } from "@playwright/test";
 import { editLayer, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 // A ready canvas can precede its Foundation projection. Hold that exact read
 // while the real inspector/keyboard handlers prepare edits and change selection.
@@ -7,12 +8,12 @@ export async function runDesignLoadingEditsSmoke({ page, waitFor, check }) {
     '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]',
   );
   const layers = page.locator("[data-design-sidebar-panel]");
-  const layout = page.locator("[data-design-layout-section]");
+  const layout = page.locator("[data-design-floating-panel][aria-label=Properties]");
   const heading = runtime.locator('[data-oid="home-heading"]');
   const copy = runtime.locator('[data-oid="home-copy"]');
-  const open = async () => {
+  const open = async (free = false) => {
     await page.goto(
-      `${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?coldFoundation`,
+      `${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?coldFoundation${free ? "&autoLayout" : ""}`,
       { waitUntil: "networkidle" },
     );
     await openLayersDrawer(page);
@@ -140,7 +141,15 @@ export async function runDesignLoadingEditsSmoke({ page, waitFor, check }) {
   );
 
   for (const mode of ["style", "nudge"]) {
-    await open();
+    // In-flow layers reorder on arrows. Nudge two freely placed layers instead.
+    await open(mode === "nudge");
+    const offsets = () => Promise.all([heading, copy].map((layer) =>
+      layer.evaluate((el) => el.getBoundingClientRect().left)));
+    const initial = await offsets();
+    const edited = async () => mode === "style"
+      ? (await Promise.all([heading, copy].map((layer) =>
+        layer.evaluate((el) => el.style.opacity)))).every((opacity) => opacity === "0.5")
+      : (await offsets()).every((x, i) => x === initial[i] + 1);
     await selectPair();
     if (mode === "style") {
       const opacity = page
@@ -152,28 +161,15 @@ export async function runDesignLoadingEditsSmoke({ page, waitFor, check }) {
       await page.getByLabel("Design canvas", { exact: true }).focus();
       await page.keyboard.press("ArrowRight");
     }
-    await waitFor(
-      async () =>
-        (await hasError()) ||
-        (await heading.evaluate(
-          (el, mode) =>
-            mode === "style"
-              ? el.style.opacity === "0.5"
-              : el.style.left !== "",
-          mode,
-        )),
-      `cold-foundation-${mode}-preview`,
-    );
+    await expect.poll(edited).toBe(true);
     check(
       `multi-layer ${mode} remains usable during a cold metadata read`,
       !(await hasError()),
     );
-    await editLayer(page, layers.locator('[data-design-layer-id="home-services"]'));
+    const other = mode === "style" ? "home-services" : "home-action";
+    await editLayer(page, layers.locator(`[data-design-layer-id="${other}"]`));
     await release();
-    await waitFor(
-      async () => (await transactions()).length === 1,
-      `cold-foundation-${mode}-committed`,
-    );
+    await expect.poll(transactions).toHaveLength(1);
     const [transaction] = await transactions();
     await settled(transaction);
     check(
@@ -186,18 +182,7 @@ export async function runDesignLoadingEditsSmoke({ page, waitFor, check }) {
     );
     check(
       `multi-layer ${mode} preserves both edits after persistence`,
-      (await heading.evaluate(
-        (el, mode) =>
-          mode === "style" ? el.style.opacity === "0.5" : el.style.left !== "",
-        mode,
-      )) &&
-        (await copy.evaluate(
-          (el, mode) =>
-            mode === "style"
-              ? el.style.opacity === "0.5"
-              : el.style.left !== "",
-          mode,
-        )),
+      await edited(),
     );
   }
 }

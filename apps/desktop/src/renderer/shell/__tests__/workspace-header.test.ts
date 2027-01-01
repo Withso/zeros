@@ -346,7 +346,7 @@ describe("Cloud workspace details", () => {
   it("shows where it runs, its status with Restart, and the VM's CPU, memory and disk", () => {
     const html = card({ resources });
     expect(text(html)).toEqual(["Fix login", "Environment", "Zeros Cloud", "Repository", "example/repo", "Created", "3d ago",
-      "Status", "Running", "Sleeps after 15 minutes without agent activity. Servers and terminals stop.",
+      "Status", "Running", "Sleeps after 5 minutes without activity. Waiting servers and terminals stop.",
       "CPU", "4 cores · 12% used", "Memory", "8 GB · 50% used", "Disk", "64 GB · 10% used", "Stop workspace"]);
     expect(html).toContain('aria-label="Restart workspace"');
   });
@@ -408,6 +408,7 @@ describe("Cloud workspace details", () => {
     expect(costRow()).toBeNull();
     expect(costRow({ totalUsd: 1.234, estimated: false })).toEqual(["Agent cost", "$1.23"]);
     expect(costRow({ totalUsd: 0.4, estimated: true })).toEqual(["Agent cost", "$0.40 · estimated"]);
+    expect(costRow({ totalUsd: 0.001, estimated: true })).toEqual(["Agent cost", "&lt;$0.01 · estimated"]);
     expect(costRow({ totalUsd: 0, estimated: false })).toEqual(["Agent cost", "$0.00"]);
   });
 

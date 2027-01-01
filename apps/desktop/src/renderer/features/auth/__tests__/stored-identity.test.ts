@@ -165,3 +165,27 @@ it("switches accounts through main and republishes the new identity", async () =
   await expect(auth.switchAccount("account-a")).resolves.toBe("unavailable");
   expect(auth.getStoredAuthUser()).toEqual(other);
 });
+
+it("opens sign-in without retiring saved presentation on an unreadable start", async () => {
+  const auth = await import("../auth-store");
+  const identity = vi.fn(), state = vi.fn();
+  auth.onStoredIdentityChange(identity);
+  auth.onAuthStateChange(state);
+  io.invoke.mockImplementation(async (_name, args) => args?.distinguishUnreadable ? "unreadable" : null);
+  expect(await auth.resync()).toBeNull();
+  expect(state).toHaveBeenCalledWith(null);
+  expect(identity).not.toHaveBeenCalled();
+  expect(auth.getStoredAuthUser()).toBeUndefined();
+  await signIn(auth, user, "restored");
+  expect(identity).toHaveBeenCalledExactlyOnceWith(user);
+});
+
+it("retains the verified account if the file goes offline during restore", async () => {
+  const auth = await import("../auth-store");
+  const identity = vi.fn();
+  auth.onStoredIdentityChange(identity);
+  io.invoke.mockResolvedValueOnce(user).mockResolvedValueOnce({ access_token: null }).mockResolvedValueOnce("unreadable");
+  expect(await auth.resync()).toBeNull();
+  expect(auth.getStoredAuthUser()).toEqual(user);
+  expect(identity).toHaveBeenCalledExactlyOnceWith(user);
+});

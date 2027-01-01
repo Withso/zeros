@@ -1,4 +1,4 @@
-import type { CloudV2PromptState } from "@zeros/protocol/cloud-v2-prompts";
+import type { CloudV2Prompt, CloudV2PromptState } from "@zeros/protocol/cloud-v2-prompts";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import type { AgentMessage, AgentSessionState, AgentTextMessage } from "./use-agent-session";
 import { isProviderTurnTail, isTailProviderTurnSegment, type Turn } from "./turn-grouping";
@@ -7,8 +7,10 @@ import { promptTerminal, type PromptJournalRecord } from "./cloud-prompt-channel
 import { WORKSPACE_START_FAILED } from "./turn-failure";
 import { cloudTurnEnding, withCloudTurnPresentation, type CloudTurnPresentation, type CloudTurnEnding } from "./cloud-turn-presentation";
 
+export type CloudPromptRow = AgentTextMessage & { cloudWaiting?: true };
+
 export interface CloudPromptView {
-  rows: AgentTextMessage[];
+  rows: CloudPromptRow[];
   states: Record<string, CloudV2PromptState | undefined>;
   epochs?: Record<string, string>;
   activeId?: string;
@@ -26,7 +28,18 @@ export interface CloudPromptView {
 }
 const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-export function cloudPromptView(record: PromptJournalRecord, workspaceStatus: string, previous?: CloudPromptView): CloudPromptView {
+export function cloudPromptMessage(payload: CloudV2Prompt): CloudPromptRow {
+  const { bubble } = payload;
+  return { id: payload.userMessageId, kind: "text", role: "user", createdAt: payload.startedAt,
+    text: bubble?.displayText ?? payload.prompt.flatMap(block => block.type === "text" ? [block.text] : []).join(""),
+    ...(bubble?.retryText !== undefined ? { retryText: bubble.retryText } : {}),
+    ...(bubble?.attachments?.length ? { attachments: bubble.attachments } : {}),
+    ...(bubble?.segments?.length ? { segments: bubble.segments } : {}),
+    ...(bubble?.autoAction ? { autoAction: bubble.autoAction } : {}),
+  };
+}
+
+export function cloudPromptView(record: PromptJournalRecord, workspaceStatus: string, previous?: CloudPromptView, takeBack = false): CloudPromptView {
   const unavailable = !["ready", "busy"].includes(workspaceStatus), states: CloudPromptView["states"] = {};
   const epochs: Record<string, string> = {}, pendingEntries: Record<string, boolean> = {};
   let activeId: string | undefined, pendingId: string | undefined, pendingCount = 0, stopping = false;
@@ -37,7 +50,7 @@ export function cloudPromptView(record: PromptJournalRecord, workspaceStatus: st
     ordered.splice(before < 0 ? ordered.length : before, 0, entry);
   }
   const prior = new Map(previous?.rows.map(row => [row.id, row]));
-  const rows = ordered.map(entry => {
+  const rows = ordered.filter(entry => entry.takeBack !== "withdrawn").map(entry => {
     const { payload, state } = entry, bubble = payload.bubble;
     states[payload.userMessageId] = state;
     if (entry.receipt) epochs[payload.userMessageId] = entry.receipt.epoch;
@@ -63,17 +76,20 @@ export function cloudPromptView(record: PromptJournalRecord, workspaceStatus: st
     if (active) activeId ??= payload.userMessageId;
     if (pending) pendingCount++;
     if (pending && entry.cancelRequested) stopping = true;
-    // A second dispatched prompt can still be waiting inside Codex. Its own
-    // acceptance or native row ends that wait, including after a reload.
-    const steering = payload.agentId === "codex" && payload.mode === "steer" &&
+    // A second dispatched prompt can still be waiting inside Codex or Claude.
+    // Its own acceptance or native row ends that wait, including after a reload.
+    const steering = (payload.agentId === "codex" || payload.agentId === "claude") && payload.mode === "steer" &&
       activeId !== undefined && activeId !== payload.userMessageId && state !== "accepted";
-    const queued = pending && presentation?.endedAt === undefined && (unavailable && !active || steering);
+    const waiting = takeBack && !active && payload.mode !== "steer" && !payload.planReview && !bubble?.autoAction &&
+      !payload.userMessageId.startsWith("edit-v1-") && (unavailable || pendingId !== payload.userMessageId);
+    const queued = pending && presentation?.endedAt === undefined && (unavailable && !active || steering || waiting);
     const failure = state === "interrupted" ? { kind: "transport-closed", message: "The worker restarted before this turn finished" }
       // A failed receipt names no reason. One whose turn began ran on an agent, whose own notice, when present in the
       // turn, names the real reason; one refused before any agent ran (or not said) was never delivered.
       : state === "failed" ? { kind: "protocol-error", message: entry.begun ? "The agent could not complete this request."
         : "This message could not be delivered. Retry to send it again." }
       : startFailed ? { kind: WORKSPACE_START_FAILED, message: "The workspace failed to start before this message ran. Retry to send it again." }
+      : entry.refusal?.code === "workspace_unavailable" && entry.failure ? { kind: WORKSPACE_START_FAILED, message: entry.failure }
       : entry.refusal?.code === "workspace_creator_required" && entry.failure ? { kind: "creator-required", message: entry.failure }
       : entry.refusal?.code === "agent_login_required" && entry.failure ? { kind: "auth-required", message: entry.failure,
           cloud: { source: "provider" as const, provider: entry.refusal.agent, reason: "auth-required" as const,
@@ -81,18 +97,17 @@ export function cloudPromptView(record: PromptJournalRecord, workspaceStatus: st
           // Only the sender's own missing login is fixed by the sender's own sign-in.
           ...(entry.refusal.loginRequiredFrom !== "creator" ? { ownAccount: true as const } : {}) }
       : entry.failure ? { kind: "transport-closed", message: entry.failure } : undefined;
-    const row: AgentTextMessage = { id: payload.userMessageId, kind: "text", role: "user", createdAt: payload.startedAt,
-      text: bubble?.displayText ?? payload.prompt.flatMap(block => block.type === "text" ? [block.text] : []).join(""),
-      ...(bubble?.retryText !== undefined ? { retryText: bubble.retryText } : {}),
-      ...(bubble?.attachments?.length ? { attachments: bubble.attachments } : {}),
-      ...(bubble?.segments?.length ? { segments: bubble.segments } : {}),
-      ...(bubble?.autoAction ? { autoAction: bubble.autoAction } : {}),
-      ...(queued ? { queued: true, queuedEditable: false, queuedDelivery: "sending" as const } : {}),
+    const row: CloudPromptRow = { ...cloudPromptMessage(payload),
+      ...(queued ? { queued: true, queuedDelivery: "sending" as const,
+        queuedEditable: waiting && entry.takeBack === "available" && !entry.cancelRequested && !record.stop,
+        ...(waiting ? { cloudWaiting: true as const } : {}) } : {}),
+      // Like a Local Send now, Claude's stays in the chat, dimmed, as part of the turn that will read it.
+      ...(queued && steering && !unavailable && payload.agentId === "claude" ? { steeredTurnId: activeId } : {}),
       ...(failure ? { recoveryFailure: failure } : {}),
     };
     const old = prior.get(row.id);
     return old && old.text === row.text && old.retryText === row.retryText && old.createdAt === row.createdAt &&
-      old.autoAction === row.autoAction && old.queued === row.queued && old.queuedDelivery === row.queuedDelivery &&
+      old.autoAction === row.autoAction && old.queued === row.queued && old.cloudWaiting === row.cloudWaiting && old.queuedEditable === row.queuedEditable && old.queuedDelivery === row.queuedDelivery && old.steeredTurnId === row.steeredTurnId &&
       equal(old.recoveryFailure, row.recoveryFailure) && equal(old.attachments, row.attachments) && equal(old.segments, row.segments) ? old : row;
   });
   const cancelled = ordered.find(entry => entry.cancelRequested && !promptTerminal(entry.state));
@@ -161,7 +176,7 @@ export function projectCloudPromptSession(slot: AgentSessionState): AgentSession
     return (historyMissing ? view.pending?.[row.id] !== undefined : view.states[row.id] !== "completed") ||
     slot.transcriptState === "resident" && (windowStart === Infinity || row.createdAt >= windowStart);
   }).map(row => [row.id,
-      row.queued && cloudTurnEnding(slot, row.id) ? { ...row, queued: false, queuedDelivery: undefined, queuedEditable: undefined } : row]));
+      row.queued && cloudTurnEnding(slot, row.id) ? { ...row, queued: false, cloudWaiting: undefined, queuedDelivery: undefined, queuedEditable: undefined } : row]));
   const position = new Map(view.rows.map((row, index) => [row.id, index]));
   let cursor = 0;
   const messages: AgentMessage[] = [];
@@ -182,12 +197,12 @@ export function projectCloudPromptSession(slot: AgentSessionState): AgentSession
   projected.set(original, value); return value;
 }
 
-/** Zeros sent this turn's message by itself and the server refused it, because a person had stopped the workspace: it
- * left the outbox without a receipt, so no ending will ever come. `view` replaces the slot's own. */
+/** A private send can disappear before its receipt. A saved wait can become the optimistic head while
+ * the server confirms its withdrawal. Neither gets a provider ending. */
 export function cloudPromptWithdrawn(slot: AgentSessionState | undefined, view = slot?.cloudOutbox): boolean {
   const id = slot?.foregroundTurnId, before = slot?.cloudOutbox;
-  return !!id && !!before && !!view && before !== view && Object.hasOwn(before.states, id) && !Object.hasOwn(before.epochs ?? {}, id) &&
-    !Object.hasOwn(view.states, id);
+  return !!id && !!before && !!view && before !== view && Object.hasOwn(before.states, id) && !Object.hasOwn(view.states, id) &&
+    (!Object.hasOwn(before.epochs ?? {}, id) || before.states[id] === "queued" || before.states[id] === "inboxed");
 }
 
 /** Capability rollout can overlap a turn sent by an older bridge path. Only
@@ -259,7 +274,8 @@ export function cloudPromptTurnActivity(slot: AgentSessionState, turns: Turn[], 
     const active = !presentation && isTailProviderTurnSegment(turns, index);
     return { active, activityTail: index === turns.length - 1, current: index === turns.length - 1, durable: false, presentation };
   }
-  const id = turn?.userPrompt?.id ?? turn?.recordedTurnId, state = id ? view.states[id] : undefined;
+  // A message that waits inside the running turn shows that turn's state and clock, not its own.
+  const id = turn?.isSteer && turn.userPrompt?.queued ? turn.recordedTurnId : turn?.userPrompt?.id ?? turn?.recordedTurnId, state = id ? view.states[id] : undefined;
   const current = !!turn?.recordedTurnId && (turn.recordedTurnId === slot.foregroundTurnId || turn.recordedTurnId === view.pendingId);
   const active = !presentation && current && (slot.status === "streaming" || turn.recordedTurnId === view.pendingId && turn.recordedTurnId !== view.activeId) && !promptTerminal(view.states[turn.recordedTurnId!]);
   // pendingId is set only while the workspace is ready or busy (cloudPromptView). A queued or inboxed receipt is not

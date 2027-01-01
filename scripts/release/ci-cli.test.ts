@@ -69,6 +69,16 @@ async function automaticBarrier(flag = "enabled") {
 }
 
 describe("exact-source CI CLI mutation authority", () => {
+  it("warns once at the first observation of a red latest run", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    process.argv[2] = "--wait";
+    mocked.requiredChecks.mockResolvedValue([{ workflow: "Preflight", succeeded: true, warning: "Preflight run 3 failed." }]);
+    mocked.waitForRequiredCI.mockImplementation(async (read: () => Promise<unknown>) => { await read(); await read(); });
+    await import("./ci-cli");
+    await vi.waitFor(() => expect(console.log).toHaveBeenCalledOnce());
+    expect(warn).toHaveBeenCalledExactlyOnceWith("::warning::Preflight run 3 failed.");
+    expect(warn.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(console.log).mock.invocationCallOrder[0]);
+  });
   it("rechecks freshness on every CI wait iteration instead of occupying the channel lock for a superseded SHA", async () => {
     process.argv[2] = "--wait";
     mocked.waitForRequiredCI.mockImplementation(async (read: () => Promise<unknown>) => { await read(); await read(); });

@@ -30,6 +30,7 @@ describe("Local Host launch envelope", () => {
     try {
       expect(launch.args).not.toContain("--cloud-workload");
       expect(launch.args).not.toContain("--oom-score-adj");
+      expect(launch.args).not.toContain("--memory-group");
       for (const name of ["PATH", "HOME", "NODE_OPTIONS", "LD_PRELOAD", "ZEROS_TEST"] as const)
         expect(launch.env[name]).toBe(env[name]);
       // Only reserved-prefix names travel in the envelope, restored verbatim.
@@ -51,6 +52,23 @@ it.runIf(process.platform === "linux")("sets the remote agent's memory priority 
   } finally {
     boundary.cancelUnstartedLaunch!(launch);
   }
+});
+
+it.runIf(process.platform === "linux").each([true, false])("has the supervisor join a new group before the target starts, and starts it all the same without (group there: %s)", async there => {
+  const group = await mkdtemp(path.join(tmpdir(), "zeros-group-"));
+  try {
+    if (!there) await rm(group, { recursive: true });
+    const boundary = await new HostExecutionBoundary({ linuxGroup: () => group }).prepare({
+      executionId: randomUUID(), actor: "agent-code", cwd: process.cwd(), workspaceRoot: process.cwd(),
+    });
+    prepared.push(boundary);
+    // The target prints who is in the group by then, and who its parent is.
+    const child = await boundary.spawn({ command: "/bin/sh", args: ["-c", 'echo "$PPID $(cat "$0/cgroup.procs" 2>/dev/null)"', group], cwd: process.cwd(), env: { PATH: "/usr/bin:/bin" } });
+    let output = "";
+    child.stdout!.on("data", chunk => { output += String(chunk); });
+    expect((await child.wait()).code).toBe(0);
+    await expect.poll(() => output.trim()).toBe(there ? `${child.pid} ${child.pid}` : String(child.pid));
+  } finally { await rm(group, { recursive: true, force: true }); }
 });
 
 /** Run the ORIGINAL supervisor bytes in a disposable lifecycle generation. */

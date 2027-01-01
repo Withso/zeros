@@ -173,6 +173,8 @@ class AgentSwitchTest {
         tap(other.name)
         app.waitUntil { field.isDisplayed() }
         field.performClick().performTextInput("Elsewhere")
+        compose.onNodeWithText("Plan").assertDoesNotExist()
+        tap("Haiku 4.5")
         compose.onNodeWithText("Full access").assertExists()
     }
 

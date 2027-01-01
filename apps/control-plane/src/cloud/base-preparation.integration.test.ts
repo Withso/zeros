@@ -7,12 +7,14 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { configureCloudPersonal } from "../db-context.js";
 import { grantTestPro } from "../test-pro.js";
+import { BoatCloudV2Compute } from "./boat.js";
+import { CloudProviderError } from "./provider-error.js";
 import { FakeBoat } from "./__fixtures__/boat-fake.js";
 import { CloudV2ComputerBuilder, CloudV2Computers, type CloudV2BaseState, type CloudV2ComputerOptions } from "./computer.js";
-import { claimSharedBaseBuild, CloudV2SharedBaseResolver, CloudV2SharedBases, sharedBaseBuilds, type SharedBaseState } from "./shared-base.js";
+import { claimSharedBaseBuild, CloudV2SharedBaseSweeper, CloudV2SharedBaseResolver, CloudV2SharedBases, sharedBaseBuilds, type SharedBaseState } from "./shared-base.js";
 import type { CloudV2ComputerSourceResolver } from "./computer-provenance.js";
 import { CLOUD_V2_LIFECYCLE_CHANNEL, CloudV2Lifecycle } from "./lifecycle.js";
-import { CloudV2ReadyCopies, CloudV2ReadyCopyBuilder } from "./ready-copies.js";
+import { CloudV2ReadyCopies, CloudV2ReadyCopyBuilder, CloudV2ReadyCopyForks, READY_COPY_FORK_WAIT_MS } from "./ready-copies.js";
 import { CloudV2Store } from "./store.js";
 import { CloudProjects, migrateProjects } from "./projects.js";
 import { createCloudWorkspaceOperations } from "./workspace-create.js";
@@ -73,8 +75,9 @@ d("ready copies: a safe switch-on", () => {
     return id;
   }
 
-  const computersWith = (options: { shared?: boolean; readyCopies?: boolean; budget?: CloudV2ComputerOptions["automaticBaseBudget"] } = {}) =>
+  const computersWith = (options: { repair?: boolean; shared?: boolean; readyCopies?: boolean; budget?: CloudV2ComputerOptions["automaticBaseBudget"] } = {}) =>
     new CloudV2Computers(pool, pool, resolveRepository, resolveRepository, {
+      repairMissingBases: options.repair === true,
       ...(options.readyCopies === false ? {} : { readyCopies: true, runtimeSha256: runtime.sha256 }),
       ...(options.shared ? { sharedBaseSnapshot: SHARED, sharedBaseAvailable: async () => boat.snapshots.has(SHARED) } : {}),
       ...(options.budget ? { automaticBaseBudget: options.budget } : {}),
@@ -391,6 +394,121 @@ d("ready copies: a safe switch-on", () => {
       expect(await computers.refreshCandidates(next.sha256)).toMatchObject([{ runtimeStale: true }]);
     });
 
+    describe("with many versions in one week", () => {
+      const versions = Array.from({ length: 12 }, (_, index) => ({ ...runtime, sha256: `${index.toString(16)}e`.repeat(32) }));
+      const warn = vi.fn();
+      let own: string, shared: string, personal: string, elapsed = 0;
+      /** A server of one version with every background job that can add an image or a line to a list. */
+      const server = (version: typeof runtime) => {
+        const bases = new CloudV2SharedBases(pool);
+        const computers = new CloudV2Computers(pool, pool, resolveRepository, resolveRepository, {
+          readyCopies: true, weeklyRefresh: true, repairMissingBases: true, runtimeSha256: version.sha256,
+          sharedBase: new CloudV2SharedBaseResolver(bases, { ...scope, runtimeSha256: version.sha256, ttlMs: 0 }),
+          sharedBaseAvailable: async name => !!name && boat.snapshots.has(name.split("@")[0]!),
+        });
+        const builds = new CloudV2ComputerBuilder({ computers, compute: boat, channel: "alpha", runtime: version, refreshDelayMs: 0,
+          cloneToken: async () => "synthetic-clone-token", logger, now: () => clock + elapsed });
+        const sweeper = new CloudV2SharedBaseSweeper({ pool, bases, compute: boat, scope, runtime: version, sightings: new Map(), now: () => clock + elapsed,
+          logger: { warn, info: () => {} }, checkPrivateBases: () => computers.checkPrivateBases(boat, { channel: "alpha", warn }) });
+        return { computers, async run(rounds = 3) {
+          for (let round = 0; round < rounds; round++) {
+            await pass(0.2);
+            await sweeper.tick();
+            await sweeper.settled();
+            await builds.scheduleRefreshes();
+            await builds.tick();
+          }
+        } };
+      };
+      /** The jobs' clock moves on, and what was written before moves back for the database's clock. */
+      async function pass(hours: number) {
+        elapsed += hours * 3_600_000;
+        await pool.query("UPDATE cloud_v2_shared_bases SET ready_at=ready_at-$1*interval '1 hour'", [hours]);
+        await pool.query(`UPDATE cloud_v2_computer_builds SET created_at=created_at-$1*interval '1 hour',started_at=started_at-$1*interval '1 hour',
+          finished_at=finished_at-$1*interval '1 hour',private_missing_since=private_missing_since-$1*interval '1 hour'`, [hours]);
+      }
+      const lists = async () => Object.fromEntries((await pool.query<{ org_id: string; lines: number }>(
+        "SELECT org_id,count(*)::int AS lines FROM cloud_v2_computer_builds GROUP BY org_id")).rows.map(row => [row.org_id, row.lines]));
+      const image = async (id: string) => (await pool.query<{ snapshot_name: string }>("SELECT snapshot_name FROM cloud_v2_computers WHERE org_id=$1", [id])).rows[0]!.snapshot_name.split("@")[0]!;
+      const builders = () => creates().length - workspaceMachines().length;
+
+      beforeEach(async () => {
+        warn.mockReset(); elapsed = 0;
+        configureCloudPersonal(pool, true);
+        [own, shared, personal] = [org, await organization(), await organization({ personal: true })];
+        const first = server(versions[0]!);
+        await first.run(1);
+        await first.computers.saveInstallScript(own, admin, "echo tools", 0);
+        for (const id of [own, shared, personal]) await first.computers.ensureBase(id);
+        await first.run(1);
+        expect(await lists()).toEqual({ [own]: 1, [shared]: 1, [personal]: 1 });
+        expect(await image(shared)).toBe(await image(personal));
+        expect(await image(own)).not.toBe(await image(shared));
+        expect(builders()).toBe(2);
+      });
+
+      it("makes no image and adds no line to anybody's list for ten versions, then one of each on day seven", async () => {
+        const before = { lists: await lists(), own: await image(own), shared: await image(shared) };
+        for (const [index, version] of versions.slice(1, 11).entries()) {
+          await pass(15);
+          const running = server(version);
+          await running.run();
+          expect({ lists: await lists(), own: await image(own), shared: await image(shared) }).toEqual(before);
+          expect(builders()).toBe(2);
+          if (index !== 4 && index !== 9) continue;
+          // A new workspace starts from the older image and loads the current version itself.
+          for (const [target, from] of [[own, before.own], [shared, before.shared]] as const) {
+            const { response } = await operations(running.computers).create(member, { organizationId: target, projectId: await project(["withso/zeros"], { at: target }) },
+              { document: workspace => workspace as never, receiptDocument: workspace => workspace as never });
+            await lifecycle(undefined, undefined, running.computers, version).tick();
+            expect(workspaceMachines().at(-1)!.from!.split("@")[0]).toBe(from);
+            const machine = (await pool.query<{ boat_sandbox_id: string }>("SELECT boat_sandbox_id FROM cloud_v2_workspaces WHERE id=$1", [response.id])).rows[0]!.boat_sandbox_id;
+            const commands = boat.commands.filter(entry => entry.machineId === machine).map(entry => entry.command).join("\n");
+            expect(commands).toContain(version.sha256);
+            expect(commands).not.toContain(versions[0]!.sha256);
+          }
+          expect(await lists()).toEqual(before.lists);
+        }
+
+        await pass(12);
+        await server(versions[10]!).run();
+        expect(await lists()).toEqual({ [own]: 2, [shared]: 2, [personal]: 2 });
+        expect(await image(own)).not.toBe(before.own);
+        expect(await image(shared)).not.toBe(before.shared);
+        expect(await image(personal)).toBe(await image(shared));
+        expect(builders()).toBe(4);
+
+        // The next week begins with these.
+        await pass(15);
+        await server(versions[11]!).run();
+        expect(await lists()).toEqual({ [own]: 2, [shared]: 2, [personal]: 2 });
+        expect(builders()).toBe(4);
+        expect(warn).not.toHaveBeenCalled();
+      });
+
+      it("replaces a lost image on the second day, without waiting for the week to end", async () => {
+        const before = { own: await image(own), shared: await image(shared) };
+        await pass(24);
+        for (const name of Object.values(before)) expect(boat.snapshots.delete(name)).toBe(true);
+        boat.foreignSnapshots.add("other-snapshot");
+        const running = server(versions[1]!);
+        await running.run(4);
+        expect(builders()).toBe(4);
+        expect(await image(own)).not.toBe(before.own);
+        expect(boat.snapshots.has(await image(own))).toBe(true);
+        for (const id of [shared, personal]) {
+          expect((await running.computers.ensureBase(id)).state).toBe("ready");
+          expect(await image(id)).not.toBe(before.shared);
+          expect(boat.snapshots.has(await image(id))).toBe(true);
+        }
+        expect(await lists()).toEqual({ [own]: 2, [shared]: 2, [personal]: 2 });
+        await pass(15);
+        await server(versions[2]!).run();
+        expect(builders()).toBe(4);
+        expect(await lists()).toEqual({ [own]: 2, [shared]: 2, [personal]: 2 });
+      });
+    });
+
     it("does not delay a changed install script, a blocked version or a missing base", async () => {
       const computers = await installed();
       expect(await computers.refreshCandidates(next.sha256)).toEqual([]);
@@ -424,7 +542,10 @@ d("ready copies: a safe switch-on", () => {
     expect((await pool.query("SELECT count(*)::int AS n FROM cloud_v2_computer_builds WHERE org_id=$1", [personal])).rows[0].n).toBe(0);
   });
 
-  const lifecycle = (authorizeWorkspace?: () => Promise<void>, builds?: CloudV2ComputerBuilder) => new CloudV2Lifecycle({ store, compute: boat, runtime,
+  const lifecycle = (authorizeWorkspace?: () => Promise<void>, builds?: CloudV2ComputerBuilder, repair?: CloudV2Computers, version = runtime) =>
+    new CloudV2Lifecycle({ store, compute: boat, runtime: version,
+    ...(repair ? { readyCopies: new CloudV2ReadyCopyForks({ copies: copies(), compute: boat, now: () => clock, sleep: async () => {} }),
+      waitForReplacement: (id: string, orgId: string, build: string) => repair.waitForReplacement(id, orgId, build) } : {}),
     ...(builds ? { builds } : {}),
     ...(authorizeWorkspace ? { authorizeWorkspace } : {}),
     publicKeys: [generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString()],
@@ -587,6 +708,225 @@ d("ready copies: a safe switch-on", () => {
       clock += 61_000;
       await builder(computers).tick();
       expect((await pool.query("SELECT count(*)::int AS n FROM cloud_v2_computer_builds WHERE org_id=$1", [org])).rows[0].n).toBe(1);
+    });
+  });
+
+  describe("missing private base", () => {
+    const warn = vi.fn(), info = vi.fn();
+    const later = () => pool.query("UPDATE cloud_v2_computer_builds SET private_missing_since=private_missing_since-interval '10 minutes' WHERE org_id=$1", [org]);
+    async function lost(repair = true, ready = false) {
+      warn.mockClear(); info.mockClear();
+      const computers = computersWith({ repair }), projectId = await project();
+      await computers.saveInstallScript(org, admin, "echo private", 0);
+      await computers.ensureBase(org);
+      await builder(computers).tick();
+      if (ready) await copyBuilder().tick();
+      const live = await computers.overview(org), name = live.snapshotName!;
+      expect(boat.snapshots.delete(name)).toBe(true);
+      boat.foreignSnapshots.add("other-snapshot");
+      const scan = (only?: string) => computers.checkPrivateBases(boat, { channel: "alpha", warn, info }, only);
+      return { computers, projectId, live, name, scan };
+    }
+
+    it("forks the same healthy ready copy before, during and after replacing its private base", async () => {
+      const { computers, projectId, scan } = await lost(true, true);
+      const ready = await copies().forkable(org, projectId, new Date(clock));
+      expect(ready?.machineId).toBeTruthy();
+      const fork = async () => {
+        const { response } = await create(computers, member, { projectId });
+        const id = String(response.id);
+        expect((await workspaceRow(id)).waiting_for_base_at).toBeNull();
+        await lifecycle(undefined, undefined, computers).tick();
+        expect(await copies().forkOf(id)).toMatchObject({ machineId: ready!.machineId, sandboxId: expect.any(String) });
+      };
+      await fork();
+      await scan();
+      await later();
+      await scan();
+      await fork();
+      const original = boat.create.bind(boat);
+      let started!: () => void, finish!: () => void;
+      const building = new Promise<void>(resolve => { started = resolve; });
+      const release = new Promise<void>(resolve => { finish = resolve; });
+      vi.spyOn(boat, "create").mockImplementationOnce(async input => { started(); await release; return original(input); });
+      const rebuild = builder(computers).tick();
+      try {
+        await Promise.race([building, rebuild.then(() => { throw new Error("no replacement started"); })]);
+        await fork();
+      } finally { finish(); await rebuild; }
+      await fork();
+      expect((await computers.overview(org)).builds[0]).toMatchObject({ reason: "runtime", state: "succeeded" });
+      expect((await copies().forkable(org, projectId, new Date(clock)))?.id).toBe(ready!.id);
+      expect((await pool.query("SELECT stale FROM cloud_v2_ready_copies WHERE id=$1", [ready!.id])).rows[0].stale).toBe(false);
+    });
+
+    it("leaves an interrupted replacement to the existing retry schedule", async () => {
+      const { computers, scan } = await lost();
+      await scan();
+      await later();
+      await scan();
+      const job = (await computers.overview(org)).builds[0]!;
+      await pool.query("UPDATE cloud_v2_computer_builds SET state='failed',error_code='computer_build_interrupted',finished_at=clock_timestamp() WHERE id=$1", [job.id]);
+      await scan();
+      expect((await computers.overview(org)).builds).toHaveLength(2);
+      await pool.query("UPDATE cloud_v2_computer_builds SET finished_at=clock_timestamp()-interval '2 minutes' WHERE id=$1", [job.id]);
+      expect(await computers.retryInterrupted(runtime.sha256)).toBe(1);
+    });
+
+    it("reinstalls the live script without activating a saved edit", async () => {
+      const { computers, scan } = await lost();
+      await computers.saveInstallScript(org, admin, "echo draft", 1);
+      await scan();
+      await later();
+      await scan();
+      const queued = await pool.query("SELECT install_script FROM cloud_v2_computer_builds WHERE org_id=$1 AND state='queued'", [org]);
+      expect(queued.rows).toEqual([{ install_script: "echo private" }]);
+      expect((await computers.overview(org)).installScript).toBe("echo draft");
+    });
+
+    it("respects the normal pause and retry limit after a failed replacement", async () => {
+      const { computers, scan, name } = await lost();
+      await scan();
+      await later();
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        await scan();
+        boat.failNextSave = "computer_snapshot_failed";
+        await builder(computers).tick();
+        await scan();
+        const state = await computers.overview(org);
+        expect(state.snapshotName).toBe(name);
+        expect(state.builds[0]).toMatchObject({ state: "failed", reason: "runtime" });
+        expect(state.builds).toHaveLength(attempt + 1);
+        await pool.query("UPDATE cloud_v2_computer_builds SET created_at=created_at-interval '7 hours' WHERE org_id=$1 AND state='failed'", [org]);
+      }
+      await scan();
+      expect((await computers.overview(org)).builds).toHaveLength(4);
+    });
+
+    it("rebuilds through the ordinary queue after two readings and boots the next workspace from the replacement", async () => {
+      const { computers, projectId, name, scan } = await lost();
+      const sweeper = new CloudV2SharedBaseSweeper({ pool, bases: new CloudV2SharedBases(pool), compute: boat, runtime,
+        scope: { channel: "alpha" }, override: { kind: "off" }, checkPrivateBases: scan });
+      await sweeper.tick({ due: false });
+      expect(boat.calls.filter(call => call.op === "listNamedSnapshots")).toHaveLength(1);
+      expect((await computers.overview(org)).snapshotName).toBe(name);
+      expect((await computers.overview(org)).builds).toHaveLength(1);
+      await later();
+      // A real create refusal triggers a second, targeted inventory read.
+      const snapshotRefused = vi.fn(scan);
+      const provider = new BoatCloudV2Compute({ request: async () => {
+        throw new CloudProviderError("provider_not_found", "snapshot not found", false, { httpStatus: 404 });
+      } }, undefined, undefined, { channel: "alpha", snapshotRefused });
+      vi.spyOn(boat, "create").mockImplementationOnce(input => provider.create(input));
+      await create(computers, member, { projectId });
+      await lifecycle().tick();
+      expect(snapshotRefused).toHaveBeenCalledExactlyOnceWith(name);
+      await snapshotRefused.mock.results[0]!.value;
+      expect((await computers.overview(org)).snapshotName).toBe(name);
+      await builder(computers).tick();
+      const replacement = await computers.overview(org);
+      expect(replacement.snapshotName).toBeTruthy();
+      expect(replacement.snapshotName).not.toBe(name);
+      expect(replacement.builds[0]).toMatchObject({ automatic: true, state: "succeeded" });
+      expect(replacement.installScript).toBe("echo private");
+      const { response } = await create(computers, member, { projectId });
+      await lifecycle().tick();
+      expect(workspaceMachines().at(-1)?.from).toBe(replacement.snapshotName);
+      const result = await pool.query("SELECT boat_sandbox_id, worker_token_hash IS NOT NULL AS issued FROM cloud_v2_workspaces WHERE id=$1", [response.id]);
+      expect(result.rows[0].issued).toBe(true);
+      expect(boat.machines.get(result.rows[0].boat_sandbox_id)?.worker.active).toBe(true);
+    });
+
+    it("ignores failures, empty or partial lists, and observations too close together", async () => {
+      const { computers, scan, name } = await lost();
+      const read = vi.spyOn(boat, "listNamedSnapshots");
+      await scan("different-image");
+      expect(read).not.toHaveBeenCalled();
+      await scan();
+      await scan();
+      expect((await computers.overview(org)).snapshotName).toBe(name);
+      await later();
+      const list = await boat.listNamedSnapshots();
+      read.mockRejectedValueOnce(new Error("timeout")).mockResolvedValueOnce({ snapshots: [], allowance: null })
+        .mockResolvedValueOnce({ ...list, allowance: { ...list.allowance!, used: 2 } })
+        .mockResolvedValueOnce({ ...list, partial: true });
+      for (let i = 0; i < 4; i++) await scan();
+      expect((await computers.overview(org)).builds).toHaveLength(1);
+      expect(info.mock.calls.map(([line]) => line)).toEqual(["[cloud-v2] private base list usable",
+        ...["unavailable", "empty", "counts", "partial"].map(reason => `[cloud-v2] private base list unusable reason=${reason}`)]);
+      boat.snapshots.set(name, new Map());
+      await scan();
+      boat.snapshots.delete(name);
+      await scan();
+      expect(info).toHaveBeenCalledTimes(6);
+      expect(info).toHaveBeenLastCalledWith("[cloud-v2] private base list usable");
+      expect((await computers.overview(org)).builds).toHaveLength(1);
+    });
+
+    it("keeps a pointer replaced during the provider read", async () => {
+      const { computers, scan, name } = await lost();
+      await scan();
+      await later();
+      const list = await boat.listNamedSnapshots();
+      vi.spyOn(boat, "listNamedSnapshots").mockImplementationOnce(async () => {
+        await pool.query("UPDATE cloud_v2_computers SET snapshot_name='replacement' WHERE org_id=$1", [org]);
+        return list;
+      });
+      await scan(name);
+      expect((await computers.overview(org)).snapshotName).toBe("replacement");
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it("logs once across servers with repair off and leaves the image and configuration alone", async () => {
+      const { computers, scan, name, live } = await lost(false);
+      await scan();
+      await later();
+      await Promise.all([scan(), scan()]);
+      await scan();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls.flat().join(" ")).not.toContain(org);
+      expect((await computers.overview(org)).snapshotName).toBe(name);
+      expect((await computers.overview(org)).builds).toHaveLength(1);
+      expect((await computers.overview(org)).recipe).toEqual(live.recipe);
+      expect(boat.calls.some(call => call.op === "deleteSnapshot")).toBe(false);
+    });
+
+    it("keeps the automatic replacement queued while starts cost money, then serves a waiting workspace", async () => {
+      const { computers, projectId, scan } = await lost();
+      await scan();
+      await later();
+      await scan();
+      const allow = vi.fn(async () => false);
+      boat.freeStarts = { allow };
+      const before = creates().length;
+      await builder(computers).tick();
+      expect((await computers.overview(org)).builds[0]).toMatchObject({ automatic: true, state: "queued" });
+      expect(allow).toHaveBeenCalledTimes(1);
+      expect(creates()).toHaveLength(before);
+      const { response } = await create(computers, member, { projectId });
+      const id = String(response.id);
+      await lifecycle(undefined, undefined, computers).tick();
+      expect(await outcomeOf(id)).toBe("waits");
+      expect(workspaceMachines()).toEqual([]);
+      await builder(computers).tick();
+      expect(creates()).toHaveLength(before + 1);
+      // Its first copy is still being prepared. At the usual fork deadline it can now clone directly.
+      clock += READY_COPY_FORK_WAIT_MS + 1_000;
+      await due(id);
+      await lifecycle(undefined, undefined, computers).tick();
+      expect(workspaceMachines().at(-1)?.from).toBe((await computers.overview(org)).snapshotName);
+      expect((await computers.overview(org)).builds[0]).toMatchObject({ automatic: true, state: "succeeded" });
+      expect(allow).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves just one automatic replacement for two servers", async () => {
+      const { computers, scan } = await lost();
+      await scan();
+      await later();
+      const other = computersWith({ repair: true });
+      await Promise.all([scan(), other.checkPrivateBases(boat, { channel: "alpha", warn, info })]);
+      await Promise.all([computers.ensureBase(org), other.ensureBase(org)]);
+      expect((await computers.overview(org)).builds.map(b => b.state)).toEqual(["queued", "succeeded"]);
     });
   });
 

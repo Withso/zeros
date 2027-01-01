@@ -27,20 +27,28 @@ final class SessionChangesTests: SessionCase {
         XCTAssertTrue(pill.label.contains("1598"), pill.label)
         XCTAssertFalse(step(app).exists, "An open pull request has no next step here")
         XCTAssertGreaterThanOrEqual(pill.frame.height, 44)
-        let first = row(app, "ActivityLead.swift"), more = app.buttons["turn-changes-more"]
+        let steps = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Edited 4 files'")).firstMatch
+        XCTAssertTrue(steps.waitForExistence(timeout: 5))
+        XCTAssertEqual(steps.label, "Edited 4 files, 149 lines added, 105 removed")
+        XCTAssertGreaterThan(app.buttons["copy-answer"].frame.minY, steps.frame.minY)
+        shoot(app, "finished-turn", settled: pill)
+        steps.tap()
+        let first = row(app, "ActivityLead.swift"), last = row(app, "puzzle-vectors.json")
         XCTAssertTrue(first.waitForExistence(timeout: 5))
         XCTAssertTrue(words(app, "4 changed files").exists)
-        XCTAssertEqual(app.buttons.matching(identifier: "turn-change").count, 3)
-        XCTAssertGreaterThan(app.buttons["copy-answer"].frame.minY, more.frame.minY, "The buttons stand under the files")
-        shoot(app, "session-108-changes", settled: pill)
+        XCTAssertEqual(app.buttons.matching(identifier: "turn-change").count, 4)
+        XCTAssertFalse(app.buttons["turn-changes-more"].exists)
+        XCTAssertTrue(last.exists)
+        shoot(app, "finished-turn-steps", settled: last)
 
         first.tap()
         XCTAssertTrue(app.navigationBars["ActivityLead.swift"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Lines 24 to 40"].waitForExistence(timeout: 10))
         app.buttons["Close"].firstMatch.tap()
         XCTAssertTrue(app.navigationBars["ActivityLead.swift"].waitForNonExistence(timeout: 5))
-        more.tap()
-        XCTAssertTrue(app.navigationBars["Changes"].waitForExistence(timeout: 5))
+        last.tap()
+        XCTAssertTrue(app.navigationBars["puzzle-vectors.json"].waitForExistence(timeout: 5))
+        XCTAssertTrue(words(app, "File 4 of 4").waitForExistence(timeout: 10))
     }
 
     /// 109 and 110: every changed file, the lines of one, and the way from file to file.
@@ -48,6 +56,8 @@ final class SessionChangesTests: SessionCase {
         addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
         let app = launch("changes-list")
         line(app, "7 changed files").tap()
+        XCTAssertTrue(app.navigationBars["Workspace status"].waitForExistence(timeout: 5))
+        app.buttons["status-files"].firstMatch.tap()
         XCTAssertTrue(app.navigationBars["Changes"].waitForExistence(timeout: 5))
         let first = row(app, "ActivityLead.swift")
         XCTAssertTrue(first.waitForExistence(timeout: 10))
@@ -92,8 +102,11 @@ final class SessionChangesTests: SessionCase {
     @MainActor func testChangesWithoutAPullRequest() {
         let app = launch("no-pull-request")
         let pill = line(app, "4 changed files"), create = step(app)
+        XCTAssertFalse(create.exists)
+        pill.tap()
+        XCTAssertTrue(create.waitForExistence(timeout: 5))
         XCTAssertEqual(create.label, "Create PR")
-        shoot(app, "session-111-no-pull-request", settled: pill)
+        shoot(app, "status-sample-no-pull-request", settled: create)
         create.tap()
         let again = app.buttons.matching(NSPredicate(format: "identifier == 'session-pull-request-step' AND enabled == true")).firstMatch
         XCTAssertTrue(again.waitForNonExistence(timeout: 5), "A second tap would send the task twice")
@@ -103,16 +116,19 @@ final class SessionChangesTests: SessionCase {
     @MainActor func testPullRequestWithItsChecks() {
         let app = launch("pull-pending")
         line(app, "3 checks pending").tap()
-        XCTAssertTrue(app.navigationBars["Pull request"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Workspace status"].waitForExistence(timeout: 5))
         XCTAssertTrue(words(app, "Use the Run stream for working rows").waitForExistence(timeout: 5))
-        XCTAssertTrue(words(app, "Open, 3 checks pending").exists)
-        XCTAssertTrue(words(app, "Build, passed, 6 minutes").waitForExistence(timeout: 5))
+        let status = app.descendants(matching: .any).matching(identifier: "pull-request-state").firstMatch
+        XCTAssertTrue(status.label.contains("3 checks running") || (status.value as? String)?.contains("3 checks running") == true)
         let github = app.buttons["pull-request-github"]
-        shoot(app, "session-112-pull-request")
-        // Half high, a small iPhone may not show the last rows.
-        if !github.isShown { app.collectionViews.firstMatch.swipeUp() }
         XCTAssertTrue(github.waitForExistence(timeout: 5))
-        XCTAssertEqual(github.label, "Open on GitHub")
+        XCTAssertTrue(github.label.contains("1598") || (github.value as? String)?.contains("1598") == true)
+        shoot(app, "status-sample-pull-request")
+        let checks = app.buttons["status-checks"].firstMatch
+        if !checks.isHittable { app.collectionViews.firstMatch.swipeUp() }
+        XCTAssertTrue(checks.waitForExistence(timeout: 5))
+        checks.tap()
+        XCTAssertTrue(words(app, "Build, passed, 6 minutes").waitForExistence(timeout: 5))
         for name in ["Build, passed, 6 minutes", "Tests, running, 4 minutes", "Composer, running, 2 minutes", "Secret scan, passed, 20 seconds",
                      "Review, not started"] {
             XCTAssertTrue(words(app, name).exists, name)
@@ -123,21 +139,27 @@ final class SessionChangesTests: SessionCase {
     @MainActor func testChecksThatFailedAndConflicts() {
         var app = launch("pull-failed")
         let failed = line(app, "2 checks failed")
+        failed.tap()
+        XCTAssertTrue(step(app).waitForExistence(timeout: 5))
         XCTAssertEqual(step(app).label, "Fix checks")
-        shoot(app, "session-113-checks-failed", settled: failed)
+        shoot(app, "status-sample-checks-failed", settled: step(app))
         app.terminate()
         app = launch("pull-conflicts")
         let conflicts = line(app, "Merge conflicts")
+        conflicts.tap()
+        XCTAssertTrue(step(app).waitForExistence(timeout: 5))
         XCTAssertEqual(step(app).label, "Resolve")
-        shoot(app, "session-113-conflicts", settled: conflicts)
+        shoot(app, "status-sample-conflicts", settled: step(app))
     }
 
     /// 114 and 150: merging asks first, and Cancel leaves everything as it is.
     @MainActor func testMergingAsksFirst() {
         let app = launch("pull-ready")
         let pill = line(app, "Ready to merge")
+        pill.tap()
+        XCTAssertTrue(step(app).waitForExistence(timeout: 5))
         XCTAssertEqual(step(app).label, "Merge")
-        shoot(app, "session-114-ready-to-merge", settled: pill)
+        shoot(app, "status-sample-ready-to-merge", settled: step(app))
         step(app).tap()
         let question = app.alerts.firstMatch
         XCTAssertTrue(question.waitForExistence(timeout: 5))
@@ -153,8 +175,10 @@ final class SessionChangesTests: SessionCase {
     @MainActor func testMergedOffersToArchive() {
         let app = launch("pull-merged")
         let pill = line(app, "Merged")
+        pill.tap()
+        XCTAssertTrue(step(app).waitForExistence(timeout: 5))
         XCTAssertEqual(step(app).label, "Archive")
-        shoot(app, "session-115-merged", settled: pill)
+        shoot(app, "status-sample-merged", settled: step(app))
     }
 
     /// 151: a file opened from the chat names itself, also while the workspace's computer sleeps.

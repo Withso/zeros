@@ -6,14 +6,8 @@ import { download, frame, hostCarrier, settled, stream, wires } from "./carriers
 const headers = { "x-relay-features": "slow, split-rates" };
 afterEach(() => { for (const wire of wires.splice(0)) wire.destroy(); });
 
-async function restart(slow: boolean) {
-  await mf.dispose();
-  await start("1", "dev", { SLOW_AFTER_DAILY: slow ? "1" : "0" });
-}
-
-it.each([[false, true], [true, false]])("keeps the old close with switch %s and host opt-in %s", async (enabled, asked) => {
-  await restart(enabled);
-  const s = await setup({ headers: asked ? headers : {} });
+it("keeps the old close when the computer does not ask for slow", async () => {
+  const s = await setup();
   const h = hostCarrier(s), a = await stream(s, h, { headers });
   await (await inspect(s.roomId)).impair("daily");
   a.hostWire.write(frame(80, 1));
@@ -21,7 +15,6 @@ it.each([[false, true], [true, false]])("keeps the old close with switch %s and 
 });
 
 it("slows one room across rollover and reconnect, preserving control and bulk traffic", async () => {
-  await restart(true);
   const s = await setup({ headers });
   const h = hostCarrier(s), a = await stream(s, h, { headers }), old = await stream(s, h);
   const room = await inspect(s.roomId);
@@ -53,7 +46,6 @@ it("slows one room across rollover and reconnect, preserving control and bulk tr
 }, 40_000);
 
 it("keeps counting over the allowance after a room restart and sends the pace on host reconnect", async () => {
-  await restart(true);
   const s = await setup({ headers });
   const h = hostCarrier(s), a = await stream(s, h, { headers });
   const room = await inspect(s.roomId);
@@ -63,7 +55,8 @@ it("keeps counting over the allowance after a room restart and sends the pace on
   await settled(() => a.received.frames === 1, a.notices, h.notices);
   const before = await room.inspect();
   expect(before.usage!.messages - before.usage!.reservedMessages + before.progress!.messages).toBeGreaterThan(1_000_000);
-  await restart(true);
+  await mf.dispose();
+  await start();
   const back = await s.connect();
   expect(back.ready).toMatchObject({ slow: true, resetIn: expect.any(Number) });
   // A replacement socket starts with empty rate buckets. Let the first publication fit.

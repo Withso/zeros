@@ -9,7 +9,9 @@ import {
 } from "../../../../shared/antigravity-settings";
 import { flushAgentPreferences, queueAgentPreferenceChanges } from "../../platform/agent-preferences";
 import { providerAuthChanged, providerAuthRevision, subscribeProviderAuth } from "../../platform/provider-auth-state";
-import { nativeInvoke } from "../../platform/runtime";
+import type { AgentInstallProgress } from "@zeros/protocol/messages";
+import { setInstallProgress, useInstallLabel } from "../agent/agent-install-progress";
+import { nativeInvoke, nativeListen } from "../../platform/runtime";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { Button } from "../../shared/ui/primitives/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../shared/ui/primitives/dialog";
@@ -31,6 +33,16 @@ function invoke<T = void>(request: AntigravitySettingsRequest) {
   return nativeInvoke<T>("antigravity_settings", request);
 }
 
+async function invokeWithInstallProgress<T = void>(action: "install" | "login") {
+  const off = await nativeListen<AgentInstallProgress>("antigravity-install-progress", progress => setInstallProgress("native", progress));
+  try {
+    return await invoke<T>({ action });
+  } finally {
+    off();
+    setInstallProgress("native", null);
+  }
+}
+
 const readStatus = () => invoke<AntigravitySettingsSnapshot>({ action: "status", includeAccountQuota: true });
 
 function accountStatusText(data: AntigravitySettingsSnapshot | undefined, error: Error | null) {
@@ -50,6 +62,11 @@ function AntigravityDeviceSettings() {
   const active = useDocumentActive(true);
   const revision = useSyncExternalStore(subscribeProviderAuth, providerAuthRevision);
   const key = String(revision);
+  const installLabel = useInstallLabel("antigravity");
+  const installing = !!installLabel;
+  useEffect(() => {
+    if (installing) return () => cache.invalidate(key);
+  }, [installing, key]);
   const { data, error, loading } = useCachedRead(cache, key, readStatus, { maxAgeMs: 60_000, enabled: active });
   const keyId = useId();
   const codeId = useId();
@@ -162,7 +179,7 @@ function AntigravityDeviceSettings() {
     const origin = surface.current;
     await mutate(async () => {
       setLoginError("");
-      const { attemptId } = await invoke<AntigravityLoginAttempt>({ action: "login" });
+      const { attemptId } = await invokeWithInstallProgress<AntigravityLoginAttempt>("login");
       if (surface.current !== origin) {
         await invoke({ action: "cancelLogin", attemptId });
         return;
@@ -213,7 +230,7 @@ function AntigravityDeviceSettings() {
     setPending("install");
     setInstallError("");
     try {
-      await mutate(() => invoke({ action: "install" }));
+      await mutate(() => invokeWithInstallProgress("install"));
     } catch {
       setInstallError("Couldn’t install Antigravity. Try again.");
       return;
@@ -325,6 +342,7 @@ function AntigravityDeviceSettings() {
       )}
       <ProviderAdvanced
         title="Antigravity"
+        installLabel={installLabel}
         version={data?.version ?? null}
         loading={loading}
         onRefresh={refresh}

@@ -27,6 +27,7 @@ export interface ChangedFile {
   patch: string;
   /** True for a binary file (no textual diff). */
   binary: boolean;
+  tooLarge?: boolean;
   /** True when the change is in the index (staged) — drives the green/grey
    *  state dot in the Changes list. Set by the caller from `git status`, not by
    *  the diff parser. */
@@ -114,6 +115,11 @@ export function parseUnifiedDiffFiles(patch: string): ChangedFile[] {
     if (gh) path = cleanPath(gh[2]);
 
     for (const line of lines) {
+      if (inHunk) {
+        if (line.startsWith("+")) additions++;
+        else if (line.startsWith("-")) deletions++;
+        continue;
+      }
       if (line.startsWith("new file mode")) status = "added";
       else if (line.startsWith("deleted file mode")) status = "deleted";
       else if (line.startsWith("rename from ")) {
@@ -132,9 +138,6 @@ export function parseUnifiedDiffFiles(patch: string): ChangedFile[] {
         path = cleanPath(line.slice(4));
       } else if (line.startsWith("@@")) {
         inHunk = true;
-      } else if (inHunk) {
-        if (line.startsWith("+") && !line.startsWith("+++")) additions++;
-        else if (line.startsWith("-") && !line.startsWith("---")) deletions++;
       }
     }
     if (!path) continue;

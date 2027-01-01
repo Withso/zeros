@@ -18,7 +18,11 @@ vi.mock("../../../platform/runtime", async original => ({
     if (command === "auth_get_session_user") return io.user;
     if (command === "auth_get_access_token") return { access_token: io.user && "fixture", account: io.user?.sub };
     if (command === "auth_list_accounts") { await io.slow; return { accounts: [], savedSignInLost: io.lost }; }
-    if (command === "auth_clear_session") { io.user = null; return true; }
+    if (command === "auth_clear_session") {
+      io.user = null;
+      await io.events.get("auth-store-changed")?.();
+      return true;
+    }
     if (command === "auth_start_signin") return { mode: "workos", expiresAt: Date.now() + 60_000 };
     return {};
   },
@@ -156,4 +160,27 @@ it("gives way to the reason a sign-in failed", async () => {
   await act(async () => { await io.events.get("auth-security-revoked")!({ reason: "revoked" }); });
   expect(document.querySelector("[role=alert]")?.textContent).toContain("Sign in again");
   expect(note()).toBeUndefined();
+});
+
+it("clears a connection failure on retry and accepts the next sign-in", async () => {
+  await start();
+  await press("Sign in");
+  await act(async () => { io.events.get("auth-signin-error")!({ reason: "exchange_unavailable" }); });
+  const message = "We couldn't reach the sign-in service. Check your connection and click Sign in again.";
+  expect(page()).toContain(message);
+  await press("Sign in");
+  expect(page()).not.toContain(message);
+  expect(io.commands.filter(command => command === "auth_start_signin")).toHaveLength(2);
+  io.user = ada;
+  await act(async () => { await io.events.get("auth-signin-complete")!(); });
+  expect(page()).toBe("app");
+});
+
+it("refreshes the menu when main removes a refused account during sign-out", async () => {
+  io.user = ada;
+  await start();
+  await act(async () => signOut());
+  const cleared = io.commands.indexOf("auth_clear_session");
+  expect(cleared).toBeGreaterThan(-1);
+  expect(io.commands.slice(cleared)).toContain("auth_list_accounts");
 });

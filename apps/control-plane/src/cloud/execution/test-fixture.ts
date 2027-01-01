@@ -5,8 +5,9 @@ import type pg from "pg";
 import { vi } from "vitest";
 import type { AuthedUser } from "../../auth.js";
 import { createApp } from "../../app.js";
-import type { Config } from "../../config.js";
-import { workosTestAuth } from "../../test-workos-env.js";
+import { loadConfig, type Config } from "../../config.js";
+import { hostedTestEnv } from "../../test-hosted-env.js";
+import { workosTestEnv, workosTestAuth } from "../../test-workos-env.js";
 import { DatabaseCloudAgentCredentialService } from "../../agent-credentials/agent-credentials.js";
 import { cloudAgentModels } from "../../agent-credentials/agent-models.js";
 import { createCloudV2 } from "../composition.js";
@@ -19,7 +20,7 @@ import { CloudV2BeginActiveReplySchema } from "../contract.js";
 import { teamSharingFixture } from "../team-sharing/test-fixture.js";
 import { executionIntentAuthority } from "./authority.js";
 
-export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: boolean; lifecycle?: boolean; relay?: boolean; actingUserDefault?: boolean; runtimeCanaryKey?: string; teamOwnership?: boolean; personal?: boolean; live?: boolean; authCache?: "off" | "shadow" | "on"; readyCopies?: boolean; botsEnabled?: boolean; environmentReloadQuiet?: boolean; workerSessionCache?: "off" | "shadow" | "on"; workerSessionHeartbeatMs?: number;
+export async function executionFixture(pool: pg.Pool, options: { releaseDefaults?: boolean; cliMirrors?: boolean; lifecycle?: boolean; relay?: boolean; actingUserDefault?: boolean; runtimeCanaryKey?: string; teamOwnership?: boolean; personal?: boolean; live?: boolean; authCache?: "off" | "shadow" | "on"; readyCopies?: boolean; botsEnabled?: boolean; environmentReloadQuiet?: boolean; workerSessionCache?: "off" | "shadow" | "on"; workerSessionHeartbeatMs?: number;
   preview?: { promptDelivery: boolean }; deploymentChannel?: Config["deploymentChannel"];
   authorityRevisionCache?: "off" | "shadow" | "on";
   /** The LISTEN session's own pool, so a suite can end that session alone (others share the test database). */
@@ -29,6 +30,7 @@ export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: bo
   /** CLOUD_V2_SILENT_WORKER_STOP_ENABLED. */
   silentWorkerStop?: boolean;
   agentProgress?: boolean;
+  programActivity?: boolean;
   /** CLOUD_V2_FILE_LINKS, with connected computers. */
   fileLinks?: boolean;
   /** CLOUD_V2_FAST_WAKE_ENABLED. */
@@ -39,24 +41,25 @@ export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: bo
   historyGzip?: boolean;
   /** CLOUD_V2_AGENT_HANDOVERS, with connected computers unless they are switched off. */
   agentHandovers?: boolean; noComputers?: boolean; agentHandoverResults?: boolean;
-  /** ORGANIZATION_LIMITS. */
-  organizationLimits?: "off" | "note" } = {}) {
-  const seed = await teamSharingFixture(pool, { ownership: options.teamOwnership === true, personal: options.personal === true });
+} = {}) {
+  const release = options.releaseDefaults ? loadConfig({ ...workosTestEnv(), ...hostedTestEnv(), DATABASE_URL: "postgres://fixture@localhost/unused",
+    RAILWAY_ENVIRONMENT_NAME: options.deploymentChannel ?? "production", AUTH_AUDIENCE: "https://api.example.test" }) : undefined;
+  const seed = await teamSharingFixture(pool, { ownership: release?.cloudV2?.teamOwnership ?? options.teamOwnership === true, personal: options.personal === true });
   const keys = { currentKeyVersion: 1, keys: { 1: Buffer.alloc(32, 27).toString("base64url") } };
   const signing = generateKeyPairSync("ed25519");
   vi.stubGlobal("fetch", seed.fetcher);
   const preview = options.preview && { kind: "preview" as const, slot: "zd-1", id: "ab12cd34", lease: "0123456789ab", commit: "a".repeat(40) };
   const config = {
-    github: null, deploymentChannel: options.deploymentChannel ?? (preview ? "development" : "alpha"), ...(preview ? { development: preview } : {}), ...(options.workerEventScheduling ? { workerEventScheduling: true } : {}),
-    // TEST_ORGANIZATION_LIMITS=note measures a turn, a boot and a wake with the limits asked (db-cost.measure.ts).
-    organizationLimits: (options.organizationLimits ?? process.env.TEST_ORGANIZATION_LIMITS ?? "off") as "off" | "note", inviteLinkBase: "https://app.example.test/invite",
+    ...release, github: null, deploymentChannel: options.deploymentChannel ?? release?.deploymentChannel ?? (preview ? "development" : "alpha"), ...(preview ? { development: preview } : {}), ...(options.workerEventScheduling ? { workerEventScheduling: true } : {}),
+    inviteLinkBase: "https://app.example.test/invite",
     cloudAgentCredentials: { settingsSecretKeyV1: keys.keys[1] }, ...((options.agentHandovers || options.fileLinks) && !options.noComputers ? { remoteMachines: { secrets: [{ sequence: 1, secret: Buffer.alloc(32, 29) }] } } : {}),
-    cloudV2: { boat: preview ? { preview: { id: preview.id, proof: "c".repeat(64) } } : { apiKey: "synthetic-boat-credential" },
+    cloudV2: { ...release?.cloudV2, boat: preview ? { preview: { id: preview.id, proof: "c".repeat(64) } } : { apiKey: "synthetic-boat-credential" },
       apiUrl: "https://api.example.test", realtimeUrl: "https://rt.example.test", promptOutbox: options.preview?.promptDelivery ?? true,
       ...(options.actingUserDefault === undefined ? {} : { actingUserDefault: options.actingUserDefault }),
       ...(options.teamOwnership === undefined ? {} : { teamOwnership: options.teamOwnership }),
       ...(options.personal ? { personalCloud: true } : {}),
       ...(options.agentProgress ? { agentProgress: true } : {}),
+      ...(options.programActivity ? { programActivity: true } : {}),
       ...(options.live ? { accountStream: true, accountStreamLive: true } : {}),
       ...(options.readyCopies ? { readyCopies: true } : {}),
       ...(options.botsEnabled ? { botsEnabled: true } : {}),
@@ -70,7 +73,7 @@ export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: bo
       // TEST_WORKER_SESSION_CACHE=on measures a turn with worker session verdicts served from memory (db-cost.measure.ts).
       ...((options.workerSessionCache ?? process.env.TEST_WORKER_SESSION_CACHE) ? { workerSessionCache: (options.workerSessionCache ?? process.env.TEST_WORKER_SESSION_CACHE) as "off" | "shadow" | "on" } : {}),
       ...(options.authorityRevisionCache ? { authorityRevisionCache: options.authorityRevisionCache } : {}),
-      ...(options.sharedBase ? {} : { sharedBaseOverride: { kind: "off" as const } }),
+      ...(options.sharedBase || release ? {} : { sharedBaseOverride: { kind: "off" as const } }),
       // TEST_EXECUTION_AUTH_CACHE=on reruns every execution suite with token verdicts served from memory.
       ...((options.authCache ?? process.env.TEST_EXECUTION_AUTH_CACHE) ? { executionAuthCache: (options.authCache ?? process.env.TEST_EXECUTION_AUTH_CACHE) as "off" | "shadow" | "on" } : {}),
       ...(options.runtimeCanaryKey ? { runtimeCanary: { keys: [{ id: "fixture", publicKey: options.runtimeCanaryKey }],
@@ -79,7 +82,10 @@ export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: bo
       runtime: { sha256: "b".repeat(64), store: { endpoint: "https://store.example.test", bucket: "fixture", accessKeyId: "fixture", secretAccessKey: "fixture" } } },
   } as Config;
   const cp = createCloudV2(config, pool, { relay: options.relay ?? false, lifecycle: options.lifecycle ?? false }, undefined, options.listenerPool ?? pool)!;
-  if (options.botsEnabled && !preview) for (const actor of seed.actors.values()) actor.staffRole = "developer";
+  if (options.botsEnabled && !preview) {
+    const { rows } = await pool.query("UPDATE users SET staff_role='developer' WHERE id=ANY($1::uuid[]) RETURNING id,auth_revision", [[...seed.actors.keys()]]);
+    for (const row of rows) Object.assign(seed.actors.get(row.id)!, { staffRole: "developer", accountRevision: Number(row.auth_revision) });
+  }
   const app = new Hono();
   const assembled = createApp({ ...config, auth: workosTestAuth(), workos: null }, pool, { from: null, apiKey: null } as never);
   app.onError((assembled as unknown as { errorHandler: ErrorHandler }).errorHandler);
@@ -97,12 +103,13 @@ export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: bo
   await pool.query("UPDATE cloud_v2_workspaces SET state='starting',boat_sandbox_id='bx_fixture1234' WHERE id=$1", [seed.workspace.id]);
   const token = await cp.store.rotateWorkerToken(seed.workspace.id), boot = randomUUID();
   // Like the worker's fetch, a body carries its Content-Length (history routes read the session first without one).
-  const worker = (path: string, body?: unknown, options: { features?: string; token?: string; boot?: string; method?: string; reuseContextId?: string; gzip?: boolean } = {}) => {
+  const worker = (path: string, body?: unknown, options: { botFailureReason?: string; features?: string; token?: string; boot?: string; method?: string; reuseContextId?: string; gzip?: boolean } = {}) => {
     const json = body === undefined ? undefined : JSON.stringify(body);
     const payload = json !== undefined && options.gzip ? gzipSync(json) : json;
     return app.request(`/v2/cloud/worker/${path}`, {
       method: options.method ?? "POST", headers: { authorization: `Bearer ${options.token ?? token}`, "x-zeros-worker-boot": options.boot ?? boot,
         "x-zeros-worker-features": options.features ?? features,
+        ...(options.botFailureReason ? { "x-zeros-bot-failure-reason": options.botFailureReason } : {}),
         ...(options.reuseContextId ? { "x-zeros-turn-context": options.reuseContextId } : {}),
         ...(options.gzip ? { "content-encoding": "gzip" } : {}),
         ...(payload === undefined ? {} : { "content-type": "application/json", "content-length": String(Buffer.byteLength(payload)) }) },

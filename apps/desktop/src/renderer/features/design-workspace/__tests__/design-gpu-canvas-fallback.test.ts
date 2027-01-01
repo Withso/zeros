@@ -4,16 +4,21 @@ import { act, createElement, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { useDesignGpuAvailable, useDesignGpuCanvas } from "../gpu/design-gpu-canvas";
+import { useDesignGpuCanvasEnabled, useDesignGpuCanvas } from "../gpu/design-gpu-canvas";
 import { createDesignGpuRuntime, type DesignGpuRuntime } from "../gpu/design-gpu-runtime";
 import type { DesignRecordingsSource } from "../gpu/design-recordings";
+
+const capabilities = vi.hoisted(() => vi.fn(() => true));
+vi.mock("../../../platform/bridge/active-bridge", () => ({
+  getActiveBridge: () => ({ supportsEngineCapability: capabilities }),
+}));
 
 const source: DesignRecordingsSource = { read: () => new Promise(() => {}), render: () => new Promise(() => {}) };
 type InstrumentedWindow = Window & { __zerosDesignGpu?: { snapshot(): Promise<{ error: string | null }> } };
 
 function Canvas({ runtime, renders }: { runtime: DesignGpuRuntime; renders: boolean[] }) {
   const worldRef = useRef<HTMLDivElement | null>(null);
-  const enabled = useDesignGpuAvailable(runtime);
+  const enabled = useDesignGpuCanvasEnabled("/work/a", runtime);
   renders.push(enabled);
   useDesignGpuCanvas({ enabled, active: true, worldRef, documentOwner: "page-1", runtime,
     owner: { workspaceId: "/work/a", directoryId: "design_a", theme: null, colorScheme: "light" }, openKey: "page-1\0", frames: [], live: new Set() });
@@ -37,6 +42,23 @@ afterEach(() => {
 });
 
 describe("Design GPU canvas fallback", () => {
+  it("requires engine support even with a saved opt-in and never uses Local recordings for Cloud", () => {
+    const runtime = createDesignGpuRuntime(source, () => { throw new Error("no worker expected"); });
+    function Probe({ id }: { id: string }) {
+      return String(useDesignGpuCanvasEnabled(id, runtime));
+    }
+    localStorage.setItem("zeros.internalFeatures", JSON.stringify({ designGpuCanvas: true }));
+    capabilities.mockReturnValueOnce(false);
+    act(() => root.render(createElement(Probe, { id: "/work/a" })));
+    expect(host.textContent).toBe("false");
+    act(() => root.render(createElement(Probe, { id: "cloud://org/space" })));
+    expect(host.textContent).toBe("false");
+    localStorage.setItem("zeros.internalFeatures", JSON.stringify({ designGpuCanvas: false }));
+    act(() => root.render(createElement(Probe, { id: "/work/a" })));
+    expect(host.textContent).toBe("true");
+    localStorage.removeItem("zeros.internalFeatures");
+  });
+
   it("shows pictures for the rest of the session when WebGL2 is unavailable, instead of covering frames nothing paints", async () => {
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
     const workers: unknown[] = [];

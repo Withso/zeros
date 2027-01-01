@@ -1,6 +1,6 @@
 // ============================================
 // COMPONENT: ResourceMonitor
-// PURPOSE: Internal live app memory summary and process-inspection popover.
+// PURPOSE: Native live app memory summary and process-inspection popover.
 // USED IN: AppSidebar's title band, immediately before history navigation.
 // ============================================
 
@@ -38,7 +38,6 @@ import {
 } from "../platform/process-metrics";
 import { ptyProcessCensus, onPtyTerminalsChanged } from "../platform/pty";
 import { useNativeRuntime } from "../platform/runtime";
-import { useInternalFeatureActive } from "../features/settings/internal-features";
 import {
   getActiveBridge,
   onActiveBridgeChange,
@@ -461,8 +460,7 @@ export const ResourceMonitor = memo(function ResourceMonitor({
   displayOnly = false,
 }: ResourceMonitorProps) {
   const { ready } = useNativeRuntime();
-  const resourceSummary = useInternalFeatureActive("resourceSummary");
-  const enabled = ready && resourceSummary;
+  const enabled = ready && !displayOnly;
   const visible = enabled || displayOnly;
   // The foreground summary samples slowly; the open inspector samples faster.
   const [open, setOpen] = useState(false);

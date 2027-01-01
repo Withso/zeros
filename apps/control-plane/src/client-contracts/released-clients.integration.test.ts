@@ -12,6 +12,8 @@ import { z } from "zod";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cloudAgentModels } from "../agent-credentials/agent-models.js";
 import { executionFixture, type ExecutionFixture } from "../cloud/execution/test-fixture.js";
+import { migrateProjects } from "../cloud/projects.js";
+import { CloudV2Computers } from "../cloud/computer.js";
 import { createRoutes } from "../routes.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -98,7 +100,7 @@ for (const { name, contract } of clientContracts("desktop")) {
   database(`${name} still works against this control plane`, () => {
     let pool: pg.Pool, f: ExecutionFixture;
     beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8, statement_timeout: 5000 }); });
-    beforeEach(async () => { f = await executionFixture(pool); });
+    beforeEach(async () => { f = await executionFixture(pool, { releaseDefaults: true }); });
     afterEach(async () => { await f?.close(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
     afterAll(() => pool.end());
 
@@ -131,16 +133,24 @@ function reviewAnswer(path: string, branch: string) {
   const pageInfo = { hasNextPage: false, endCursor: null };
   switch (path) {
     case "/repositories/42/pulls/7":
-      return { number: 7, node_id: "PR7", html_url: url, state: "open", title: "Example", body: null, user: null,
+      return { number: 7, node_id: "PR7", html_url: url, state: "open", draft: true, title: "Example", body: "Description", user: { login: "example" },
         base: { repo, ref: "main", sha: base }, head: { repo, ref: branch, sha: head }, created_at: at, updated_at: at };
     case "/repositories/42/pulls/7/reviews":
       return [{ id: 2, user: null, body: "All good.", html_url: url + "#pullrequestreview-2", state: "APPROVED", submitted_at: at }];
     case "/repositories/42/issues/7/comments":
       return [{ id: 3, user: null, body: "Thanks.", html_url: url + "#issuecomment-3", created_at: at }];
     case `/repositories/42/commits/${head}/check-runs`:
-      return { total_count: 0, check_runs: [] };
+      return { total_count: 1, check_runs: [{ id: 9, name: "Build", status: "completed", conclusion: "failure", app: { slug: "github-actions" } }] };
+    case `/repositories/42/commits/${head}/statuses`:
+      return [];
+    case "/repositories/42/check-runs/9/annotations":
+      return [{ annotation_level: "failure", message: "Build failed" }];
+    case "/repositories/42/branches/main":
+      return { name: "main", commit: { sha: head }, protection: { required_status_checks: { contexts: ["Build", "Test"] } } };
+    case "/repositories/42/pulls/7/commits":
+      return [{ sha: head, author: null, commit: { message: "Update", author: null, committer: { date: at } } }];
     case "/graphql":
-      return { data: { node: { id: "PR7", headRefOid: head, baseRefOid: base, reviewThreads: { pageInfo, nodes: [{
+      return { data: { markPullRequestReadyForReview: { pullRequest: { id: "PR7", isDraft: false } }, node: { id: "PR7", headRefOid: head, baseRefOid: base, reviewThreads: { pageInfo, nodes: [{
         id: "T1", path: "Sources/Example.swift", diffSide: "RIGHT", startLine: 1, line: 2, originalStartLine: 1, originalLine: 2,
         isResolved: false, isOutdated: false, viewerCanResolve: true, viewerCanUnresolve: false, comments: { pageInfo, nodes: [{
           id: "C1", databaseId: 1, author: null, originalCommit: null, body: "Keep this.", url: url + "#discussion_r1", createdAt: at, updatedAt: at,
@@ -155,11 +165,13 @@ for (const { name, contract } of clientContracts("ios")) {
     const chatId = "contract-chat", repository = "example/project", model = cloudAgentModels("claude")[0]!;
     beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8, statement_timeout: 5000 }); });
     beforeEach(async () => {
-      f = await executionFixture(pool);
+      f = await executionFixture(pool, { releaseDefaults: true });
       f.app.route("/", createRoutes(pool));
       const github = f.fetcher.getMockImplementation()!;
       f.fetcher.mockImplementation(async (value, init) => {
         const { pathname } = new URL(String(value)), head = { name: "main", commit: { sha: "a".repeat(40) } };
+        if (pathname === "/repositories/42/actions/jobs/9/logs") return Response.redirect("https://storage.example.test/build-log");
+        if (String(value) === "https://storage.example.test/build-log") return new Response("Build failed");
         const review = reviewAnswer(pathname, f.workspace.branch);
         if (review) return Response.json(review);
         if (pathname.endsWith("/branches")) return Response.json([head]);
@@ -169,9 +181,12 @@ for (const { name, contract } of clientContracts("ios")) {
       await f.login();
       const icons = `/v1/cloud-v2/organizations/${f.organizationId}/repository-icons?repository=${repository}`;
       expect((await f.call(icons, "PUT", { icon: { kind: "lucide", value: "rocket" } })).status).toBe(200);
-      const { computers } = f.cp.routes, build = await computers.enqueue(f.organizationId, f.creator.id, { repositories: [{ repository, branch: "main" }] });
+      // Build the pre-project Cloud Computer with the previous recipe format, then run startup migration.
+      const computers = new CloudV2Computers(pool, pool, f.github.resolveRepository);
+      const build = await computers.enqueue(f.organizationId, f.creator.id, { repositories: [{ repository, branch: "main" }] });
       await computers.claim();
       await computers.activate(build.id, "contract-snapshot");
+      await migrateProjects(pool);
       await f.cp.store.writeHistory(f.workspace.id, { chatDeletions: ["deleted-chat"] });
       for (const id of ["message-1", "message-2"]) await f.cp.store.writeHistory(f.workspace.id, { chats: [{ id: chatId }], messages: { chatId,
         rows: [{ msgId: id, kind: "text", createdAt: 1, payload: JSON.stringify({ id, kind: "text", role: "user", text: id, createdAt: 1 }) }] } });
@@ -189,8 +204,15 @@ for (const { name, contract } of clientContracts("ios")) {
         "UPDATE cloud_v2_workspaces SET state='failed', error_code='provider_request_failed', running_at=now() WHERE id=$1", [f.workspace.id]);
       if (entry.id === "prompts.list" || entry.id === "prompts.stop") expect((await f.send(f.prompt(undefined, { chatId }))).status).toBe(201);
       const values = { organizationId: f.organizationId, workspaceId: f.workspace.id, chatId, repository, model, requestId: "77777777-7777-4777-8777-777777777777" };
-      const response = await f.call(fill(entry.path, values, entry.id, encodeURI), entry.method,
-        entry.body && fill(entry.body, values, entry.id), f.creator, fill(entry.headers, values, entry.id));
+      const route = fill(entry.path, values, entry.id, encodeURI);
+      const request = entry.body && fill(entry.body, values, entry.id);
+      if (entry.id === "gh.prMarkReady" && request) {
+        const read = await f.call(route, "POST", { op: "gh.prGet", repository, params: { prNumber: 7 } }, f.creator, entry.headers);
+        const { authority } = await read.json() as { authority: Record<string, string> };
+        expect(Object.keys(request.expected as object).sort()).toEqual(Object.keys(authority).sort());
+        request.expected = authority;
+      }
+      const response = await f.call(route, entry.method, request, f.creator, fill(entry.headers, values, entry.id));
       const body: unknown = await response.json().catch(() => null);
       expect(response.status, `${entry.id} answered ${JSON.stringify(body)}`).toBeLessThan(300);
       expect(rejected(entry.response, body), `${name} would reject ${entry.id}`).toEqual([]);
@@ -203,7 +225,7 @@ for (const { name, contract } of clientContracts("worker")) {
   database(`${name} still boots against this control plane`, () => {
     let pool: pg.Pool, f: ExecutionFixture;
     beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8, statement_timeout: 5000 }); });
-    beforeEach(async () => { f = await executionFixture(pool); });
+    beforeEach(async () => { f = await executionFixture(pool, { releaseDefaults: true }); });
     afterEach(async () => { await f?.close(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
     afterAll(() => pool.end());
 
@@ -230,7 +252,7 @@ for (const { name, contract } of clientContracts("desktop")) {
     let pool: pg.Pool, f: ExecutionFixture;
     beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8, statement_timeout: 5000 }); });
     beforeEach(async () => {
-      f = await executionFixture(pool);
+      f = await executionFixture(pool, { releaseDefaults: true });
       await pool.query("UPDATE cloud_v2_workspaces SET checkout_path='zeros-app/api', folder='zeros-app' WHERE id=$1", [f.workspace.id]);
       await pool.query(`INSERT INTO cloud_v2_workspace_repositories (workspace_id, position, repository, folder, branch, base_branch)
         VALUES ($1, 0, $2, 'api', $3, $4) ON CONFLICT (workspace_id, position) DO UPDATE SET folder='api'`,

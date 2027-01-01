@@ -1,9 +1,9 @@
-import { memo, useLayoutEffect, useRef, useState } from "react";
+import { memo } from "react";
 import { MACHINE_SYSTEMS } from "../../../../shared/machine-text";
 import { LOCAL_COMMAND_ICONS, MACHINE_COMMAND_ICONS, WORKSPACE_COMMAND_ICONS } from "./renderers/workspace-tool-presentation";
 import { cn } from "../../shared/ui/cn";
 import { DOCK_CARD_CLS } from "./composer-shell";
-import { PermRow } from "./permission-card";
+import { CommandText, PermRow } from "./permission-card";
 
 /** What this Mac, a paired computer or another Cloud workspace is asked to run; everything here comes
  * from the request the control plane delivered to this device. */
@@ -31,20 +31,6 @@ export type LocalCommandDecision = "deny" | "yes" | "always";
 export function formatCommandTimeout(ms: number): string {
   const seconds = Math.max(1, Math.round(ms / 1000));
   return seconds < 120 ? `${seconds} s` : `${Math.round(seconds / 60)} min`;
-}
-
-/** The whole command, never truncated: it is what the person approves. The last lines fade while more follow. */
-function CommandText({ command }: { command: string }) {
-  const ref = useRef<HTMLPreElement>(null), [more, setMore] = useState(false);
-  const look = () => { const box = ref.current; if (box) setMore(box.scrollTop + box.clientHeight < box.scrollHeight - 1); };
-  useLayoutEffect(() => {
-    look();
-    const resized = new ResizeObserver(look);
-    resized.observe(ref.current!);
-    return () => resized.disconnect();
-  }, [command]);
-  return <pre ref={ref} onScroll={look} data-more-below={more ? "" : undefined}
-    className={cn("text-fg2 max-h-40 min-w-0 overflow-auto font-code text-3xxs leading-4 break-all whitespace-pre-wrap select-text", more && "mask-b-from-85%")}>{command}</pre>;
 }
 
 /** Asks the person to run one command from a cloud agent. Nothing runs

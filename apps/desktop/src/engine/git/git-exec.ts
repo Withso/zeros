@@ -413,6 +413,8 @@ async function runFileInner(command: string, args: string[], opts: RunFileOption
 
 export interface RunGitOptions {
   retryLock?: false;
+  /** Git before 2.36 takes the `core.fsmonitor=false` of every command for a program, and marks Git's list for it. */
+  withoutFileWatcher?: boolean;
   binary?: boolean;
   backgroundFetch?: boolean;
   onProgress?: (chunk: string) => void;
@@ -838,6 +840,8 @@ const ENGINE_GIT_BUILTINS = new Set([
 
 const SAFE_CALLER_CONFIG_KEYS = new Set([
   "core.quotepath",
+  "core.splitindex",
+  "core.untrackedcache",
   "user.email",
   "user.name",
   "user.useconfigonly",
@@ -1509,6 +1513,15 @@ function policyCacheIsCurrent(entry: EngineGitPolicyCacheEntry): boolean {
   return true;
 }
 
+/** Waits no longer than until the stop for something that can't be stopped itself. */
+export async function untilStopped<T>(signal: AbortSignal, work: Promise<T>): Promise<T> {
+  let stop!: () => void;
+  const stopped = new Promise<never>((_, reject) => { stop = () => reject(signal.reason); });
+  signal.addEventListener("abort", stop, { once: true });
+  if (signal.aborted) stop();
+  try { return await Promise.race([stopped, work]); } finally { signal.removeEventListener("abort", stop); }
+}
+
 async function dynamicEngineGitPolicy(
   cwd: string,
   callerGlobalArgs: readonly string[],
@@ -2059,10 +2072,14 @@ export async function userGitIdentityConfigured(cwd: string): Promise<boolean> {
 }
 
 /** One setting as this account's own Git reads it, also inside a host profile, which leaves ~/.gitconfig
- * out because it can name programs to run. Reading runs none. */
-export function accountGitSetting(cwd: string, key: "user.name" | "user.email"): Promise<string> {
-  return runFile("git", ["config", "--includes", "--get", key], {
-    cwd, env: gitChildEnv(), accountGitConfig: true, timeoutMs: 5_000, maxBufferBytes: 64 * 1024,
+ * out because it can name programs to run. Reading runs none. With `unset`, Git turns what is written there into `true` or `false`. */
+export function accountGitSetting(
+  cwd: string,
+  key: "user.name" | "user.email" | "core.fsmonitor" | "core.trustctime" | "core.checkStat",
+  options: { unset?: "true" | "false"; signal?: AbortSignal } = {},
+): Promise<string> {
+  return runFile("git", ["config", "--includes", ...(options.unset ? ["--type=bool", `--default=${options.unset}`] : []), "--get", key], {
+    cwd, env: gitChildEnv(), accountGitConfig: true, timeoutMs: 5_000, maxBufferBytes: 64 * 1024, ...(options.signal ? { signal: options.signal } : {}),
   }).then(result => result.stdout.trim(), () => "");
 }
 
@@ -2147,7 +2164,7 @@ export async function runGit(
             runFile(command, args, { timeoutMs: 5_000 }),
           )
         : null;
-    const policyArgs = await engineGitPolicyArgs(
+    const policy = engineGitPolicyArgs(
       cwd,
       parsedCommand.globalArgs,
       baseChildEnv,
@@ -2156,10 +2173,13 @@ export async function runGit(
       Boolean(githubSsh && !githubSsh.proxy && !githubSsh.connectTimeout),
       opts.onProgress ? networkTarget.cloneSsh : undefined,
     );
+    // Other commands can wait for the same lookup, so a cancel only ends this wait.
+    const policyArgs = await (opts.signal ? untilStopped(opts.signal, policy) : policy);
     const childArgs = [
       ...parsedCommand.globalArgs,
       "--no-pager",
       ...policyArgs,
+      ...(opts.withoutFileWatcher ? ["-c", "core.fsmonitor="] : []),
       ...(opts.lfs ? lfsArgs(opts.lfs) : []),
       ...(opts.backgroundFetch || opts.onProgress ? ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"] : []),
       // Even one object can be huge. Keep a pack so its growth suppresses the quiet hint.

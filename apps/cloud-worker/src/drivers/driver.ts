@@ -106,7 +106,8 @@ export interface Driver {
     resumedFresh?: true }>;
   /** Only an explicit outbox choice is immutable across live updates and native retries. */
   prompt(content: ContentBlock[], frozenSpeed?: "fast" | "off"): Promise<PromptResponse>;
-  steer(content: ContentBlock[]): Promise<SteerOutcome>;
+  /** `sendNow`: this message may move what holds up the turn to the background. Drivers that can't do that ignore it. */
+  steer(content: ContentBlock[], options?: { sendNow?: boolean }): Promise<SteerOutcome>;
   setModel(model: string): Promise<void>;
   setMode?(modeId: string): Promise<void>;
   /** Optional managed-policy bound: the mode a turn would actually run in when

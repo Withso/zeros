@@ -4,6 +4,10 @@ import Synchronization
 import ZerosCore
 
 actor FixtureTransport: ShellTransport {
+    nonisolated let chatEvents = AsyncStream<AccountStreamEffect>.makeStream()
+    private static let workingAfterSend = ProcessInfo.processInfo.arguments.contains("-fixture-working-after-send")
+    private static let compacting = ProcessInfo.processInfo.arguments.contains("-fixture-compacting")
+
     /// Typing the next message releases the write, even if the request hasn't started yet.
     static let uploadAfterNext = ProcessInfo.processInfo.arguments.contains("-fixture-upload-after-next")
     static let stopDuringUpload = ProcessInfo.processInfo.arguments.contains("-fixture-stop-during-upload")
@@ -20,6 +24,7 @@ actor FixtureTransport: ShellTransport {
 
     var listScenario = FixtureTransport.listExample
     var listsAfterSend = 0
+    var markedReady = false
     var listNames: [String: String] = [:]
     static let account = ChatCacheKey.Account(environment: openingCache ?? countEnvironment, accountID: "11111111-1111-4111-8111-111111111111")
     private let organizationID = "22222222-2222-4222-8222-222222222222"
@@ -123,8 +128,16 @@ actor FixtureTransport: ShellTransport {
         revisited["name"] = "Recently revisited"
         revisited["createdAt"] = "2025-09-01T00:00:00.000Z"
         revisited["activeAt"] = "2026-02-01T00:00:00.000Z"
-        if Self.changeCount { revisited["github"] = nil }
+        if Self.changeCount || Self.pullCase != nil { revisited["github"] = nil }
+        if Self.pullCase == "several" {
+            revisited["repositories"] = ["project", "web"].map { name in
+                ["repository": "example/\(name)", "checkoutPath": "/workspace/\(name)", "branch": "zeros/shared", "baseBranch": "main"]
+            }
+        }
         listWorkspace(&revisited)
+        if listScenario == "waiting-error" {
+            revisited["lostWork"] = ["restored": "backup", "stoppedAt": "2026-12-24T10:00:00.000Z"]
+        }
         var archived = template
         archived["id"] = Self.archivedID
         archived["name"] = "Archived workspace"
@@ -411,6 +424,10 @@ actor FixtureTransport: ShellTransport {
             chats = ["empty", "retry"].contains(scenario) ? [] : chats.filter { $0["id"] as? String == "chat-5" }
         }
         openingChats(&chats)
+        if Self.workingAfterSend || Self.compacting, let index = chats.firstIndex(where: { $0["id"] as? String == "chat-2" }) {
+            chats[index]["agentId"] = "claude"
+            chats[index]["model"] = "claude-opus-5-5"
+        }
         if let trouble = FixtureTrouble.chosen, workspace.workspaceID == Self.writableID, !chats.isEmpty {
             chats[0] = trouble.chat(compacted: answeredAsks.contains("compact"))
         }
@@ -525,12 +542,19 @@ actor FixtureTransport: ShellTransport {
         guard case let .range(chat, from, to) = request, chat == key.chatID,
               from >= 0, to >= from, to - from <= CloudHistoryRequest.rangeLimit else { throw ShellError.missingFixture }
         let bounds = min(from, history.messageCount)..<min(to, history.messageCount)
-        let sample: [CloudMessageRow] = try decode(["chat-5": "FixtureAgentRun", "chat-6": "FixturePlanReview",
+        let run = Self.slow.contains("-fixture-chat-decisions") ? "FixtureChatDecisions" : "FixtureAgentRun"
+        let sample: [CloudMessageRow] = try decode(["chat-5": run, "chat-6": "FixturePlanReview",
                                                      "chat-7": "FixtureNeedsYou"][key.chatID]
             ?? (Self.slow.contains("-fixture-recorded-files") ? "FixtureRecordedFiles" : "FixtureTranscript"))
         let longTurn = key.chatID == "chat-2" && Self.slow.contains("-fixture-recorded-files")
         let own = written.filter { $0.workspace == key.workspace.workspaceID && $0.chat == key.chatID }
+        let compaction = Self.compacting && key.chatID == "chat-2"
+        if compaction { chatEvents.continuation.yield(.live([key.workspace.workspaceID: [key.chatID: .working]])) }
         func row(_ index: Int) throws -> [String: Any] {
+            if compaction, index == history.messageCount - 1 {
+                return ["index": index, "msgId": "compact", "kind": "tool", "createdAt": index,
+                        "payload": #"{"toolCallId":"compact","toolKind":"compaction","status":"in_progress","title":"Compact","rawInput":{"trigger":"auto"}}"#]
+            }
             if Self.remoteStop, key.chatID == "chat-1", index == 0 {
                 return ["index": 0, "msgId": "plan-1", "kind": "text", "createdAt": 1700000000000,
                         "payload": #"{"role":"user","text":"What changed in the notebook?","turnSummary":{"status":"cancelled","endedAt":1700000000020}}"#]
@@ -623,9 +647,9 @@ actor FixtureTransport: ShellTransport {
                 return ["index": index, "msgId": "notes-\(index)", "kind": "text", "createdAt": index,
                         "payload": String(decoding: payload, as: UTF8.self)]
             }
-            if ["chat-1", "chat-5", "chat-6", "chat-7"].contains(key.chatID) || longTurn && (1...3).contains(index) {
+            if ["chat-1", "chat-5", "chat-6", "chat-7"].contains(key.chatID) || longTurn && ((1...3).contains(index) || index == 501) {
                 if key.chatID == "chat-1", let row = try sideChatRow(index) { return row }
-                let offset = longTurn ? index - 1 : index
+                let offset = longTurn ? (index == 501 ? 4 : index - 1) : index
                 guard sample.indices.contains(offset) else { throw ShellError.missingFixture }
                 if Self.changeCount, key.chatID == "chat-1", index == 4 { return Self.editRow(index) }
                 if FixtureBridge.liveRows, key.chatID == "chat-7" {
@@ -755,12 +779,29 @@ actor FixtureTransport: ShellTransport {
         if ProcessInfo.processInfo.arguments.contains("-fixture-pill-open") {
             return SessionSampleBridge(SessionSample(answers: [
                 "file.tree": ["files": ["App/Design/ReviewTiming.swift", "App/DesignOld/Outside.swift"]],
+                "skills.list": ["skills": [["id": "review-timing", "name": "Review timing", "description": "Check timing",
+                                            "icon": "", "body": "Check timing", "path": "skills/review-timing.md",
+                                            "content": "Check timing"]]],
                 "file.read": ["kind": "text", "content": "let timing = 95"],
             ]))
         }
         guard let url = URL(string: "wss://relay.example.invalid") else { throw ShellError.missingFixture }
         let upgrade = WebSocketBridge.request(url: url, protocols: [CloudBridge.explicitWake])
         return FixtureBridge(answered: answeredAsks, uploads: uploads, upgrade: upgrade)
+    }
+
+    func pullRequests(_ request: URLRequest, _ account: ChatCacheKey.Account) async throws -> Data {
+        guard account == Self.account, ProcessInfo.processInfo.arguments.contains("-fixture-pill-open") else {
+            throw ShellError.missingFixture
+        }
+        let response: CloudJSONValue = request.httpMethod == "POST" ? [
+            "result": [["number": 43, "title": "Keep the entire description visible all the way to the words at the end of the title",
+                        "state": "merged"]]
+        ] : [
+            "pullRequests": [["number": 42, "title": "Review timing", "isDraft": true, "headBranch": "timing",
+                              "baseBranch": "main", "headRepository": "example/project", "url": "https://example.invalid/pull/42"]]
+        ]
+        return try JSONEncoder().encode(response)
     }
 
     /// Asks answered in this run, so a reconnect doesn't ask them again.
@@ -788,7 +829,8 @@ actor FixtureTransport: ShellTransport {
             return try decode(["epoch": "1", "items": [item], "nextAfter": NSNull(), "queueRevision": 2])
         }
         if mine.isEmpty && epoch == 0 {
-            guard key.chatID == "chat-1", query.after == "0" else { throw ShellError.mismatchedOwner }
+            guard key.chatID == "chat-1" || ((Self.workingAfterSend || Self.compacting) && key.chatID == "chat-2"),
+                  query.after == "0" else { throw ShellError.mismatchedOwner }
             if let count = stopCount ?? (Self.stopDuringUpload ? Self.uploadStopped.withLock({ $0 ? "0.1.0" : "0.0.0" }) : nil) {
                 return try decode(["epoch": "0", "items": [], "nextAfter": NSNull(), "queueRevision": 0, "stopCount": count])
             }
@@ -804,14 +846,22 @@ actor FixtureTransport: ShellTransport {
         return try decode(["epoch": String(epoch), "items": items, "nextAfter": NSNull(), "queueRevision": sent.count])
     }
 
+    private var refusedForRetry: Data?
     private var refusedForLogin: Data?
     private var reportedMissingLogin = false
 
     func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome {
-        if listScenario == "refused" { return .refused("model_unavailable") }
+        if listScenario == "refused" || listScenario == "waiting-error" { return .refused("model_unavailable") }
         if Self.openingDeleted, key.chatID == "chat-1" { return .neverLeft }
         guard ownsChat(key), let prompt = try? JSONDecoder().decode(CloudPromptRequest.self, from: body),
               prompt.chatId == key.chatID else { return .refused("mismatched_owner") }
+        if listScenario == "retry-once" {
+            guard let refusedForRetry else {
+                self.refusedForRetry = body
+                return .refused("model_unavailable")
+            }
+            guard body == refusedForRetry else { return .refused("prompt_conflict") }
+        }
         if Self.fieldCase == "refusal" {
             let fields = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
             if fields?["speed"] as? String == "fast" { return CloudSendOutcome(status: 503, code: "prompt_speed_unavailable") }
@@ -840,6 +890,9 @@ actor FixtureTransport: ShellTransport {
             "workspaceState": "running",
         ]) else { return .lost }
         sent.append(receipt)
+        if Self.workingAfterSend {
+            chatEvents.continuation.yield(.live([key.workspace.workspaceID: [key.chatID: .working]]))
+        }
         let text = prompt.bubble?.displayText ?? PromptAttachment.recover(prompt).text
         if !text.isEmpty {
             written.append((key.workspace.workspaceID, key.chatID, prompt.userMessageId, text, prompt.bubble?.retryText))
@@ -1002,6 +1055,27 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
         let expired = ProcessInfo.processInfo.arguments.contains("-fixture-question-expired")
         let elsewhere = ProcessInfo.processInfo.arguments.contains("-fixture-permission-elsewhere")
         let repeatApproval = ProcessInfo.processInfo.arguments.contains("-fixture-repeat-approval")
+        let arguments = ProcessInfo.processInfo.arguments
+        if type == "WORKSPACE_REQUEST", frame["op"] as? String == "skills.list", let id = frame["id"] as? String,
+           arguments.contains("-fixture-commands") || arguments.contains("-fixture-skills-retry") {
+            let retry = arguments.contains("-fixture-skills-retry")
+            if retry && !answered.contains("skills") {
+                answered.insert("skills")
+                return push(["type": "WORKSPACE_ERROR", "requestId": id, "op": "skills.list",
+                             "code": "CLOUD_V2_INTERNAL", "message": "Unavailable"])
+            }
+            // A provider update is independent of the request. Deliver it before the first skills reply.
+            if !retry && !answered.contains("commands") {
+                answered.insert("commands")
+                let commands = [["name": "cost", "kind": "command", "description": "What this chat has used"],
+                                ["name": "fast", "kind": "command", "description": "Toggle fast mode"]]
+                push(["type": "AGENT_SESSION_UPDATE", "chatId": "chat-5", "agentId": "claude", "executionId": "run",
+                      "notification": ["sessionId": "run", "update": ["sessionUpdate": "available_commands_update",
+                                                                      "availableCommands": commands]]])
+            }
+            let skills = retry ? [["id": "review-timing", "name": "Review timing", "description": "Check timing"]] : []
+            return push(["type": "WORKSPACE_RESPONSE", "requestId": id, "op": "skills.list", "result": ["skills": skills]])
+        }
         if type == "WORKSPACE_REQUEST", let reply = Self.listAnswer(frame, answered, features) { return push(reply) }
         switch type {
         case "WORKSPACE_REQUEST" where FixtureTransport.stopScenario == .newer && frame["op"] as? String == "messages.window":
@@ -1013,6 +1087,14 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "messages.window",
                   "result": ["messages": Self.checks(finished: true), "messageFeed": ["epoch": "run", "sequence": 4]]])
             feed.finish()
+        case "AGENT_LOAD_SESSION" where chat == "chat-5" && arguments.contains("-fixture-commands"):
+            push(["type": "AGENT_SESSION_LOADED", "requestId": frame["id"] as? String ?? "", "agentId": "claude",
+                  "executionId": "next", "sessionId": "next", "promptActive": false,
+                  "response": ["executionId": "next", "sessionId": "next"]])
+        case "WORKSPACE_REQUEST" where arguments.contains("-fixture-commands") &&
+                frame["op"] as? String == "tools.session.repositoryInventory":
+            push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "tools.session.repositoryInventory",
+                  "result": ["state": "ready", "entries": [], "groups": [["kind": "mcp", "state": "ready", "entries": []]]]])
         case "AGENT_LOAD_SESSION" where FixtureTransport.toolsExample != nil:
             push(["type": "AGENT_ERROR", "requestId": frame["id"] as? String ?? "", "agentId": "claude",
                   "code": "session-expired", "message": "No live execution for this conversation."])
@@ -1022,6 +1104,10 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             answered.insert("compact")
         case "AGENT_LOAD_SESSION" where chat == "chat-7":
             guard !Self.liveRows else { return }
+            if Self.answerForm || Self.answerChoice || Self.skipSecret {
+                if !answered.contains("q:runner-question") { push(Self.answerForm ? Self.form : Self.question) }
+                return
+            }
             if elsewhere {
                 if !answered.contains("p:delete-runner") { push(Self.approval) }
                 return
@@ -1079,6 +1165,9 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
         case "AGENT_QUESTION_RESPONSE", "AGENT_PERMISSION_RESPONSE":
             let question = type == "AGENT_QUESTION_RESPONSE"
             let id = (question ? frame["questionId"] : frame["permissionId"]) as? String ?? ""
+            if question, Self.answerForm || Self.answerChoice || Self.skipSecret {
+                guard chat == "chat-7", id == "runner-question", Self.expectedAnswer(frame) else { return }
+            }
             answered.insert((question ? "q:" : "p:") + id)
             if question && lostQuestion { feed.finish(); return }
             if elsewhere {
@@ -1094,7 +1183,8 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             }
             push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": type,
                   "result": ["accepted": true]])
-            push(question ? ["type": "AGENT_QUESTION_SETTLED", "chatId": chat, "questionId": id, "outcome": "answered"]
+            let outcome = Self.skipSecret ? "dismissed" : Self.declineForm ? "declined" : "answered"
+            push(question ? ["type": "AGENT_QUESTION_SETTLED", "chatId": chat, "questionId": id, "outcome": outcome]
                           : ["type": "AGENT_PERMISSION_SETTLED", "chatId": chat, "permissionId": id, "outcome": "selected"])
             if repeatApproval, id == "next-run" { push(Self.question) }
         case "WORKSPACE_REQUEST" where FixtureTransport.changeCount:
@@ -1114,8 +1204,60 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
 
     func close() { feed.finish() }
 
+    private static let skipSecret = ProcessInfo.processInfo.arguments.contains("-fixture-skip-secret")
+    private static let answerChoice = ProcessInfo.processInfo.arguments.contains("-fixture-answer-choice")
+    private static let declineForm = ProcessInfo.processInfo.arguments.contains("-fixture-decline-form")
+    private static let answerForm = declineForm || ProcessInfo.processInfo.arguments.contains("-fixture-answer-form")
+
+    static var form: [String: Any] {
+        var frame = question
+        var request = frame["request"] as? [String: Any] ?? [:]
+        request["mcpForm"] = ["server": "Tracker", "message": "Tracker needs the issue details"]
+        request["allowDecline"] = true
+        let fields: [[String: Any]] = [
+            ["id": "title", "prompt": "Title", "mcpField": ["label": "Title"], "allowOther": true,
+             "preserveFreeText": true, "options": []],
+            ["id": "team", "prompt": "Team", "mcpField": ["label": "Team"], "allowOther": false,
+             "options": [["id": "value:0", "label": "Web"], ["id": "value:1", "label": "Mobile"]],
+             "defaultOptionIds": ["value:0"]],
+            ["id": "note", "prompt": "Note", "mcpField": ["label": "Note"], "allowOther": true,
+             "preserveFreeText": true, "options": [["id": "__zeros_omit__", "label": "Skip (optional)", "exclusive": true]]],
+        ]
+        request["questions"] = fields
+        frame["request"] = request
+        return frame
+    }
+
+    static func expectedAnswer(_ frame: [String: Any]) -> Bool {
+        guard frame["nativeRequestId"] as? String == "native-7", frame["executionId"] as? String == "exec-7",
+              let response = frame["response"] as? [String: Any], let outcome = response["outcome"] as? [String: Any] else { return false }
+        if skipSecret { return outcome["outcome"] as? String == "dismissed" && outcome["answers"] == nil }
+        if declineForm { return outcome["outcome"] as? String == "declined" && outcome["answers"] == nil }
+        guard outcome["outcome"] as? String == "answered", let answers = outcome["answers"] as? [[String: Any]] else { return false }
+        if answerChoice {
+            return answers.count == 1 && answers[0]["questionId"] as? String == "runner"
+                && answers[0]["selectedOptionIds"] as? [String] == ["jest"]
+        }
+        let expected: [[String: Any]] = [
+            ["questionId": "title", "selectedOptionIds": [], "freeText": "Improve search"],
+            ["questionId": "team", "selectedOptionIds": ["value:1"]],
+            ["questionId": "note", "selectedOptionIds": ["__zeros_omit__"]],
+        ]
+        return NSArray(array: answers).isEqual(to: expected)
+    }
+
     private static var question: [String: Any] {
-        [
+        if skipSecret {
+            return [
+                "type": "AGENT_QUESTION_REQUEST", "agentId": "codex", "chatId": "chat-7", "questionId": "runner-question",
+                "request": [
+                    "sessionId": "exec-7", "questionId": "runner-question", "nativeRequestId": "native-7", "source": "native_rpc",
+                    "blocking": true,
+                    "questions": [["id": "access", "prompt": "Enter the key", "allowOther": true, "secret": true, "options": []]],
+                ],
+            ]
+        }
+        return [
             "type": "AGENT_QUESTION_REQUEST", "agentId": "claude", "chatId": "chat-7", "questionId": "runner-question",
             "request": [
                 "sessionId": "exec-7", "questionId": "runner-question", "nativeRequestId": "native-7", "source": "native_rpc",

@@ -266,7 +266,7 @@ describe("workspace mode header row", () => {
     expect(pill).toBeGreaterThanOrEqual(0);
     expect(pill).toBeLessThan(panel);
     // The new Design tab has its Layers in a card beside the frame instead.
-    expect(designColumnSource).toMatch(/<DesignCanvasSurface[\s\S]*?layers: newDesignTab \? null : \(\s*<DesignWorkspaceSidebarPanels/);
+    expect(designColumnSource).toMatch(/<DesignCanvasSurface[\s\S]*?layers: null,[\s\S]*?<DesignLayersCard[\s\S]*?<DesignWorkspaceSidebarPanels/);
     expect(designPictureSource).toMatch(/<DesignCanvasSurface[\s\S]*?layers: layers && \([\s\S]*?<DesignFrameList/);
     expect(conversationPaneSource).not.toContain("<WorkspaceModeHeader");
     expect(conversationPaneSource).not.toContain("WorkspaceModeHeader }");

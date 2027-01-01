@@ -157,13 +157,13 @@ it("refreshes the reason while waiting and clears it when the last agent ends", 
   expect(parent.textContent).toContain("when nothing runs");
 });
 
-it("stops asking for and showing counts when the staff feature turns off", async () => {
+it("keeps showing update reasons even with the old flag off", async () => {
   there = { ...newer, state: "waiting", blockers: { ...counts, terminals: 2 } };
   const { parent, draw } = await show();
   expect(hostUpdate.show).toHaveBeenLastCalledWith("h", true);
   expect(parent.textContent).toContain("once 2 terminals are closed");
   page.details = false;
   await draw(true);
-  expect(hostUpdate.show).toHaveBeenLastCalledWith("h", false);
-  expect(parent.textContent).toContain("when nothing runs");
+  expect(hostUpdate.show).toHaveBeenLastCalledWith("h", true);
+  expect(parent.textContent).toContain("once 2 terminals are closed");
 });

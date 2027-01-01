@@ -3,11 +3,13 @@ import { CODE_REVIEW_DELETE_CAPABILITY, CODE_REVIEW_FILE_EDIT_CAPABILITY } from 
 import { cloudTargetForValue, cloudWorkspaceKey, type CloudWorkspaceTarget } from "./cloud-workspace-key";
 import { hasCloudGithubPrCapability } from "../cloud-github-pr-capability";
 import { getActiveBridge, onActiveBridgeChange } from "./active-bridge";
+import { namesRemote } from "./cloud-runtime-wire";
 import { WorkspaceRuntimeClient } from "./workspace-runtime-client";
 
 type ReviewContext = { cwd?: string | null; workspaceId?: string | null };
-/** A native id beside a cloud folder cannot select a Local review store. */
+/** A native id beside a cloud folder cannot select a Local review store. Another computer keeps no comments. */
 export function codeReviewTarget({ cwd, workspaceId }: ReviewContext): CloudWorkspaceTarget | null | false {
+  if (namesRemote(cwd) || namesRemote(workspaceId)) return false;
   try {
     const folder = cloudTargetForValue(cwd), workspace = cloudTargetForValue(workspaceId);
     if (folder && workspaceId && !workspace || workspace && cwd && !folder) return false;
@@ -47,8 +49,9 @@ export function useCodeReviewAvailable({ cwd, workspaceId }: ReviewContext, acti
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
-/** Published GitHub discussions are independent of private workspace comments. */
+/** Published GitHub discussions are independent of private workspace comments. A workspace on another computer has neither. */
 export function githubReviewAvailable({ cwd, workspaceId }: { cwd?: string | null; workspaceId?: string | null }): boolean {
+  if (namesRemote(cwd) || namesRemote(workspaceId)) return false;
   try {
     const folder = cloudTargetForValue(cwd), workspace = cloudTargetForValue(workspaceId);
     if (folder && workspace && (folder.workspaceId !== workspace.workspaceId || folder.organizationId !== workspace.organizationId)) return false;

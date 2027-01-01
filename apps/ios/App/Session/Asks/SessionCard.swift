@@ -8,8 +8,6 @@ nonisolated enum SessionCardMetrics {
     static let smallRadius: CGFloat = 24
     static let padding: CGFloat = 14
     static let gap: CGFloat = 12
-    /// A group of rows inside a card.
-    static let groupRadius: CGFloat = 20
     static let codeRadius: CGFloat = 12
 }
 
@@ -75,8 +73,9 @@ struct SessionCardNote: View {
 extension ZerosColor {
     /// The tint of a card's quiet buttons. Apple's bordered style thins it once more, so full ink comes out too light.
     static let quietButton = ink.opacity(0.45)
-    /// Quiet words in a card's rows. iOS 27's glass is lighter, and grey words on the rows' own ground are too faint there.
-    static let quietInRows: Color = if #available(iOS 27, *) { ink.opacity(0.64) } else { secondary }
+    static let formLabel = ink.opacity(0.64)
+    /// iOS 27's lighter glass needs stronger contrast for secondary text.
+    static let quietInRows: Color = if #available(iOS 27, *) { formLabel } else { secondary }
 }
 
 extension AnyTransition {
@@ -175,21 +174,13 @@ struct SessionCodeBox: View {
     }
 }
 
-/// Rows that belong together, with a hairline between them.
 struct SessionCardRows<Content: View>: View {
+    var spacing: CGFloat = 0
     @ViewBuilder let content: Content
 
     var body: some View {
-        VStack(spacing: 0) {
-            Group(subviews: content) { rows in
-                ForEach(rows) { row in
-                    if row.id != rows.first?.id { SessionHairline() }
-                    row
-                }
-            }
-        }
-        .background(ZerosColor.ink.opacity(0.07), in: .rect(cornerRadius: SessionCardMetrics.groupRadius))
-        .clipShape(.rect(cornerRadius: SessionCardMetrics.groupRadius))
+        VStack(alignment: .leading, spacing: spacing) { content }
+            .padding(.horizontal, 2)
     }
 }
 

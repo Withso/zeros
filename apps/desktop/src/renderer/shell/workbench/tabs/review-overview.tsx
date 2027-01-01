@@ -30,6 +30,7 @@ import {
   MoreHorizontal,
 } from "lucide-react";
 
+import { AUTO_FIX_WORDS } from "../../../../../shared/auto-fix";
 import type { PR, PrDeployment, PrLabel, PrPerson, PrTimelineItem } from "../../../platform/git";
 import {
   GITHUB_MERGE_METHODS,
@@ -57,6 +58,7 @@ import {
 import { SplitButton } from "@/renderer/shared/ui/primitives/split-button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/renderer/shared/ui/primitives/popover";
 import { SkeletonLine } from "@/renderer/shared/ui/primitives/skeleton";
+import { Switch } from "@/renderer/shared/ui/primitives/switch";
 import { cn } from "@/renderer/shared/ui/cn";
 import { copyWithToast } from "../../pr/copy-with-toast";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
@@ -261,9 +263,21 @@ function ReviewTitle({ title, onSave }: { title: string; onSave: ((title: string
   );
 }
 
+interface ReviewAutoFix { state: "on" | "off"; onChange: (on: boolean) => void }
+
+function AutoFixSwitch({ state, onChange }: ReviewAutoFix) {
+  return (
+    <label data-review-auto-fix={state} className="text-fg2 inline-flex h-7 min-w-0 cursor-pointer items-center text-xs whitespace-nowrap">
+      {AUTO_FIX_WORDS.label}
+      <Switch checked={state === "on"} onCheckedChange={onChange} className="ml-2" />
+      <span aria-hidden className="w-3 min-w-0" />
+    </label>
+  );
+}
+
 /** State; repo and number; title; author and branches; age and size. Only
- * View deployment, Open on the host and More stay in the header: Merge,
- * Ready for review and Archive live in PR status. */
+ * Auto-fix, View deployment, Open on the host and More stay in the header:
+ * Merge, Ready for review and Archive live in PR status. */
 export function ReviewHeader({
   pr,
   repoSlug,
@@ -271,6 +285,7 @@ export function ReviewHeader({
   prUrl,
   changes,
   deployments,
+  autoFix = null,
   savedAt = null,
   onRefresh,
   onSaveTitle = null,
@@ -282,6 +297,8 @@ export function ReviewHeader({
   changes: ReviewChangeCounts | null;
   /** The head commit's deployments, from its checks read. */
   deployments?: readonly PrDeployment[];
+  /** Absent where Auto-fix doesn't exist. */
+  autoFix?: ReviewAutoFix | null;
   /** When the shown copy was saved, if GitHub could not confirm it this launch. */
   savedAt?: number | null;
   onRefresh: () => void;
@@ -298,39 +315,43 @@ export function ReviewHeader({
         ? `Closed ${relTime(pr.updatedAt)}`
         : `Opened ${relTime(pr.createdAt)}`;
   return (
-    <header data-review-header="" className="flex min-h-52 shrink-0 flex-col px-5 pt-4 pb-3.5">
-      <div className="flex min-h-7 min-w-0 items-center gap-0.5">
+    <header data-review-header="" className="@container/header flex min-h-52 shrink-0 flex-col px-5 pt-4 pb-3.5">
+      <div className="flex min-h-7 min-w-0 flex-wrap items-start gap-0.5">
         <span
           data-review-state={pr.state}
           className={cn(
-            "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-xs leading-4.5 font-medium [&_svg]:size-3.5",
+            "mt-0.5 inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-xs leading-4.5 font-medium [&_svg]:size-3.5",
             chip.className,
           )}
         >
           <StateIcon aria-hidden />
           {chip.label}
         </span>
-        <span className="flex-1" />
-        <ViewDeployment deployments={deployments} />
-        {url ? (
-          <IconButton size="standard" label={`Open pull request #${pr.number} on ${hostLabel}`} asChild>
-            <a href={url} target="_blank" rel="noreferrer">
-              <ExternalLink aria-hidden />
-            </a>
-          </IconButton>
-        ) : null}
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <IconButton size="standard" label="More pull request actions">
-              <MoreHorizontal aria-hidden />
+        <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-0.5 pl-1 empty:hidden @max-[273px]/header:order-last @max-[273px]/header:basis-full">
+          {autoFix && (pr.state === "ready" || pr.state === "draft") ? <AutoFixSwitch {...autoFix} /> : null}
+          <ViewDeployment deployments={deployments} />
+        </div>
+        <div className="ml-auto flex shrink-0 items-center gap-0.5">
+          {url ? (
+            <IconButton size="standard" label={`Open pull request #${pr.number} on ${hostLabel}`} asChild>
+              <a href={url} target="_blank" rel="noreferrer">
+                <ExternalLink aria-hidden />
+              </a>
             </IconButton>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            {url ? <DropdownMenuItem onSelect={() => copyWithToast(url, "link")}>Copy link</DropdownMenuItem> : null}
-            <DropdownMenuItem onSelect={() => copyWithToast(pr.headBranch, "branch name")}>Copy branch name</DropdownMenuItem>
-            <DropdownMenuItem onSelect={onRefresh}>Refresh</DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+          ) : null}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <IconButton size="standard" label="More pull request actions">
+                <MoreHorizontal aria-hidden />
+              </IconButton>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {url ? <DropdownMenuItem onSelect={() => copyWithToast(url, "link")}>Copy link</DropdownMenuItem> : null}
+              <DropdownMenuItem onSelect={() => copyWithToast(pr.headBranch, "branch name")}>Copy branch name</DropdownMenuItem>
+              <DropdownMenuItem onSelect={onRefresh}>Refresh</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
       </div>
       <p className="text-fg3 m-0 mt-3 text-xs tabular-nums">
         {repoSlug ? `${repoSlug} · ` : ""}#{pr.number}
@@ -596,6 +617,7 @@ export function PrStatusCard({
   commitCount,
   baseBranch,
   onMerge,
+  onCancelAutoMerge,
   onMarkReady,
   onAddToChat,
   approve,
@@ -616,14 +638,16 @@ export function PrStatusCard({
   commitCount: number | null;
   baseBranch: string;
   onMerge: (method: ReviewMergeMethod) => void;
+  onCancelAutoMerge?: () => void;
   onMarkReady: () => void;
   onAddToChat: (text: string) => void;
   /** Present when the viewer may approve: an open, ready PR someone else opened that they have not approved yet. */
   approve?: { login: string; busy: boolean; onApprove: () => void } | null;
 }) {
   const readyAction = view.action === "ready" && confirmed;
-  if (loading && !readyAction) return <PrStatusLoadingCard action={view.action !== null} />;
-  if (unavailable && !readyAction) return <PrStatusUnavailableCard />;
+  const armed = !!pr.autoMerge && confirmed;
+  if (loading && !readyAction && !armed) return <PrStatusLoadingCard action={view.action !== null} />;
+  if (unavailable && !readyAction && !armed) return <PrStatusUnavailableCard />;
   const mergeDisabledReason = agentWorking
     ? AGENT_WORKING_REASON
     : mergeabilityChecking
@@ -636,7 +660,7 @@ export function PrStatusCard({
     : loading
       ? view.detail
       : [view.detail, view.done].filter(Boolean).join(" · ");
-  const blockers = statusUnknown ? [] : view.blockers;
+  const blockers = statusUnknown && !armed ? [] : view.blockers;
   const Verdict = VERDICT_ICON[view.tone];
   return (
     <div data-review-pr-status={loading ? "loading" : unavailable ? "unavailable" : ""} aria-busy={loading || undefined} className={REVIEW_CARD}>
@@ -646,7 +670,7 @@ export function PrStatusCard({
           <span className="text-fg1 truncate text-xs font-medium">{view.title}</span>
           {summary ? <span data-review-pr-status-summary="" title={summary} className="text-fg3 min-w-0 truncate text-3xxs leading-4">{summary}</span> : null}
         </div>
-        {view.action === "merge" && approve && !statusUnknown ? (
+        {(view.action === "merge" || armed) && approve && !statusUnknown ? (
           <ApproveAction
             login={approve.login}
             busy={approve.busy}
@@ -664,6 +688,10 @@ export function PrStatusCard({
             baseBranch={baseBranch}
             onMerge={onMerge}
           />
+        ) : view.action === "cancel-auto-merge" && armed && onCancelAutoMerge ? (
+          <Button variant="secondary" disabled={!!acting && acting !== "prompt"} loading={busy} onClick={onCancelAutoMerge}>
+            Cancel
+          </Button>
         ) : view.action === "ready" ? (
           <ReadyAction
             reason={reviewActionBlockReason(islandKind, "ready") ??

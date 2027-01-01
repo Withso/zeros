@@ -2207,6 +2207,28 @@ MIGRATIONS.push({
   `,
 });
 
+MIGRATIONS.push({
+  version: 63,
+  name: "Auto-fix for pull requests",
+  older: "works",
+  up: `
+    CREATE TABLE pr_auto_fix (
+      pull_request TEXT PRIMARY KEY NOT NULL,
+      workspace_id TEXT NOT NULL,
+      chat_id TEXT NOT NULL,
+      branch TEXT NOT NULL,
+      tries INTEGER NOT NULL,
+      paused_at INTEGER,
+      told_head TEXT,
+      told_state TEXT,
+      told_turn_id TEXT,
+      told_checks TEXT NOT NULL,
+      pushed_head TEXT,
+      switched_on_at INTEGER NOT NULL
+    ) WITHOUT ROWID;
+  `,
+});
+
 /** Migration 7 drops the idealized v1 `workspaces`/`messages`/`sessions`/
  *  `policies` tables. They're empty in every known build, but a DROP is
  *  irrecoverable — so if any of them actually holds rows, RENAME it to

@@ -9,7 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AppWindow, Bell, Camera, MapPin, Mic } from "lucide-react";
 
 import { nativeInvoke, nativeListen } from "../../platform/runtime";
-import { workspacePreviewAvailable } from "../../platform/cloud-workspace-access";
+import { previewUnavailable, workspacePreviewAvailable } from "../../platform/cloud-workspace-access";
 import { defaultScopeFor } from "../../shell/workbench/tab-model";
 import { planServerPreviewOpen } from "../../shell/workbench/tabs/browser-start-page";
 import { useWorkspaceStore } from "../../state/store";
@@ -29,6 +29,7 @@ import {
   useBrowserNotice,
 } from "./browser-notice-store";
 import { useBrowserTabNoticeHost } from "./browser-frame-notices";
+import { BROWSER_ACTION_FAILED_NOTICE } from "./browser-tab-notices";
 
 const MAX_FRAME_NAMES = 64;
 const MAX_TEXT = 2_048;
@@ -164,6 +165,9 @@ function listen<T>(
   };
 }
 
+const answerFramePermission = (answer: { id: string; allow: boolean; kinds: readonly BrowserFrameMediaKind[] }) =>
+  nativeInvoke<boolean>("browser:frame-permission-answer", { ...answer });
+
 /** Opens a popup's address in a preview tab of `scope`, reusing one already
  * showing it. Nothing opens where Browser is unavailable (cloud). */
 function openPopupInPreviewTab(scope: string, url: string): boolean {
@@ -185,12 +189,14 @@ export function useIframeFrameAsks(input: {
   scope: string | undefined;
   pageUrl: string;
   reload: () => void;
+  /** Hands main the answer about camera and microphone. */
+  answer?: (ask: { id: string; allow: boolean; kinds: readonly BrowserFrameMediaKind[] }) => Promise<unknown>;
 }): void {
   const host = useBrowserTabNoticeHost();
-  const { electron, frameName, scope, pageUrl, reload } = input;
-  const latest = useRef({ scope, pageUrl });
+  const { electron, frameName, scope, pageUrl, reload, answer: tell = answerFramePermission } = input;
+  const latest = useRef({ scope, pageUrl, tell });
   useEffect(() => {
-    latest.current = { scope, pageUrl };
+    latest.current = { scope, pageUrl, tell };
   });
 
   useEffect(() => {
@@ -205,11 +211,7 @@ export function useIframeFrameAsks(input: {
     };
     const answer = (ask: BrowserFramePermissionAsk, allow: boolean) => {
       if (allow) show(ask, true);
-      void nativeInvoke<boolean>("browser:frame-permission-answer", {
-        id: ask.id,
-        allow,
-        kinds: ask.kinds,
-      })
+      void latest.current.tell({ id: ask.id, allow, kinds: ask.kinds })
         .catch(() => false)
         // Main settles the ask (and every tab's card) itself; an ask that was
         // already gone leaves nothing to answer here either.
@@ -276,6 +278,10 @@ export function useIframeFrameAsks(input: {
           ...copy,
           icon,
         });
+      }),
+      listen<{ frameName?: unknown }>("browser-frame-elsewhere", (payload) => {
+        const title = previewUnavailable(latest.current.scope ?? "");
+        if (payload?.frameName === frameName && title) showBrowserNotice(host, { id: BROWSER_ACTION_FAILED_NOTICE, tone: "error", title });
       }),
       listen<unknown>("browser-frame-popup", (payload) => {
         const popup = parseFramePopup(payload);

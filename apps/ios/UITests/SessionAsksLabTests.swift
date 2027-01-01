@@ -36,9 +36,18 @@ final class SessionAsksLabTests: SessionAsksCase {
         goes(app, "ask-question")
 
         app = open("49", "ask-secret", picture: "secret")
-        type("test-key", into: element(app, "ask-secret"))
-        press(app.buttons["ask-secret-eye"])
-        XCTAssertTrue(eventually { app.textFields["ask-secret"].value as? String == "test-key" }, "The eye shows what you wrote")
+        let secret = app.secureTextFields["ask-secret"].firstMatch
+        XCTAssertEqual(secret.placeholderValue, "Key or password")
+        let input = String(UUID().uuidString.prefix(6))
+        type(input, into: secret)
+        let eye = app.buttons["ask-secret-eye"]
+        press(eye)
+        XCTAssertTrue(eventually { eye.label == "Hide what you wrote" && secret.exists })
+        XCTAssertFalse(app.textFields["ask-secret"].exists)
+        XCTAssertFalse((secret.value as? String ?? "").contains(input))
+        press(eye)
+        XCTAssertTrue(eventually { eye.label == "Show what you wrote" && secret.isHittable })
+        XCTAssertTrue(app.buttons["ask-send"].isEnabled)
         press(app.buttons["ask-send"])
         goes(app, "ask-question")
 
@@ -105,7 +114,7 @@ final class SessionAsksLabTests: SessionAsksCase {
 
         app = open("62", "ask-approval", picture: "two-approvals")
         press(app.buttons["ask-more"])
-        press(app.buttons["Allow for this chat"])
+        press(app.buttons["Allow all commands in this chat"])
         XCTAssertTrue(words(app, "pnpm test:ios").waitForExistence(timeout: 5), "The second one comes to the front")
         press(app.buttons["ask-deny"])
         goes(app, "ask-approval")
@@ -159,6 +168,22 @@ final class SessionAsksLabTests: SessionAsksCase {
     // MARK: Sending and the queue
 
     private let ask = "use the run stream loader for working rows, and match the timing of the Mac"
+
+    @MainActor func testWaitingTimer() {
+        for large in [false, true] {
+            let app = XCUIApplication()
+            app.launchArguments = ["-asks-lab", "waiting-timer"]
+            if large { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
+            app.launchForTest()
+            let card = app.buttons["waiting-card"]
+            XCTAssertTrue(card.waitForExistence(timeout: 10))
+            XCTAssertTrue(card.isHittable)
+            XCTAssertTrue(card.label.contains("Check the notes") && card.label.contains("Waiting for the workspace"))
+            XCTAssertGreaterThanOrEqual(card.frame.height, 44)
+            shoot(app, large ? "waiting-timer-largest" : "waiting-timer", settled: card)
+            app.terminate()
+        }
+    }
 
     @MainActor func testSending() {
         _ = open("86", "lab-outgoing", picture: "sent")

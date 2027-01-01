@@ -81,6 +81,8 @@ import { SessionContextMenu } from "../conversation/session-context-menu";
 import { leaveSimulatorAnnotation } from "../../features/simulators/simulator-annotation-actions";
 import { isElectron, nativeInvoke } from "../../platform/runtime";
 import { closeBrowserFrame } from "../../features/browser/browser-frame-leave";
+import { pagesOfAnotherComputer } from "../../platform/cloud-workspace-access";
+import { browserFrameName } from "../../features/browser/browser-frame-name";
 import {
   forgetBrowserTabFavicon,
   useBrowserTabFavicon,
@@ -173,7 +175,7 @@ export function WorkbenchTabStrip({
     )
       return;
     if (tab.type === "browser") {
-      const frameName = `zeros-browser-${tab.id}`;
+      const frameName = browserFrameName(tab.id, scope);
       // An agent's page closes with its session; a person's page may have
       // unsaved changes and is asked first.
       if (!browserSessionId && !tab.browserConversationId && tab.url && isElectron()) {
@@ -184,6 +186,7 @@ export function WorkbenchTabStrip({
             dispatch({ type: "REMOVE_WORKBENCH_TAB", id: tab.id, scope });
           },
           () => dispatch({ type: "ACTIVATE_WORKBENCH_TAB", id: tab.id, scope }),
+          pagesOfAnotherComputer(scope),
         );
         return;
       }
@@ -227,6 +230,7 @@ export function WorkbenchTabStrip({
                 key={tab.id}
                 tab={tab}
                 folderKey={folderKey}
+                scope={scope}
                 active={tab.id === activeId}
                 canClose={
                   tab.type === "terminal" ||
@@ -280,6 +284,7 @@ export function WorkbenchTabStrip({
 
 interface TabPillProps {
   folderKey: string;
+  scope: string;
   tab: WorkbenchTab;
   active: boolean;
   canClose: boolean;
@@ -298,6 +303,7 @@ interface TabPillProps {
 function TabPill({
   tab,
   folderKey,
+  scope,
   active,
   canClose,
   badge,
@@ -324,7 +330,7 @@ function TabPill({
   );
   const ordinaryBrowserFrame =
     tab.type === "browser" && !tab.browserConversationId
-      ? `zeros-browser-${tab.id}`
+      ? browserFrameName(tab.id, scope)
       : undefined;
   const ordinaryBrowserFavicon = useBrowserTabFavicon(ordinaryBrowserFrame);
   const ordinaryBrowserLoading = useBrowserTabLoading(ordinaryBrowserFrame);
@@ -417,7 +423,7 @@ function TabPill({
           : WORKBENCH_TAB_PILL_INACTIVE_CLS,
       ].join(" ")}
     >
-      {tab.type === "terminal" && <CloudTerminalIndicator folder={folderKey} />}
+      {tab.type === "terminal" && <CloudTerminalIndicator folder={folderKey} terminalId={tab.terminalId} />}
       {/* One 14px glyph slot, so a running terminal's stream never shifts
           the label. The fixed tabs are text only. */}
       {!fixedTab && (

@@ -19,6 +19,7 @@
 // timer; a lone call there is not also a row.
 // ──────────────────────────────────────────────────────────
 
+import { useChatInstallLabel } from "./agent-install-progress";
 import { ActingAs } from "./acting-as";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
@@ -322,8 +323,8 @@ function TurnSequenceFeed({ sequence, ctx, live, tailLive, loaderVisible, workfl
     thoughtReady: (event) => event === streamingThought ? thoughtPreview !== undefined : streamingThoughtReady(event) });
   const reconnect = useReconnectPhase(named.kind === "status" && isTransientConnectionNotice(named.event) ? named.event.id : null);
   const subject = settledLoaderLine(named, { heldLong, pendingCall, reconnect });
-  // A cloud message its workspace has not begun has no work to name: the line says what it waits on, not a timer.
-  const waitingLabel = subject.kind === "timer" && shimmer?.waitingOnComputer ? CLOUD_COMPUTER_WAIT_LABEL : undefined;
+  const install = useChatInstallLabel(shimmer && subject.kind === "timer" ? ctx.chatId : null);
+  const waitingLabel = subject.kind === "timer" && shimmer?.waitingOnComputer ? CLOUD_COMPUTER_WAIT_LABEL : install;
   // A lone work row (a call or a thought) lives on the loader line instead.
   const loneCallId = (subject.kind === "tool" || subject.kind === "thinking") && last &&
     !isWorkingGroup(workingFeedEvents(last.events))
@@ -374,7 +375,7 @@ function TurnSequenceFeed({ sequence, ctx, live, tailLive, loaderVisible, workfl
             resetKey={reenterKey}
             tucked={tucked}
             label={waitingLabel}
-            subject={waitingLabel ? { key: "cloud-computer-wait", label: waitingLabel }
+            subject={waitingLabel ? { key: install ? "agent-install" : "cloud-computer-wait", label: waitingLabel }
               : subject.kind === "tool" || subject.kind === "thinking" || subject.kind === "status"
               ? { key: loaderLineKey(subject), label: <LoaderLineLabel subject={subject} chatId={ctx.chatId}
                 source={ctx.attachmentImagesActive !== false ? ctx.liveTextSource : undefined} /> }

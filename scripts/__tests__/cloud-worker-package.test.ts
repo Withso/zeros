@@ -112,7 +112,7 @@ it("bundles every runtime entry point from the staged source alone, so the Docke
   // specifier stays external here; @zeros/protocol is workspace source and must resolve inside the staged copy.
   const repository = resolve(import.meta.dirname, "../.."), root = await mkdtemp(join(tmpdir(), "cloud-worker-package-")); roots.push(root);
   const staged = join(root, "staged");
-  const tracked = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: repository, encoding: "utf8" }).split("\0");
+  const tracked = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: repository, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\0");
   await stageRuntimeSource(repository, staged, tracked);
   const protocol = JSON.parse(await readFile(join(staged, "packages/protocol/package.json"), "utf8")) as { exports: Record<string, string | Record<string, string>> };
   const stagedOnly: Plugin = { name: "staged-runtime-source", setup(bundle) {
@@ -128,5 +128,9 @@ it("bundles every runtime entry point from the staged source alone, so the Docke
   const outside = Object.keys(result.metafile.inputs).map(input => resolve(staged, "apps/cloud-worker", input))
     .filter(input => input !== staged && !input.startsWith(staged + sep)).map(input => relative(staged, input));
   expect(outside).toEqual([]);
+  const helper = Object.values(result.metafile.outputs).find(output => output.entryPoint?.endsWith("small-backup-entry.ts"));
+  expect(helper).toBeDefined();
+  expect(Object.keys(helper!.inputs).some(file => file.endsWith("/small-backup/capture.ts"))).toBe(true);
+  expect(Object.keys(helper!.inputs).filter(file => /\/(keys|stop-store|requests|storage)\.ts$/.test(file))).toEqual([]);
   expect(Object.keys(result.metafile.inputs).some(input => input.endsWith("src/main.ts"))).toBe(true);
 }, 120_000);

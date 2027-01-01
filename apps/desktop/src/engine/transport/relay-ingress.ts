@@ -62,6 +62,7 @@ export class RelayIngress implements ControllerListener {
     const { hostId, profileId, bootId, signer, now, runtimeDir } = host;
     this.host = host;
     if (!isHostRelayEnvironment(environment)) invalid();
+    this.pump.carried = bytes => host.relayed?.(bytes);
     const room = { environment, roomId };
     this.keys = new RelayKeys(signer, room, time => reserveRelayGeneration(db, room, time));
     const broker = this.sockets = await HostRelaySockets.start({
@@ -81,19 +82,26 @@ export class RelayIngress implements ControllerListener {
       },
     });
     this.running = true;
-    let flushing = false;
+    let flushing = false, again = false;
     const flush = () => {
-      if (!this.running || !broker.connected || flushing) return;
+      if (!this.running || !broker.connected) return;
+      // One pass can wait for its line's last word. Another device removed meanwhile comes right after.
+      if (flushing) { again = true; return; }
       flushing = true;
-      void this.track(this.authority.flush()).catch(() => undefined).finally(() => { flushing = false; });
+      again = false;
+      void this.track(this.authority.flush()).catch(() => undefined).finally(() => {
+        flushing = false;
+        if (again) flush();
+      });
     };
     // A disconnected connector cannot acknowledge revocations. They
     // remain in host.db and are retried on publication and on later sweeps.
     this.unsubscribe = controllers.onChange(id => {
-      // Let the already revoked session flush its signed terminal message
-      // before the room closes its stream. The host bounds this flush.
+      // Let the already revoked session flush its signed terminal message before the room closes
+      // its stream. With a room that serves many, the connector sees to that and to the limit,
+      // which then counts from here. Without, the host bounds this flush.
       const closing = [...this.admitted].filter(([, owner]) => owner === id);
-      if (!closing.length) flush();
+      if (this.many || !closing.length) flush();
       else for (const [socket] of closing) socket.once("close", flush);
     });
     this.sweep = setInterval(flush, 5_000);

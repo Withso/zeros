@@ -45,6 +45,7 @@ import {
   windowChatMessagesPage,
   windowOlderChatMessages,
   listChatPromptIndex,
+  isFirstChatPrompt,
   PROMPT_INDEX_TEXT_CHARS,
   queueStreamingChatMessages,
   flushStreamingChatMessages,
@@ -1046,6 +1047,10 @@ describe("Zeros DB (unified engine store)", () => {
       row("m308", { role: "user", text: "", attachments: [{ name: "a.png" }] }),
     ]);
     upsertChatMessagesBulk("c2", [row("m9", { role: "user", text: "other chat" })]);
+    expect(isFirstChatPrompt("c1", "m1")).toBe(true);
+    expect(isFirstChatPrompt("c1", "m305")).toBe(false);
+    expect(isFirstChatPrompt("c2", "m9")).toBe(true);
+    expect(isFirstChatPrompt("missing", "m1")).toBe(false);
     expect(listChatPromptIndex("c1")).toEqual([
       { msgId: "m1", text: "first prompt", createdAt: 1 },
       { msgId: "m302", text: "steer", createdAt: 302 },

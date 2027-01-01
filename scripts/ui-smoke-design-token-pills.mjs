@@ -34,20 +34,22 @@ export async function runDesignTokenPillsSmoke({ page, check }) {
 
   await editLayer(page, layer("home-card"));
   await pillOf("background-color").waitFor();
+  const pills = await inspector.locator("[data-design-style-token]").evaluateAll((fields) =>
+    fields.map((pill) => pill.getAttribute("aria-label")),
+  );
   check(
     "a layer's colour, radius, padding, gap and stroke tokens read as pills",
-    (await inspector.locator("[data-design-style-token]").evaluateAll((pills) =>
-      pills.map((pill) => pill.getAttribute("aria-label")),
-    )).join("|") ===
+    pills.join("|") ===
       [
-        "Min W: token space-4",
         "Gap: token space-2",
-        "Horizontal: token space-4",
-        "Vertical: token space-4",
-        "Radius: token radius-md",
+        "Horizontal padding: token space-4",
+        "Vertical padding: token space-4",
+        "Smallest width: token space-4",
         "Fill: token bg2",
+        "Radius: token radius-md",
         "Stroke: token border2",
       ].join("|"),
+    pills.join("|"),
   );
   check(
     "pills are never monospace",
@@ -101,9 +103,9 @@ export async function runDesignTokenPillsSmoke({ page, check }) {
     });
   });
   const pricingFill = page.locator('[data-design-inspector] [data-design-style-property="color"]').first();
-  await pricingFill.locator('button[aria-label="Edit fill"]').click();
-  // A plain colour opens on Custom; its Theme tab lists the tokens.
-  await page.getByRole("button", { name: "Theme", exact: true }).click();
+  await pricingFill.locator('button[aria-label="Edit color"]').click();
+  // A plain colour opens on Custom; its Tokens tab lists the tokens.
+  await page.getByRole("button", { name: "Tokens", exact: true }).click();
   const pricingRows = page.locator("[data-design-token-rows]");
   await pricingRows.waitFor();
   const pricingOffers = await pricingRows.locator("[data-design-token-option]").evaluateAll((list) => list.map((row) => row.getAttribute("data-design-token-option")));
@@ -119,6 +121,8 @@ export async function runDesignTokenPillsSmoke({ page, check }) {
   await pillOf("border-radius").click();
   const picker = page.locator("[data-design-token-picker]");
   await picker.waitFor();
+  const choices = () => picker.locator("[data-design-token-option]").evaluateAll(options =>
+    options.map(option => option.dataset.designTokenOption).sort());
   const groups = await picker.locator('[role="group"]').evaluateAll((nodes) =>
     nodes.map((node) => node.getAttribute("aria-label")),
   );
@@ -127,10 +131,10 @@ export async function runDesignTokenPillsSmoke({ page, check }) {
     groups.includes("Radius") &&
       groups.includes("Spacing") &&
       (await picker.locator('[data-design-token-option="--bg2"]').count()) === 0 &&
-      (await picker.locator('[data-design-token-option="--radius-md"]').getAttribute("aria-pressed")) === "true" &&
-      ((await picker.textContent()) ?? "").includes("A size field lists size tokens only."),
+      (await picker.locator('[data-design-token-option="--radius-md"]').getAttribute("aria-pressed")) === "true",
     groups.join(","),
   );
+  expect(await choices()).toEqual(["--radius-lg", "--radius-md", "--space-2", "--space-4", "--text-heading-lg", "--text-heading-lg--line-height", "--text-xs"]);
   await picker.getByRole("searchbox", { name: "Search size tokens" }).fill("nothing like it");
   check(
     "a search that matches nothing says so",
@@ -232,8 +236,9 @@ export async function runDesignTokenPillsSmoke({ page, check }) {
   check(
     "the text style picker lists text styles with their measure",
     ((await picker.textContent()) ?? "").includes("13 on an 18 line") &&
-      ((await picker.textContent()) ?? "").includes("A text field lists text styles only."),
+      (await picker.locator('[data-design-token-option="--text-heading-lg"]').getAttribute("aria-pressed")) === "true",
   );
+  expect(await choices()).toEqual(["--text-heading-lg", "--text-xs"]);
   await picker.locator('[data-design-token-option="--text-xs"]').click();
   await expect.poll(() => Promise.all([style("home-heading", "font-size"), style("home-heading", "line-height")]))
     .toEqual(["var(--text-xs)", "var(--text-xs--line-height)"]);

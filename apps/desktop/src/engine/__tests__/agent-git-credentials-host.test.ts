@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { resetLoginShellPathForTests } from "../agents/adapters/shared/login-shell-path";
 import { completeAgentSpawnEnv } from "../agents/adapters/shared/config-isolation";
 import {
   agentGitCredentialsMode,
@@ -20,7 +21,7 @@ interface Internals {
   handleHostControlLine(line: string): void;
   workspace: { resolveCwd(workspaceId: string): string };
   pty: { isWithinAllowed(path: string): boolean };
-  agentSpawnOpts(message: SpawnOptions, client: TransportClient, stage: "newSession"): Promise<SpawnOptions>;
+  agentSpawnOpts(message: SpawnOptions, client: TransportClient, stage: "newSession" | "loadSession" | "forkSession"): Promise<SpawnOptions>;
 }
 
 const BROKER_ENV = /^ZEROS_(GIT_AUTH|REAL)_/;
@@ -41,6 +42,7 @@ describe("whose Git login Local agents use", () => {
   });
 
   afterEach(async () => {
+    resetLoginShellPathForTests();
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
     setAgentGitCredentials("zeros");
@@ -68,6 +70,19 @@ describe("whose Git login Local agents use", () => {
     expect(agentGitCredentialsMode()).toBe("zeros");
   });
 
+  it.each(["newSession", "loadSession", "forkSession"] as const)(
+    "uses the fresh shell PATH for %s with the person's own Git login",
+    async stage => {
+      pushCredential("own");
+      vi.stubEnv("PATH", "/previous:/usr/bin");
+      engine.handleHostControlLine(JSON.stringify({ type: "host.loginShellPending" }));
+      const launch = engine.agentSpawnOpts({ cwd: root }, client("local"), stage);
+      const data = { path: "/new-tools:/usr/bin", variables: {}, confirmed: true };
+      engine.handleHostControlLine(JSON.stringify({ type: "host.loginShell", data }));
+      expect((await launch).env?.PATH).toBe(data.path);
+    },
+  );
+
   it.each(["Personal", "organization-owned"])("gives a %s Local agent no broker variables or shim directories in own mode", async (owner) => {
     const zeros = await engine.agentSpawnOpts({ cwd: root, workspaceId: `${owner}-ws`, env: { KEEP: "1" } }, client("local"), "newSession");
     expect(zeros.env?.ZEROS_GIT_AUTH_SOCKET).toBeTruthy();
@@ -85,6 +100,7 @@ describe("whose Git login Local agents use", () => {
     vi.spyOn(engine.workspace, "resolveCwd").mockReturnValue(root);
     vi.spyOn(engine.pty, "isWithinAllowed").mockReturnValue(true);
     const message = { workspaceId: "ws-1", env: { OPENAI_MODEL: "gpt-5.6-sol", PATH: "/client/bin" } };
+    engine.handleHostControlLine(JSON.stringify({ type: "host.loginShellPending" }));
     const zeros = await engine.agentSpawnOpts(message, client("cloud"), "newSession");
     pushCredential("own");
     expect(await engine.agentSpawnOpts(message, client("cloud"), "newSession")).toEqual(zeros);

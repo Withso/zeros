@@ -9,19 +9,21 @@ import { command, jsonClient, type Command } from "./io";
 import type { RuntimeReleaseConfig } from "./runtime-contracts";
 import { requireCurrentAlphaRuntime } from "./runtime-alpha";
 import { readAlphaReceipt, requireCheckedReceipt } from "./runtime-receipt";
-import { runtimeCaller, runtimeJobNames } from "./runtime-caller";
+import { runtimeApproval, runtimeCaller } from "./runtime-caller";
 
 export function runtimeGithub(config: RuntimeReleaseConfig, env: NodeJS.ProcessEnv, options: { fetch?: typeof fetch; command?: Command } = {}) {
   const json = jsonClient(options.fetch), execute = options.command ?? command;
   const read = (path: string) => json(`https://api.github.com/repos/${config.repository}${path}`, { headers: {
     authorization: `Bearer ${env.GH_TOKEN}`, accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
   } });
+  const ciCandidate = (sourceSha: string) => ({ repository: config.repository, sourceSha,
+    ...(config.workflowFile === "release.yml" ? { releaseBranch: config.branch } : {}) });
   async function mainSource(sourceSha: string) {
     requireCheck(SHA.test(sourceSha), "Runtime source must be a full commit SHA");
     const comparison = await read(`/compare/${sourceSha}...main`);
     requireCheck(["ahead", "identical"].includes(comparison?.status) && comparison.merge_base_commit?.sha === sourceSha,
       "Runtime source must be an immutable commit on main");
-    const candidate = { repository: config.repository, sourceSha };
+    const candidate = ciCandidate(sourceSha);
     const evidence = await Promise.all(REQUIRED_CI.map(async workflow => requiredCIEvidence(candidate, workflow.file, workflow.name,
       await read(`/actions/workflows/${workflow.file}/runs?head_sha=${sourceSha}&per_page=100`))));
     assertRequiredCI(evidence);
@@ -75,7 +77,7 @@ export function runtimeGithub(config: RuntimeReleaseConfig, env: NodeJS.ProcessE
       if (config.channel === "alpha") await mainSource(config.workflowSha);
       else {
         requireCheck((await read(`/commits/${encodeURIComponent(config.branch)}`)).sha === config.workflowSha, "Release branch moved after dispatch");
-        const candidate = { repository: config.repository, sourceSha: config.workflowSha };
+        const candidate = ciCandidate(config.workflowSha);
         assertRequiredCI(await Promise.all(REQUIRED_CI.map(async workflow => requiredCIEvidence(candidate, workflow.file, workflow.name,
           await read(`/actions/workflows/${workflow.file}/runs?head_sha=${config.workflowSha}&per_page=100`)))));
       }
@@ -84,12 +86,12 @@ export function runtimeGithub(config: RuntimeReleaseConfig, env: NodeJS.ProcessE
           head_sha: z.string(), name: z.string(), status: z.string(), conclusion: z.string().nullable(),
           steps: z.array(z.object({ name: z.string(), status: z.string(), conclusion: z.string().nullable() })) })) }).safeParse(
           await read(`/actions/runs/${config.runId}/attempts/${config.runAttempt}/jobs?per_page=100`));
-        // The runner's own protected approval job, in this exact attempt. The release's first approval never stands in for it.
-        const names = runtimeJobNames(file, "approval");
+        // A protected approval job in this exact attempt, and only the one this workflow asks with.
+        const approval = runtimeApproval(file);
         requireCheck(jobs.success && jobs.data.jobs.length === jobs.data.total_count && jobs.data.jobs.filter(job =>
-          names.includes(job.name) && String(job.run_id) === config.runId && job.run_attempt === config.runAttempt &&
+          approval.jobs.includes(job.name) && String(job.run_id) === config.runId && job.run_attempt === config.runAttempt &&
           job.head_sha === config.workflowSha && job.status === "completed" && job.conclusion === "success" &&
-          job.steps.some(step => step.name === "Record runtime approval" && step.status === "completed" && step.conclusion === "success")).length === 1,
+          job.steps.some(step => step.name === approval.step && step.status === "completed" && step.conclusion === "success")).length === 1,
           "Production runtime promotion requires this exact attempt's protected approval job");
       }
       if (config.sourceSha && config.sourceSha !== config.workflowSha) await mainSource(config.sourceSha);

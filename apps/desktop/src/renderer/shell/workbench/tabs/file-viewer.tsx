@@ -13,6 +13,7 @@ import {
 //   • md     → Preview (rendered) / Code (highlighted source) toggle
 //   • svg    → Preview (the image viewer) / Code (its XML source) toggle
 //   • html   → Code / Preview (a sandboxed, scriptless render) toggle
+//   • csv    → Preview (a table) / Code (its text) toggle
 //   • image/video → bounded media with zoom, pan, copy and download
 //   • binary / too-large / error → a quiet placeholder
 //
@@ -62,7 +63,6 @@ import { CodeEditor } from "./code-editor";
 import { SourceEditor } from "./code-editor/source-editor";
 import { EDITOR_CONTENT_PAD_TOP_PX, EDITOR_FONT_SIZE_PX, EDITOR_LINE_HEIGHT } from "./code-editor/theme";
 import { AddToChatPopup } from "./add-to-chat-popup";
-import { forgetEditorDraft } from "./code-editor/draft-journal";
 import { FileEditorOptions, type FileEditorControls } from "./code-editor/file-editor-options";
 import { setFileEditorPreferences, useFileEditorPreferences } from "./code-editor/editor-preferences";
 import { parseContextAttachmentPath } from "@zeros/protocol/attachment-policy";
@@ -92,6 +92,8 @@ import { useInstantViewSwitch } from "@/renderer/shared/ui/use-instant-view-swit
 import { EmptyState } from "@/renderer/shared/ui/layout/empty-state";
 import { FileNoPreviewActions } from "./file-no-preview-actions";
 import { useShortcutText } from "@/renderer/state/shortcuts";
+import { useAddsToChat } from "@/renderer/features/remote-hosts/adds-to-chat";
+import { useWorkspaceStore } from "@/renderer/state/store";
 import { useWorkspaceDispatch } from "@/renderer/state/workspace-store";
 import {
   useOpenFileInWorkbench,
@@ -132,7 +134,12 @@ import type { SkillSource } from "../../../platform/skill-source";
 import { Inline } from "@/renderer/shared/ui/layout/inline";
 import { FileMediaPreview } from "./file-media-preview";
 import { MarkdownPreview } from "./markdown-preview";
+import { fileText } from "@/renderer/features/command-runs/file-runs";
 import { HtmlPreview } from "./html-preview";
+import { useHtmlPreviewSlots } from "./html-preview-slots";
+import { CsvPreview } from "./csv-preview";
+import { csvHasRows, isCsvPath } from "./csv-table";
+import { useCsvFile } from "./use-csv-file";
 import { usePreviewHotkey } from "./use-preview-hotkey";
 import { fileMediaType } from "@zeros/protocol/file-media";
 const FilePdfPreview = React.lazy(() => import("./file-pdf-preview").then(module => ({ default: module.FilePdfPreview })));
@@ -339,8 +346,10 @@ export function FileViewer({
   reviewComments = false,
 }: FileViewerProps) {
   const viewerRef = useRef<HTMLDivElement | null>(null);
+  const addsToChat = useAddsToChat(useWorkspaceStore((state) => state.activeChatId), "words", active);
   const [bodyElement, setBodyElement] = useState<HTMLDivElement | null>(null);
   const [mediaActionsContainer, setMediaActionsContainer] = useState<HTMLSpanElement | null>(null);
+  const htmlSlots = useHtmlPreviewSlots();
   const editorPreferences = useFileEditorPreferences();
   const editorDiffView = fileEditor && (diffViewIntent || editorPreferences.diffView);
   function changeDiffView(diffView: boolean) {
@@ -522,6 +531,7 @@ export function FileViewer({
     diskResult?.kind === "error" &&
     diskResult.error === "file no longer exists on disk";
   const result = pendingPreview ?? diskResult;
+  const runs = useMemo(() => fileEditor && cwd && isMarkdown ? fileText(cwd, path, active) : undefined, [fileEditor, cwd, isMarkdown, path, active]);
   // A confirmed deletion has its own placeholder or Git diff in this tab.
   const fileReadError = result?.kind === "error" && !fileMissing;
   // The editable source stays mounted while an SVG shows its preview, so a
@@ -533,6 +543,7 @@ export function FileViewer({
   const isDocument = fileMediaType(path)?.kind === "document";
   const DocumentPreview = /\.docx$/i.test(path) ? FileWordPreview : FilePdfPreview;
   const isText = result?.kind === "text" && !isDocument;
+  const isCsv = isCsvPath(path) && (!isText || (result.encoding !== "unknown" && csvHasRows(result.content ?? "")));
   const readLoading = !result && readSnapshot.loading;
   const readFailed = !result && !readSnapshot.loading && !!readSnapshot.error;
   const rawDiff = workspaceId ? (diffSnapshot.data ?? null) : "";
@@ -639,29 +650,37 @@ export function FileViewer({
   // marker and restores the entry point's normal default.
   const autoMode: ViewerMode = diff && !fileEditor
     ? "diff"
-    : contentRevision
+    : contentRevision || diffViewIntent
       ? "edit"
-      : isMarkdown
+      : isMarkdown || isCsv
         ? "preview"
         : "edit";
-  const hasPreview = isMarkdown || isHtml || isSvg;
+  const hasPreview = isMarkdown || isHtml || isSvg || isCsv;
   // If the source disappeared but Git has a deletion patch, Diff is the only
   // meaningful surface — switch there even if Edit had been explicitly chosen.
   let mode: ViewerMode =
     missingDisposition === "review-diff" ? "diff" : (fileEditor && viewerMode === "diff" ? "edit" : viewerMode ?? autoMode);
-  if (mode === "diff" && !diffAvailable) mode = isMarkdown ? "preview" : "edit";
+  if (mode === "diff" && !diffAvailable) mode = isMarkdown || isCsv ? "preview" : "edit";
   // An SVG is an image unless its code was asked for (it has no Diff here).
   if (isSvg) mode = svgCode ? "edit" : "preview";
+  const csv = useCsvFile(cwd, path, isCsv && isText && mode === "preview" ? result.content ?? "" : null,
+    () => !!currentEditorControls?.dirty || !!bodyElement?.contains(document.activeElement));
+  if (csv.asText) mode = "edit";
+  const chooseMode = (next: ViewerMode) => {
+    csv.askAgain();
+    onViewerModeChange?.(next);
+  };
 
   const diffShown =
     missingDisposition !== "show-missing" &&
     canRenderDiff &&
     mode === "diff" &&
     diffAvailable;
-  const previewShown = isText && mode === "preview" && (isMarkdown || isHtml);
+  const previewShown = isText && mode === "preview" && (isMarkdown || isHtml || isCsv);
   // No same-key content yet, including the render before the read starts: the body would otherwise stay blank.
   const coldRead = !result && !readFailed && !!cwd && !diffShown && missingDisposition !== "show-missing";
   const sourceShown = isText && !diffShown && !previewShown;
+  const csvNotice = csv.notice && <MessageRow bar role="status">{csv.notice}</MessageRow>;
   const editorSource = isSvg ? svgSource : isText ? result : null;
   const olderEncoding = encodingName(editorSource?.encoding);
   const unknownEncoding = editorSource?.encoding === "unknown";
@@ -734,11 +753,11 @@ export function FileViewer({
     // The explicit scope prevents an async completion from touching another
     // worktree after the user switches away.
     void discardPath(workspaceId, targetPath, {
+      cwd: targetScope,
       expectedNew: isNewFile === true,
     })
       .then((outcome) => {
-        forgetEditorDraft(targetScope, targetPath);
-        dispatch({
+        if (outcome) dispatch({
           type: "RECONCILE_WORKBENCH_FILE_DISCARD",
           scope: targetScope,
           path: targetPath,
@@ -816,10 +835,7 @@ export function FileViewer({
     modeOptions.length > 1;
   // Preview and source alone are one button that shows the other view.
   const previewToggle = showToggle && !modeOptions.includes("diff");
-  const togglePreview = useCallback(
-    () => onViewerModeChange?.(mode === "preview" ? "edit" : "preview"),
-    [onViewerModeChange, mode],
-  );
+  const togglePreview = () => chooseMode(mode === "preview" ? "edit" : "preview");
   usePreviewHotkey(active && showToggle && modeOptions.includes("preview"), togglePreview);
   const previewKeys = useShortcutText("toggle-file-preview");
   const headerIconSize = denseHeader ? "dense" : "standard";
@@ -922,6 +938,7 @@ export function FileViewer({
             </TabsList>
           </Tabs>
         )}
+        {previewShown && isHtml && <span ref={htmlSlots.setButton} className="contents" />}
         {previewToggle && (
           <Tooltip
             label={mode === "preview" ? "Show code" : "Show preview"}
@@ -939,7 +956,7 @@ export function FileViewer({
         {showToggle && !previewToggle && (
           <Tabs
             value={mode}
-            onValueChange={(value) => onViewerModeChange?.(value as ViewerMode)}
+            onValueChange={(value) => chooseMode(value as ViewerMode)}
           >
             <TabsList aria-label="View">
               {modeOptions.map((v) => (
@@ -970,7 +987,7 @@ export function FileViewer({
     <WorkbenchTabStatusScope active={active}>
       <div ref={viewerRef} className="bg-bg1 flex h-full min-h-0 flex-col">
         {headerContainer === undefined ? (
-          <WorkbenchTabToolbar>{header}</WorkbenchTabToolbar>
+          <WorkbenchTabToolbar>{htmlSlots.annotating ? <div ref={htmlSlots.setBar} /> : header}</WorkbenchTabToolbar>
         ) : headerContainer ? (
           createPortal(header, headerContainer)
         ) : null}
@@ -1049,9 +1066,14 @@ export function FileViewer({
                 cwd={cwd}
                 path={path}
                 active={active}
+                slots={headerContainer === undefined ? htmlSlots : undefined}
+                onReload={() => void loadWorkspaceFileRead(readQuery, { force: true }).catch(() => {})}
               />
             )}
-            {previewShown && !isHtml && (
+            {previewShown && csv.table && (
+              <CsvPreview key={scrollKeyBase} table={csv.table} path={path} scrollKey={JSON.stringify([scrollKeyBase, "table"])} active={active} />
+            )}
+            {previewShown && isMarkdown && (
               <div
                 ref={previewScrollRef}
                 className="h-full overflow-x-hidden overflow-y-auto px-5 py-4"
@@ -1061,6 +1083,7 @@ export function FileViewer({
                   path={path}
                   onOpenFile={openPreviewLink}
                   onWarmFile={warmPreviewLink}
+                  runs={runs}
                 />
               </div>
             )}
@@ -1090,6 +1113,7 @@ export function FileViewer({
                   </div>
                 )}
                 <div className="flex min-h-0 flex-1 flex-col">
+                  {csvNotice}
                   {readOnlyConflicts?.notice && !designReadOnly && (
                     <MessageRow
                       bar
@@ -1118,16 +1142,18 @@ export function FileViewer({
             intentionally unmounts it. */}
             {editorSource && !sourceReadOnly && (
               <div
-                className={cn("h-full", !sourceShown && "hidden")}
+                className={cn("flex h-full flex-col", !sourceShown && "hidden")}
                 aria-hidden={!sourceShown || !active || undefined}
                 {...(!sourceShown || !active ? { inert: "" } : {})}
               >
+                {csvNotice}
                 <SourceEditor
                   key={`${cwd}::${path}::${contentRevision ?? 0}`}
                   editorId={tabId}
                   cwd={cwd ?? ""}
                   path={path}
                   content={editorSource.content ?? ""}
+                  readVersion={editorSource}
                   encoding={editorSource.encoding}
                   offscreen={!sourceShown || !active}
                   active={active}
@@ -1148,7 +1174,7 @@ export function FileViewer({
                 />
               </div>
             )}
-            <AddToChatPopup root={bodyElement} active={active && !skillSource} path={path} />
+            <AddToChatPopup root={bodyElement} active={active && !skillSource && addsToChat} path={path} />
           </div>
           {bodyTrailing}
         </div>

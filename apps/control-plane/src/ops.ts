@@ -3,7 +3,6 @@ import type pg from "pg";
 import { z } from "zod";
 
 import type { AuthedUser } from "./auth.js";
-import type { Config } from "./config.js";
 import { HttpError } from "./authz.js";
 import { PLAN_IDS } from "./plan-ids.js";
 import { withSystemTx, type Tx } from "./db.js";
@@ -278,7 +277,6 @@ async function targetSummary(tx: Tx, request: OpsRequestRow) {
 export function createOpsRoutes(
   pool: pg.Pool,
   channel: OpsDeploymentChannel,
-  options: Pick<Config, "organizationPlans" | "organizationPlanOps"> = {},
 ): Hono {
   const app = new Hono();
 
@@ -315,8 +313,8 @@ export function createOpsRoutes(
         role: user.staffRole,
       },
       deploymentChannel: channel,
-      ...(user.staffRole === "platform_owner" && options.organizationPlanOps === true
-        ? { organizationPlans: { enabled: options.organizationPlans === true, ids: PLAN_IDS } } : {}),
+      ...(user.staffRole === "platform_owner"
+        ? { organizationPlans: { enabled: true, ids: PLAN_IDS } } : {}),
       developers:
         developers?.rows.map((developer) => ({
           id: developer.id,

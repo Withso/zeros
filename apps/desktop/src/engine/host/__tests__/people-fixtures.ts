@@ -91,7 +91,7 @@ export async function peopleOnOneHost<N extends string>(names: readonly N[], aft
   } finally { setup.release(); }
 
   // The steps that a program which runs by itself serves with.
-  const boot = () => serveHost(hostServeSteps({
+  const boot = (runtime = { serveHost, hostServeSteps }) => runtime.serveHost(runtime.hostServeSteps({
     root, deviceAdmission: () => ({ store }), createPort: options.createPort, directory: { ask: askDirectoryAt(plane.origin), timing: { look: 50, held: 50 } },
     ...(handovers ? { handovers } : {}),
   }));

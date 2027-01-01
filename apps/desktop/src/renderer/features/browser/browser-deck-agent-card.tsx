@@ -29,7 +29,6 @@ import { cn } from "../../shared/ui/cn";
 import { Button } from "../../shared/ui/primitives/button";
 import { IconButton } from "../../shared/ui/primitives/icon-button";
 import { Tooltip } from "../../shared/ui/primitives";
-import { listenForNativeSurfaceOverlayIntent } from "../../shared/ui/native-surface-overlay";
 import { browserAgentDisplayName } from "./agent-browser-tab-chrome";
 import { browserPictureInPictureTitle } from "./browser-agent-picture-in-picture";
 import {
@@ -37,68 +36,13 @@ import {
   type BrowserDeckAgentState,
 } from "./browser-deck";
 import {
-  nativeBrowserOverlayCoversSurface,
   NativeBrowserSurfaceCommandQueue,
   requestImmediateNativeBrowserSurfacePark,
 } from "./native-browser-overlay";
+import { useOverlayCover } from "./use-overlay-cover";
 
 export function browserDeckAgentSurfaceId(browserSessionId: string): string {
   return `browser-agent-pip:${browserSessionId}`;
-}
-
-/** Whether an overlay crosses the host (14A). The pre-open intent parks at
- * once; the rectangle check then reattaches if the overlay landed elsewhere. */
-function useOverlayCover(
-  enabled: boolean,
-  browserSessionId: string,
-  surfaceId: string,
-  hostRef: React.RefObject<HTMLDivElement | null>,
-): boolean {
-  const [covered, setCovered] = useState(false);
-  useEffect(() => {
-    if (!enabled) {
-      setCovered(false);
-      return;
-    }
-    const measure = () => {
-      const host = hostRef.current;
-      return host
-        ? nativeBrowserOverlayCoversSurface(
-            document,
-            () => host.getBoundingClientRect(),
-            { width: window.innerWidth, height: window.innerHeight },
-          )
-        : false;
-    };
-    const refresh = () => setCovered(measure());
-    refresh();
-    const observer = new MutationObserver(refresh);
-    observer.observe(document.body, {
-      subtree: true,
-      childList: true,
-      attributes: true,
-      attributeFilter: ["data-state", "role", "style"],
-    });
-    window.addEventListener("resize", refresh);
-    const unlisten = listenForNativeSurfaceOverlayIntent((open) => {
-      requestImmediateNativeBrowserSurfacePark(
-        { overlayOpening: open, browserSessionId, surfaceId },
-        (request) => {
-          void nativeInvoke<boolean>("browser_session_park", request).catch(
-            () => false,
-          );
-          return true;
-        },
-      );
-      setCovered(open || measure());
-    });
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", refresh);
-      unlisten();
-    };
-  }, [browserSessionId, enabled, hostRef, surfaceId]);
-  return covered;
 }
 
 /** Attaches the native page to the host while `live`, and keeps a snapshot
@@ -113,7 +57,17 @@ function useDeckNativeSurface(input: {
   const { browserSessionId, live, front, hostRef } = input;
   const surfaceId = browserDeckAgentSurfaceId(browserSessionId);
   const [commands] = useState(() => new NativeBrowserSurfaceCommandQueue());
-  const covered = useOverlayCover(front, browserSessionId, surfaceId, hostRef);
+  const covered = useOverlayCover(front, hostRef, () => {
+    requestImmediateNativeBrowserSurfacePark(
+      { overlayOpening: true, browserSessionId, surfaceId },
+      (request) => {
+        void nativeInvoke<boolean>("browser_session_park", request).catch(
+          () => false,
+        );
+        return true;
+      },
+    );
+  });
   const attached = live && front && !covered;
   const [capture, setCapture] = useState<string | null>(null);
   const captureUrlRef = useRef<string | null>(null);

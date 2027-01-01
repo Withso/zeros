@@ -147,6 +147,7 @@ export function BrowserNoticeStack({
               icon={leaving.notice.icon}
               title={leaving.notice.title}
               description={leaving.notice.description}
+              whole={leaving.notice.whole}
               body={leaving.notice.body}
               actions={
                 leaving.notice.actions?.map((action) => ({
@@ -265,6 +266,7 @@ function BrowserNoticeCard({
         icon={notice.icon}
         title={notice.title}
         description={notice.description}
+        whole={notice.whole}
         body={notice.body}
         actions={
           notice.actions?.map((action, index) => ({

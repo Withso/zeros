@@ -1,3 +1,6 @@
+import { getWorkspaceMeta, SETUP_RESTORE_KEY } from "../git/state";
+import { resolveRepositorySetupCommand } from "../git/setup-hooks";
+import type { PendingSetup } from "../git/setup-runner";
 import { handleDrive } from "../drive/window";
 import { driveFolders } from "../drive/folders";
 import { TranscriptPage, readRowPart } from "./transcript-page";
@@ -9,6 +12,8 @@ import {
 } from "../db/chat-deletion";
 import type { McpServerLogEntry } from "../agents/gateway/server-logs";
 import type { OrganizationMcpStatus } from "../agents/gateway/organization-runtime";
+import type { AutoFix } from "../git/auto-fix";
+import type { WorkspacePullRequest } from "../git/pull-request-watch";
 import { readBlobImage } from "../git/blob-image";
 import { codexProviderCommand, type CodexProviderCommand, type ProviderResult } from "@zeros/protocol/codex-providers";
 import { exclusiveWorkspaceRuns } from "../settings/repo-scripts";
@@ -1885,6 +1890,7 @@ export class WorkspaceService {
         workspaceId: string,
         command: string,
         target?: SetupTarget,
+        setupRestoreId?: string,
       ) => void | Promise<void>)
     | null = null;
   setSetupRunner(
@@ -1892,10 +1898,29 @@ export class WorkspaceService {
       workspaceId: string,
       command: string,
       target?: SetupTarget,
+      setupRestoreId?: string,
     ) => void | Promise<void>,
   ): void {
     this.setupRunner = fn;
   }
+
+  readonly pendingSetup = new Map<string, PendingSetup>();
+
+  /** Counts a run as pending until the returned function is called: `command` for the one after creation, `cwd` for one by hand. */
+  holdSetup(workspaceId: string, run: { command: string | null } | { cwd: string }): () => void {
+    const pending: PendingSetup = this.pendingSetup.get(workspaceId) ?? { requests: 0 };
+    this.pendingSetup.set(workspaceId, pending);
+    if ("cwd" in run) {
+      pending.requests++;
+      pending.cwd = run.cwd;
+    } else pending.automatic = run;
+    return () => {
+      if ("cwd" in run) pending.requests--;
+      else pending.automatic = undefined;
+      if (!pending.requests && !pending.automatic) this.pendingSetup.delete(workspaceId);
+    };
+  }
+
   /** The engine's post-create submodule step (never rejects). Injected like
    *  the setup runner so create-from-branch shares the workspace.create order:
    *  submodules, then setup. */
@@ -2069,19 +2094,34 @@ export class WorkspaceService {
     });
   }
 
-  private async triggerWorkspaceSetup(ws: Workspace): Promise<boolean> {
+  private readonly restoreSetupStarts = new Set<string>();
+
+  wasRestoredSinceCreation(id: string): boolean {
+    // The archive head outlives the offer, which a manual setup can already have consumed.
+    return !!getWorkspaceMeta(id, SETUP_RESTORE_KEY) || !!getWorkspaceById(id)?.archivedHead;
+  }
+
+  private async triggerWorkspaceSetup(ws: Workspace, { setupRestoreId, onCreate }: { setupRestoreId?: string; onCreate?: true } = {}): Promise<boolean> {
     this.assertWorkspaceProcessStartAllowed(ws);
-    const command = await resolveSetupCommand({
+    const options = {
       repoRoot: ws.repoRoot,
       inlineCommand: resolveRepoScript(ws.path, "setup") || undefined,
       allowAutoSetup: true,
-    });
+    };
+    if (setupRestoreId && !await resolveRepositorySetupCommand(options)) return false;
+    const command = await resolveSetupCommand(options);
     if (!command) return false;
     // Command resolution may stat files and build a login-shell environment.
     // Re-check after that await, immediately before the engine registers the
     // tracked SetupManager start.
     this.assertWorkspaceProcessStartAllowed(ws);
-    await this.setupRunner?.(ws.id, command);
+    if (onCreate && this.wasRestoredSinceCreation(ws.id)) return false;
+    if (setupRestoreId) {
+      const current = getWorkspaceById(ws.id);
+      if (!current || current.archivedAt != null || current.setupState != null ||
+          current.path !== ws.path || getWorkspaceMeta(ws.id, SETUP_RESTORE_KEY) !== setupRestoreId) return false;
+      await this.setupRunner?.(ws.id, command, undefined, setupRestoreId);
+    } else await this.setupRunner?.(ws.id, command);
     return true;
   }
   /** Same, for the trunk / "main" — the renderer's synthetic `local:<repoSlug>`
@@ -2906,7 +2946,11 @@ export class WorkspaceService {
        * decides whether history changes; the engine retires its live context. */
       withConversationMutation?: ConversationBarrier;
       previewAdmission?: DesignCatalogAdmission;
-      configureDrive?: (enabled: boolean) => Promise<unknown>;
+      /** What the engine last read about each open pull request; this Mac's window only. */
+      pullRequestReadings?: (refresh: boolean) => WorkspacePullRequest[];
+      /** The Auto-fix switches; this Mac's window only. */
+      autoFix?: Pick<AutoFix, "list" | "set" | "again">;
+      setPullRequestOrganizations?: (organizationIds: readonly string[]) => void;
     } = {},
   ): Promise<unknown> {
     if (designReplyCarriesFrames(op) && !opts.designReplyShaped) {
@@ -2918,8 +2962,6 @@ export class WorkspaceService {
     const hostLocalResources = opts.hostLocalResources ?? !remote;
     if (op.startsWith("drive.")) {
       const local = !remote && hostLocalResources;
-      if (local && op === "drive.configure" && typeof params.enabled === "boolean" && opts.configureDrive)
-        return opts.configureDrive(params.enabled);
       return handleDrive(op, params, local);
     }
     const lifecycleMutationWorkspaceId = this.lifecycleMutationWorkspaceId(
@@ -3339,12 +3381,14 @@ export class WorkspaceService {
             truncated: false,
           };
         }
-        const command = await resolveSetupCommand({
+        const options = {
           repoRoot,
-          inlineCommand:
-            resolveRepoScript(ws?.path ?? repoRoot, "setup") || undefined,
+          inlineCommand: resolveRepoScript(ws?.path ?? repoRoot, "setup") || undefined,
           allowAutoSetup: true,
-        });
+        };
+        const command = await resolveSetupCommand(options);
+        const pending = ws && state == null && getWorkspaceMeta(workspaceId, SETUP_RESTORE_KEY);
+        const setupRestoreId = pending && await resolveRepositorySetupCommand(options) ? pending : undefined;
         // omitLog: the chat's provenance row needs `hasCommand` (to tell
         // "Configure setup script" from "Completed setup script") but never
         // renders the output — and it re-pulls on every workspaces broadcast
@@ -3355,6 +3399,7 @@ export class WorkspaceService {
         if (optBool(params, "omitLog")) {
           return {
             hasCommand: !!command,
+            ...(setupRestoreId && { setupRestoreId }),
             command: live?.command ?? command,
             state,
             log: "",
@@ -3363,6 +3408,7 @@ export class WorkspaceService {
         }
         return {
           hasCommand: !!command,
+          ...(setupRestoreId && { setupRestoreId }),
           command: live?.command ?? command,
           state,
           log: live?.log ?? "",
@@ -3379,6 +3425,9 @@ export class WorkspaceService {
         const workspaceId = reqStr(params, "workspaceId");
         const ws = getWorkspaceById(workspaceId);
         const localRepoRoot = optStr(params, "repoRoot");
+        const id = params.setupRestoreId === undefined ? undefined : reqStr(params, "setupRestoreId");
+        if (id !== undefined && (!ws || ws.archivedAt != null || ws.setupState != null || this.restoreSetupStarts.has(workspaceId) ||
+            getWorkspaceMeta(workspaceId, SETUP_RESTORE_KEY) !== id)) return { ok: false, hasCommand: false };
         if (remote && !ws) {
           throw new GitError({
             code: "REMOTE_RESTRICTED",
@@ -3392,10 +3441,17 @@ export class WorkspaceService {
             message: "Workspace not found.",
           });
         }
-        const started = ws
-          ? await this.triggerWorkspaceSetup(ws)
-          : await this.triggerLocalMainSetup(workspaceId, localRepoRoot!);
-        return { ok: started, hasCommand: started };
+        const settled = this.holdSetup(workspaceId, { cwd: ws?.path ?? localRepoRoot! });
+        if (id !== undefined) this.restoreSetupStarts.add(workspaceId);
+        try {
+          const started = ws
+            ? await this.triggerWorkspaceSetup(ws, { setupRestoreId: id })
+            : await this.triggerLocalMainSetup(workspaceId, localRepoRoot!);
+          return { ok: started, hasCommand: started };
+        } finally {
+          if (id !== undefined) this.restoreSetupStarts.delete(workspaceId);
+          settled();
+        }
       }
       // ── Setup tab: stop a live setup run (records "stopped", not "failed").
       // Cloud control is allowed only for a managed workspace id. ──
@@ -5727,6 +5783,25 @@ export class WorkspaceService {
         // Detect + backfill the workspace's PR from GitHub. Returns the PR (or
         // null) and stamps the row when a not-yet-recorded PR is found.
         return syncWorkspacePr(reqStr(params, "workspaceId"));
+      case "gh.prObserved":
+        if (remote || !opts.pullRequestReadings)
+          throw new GitError({ code: "REMOTE_RESTRICTED", message: "Pull request readings stay on their own computer." });
+        return opts.pullRequestReadings(params.refresh === true).filter((reading) =>
+          !Array.isArray(params.workspaceIds) || params.workspaceIds.includes(reading.workspaceId));
+      case "gh.prOrganizations":
+        if (remote || !opts.setPullRequestOrganizations)
+          throw new GitError({ code: "REMOTE_RESTRICTED", message: "Pull request readings stay on their own computer." });
+        opts.setPullRequestOrganizations(strArr(params, "organizationIds"));
+        return null;
+
+      case "gh.autoFix":
+      case "gh.setAutoFix":
+      case "gh.autoFixAgain":
+        if (remote || !opts.autoFix) throw new GitError({ code: "REMOTE_RESTRICTED", message: "Auto-fix stays on its own computer." });
+        if (op === "gh.setAutoFix")
+          await opts.autoFix.set({ workspaceId: reqStr(params, "workspaceId"), prNumber: Number(params.prNumber), chatId: optStr(params, "chatId") ?? null, on: params.on === true });
+        if (op === "gh.autoFixAgain") opts.autoFix.again(reqStr(params, "chatId"));
+        return opts.autoFix.list();
 
       // ── The remaining database-touching operations moved off
       //    in-process Electron IPC onto the bridge. Their DB-touching handlers
@@ -6069,7 +6144,19 @@ export class WorkspaceService {
         const workspaceId = reqStr(params, "workspaceId"), since = Date.now();
         const restored = await (op === "workspace.restore" ? restoreWorkspace : recoverMissingWorkspace)(workspaceId);
         fetchLfsFiles(restored.path, { since });
-        return restored;
+        if (!restored.setupRestoreId) return restored;
+        const { setupRestoreId, ...plain } = restored;
+        const ws = restored.workspace;
+        if (!ws) return plain;
+        try {
+          const command = await resolveRepositorySetupCommand({
+            repoRoot: ws.repoRoot, inlineCommand: resolveRepoScript(ws.path, "setup") || undefined, allowAutoSetup: true,
+          });
+          return command && getWorkspaceMeta(workspaceId, SETUP_RESTORE_KEY) === setupRestoreId ? restored : plain;
+        } catch {
+          // An unreadable setting cannot undo a committed restore.
+          return plain;
+        }
       }
       case "workspace.recoveryInfo":
         return getWorkspaceRecoveryInfo(reqStr(params, "workspaceId"));
@@ -6170,12 +6257,13 @@ export class WorkspaceService {
           // A bounded create-time seed scan may still be completing. Do not let
           // setup read a half-copied .env/.npmrc, and do not hold the create RPC
           // open while that uncommon cold-disk pass finishes.
+          const settled = this.holdSetup(result.workspaceId, { command: null });
           void whenSeedingSettled(result.workspaceId)
             .then(() => this.submoduleFetcher?.(result.workspaceId))
             .then(async () => {
               const ws = getWorkspaceById(result.workspaceId);
-              if (ws && ws.archivedAt == null) {
-                await this.triggerWorkspaceSetup(ws);
+              if (ws && ws.archivedAt == null && !this.wasRestoredSinceCreation(ws.id)) {
+                await this.triggerWorkspaceSetup(ws, { onCreate: true });
               }
             })
             .catch((err) => {
@@ -6184,7 +6272,7 @@ export class WorkspaceService {
                   err instanceof Error ? err.message : String(err)
                 }`,
               );
-            });
+            }).finally(settled);
         }
         return result;
       }

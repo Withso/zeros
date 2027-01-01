@@ -72,6 +72,8 @@ extraResources:
   # via the auto-walked dependency tree + asarUnpack below.
   - from: apps/desktop/src/engine/pty/pty-host.cjs
     to: pty-host.cjs
+  - from: apps/desktop/src/engine/pty/mac-pty-handles.cjs
+    to: mac-pty-handles.cjs
   # The Node worktree watch host. The packaged engine cannot arm FSEvents in
   # its own bun runtime, so it finds this script beside pty-host.cjs and runs it
   # on the same Electron-as-Node runtime (engine/git/watch-host-client.ts).
@@ -243,7 +245,7 @@ mac:
   # URLs to our .app.
   extendInfo:
     NSAppleEventsUsageDescription: Zeros needs permission to interact with other apps for computer and browser tasks you request.
-    NSDownloadsFolderUsageDescription: Zeros saves the simulator screenshots and recordings you take to your Downloads folder.
+    NSDownloadsFolderUsageDescription: Zeros saves your downloads, screenshots and recordings to your Downloads folder.
     # Pages in a Browser tab ask through the tab's card first; macOS then asks
     # once for Zeros itself. Electron's stock strings don't say who asks.
     NSCameraUsageDescription: Pages you open in a Zeros Browser tab can use your camera after you allow it in the tab.
@@ -275,8 +277,7 @@ dmg:
 # electron-updater reads latest-mac.yml to decide when an update is available.
 # The feed + artifacts are served from GitHub Releases:
 # /releases/latest/download/ always resolves to whatever release is marked
-# Latest, which release-promote.yml sets explicitly with `--latest` when it
-# promotes a release candidate (release.yml publishes it to the rolling `rc`).
+# Latest, which release.yml sets explicitly when it publishes a version.
 #
 # This was Cloudflare R2 until the repo went public. The ONLY reason for R2 was
 # that anonymous clients get HTTP 404 on a PRIVATE repo's release assets, so an

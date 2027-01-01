@@ -11,27 +11,12 @@ import {
 import { toast } from "../../shared/ui/primitives/elements";
 import { EmptyStateError } from "../../shared/ui/layout/empty-state";
 import { DEFAULT_RUN_ICON } from "../../shared/ui/icon-registry";
-import { parseRemote } from "../../shell/pr/github-url";
-import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
-import { useProjects } from "../../state/use-projects";
 import { useResolvedSettings, useSettingsLayer } from "../settings/use-settings";
 import {
   ActionCard, findDuplicateActionName, mintActionId, toDraft, toTomlTable, withSingleDefault, type ActionDraft,
 } from "./run-actions-section";
 
-/** This Mac's folder of the same GitHub repository, whose run actions can be copied. */
-export function useLocalCopyRoot(repository: string | undefined): string | undefined {
-  const { projects } = useProjects();
-  return useMemo(() => {
-    if (!repository) return undefined;
-    const wanted = repository.toLowerCase();
-    return projects.find((project) => {
-      if (isCloudWorkspace(project.repoRoot)) return false;
-      const remote = parseRemote(project.originUrl);
-      return !!remote && `${remote.owner}/${remote.repo}`.toLowerCase() === wanted;
-    })?.repoRoot;
-  }, [projects, repository]);
-}
+export { useLocalCopyRoot } from "./local-copy-root";
 
 export function RunActionDialog({
   open,

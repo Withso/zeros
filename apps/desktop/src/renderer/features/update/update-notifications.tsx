@@ -92,7 +92,7 @@ const LOCAL_WORK_ACTIVITY: Record<LocalWork, { running: string; still: string; w
 
 export function UpdateNotifications(): ReactElement | null {
   const { status, install } = useUpdater();
-  const anyAgentRunning = useAnyAgentRunning();
+  const anyAgentRunning = useAnyAgentRunning() || (status.kind === "ready" && !!status.agentsWorking);
   const restartAutomatically = useRestartAutomaticallyOnUpdate();
   const storedRequired = useRequiredUpdateStore((state) => state.required);
   const required = status.required ? mergeClientUpgradeRequired(storedRequired, status.required) : storedRequired;
@@ -126,7 +126,7 @@ export function UpdateNotifications(): ReactElement | null {
 
   const ready = status.kind === "ready";
   // From the Restart click until the app quits or main reports a failure.
-  const restarting = startingRestart || (status.kind === "ready" && status.installing === true);
+  const restarting = startingRestart || ("installing" in status && status.installing === true);
   const version = "version" in status ? status.version : "";
   const setupWaitExpired = setupWaitExpiredVersion === version;
   const showReadyToast = ready && !required && Date.now() >= suppressedUntil &&
@@ -314,7 +314,7 @@ export function UpdateNotifications(): ReactElement | null {
       !cancelled &&
       (restartWhenIdle || getRestartAutomaticallyOnUpdate()) &&
       !useRequiredUpdateStore.getState().required;
-    const canRestart = () => stillWanted() && !anyAgentHasActiveWork(useSessionsStore.getState());
+    const canRestart = () => !anyAgentRunning && stillWanted() && !anyAgentHasActiveWork(useSessionsStore.getState());
     function setupBlocksRestart(setup: LocalWork | false | null): boolean {
       if (setup === false || (setup === null && !setupWait.current)) {
         setupWait.current = null;
@@ -351,7 +351,7 @@ export function UpdateNotifications(): ReactElement | null {
       if (!canRestart()) return;
       if (setupBlocksRestart(setup)) return;
       // A stale ready snapshot must never arm main's install-on-download latch.
-      void install({ requireReady: true });
+      void install({ requireReady: true, whenIdle: true });
     }
     id = setupWait.current || restartWhenIdle === "setup"
       ? window.setTimeout(waitForSetup, SETUP_WAIT_POLL_MS)

@@ -149,7 +149,8 @@ export type CloudV2RouteDeps = {
    * repository lists and the old recipe are answered from projects. */
   projects?: Pick<CloudProjects, "get" | "forRepository" | "oneRepositoryProjects" | "syncRecipe" | "sources">;
   /** Projects on: a project create's GitHub checks as its creator (github-composition projectAccess). */
-  projectAccess?(organizationId: string, userId: string, repositories: readonly { repository: string; repositoryId: string; baseBranch?: string | null }[]):
+  projectAccess?(organizationId: string, userId: string, repositories: readonly { repository: string; repositoryId: string; baseBranch?: string | null }[],
+    includeBranchDetails?: boolean):
     Promise<{ repository: string; repositoryId: string; baseBranch: string; baseCommit: string | null }[]>;
   /** Projects on, a repository with "fetch submodules": its submodules as the creator can read them (workspace-submodules.ts). */
   projectSubmodules?(organizationId: string, userId: string, projectId: string, repositories: readonly WorkspaceSubmoduleRepositoryInput[]):
@@ -217,6 +218,7 @@ function workspaceDocument(c: Context, workspace: CloudGithubWorkspaceDocument, 
     : workspace.title;
   return { ...workspace, placement: "cloud" as const, version: 2 as const,
     ...(legacyTitle !== workspace.title ? { title: legacyTitle } : {}),
+    ...(promptOutbox ? { promptTakeBack: 1 as const } : {}),
     ...(chatEdits ? { chatEdits: 1 as const } : {}),
     capabilities: { ...CLOUD_V2_CAPABILITIES,
       ...(designPreview && workspace.creatorUserId === c.get("user").id ? { designPreview: 1 as const } : {}),
@@ -295,17 +297,17 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
   if (deps.environments) app.route("/", createCloudEnvironmentRoutes(deps.environments));
   if (deps.githubConnections) app.route("/",createCloudGithubConnectionRoutes(deps.githubConnections, devGithubChooser));
   if (deps.projectRoutes) app.route("/", createProjectRoutes(deps.projectRoutes));
-  if (deps.bots?.internalOnly) {
+  if (deps.bots) {
     // support_admin is account recovery, not engineering access.
     const root = "/v1/cloud-v2/organizations/:org/bots";
     for (const path of [root, `${root}/*`]) app.use(path, async (c, next) => {
       const role = c.get("user").staffRole;
-      if (role !== "developer" && role !== "platform_owner") throw new HttpError(404, "not_found", "Not found");
+      if (!deps.bots?.previewBotHomes && role !== "developer" && role !== "platform_owner") throw new HttpError(404, "not_found", "Not found");
       await next();
     });
+    app.route("/", createBotRoutes(deps.bots));
+    if (deps.botEvents && deps.bots.conversations) app.route("/", createBotEventRoutes(deps.botEvents, deps.bots.conversations));
   }
-  if (deps.bots) app.route("/", createBotRoutes(deps.bots));
-  if (deps.botEvents && deps.bots?.conversations) app.route("/", createBotEventRoutes(deps.botEvents, deps.bots.conversations));
   const documents = async (c: Context, workspaces: readonly CloudV2Workspace[]) =>
     (deps.github ? await deps.github.documents(workspaces, c.get("user").id) : workspaces).map(workspace => toWorkspaceDocument(c, workspace));
   const document = async (c: Context, workspace: CloudV2Workspace) => {
@@ -388,12 +390,22 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
   app.post("/v1/cloud-v2/workspaces", json, async c => {
     const parsed = CloudWorkspaceCreateSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid cloud workspace request");
-    const result = await createWorkspace(c.get("user").id, parsed.data, {
+    const user = c.get("user");
+    const kind = user.authentication?.clientKind;
+    // Released desktops treat any 404 with details.repository as a project access denial.
+    const phoneCreate = kind === "ios" || kind === "android";
+    const result = await createWorkspace(user.id, parsed.data, {
+      phoneCreate,
       key: c.req.header("Idempotency-Key"), canary: c.req.header(RUNTIME_CANARY_HEADER), authorization: c.req.header("Authorization"),
       // Nobody can have pinned it yet, and an app reads no `pinned` as a server without pins.
       receiptDocument: workspace => ({ workspace: toWorkspaceDocument(c, { ...workspace, pinned: false }) }),
       document: async workspace => ({ workspace: await document(c, workspace) }),
     });
+    // Receipts are shared across the creator's clients. Keep the stored phone response intact.
+    if (!phoneCreate && "unreadableSubmoduleCount" in result.response) {
+      const { unreadableSubmoduleCount: _count, ...legacy } = result.response;
+      return c.json(legacy, result.status);
+    }
     return c.json(result.response, result.status);
   });
 
@@ -497,7 +509,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     });
   });
 
-  /** Older desktops send empty focus pings. Only explicit editor input resets the machine clocks. */
+  /** Older desktops send empty focus pings. Only explicit editor input and typing in a direct terminal reset the machine clocks. */
   app.post("/v1/cloud-v2/workspaces/:id/activity", json, rateLimit("cloud-workspace-activity", 12, 60_000), async c => {
     const id = uuid.safeParse(c.req.param("id"));
     if (!id.success) throw new HttpError(404, "not_found", "Cloud workspace not found");

@@ -3,7 +3,7 @@ import { expect } from "@playwright/test";
 import { runDesignCardsAlongSmoke } from "./ui-smoke-design-cards-along.mjs";
 import { runDesignMovedCardsSmoke } from "./ui-smoke-design-moved-cards.mjs";
 
-// Layers of the new Design tab (a staff switch, off by default): a card at the
+// Layers of the new Design tab: a card at the
 // left side of the frame it was opened on, or the whole page at the left edge.
 // DESIGN_LAYERS_CARD_SHOTS=<dir> saves pictures for review.
 const HARNESS = "apps/desktop/src/renderer/harnesses/harness-design-workspace.html";
@@ -211,8 +211,8 @@ export async function runDesignLayersCardSmoke({ page, check }) {
   await surface(page, "select", { frame: "home.html" });
   await canvas.focus();
   await page.keyboard.press("l");
-  await page.waitForTimeout(300);
-  check("without the switch there is no card, and Layers is a tab of the panel", await card.count() === 0);
+  await expect(card).toBeVisible();
+  check("L opens the Layers card on an older directory too", true);
 
   await runDesignMovedCardsSmoke({ page, check });
   await runDesignCardsAlongSmoke({ page, check });

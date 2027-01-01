@@ -78,7 +78,7 @@ it("bootstraps through the authenticated API and closes only its own temporary s
   expect(f.session.close).toHaveBeenCalledOnce();
 });
 
-it.each([["true", "false"], [undefined, "true"]])("seeds with the plan switch the running stack has (%s), not this shell's (%s)", async (stack, shell) => {
+it.each([["obsolete", "false"], [undefined, "true"]])("ignores retired plan settings in the running stack (%s) and shell (%s)", async (stack, shell) => {
   const root = mkdtempSync(path.join(tmpdir(), "zeros-seed-switch-")), directory = path.join(root, "scripts/dev-environment");
   vi.stubEnv("ORGANIZATION_PLANS_ENABLED", shell);
   try {
@@ -87,6 +87,6 @@ it.each([["true", "false"], [undefined, "true"]])("seeds with the plan switch th
     const { state } = fixture().workspace;
     const workspace = { state: { ...state, database: { name: "zeros_dev", migrationPassword: "m", runtimePassword: "r" },
       cloudSwitches: { CLOUD_V2_RETENTION_ENABLED: "true", ...(stack === undefined ? {} : { ORGANIZATION_PLANS_ENABLED: stack }) } } };
-    expect(await databaseCommand(workspace, { database: 23_000 }, root, "seed")).toEqual({ plans: stack ?? null });
+    expect(await databaseCommand(workspace, { database: 23_000 }, root, "seed")).toEqual({ plans: null });
   } finally { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); }
 });

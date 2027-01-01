@@ -3,8 +3,10 @@ import { designSkillPackage } from "../../../design/design-skill";
 import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 
+import { chatApprovalName, claudeRuleName } from "@zeros/protocol/agent-approvals";
 import { claudePermissionMode as toSdkPermissionMode, claudeRequiresExplicitApproval } from "@zeros/protocol/agent-events";
 import { claudeAutoUncheckedGate } from "@zeros/protocol/claude-auto-mode";
+import { CLAUDE_MOVABLE_TOOLS, ClaudeSendNow } from "@zeros/protocol/claude-send-now";
 import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeAvailableCommands, claudeAvailableSubagents, claudeQuestionHookOutput, formatAnswerForClaude } from "@zeros/protocol/agent-events";
 import { claudeBypassHookOutput } from "@zeros/protocol/agent-questions";
 import { TurnUsageLedger } from "../shared/turn-usage";
@@ -836,6 +838,8 @@ interface SdkSession {
   /** Serializes the idle interrupt used to cancel a one-shot wake-up with the
    * next prompt, so the control request can never hit an unrelated turn. */
   scheduledWakeupStop: Promise<void> | null;
+  /** Lets the live query read a Send now message during a command. */
+  sendNow: ClaudeSendNow | null;
   /** Timer that detaches only the live query after a bounded idle period. */
   idleTeardownTimer: ReturnType<typeof setTimeout> | null;
   /** Start of the current uninterrupted eligible-idle interval. */
@@ -1520,6 +1524,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
               state.pendingModelReapply = { model: state.model };
             }
           }
+          if (state?.sendNow?.holds(n)) return;
           this.ctx.emit.onSessionUpdate(this.agentId, n);
         },
         // Token-by-token live streaming: render text/thinking from
@@ -1549,6 +1554,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       cancelOperation: null,
       turnIdle: null,
       scheduledWakeupStop: null,
+      sendNow: null,
       idleTeardownTimer: null,
       idleSince: null,
       pendingPromptCalls: 0,
@@ -2127,6 +2133,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     sessionId: string;
     prompt: ContentBlock[];
     gatewayPrefixLength?: number;
+    sendNow?: boolean;
   }): Promise<SteerOutcome> {
     const state = this.mustState(opts.sessionId);
     if (
@@ -2169,6 +2176,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       if (briefUuid) state.turnMessageUuids.delete(briefUuid);
       throw error;
     }
+    if (opts.sendNow) state.sendNow?.sent(uuid);
     return receipt.promise;
   }
 
@@ -2179,6 +2187,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
   ): void {
     const pending = state.pendingSteers.get(uuid);
     state.pendingSteers.delete(uuid);
+    state.sendNow?.settled(uuid, outcome === "delivered");
     if (!pending) return;
     if (pending.completionTimer) clearTimeout(pending.completionTimer);
     pending.resolve(outcome);
@@ -2206,6 +2215,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
   private finishPendingSteers(state: SdkSession, outcome: SteerOutcome): void {
     for (const uuid of state.pendingSteers.keys())
       this.settleSteer(state, uuid, outcome);
+    state.sendNow?.turnEnded();
   }
 
   private observeNativePromptStage(state: SdkSession, query: Query | null, uuid: string, stage: NativePromptStage): void {
@@ -2369,6 +2379,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         if (state.query !== q) break;
         this.observeNativePromptReceipt(state, q, msg);
         this.observeSteering(state, msg);
+        state.sendNow?.observe(msg);
         const m = msg as unknown as {
           type?: string;
           subtype?: string;
@@ -2638,6 +2649,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           }
           state.turn = null;
           state.turnMessageUuids.clear();
+          state.sendNow?.turnEnded();
           continuationFailure = false;
           const terminalError = state.translator.terminalError;
           if (state.cancelRequested || state.disposed) {
@@ -2926,6 +2938,9 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     state.cancelRequested = true;
     state.cancelSeq += 1;
     state.pendingModelControlStop?.();
+    // Taken before the waiting messages settle below, which would make the
+    // commands moved for them ordinary background work.
+    const movedForSendNow = state.sendNow?.stopped() ?? [];
     const supportsQueueCancellation = state.queryCapabilities.has(
       "interrupt_cancel_queued_v1",
     );
@@ -2978,13 +2993,15 @@ export class ClaudeSdkAdapter implements AgentAdapter {
               } | null
             )?.interrupt({ cancelQueued: true })
           : query?.interrupt();
-        const receipt = await Promise.race([
-          interrupt,
-          new Promise<undefined>((resolve) => {
-            deadline = setTimeout(() => resolve(undefined), 5_000);
-            deadline.unref?.();
-          }),
-        ]);
+        // An interrupt leaves background work running, and the move may win.
+        // A task that has ended by then confirms too.
+        const movedEnded = Promise.all(movedForSendNow.map(async (taskId) => query?.stopTask(taskId)))
+          .then(() => true, () => false);
+        const late = new Promise<undefined>((resolve) => {
+          deadline = setTimeout(() => resolve(undefined), 5_000);
+          deadline.unref?.();
+        });
+        const receipt = await Promise.race([interrupt, late]);
         if (
           state.cancelSeq !== cancelSeq ||
           (state.query && state.query !== query)
@@ -2995,6 +3012,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
             if (typeof uuid === "string")
               this.settleSteer(state, uuid, "queued");
         }
+        const movedStopped = await Promise.race([movedEnded, late]);
         const queueStopped =
           supportsQueueCancellation &&
           receipt &&
@@ -3002,12 +3020,13 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           receipt.still_queued.length === 0 &&
           Array.isArray(receipt.cancelled);
         if (
-          (!queueStopped || discardedPrompt) &&
+          (!queueStopped || discardedPrompt || !movedStopped) &&
           query &&
           state.query === query
         ) {
-          // Older/mismatched wrappers and surviving sends cannot stay alive
-          // behind Stop. Resume this same conversation on the next send.
+          // Older/mismatched wrappers, surviving sends and moved commands
+          // cannot stay alive behind Stop. Resume this same conversation on
+          // the next send.
           const turn = state.turn;
           state.turn = null;
           state.turnMessageUuids.clear();
@@ -3635,25 +3654,12 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         (Boolean(this.ctx.hostSandboxDenied) && state.hostSandbox?.available === true && claudeToolRunsOutsideSandbox(toolName, input));
       const permissionId = randomUUID();
       const toolCallId = options.toolUseID ?? `${Date.now()}`;
-      // "Allow for this project" persists an ALLOW RULE to localSettings
-      // (`.claude/settings.local.json`). Two shapes:
-      //  • If the SDK proposed its own SCOPED allow rule (e.g. a Bash command),
-      //    persist exactly that (re-destined to localSettings) — narrow + honest.
-      //    Button: "Allow for this project".
-      //  • Else if this is an EDIT tool, offer an explicit project-WIDE edit
-      //    allow (rules for the whole edit-tool family — the accept-edits
-      //    posture as scoped rules, since the SDK only ever suggests `setMode`
-      //    for edits, which we can't persist to an in-repo file). Button:
-      //    "Allow all edits in this project" (honest about the breadth).
-      // We NEVER synthesize a tool-wide rule for Bash/exec tools — that would be
-      // RCE-by-default — so a Bash call with no scoped suggestion gets no project
-      // option (chat-scope only). Native approval hints restrict BOTH broader
-      // scopes: this request must remain an explicit once-only Yes/No choice.
+      // Only edits can fall back to a tool-wide rule. A shell rule must come from the SDK.
       const scopedRules = (options.suggestions ?? [])
-        .filter((s) => s.type === "addRules" && s.behavior === "allow")
+        .filter(s => s.type === "addRules").filter(s => s.behavior === "allow")
         .map((s) => ({ ...s, destination: "localSettings" as const }));
       let projectRules: PermissionUpdate[] = requiresExplicitApproval ? [] : scopedRules;
-      let projectName = "Allow for this project";
+      let projectName = this.ctx.onHost ? "Allow for this project" : claudeRuleName("project", scopedRules);
       if (!requiresExplicitApproval && scopedRules.length === 0 && EDIT_TOOLS.has(toolName)) {
         projectRules = [
           {
@@ -3690,7 +3696,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         options: [
           { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
           ...(!requiresExplicitApproval
-            ? [{ optionId: "allow_always", name: "Allow for this chat", kind: "allow_always" }]
+            ? [{ optionId: "allow_always", name: this.ctx.onHost ? "Allow for this chat" : chatApprovalName(toolName, input.command), kind: "allow_always" }]
             : []),
           ...(offerProject
             ? [
@@ -4761,6 +4767,10 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     const env = state.env;
     const exact = requireExplicitModel(env, "ANTHROPIC_MODEL");
     const queryAbort = state.abort;
+    // One per query: the callbacks and hooks below belong to this one.
+    state.sendNow?.close();
+    const sendNow: ClaudeSendNow = state.sendNow = new ClaudeSendNow(() => state.sendNow === sendNow ? state.query : null,
+      event => this.ctx.emit.onSessionUpdate(this.agentId, event));
     const ownsActivity = () => !state.disposed && !state.cancelRequested &&
       !state.input.closed && state.abort === queryAbort && !queryAbort.signal.aborted;
     const fullAccessQuestions = state.permissionMode === "bypass" && typeof this.ctx.emit.onQuestionRequest === "function";
@@ -4928,7 +4938,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // supplies human answers without adding a permission gate to other tools.
       ...(state.permissionMode === "bypass"
         ? { allowDangerouslySkipPermissions: true }
-        : { canUseTool: this.canUseTool(
+        : { canUseTool: sendNow.whileAsking(this.canUseTool(
             state,
             state.browserUse && !sessionMcp.some((server) => server.name === "claude-in-chrome"),
             new Set(
@@ -4938,7 +4948,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
                   (server.name === MCP_GATEWAY_SERVER_NAME && server.defaultToolsApproval === "approve")))
                 .map((server) => server.name),
             ),
-          ),
+          )),
           // Claude runs a call its Auto mode check could not judge once the
           // callback allows it, so only a host whose prompts reach a person
           // may ask; others keep Claude's refusal.
@@ -4951,11 +4961,11 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // callback exposes one request payload. Settings provides the stable
       // extension/docs entry points instead. Also exclude
       // `refusal_fallback_prompt` so refusal behavior is unchanged.
-      onUserDialog: this.onUserDialog(state),
+      onUserDialog: sendNow.whileAsking(this.onUserDialog(state)),
       // MCP elicitation is a separate SDK callback (it does not flow through
       // canUseTool/onUserDialog). Without it the SDK declines every form/link
       // request, so an MCP tool that needs input appears to fail mysteriously.
-      onElicitation: this.onElicitation(state),
+      onElicitation: sendNow.whileAsking(this.onElicitation(state)),
       // Passive lifecycle taps. `background_tasks_changed` does not include
       // session-scoped one-shot wakeups; StopHookInput.session_crons is the
       // SDK's authoritative snapshot for those. Recurring crons are filtered
@@ -4966,13 +4976,13 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         // A host answers for its own chats, by the rights of the person whose turn it is.
         ...(host ? { PreToolUse: host.hooks } : state.permissionMode !== "bypass" ? { PreToolUse: [claudeBypassHook(state)] } : {}),
         ...(fullAccessQuestions ? { PreToolUse: [...(host?.hooks ?? []), { matcher: "^AskUserQuestion$", timeout: PERMISSION_RESPONSE_TIMEOUT_MS / 1_000 + 5,
-          hooks: [async (input, toolUseID, options) => {
+          hooks: [sendNow.whileAsking(async (input, toolUseID, options) => {
             if (input.hook_event_name !== "PreToolUse" || input.tool_name !== "AskUserQuestion") return {};
             const payload = input.tool_input;
             if (!payload || typeof payload !== "object" || Array.isArray(payload)) return claudeQuestionHookOutput({});
             return this.handleAskUserQuestionHook(state, payload as Record<string, unknown>, toolUseID ?? input.tool_use_id,
               AbortSignal.any([queryAbort.signal, options.signal]), ownsActivity);
-          }],
+          })],
         }] } satisfies Partial<NonNullable<Options["hooks"]>> : {}),
         Stop: [
           {
@@ -5017,6 +5027,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
             ],
           },
         ],
+        PostToolUse: [{ matcher: CLAUDE_MOVABLE_TOOLS, timeout: LISTENING_HOOK_LIMIT, hooks: [async (input) => sendNow.note(input)] }],
         // Claude waits for this before it confirms the compaction. The
         // translator ignores it after a Stop; `ownsActivity` would also drop
         // it for a Compact now that follows one. A subagent's own compaction

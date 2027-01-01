@@ -547,7 +547,7 @@ it("frees the account's room only while the host is stopped", async () => {
   const other = join(w.dir, "other");
   await w.init(other);
   const otherBase = ["--relay", w.origin, "--profile", other, "--preview", LEASE];
-  for (let other = 1; other < 10; other++) await w.reserveElsewhere();
+  for (let other = 1; other < 200; other++) await w.reserveElsewhere();
   expect(await w.run(otherBase).done).toBe(SERVICE_EXIT.needsAttention);
   expect(w.errors.pop()).toBe("You can't connect more computers. Remove one in Settings › Machines first.");
 

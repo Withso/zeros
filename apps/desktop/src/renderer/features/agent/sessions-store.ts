@@ -11,6 +11,7 @@ import {
   chatAgentActivity,
   chatCompacting,
   chatWorkingActivity,
+  coldClaudeOutcome,
   cloudSendInFlight,
   combinedAgentActivity,
   workingActivity,
@@ -415,7 +416,7 @@ export interface SessionsStoreState {
 
   /** Usage, mode and command updates patch top-level fields; everything else
    *  goes through the messages reducer (applyUpdate). */
-  applyBridgeUpdate: (notification: SessionNotification) => void;
+  applyBridgeUpdate: (notification: SessionNotification, onTurnFailure?: (chatId: string) => void) => void;
   /** Local transcript content already grouped by one provider flush. Controls
    * and cloud notifications keep their individual, ordered reducer path. */
   applyBridgeTranscriptUpdates: (notifications: readonly SessionNotification[]) => void;
@@ -525,10 +526,12 @@ function reduceTranscriptUpdate(state: SessionsStoreState, chatId: string, notif
   if (notification.turnId && execution && execution !== (notification.executionId ?? notification.sessionId)) return state;
   if (slot.transcriptState !== "resident") {
     // Keep evicted transcripts absent; the engine owns their durable content.
-    const producesMessage = applyUpdate([], notification).length > 0;
-    if (slot.transcriptDirty && (slot.hasTranscript || !producesMessage)) return state;
+    const events = applyUpdate([], notification);
+    const outcome = coldClaudeOutcome(slot, events, notification.executionId ?? notification.sessionId);
+    if (!outcome && slot.transcriptDirty && (slot.hasTranscript || !events.length)) return state;
     return { ...state, sessions: { ...state.sessions, [chatId]: {
-      ...slot, transcriptDirty: true, hasTranscript: slot.hasTranscript || producesMessage,
+      ...slot, transcriptDirty: true, hasTranscript: slot.hasTranscript || events.length > 0,
+      ...(outcome ? { coldTurnOutcome: outcome } : {}),
     } } };
   }
   const recordedId = notification.update.sessionUpdate === "user_message_recorded"
@@ -1072,7 +1075,7 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
     flush();
   },
 
-  applyBridgeUpdate: (notification) => {
+  applyBridgeUpdate: (notification, onTurnFailure) => {
     // The engine-stamped chatId wins over the executionId→chatId index, which can
     // be stale mid force-respawn or before an agent's executionId is stored.
     // Routing by the index alone silently dropped agent content.
@@ -1116,6 +1119,8 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
       activity?: AgentSessionState["backgroundActivity"];
       state?: "running" | "completed" | "failed" | "cancelled";
       turnId?: string;
+      agentStarted?: boolean;
+      reportsToAgent?: boolean;
       stopReason?: AgentSessionState["lastStopReason"];
       /** Team sharing: on a running turn_state, the person it acts as. */
       actingUserId?: string;
@@ -1257,6 +1262,9 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
           failure: null,
           lastStopReason: null,
           turnFailed: false,
+          agentStarted: false,
+          reportsToAgent: false,
+          coldTurnOutcome: undefined,
           foregroundTurnId: upd.turnId ?? slot.foregroundTurnId,
           ...(slot.cloudPromptPending ? { cloudPromptPending: false } : {}),
           actingUserId: typeof upd.actingUserId === "string" ? upd.actingUserId : null,
@@ -1271,11 +1279,14 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
         });
       } else {
         const terminalState = upd.state;
+        // Only an accepted ending may pause the queue. Publish that pause
+        // before clearing activity so completion observers see it.
+        if (terminalState === "failed" || upd.stopReason === "blocking_limit") onTurnFailure?.(chatId);
         set(state => ({
           sessions: {
             ...state.sessions,
             [chatId]: {
-              ...slot,
+              ...state.sessions[chatId],
               // Keep an already classified failure. A re-adopted terminal
               // turn without a live failure settles to ready; its durable
               // turn row supplies the saved stopped/failed presentation.
@@ -1283,6 +1294,8 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
               lastStopReason:
                 upd.state === "cancelled" ? "cancelled" : (upd.stopReason ?? null),
               turnFailed: upd.state === "failed",
+              agentStarted: upd.agentStarted === true,
+              reportsToAgent: upd.reportsToAgent === true,
               foregroundTurnId: upd.turnId ?? slot.foregroundTurnId,
               ...(slot.cloudPromptPending ? { cloudPromptPending: false } : {}),
               activeTurnStartedAt: slot.cloudStop ? slot.activeTurnStartedAt : null,
@@ -2126,18 +2139,23 @@ export function useChatAwaitingKind(
 }
 
 /** Questions and permission gates take precedence over plan review. */
+export function firstAwaitingChat(
+  state: Pick<SessionsStoreState, "sessions" | "askingChats">,
+  chatIds: readonly string[],
+) {
+  let first: { id: string; kind: NonNullable<ChatAwaitingKind> } | null = null;
+  for (const id of chatIds) {
+    const kind = awaitingKindOfChat(state, id);
+    if (kind === "input") return { id, kind };
+    if (kind && (!first || (kind === "approval" && first.kind === "plan"))) first = { id, kind };
+  }
+  return first;
+}
+
 export function useAnyChatAwaitingKind(
   chatIds: readonly string[],
 ): ChatAwaitingKind {
-  return useSessionsStore((s) => {
-    let kind: ChatAwaitingKind = null;
-    for (const id of chatIds) {
-      const k = awaitingKindOfChat(s, id);
-      if (k === "input") return "input";
-      if (k === "approval" || kind === null) kind = k;
-    }
-    return kind;
-  });
+  return useSessionsStore(state => firstAwaitingChat(state, chatIds)?.kind ?? null);
 }
 
 /** True if any session has work an app restart would interrupt: a Local open

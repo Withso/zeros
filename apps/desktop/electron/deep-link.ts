@@ -26,7 +26,7 @@ import {
   isSystemDir,
   spawnEngine,
 } from "./sidecar";
-import { emitEvent, emitLocalNavigation, whenRendererReady } from "./ipc/events";
+import { emitEvent, emitLocalNavigation, tellWindow, whenRendererReady, windowListens } from "./ipc/events";
 import { channel, schemeForChannel } from "../src/engine/runtime";
 
 // Keep stable, alpha and dev URL schemes distinct. Resolve lazily because
@@ -241,17 +241,14 @@ export async function handleUrl(rawUrl: string): Promise<void> {
       // A cold-launched sibling Dev window may never load its renderer (its
       // dev server may be stopped). Forward first; only the owner exchanges.
       if (relayGithubAppCallback({ nonce, error })) return;
-      // main.ts creates the window inside that same whenReady turn, so by the
-      // time we resume `emitEvent` no longer buffers. Without this the connected
-      // / error events of a cold-launch callback are sent to a document that
-      // cannot receive them: credential stored, but no toast, no analytics, and
-      // no auth-cache invalidation.
+      // A link that starts Zeros comes while main still prepares the stored connection beside the loading page.
       await whenRendererReady();
+      // The flow opens the window for a connection this app started, and its result waits for the window's page.
       await completeGithubAppConnection({ nonce, error });
     } catch {
       // Raw URLs and caught errors may contain OAuth material. Emit only a
       // fixed, secret-free reason through the normal bottom-right toast path.
-      emitEvent("github-app-error", { reason: "github_unavailable" });
+      tellWindow("github-app-error", { reason: "github_unavailable" }, { open: false });
     }
     return;
   }
@@ -261,7 +258,7 @@ export async function handleUrl(rawUrl: string): Promise<void> {
     if (!pathParam) {
       console.warn("[Zeros] deep-link: zeros://open missing path=");
       // The invite-only deep-link subscriber drops this error; use its typed event.
-      emitEvent("project-open-failed", {
+      tellWindow("project-open-failed", {
         root: null,
         reason: "The link didn't include a folder to open.",
       });
@@ -281,20 +278,25 @@ export async function handleUrl(rawUrl: string): Promise<void> {
       if (!isPlausibleProject(pathParam)) {
         throw new Error(`not a project folder: ${pathParam}`);
       }
+      // The page adds the folder to its list. Until it listens, the engine stays where it is: a link that starts Zeros
+      // must not start an engine before main has, and one that nobody can see opened changes nothing.
+      if (!(await windowListens("project-changed", pathParam))) return;
       const port = await spawnEngine(pathParam);
-      emitEvent("project-changed", { root: pathParam, port });
+      tellWindow("project-changed", { root: pathParam, port }, { open: false });
       console.log(`[Zeros] deep-link open: spawned engine on port ${port}`);
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       console.error(`[Zeros] deep-link open failed: ${JSON.stringify(reason).slice(0, 2_048)}`);
       // Use the typed failure event; the invite-only deep-link subscriber ignores it.
-      emitEvent("project-open-failed", { root: pathParam, reason });
+      tellWindow("project-open-failed", { root: pathParam, reason });
     }
     return;
   }
 
-  // Unknown action — forward to renderer for JS-side handling.
-  emitEvent("deep-link", rawUrl);
+  // The page reads the invite's token. Anything else is forwarded too, but opens no window.
+  const invite = action === "invite" && (parsed.searchParams.has("token") || parsed.searchParams.has("invitation_token"));
+  if (invite) tellWindow("deep-link", rawUrl);
+  else emitEvent("deep-link", rawUrl);
 }
 
 /** Pulled from argv so the Windows / Linux cold-launch path works.

@@ -7,8 +7,10 @@ import { useAddProject } from "../../shell/add-project-provider";
 import { setSidebarCollapsed } from "../../shell/sidebar-collapsed";
 import { Button, Input } from "../../shared/ui/primitives";
 import { toast } from "../../shared/ui/primitives/elements";
+import { MessageRow } from "../../shared/ui/primitives/message-row";
 import { EmptyState } from "../../shared/ui/layout/empty-state";
-import { useInternalFeatureActive } from "../settings/internal-features";
+import { localWorkShowsEverywhere } from "../team/organization-capabilities";
+import { LOCAL_ORGANIZATION_LABEL } from "../team/organization-switcher";
 
 import { RetryRow, DriveList, PathHeader, type Actions } from "./drive-list";
 import { folderKey, refreshDrive, useDrives } from "./drive-data";
@@ -19,23 +21,19 @@ import { DriveBin, FolderContents, undo } from "./drive-folder";
 import { DriveNameDialog } from "./drive-name-dialog";
 import { FilePanel } from "./drive-file-page";
 
-export function useDriveTab(active: boolean, remote: boolean, personal: boolean | undefined) {
-  const enabled = useInternalFeatureActive("drive");
-
+export function useDriveTab(active: boolean, personal: boolean | undefined) {
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
   const [selection, select] = useState<Selection | null>(() => readTree().selected);
-  const note = remote
-    ? "Drives on other computers come later."
-    : !personal
-      ? "Drives for organizations come later."
-      : null;
-  const known = remote || personal !== undefined;
-  const open = active && enabled && known && !note && !!selection;
+  // These drives are this Mac's, so they show wherever its projects do.
+  const shown = localWorkShowsEverywhere() || personal;
+  const note = shown ? null : `Drives for organizations come later. Your own are under ${LOCAL_ORGANIZATION_LABEL}.`;
+  const known = shown !== undefined;
+  const open = active && known && !note && !!selection;
   return {
     open,
     sidebar: open ? <div ref={setSlot} className="absolute inset-0 flex min-w-0" /> : null,
     page:
-      active && enabled && known ? (
+      active && known ? (
         <div className="bg-bg1 @container/drive-file flex min-h-0 min-w-0 flex-1 flex-col">
           {note ? (
             <>
@@ -275,7 +273,12 @@ function LocalDrives({
             </EmptyState>
           </div>
         ) : (
-          <DriveList entries={entries} onOpen={actions.open} />
+          <>
+            {entries.length && entries.every((entry) => !entry.files) ? (
+              <MessageRow bar>Files for all chats of a project. Agents keep their notes here too.</MessageRow>
+            ) : null}
+            <DriveList entries={entries} onOpen={actions.open} />
+          </>
         )}
       </>
     );

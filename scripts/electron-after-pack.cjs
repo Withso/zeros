@@ -20,6 +20,7 @@
 // ──────────────────────────────────────────────────────────
 
 const { execFileSync } = require("node:child_process");
+const { readFileSync, writeFileSync } = require("node:fs");
 const path = require("node:path");
 
 const PLIST_BUDDY = "/usr/libexec/PlistBuddy";
@@ -82,6 +83,28 @@ function patchChannelUrlScheme(appPath, ch) {
   console.log(`[afterPack] ${ch} URL scheme → ${target.scheme} (${plist})`);
 }
 
+// electron-builder names the updater's download folder after the package, so
+// Zeros and Zeros Alpha got the same one, and the updater empties it whenever it
+// meets the other app's download. Stable keeps the name that is installed
+// everywhere. electron-builder writes the file before it calls this hook.
+function separateUpdateFolder(appPath, ch, targets) {
+  const file = path.join(appPath, "Contents", "Resources", "app-update.yml");
+  let before;
+  try {
+    before = readFileSync(file, "utf8");
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    if (targets.some(({ name }) => name === "zip"))
+      throw new Error(`[afterPack] ${ch} update folder: ${file} is missing.`);
+    return;
+  }
+  const own = `updaterCacheDirName: zeros-${ch}-updater`;
+  const after = before.replace(/^updaterCacheDirName: zeros-updater$/m, own);
+  if (!after.split("\n").includes(own))
+    throw new Error(`[afterPack] ${ch} update folder: no known updaterCacheDirName in ${file}.`);
+  writeFileSync(file, after);
+}
+
 /** @type {import("electron-builder").AfterPackContext => Promise<void>} */
 exports.default = async function afterPack(context) {
   if (context.electronPlatformName !== "darwin") return;
@@ -98,6 +121,7 @@ exports.default = async function afterPack(context) {
   }
   if (packChannel && packChannel !== "stable") {
     patchChannelUrlScheme(appPath, packChannel);
+    separateUpdateFolder(appPath, packChannel, context.targets ?? []);
   }
 
   // Signed path: when a Developer ID cert is configured, electron-builder will

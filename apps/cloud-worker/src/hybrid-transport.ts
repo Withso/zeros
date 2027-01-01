@@ -1,5 +1,5 @@
 import type { BotReply, BotSource } from "./bot-parent";
-import { MODEL_OVERLOADED_HEADER, CLOUD_V2_PROMPT_POLL_MS, CLOUD_V2_PROMPT_PUSH_POLL_MS } from "@zeros/protocol/cloud-v2-prompts";
+import { BOT_FAILURE_REASON_HEADER, MODEL_OVERLOADED_HEADER, CLOUD_V2_PROMPT_POLL_MS, CLOUD_V2_PROMPT_PUSH_POLL_MS } from "@zeros/protocol/cloud-v2-prompts";
 import { NotifyUserWorkerRequestSchema, type NotifyUserWorkerRequest } from "@zeros/protocol/notify-user";
 import type { NotifyUserDelivery } from "./notify-user/service";
 import { randomInt, randomUUID } from "node:crypto";
@@ -98,6 +98,8 @@ export class HybridTransport implements Transport {
   private idle = true;
   private pendingCompletionAt?: number;
   private lastBusy = -Infinity;
+  /** The server may have heard "nothing is going on" and no work since. It then counts five minutes, not fifteen. */
+  private toldIdle = false;
   private applied?: ConfigFrame;
   /** The configuration being applied now: an activity reply naming its revision needs no second read. */
   private pendingConfig?: ConfigFrame;
@@ -271,7 +273,7 @@ export class HybridTransport implements Transport {
         this.busyTimer = undefined;
       }
       this.idle = frame.idle;
-      if (!frame.idle && Date.now() - this.lastBusy < this.busyRepeatMs && !this.waitingNew()) {
+      if (!frame.idle && !this.toldIdle && Date.now() - this.lastBusy < this.busyRepeatMs && !this.waitingNew()) {
         this.busyTimer ??= setTimeout(() => { this.busyTimer = undefined; if (!this.idle) void this.activity(); }, this.busyRepeatMs - (Date.now() - this.lastBusy));
         this.busyTimer.unref?.(); return true;
       }
@@ -335,6 +337,7 @@ export class HybridTransport implements Transport {
     if (response.ok !== true) throw new Error("Bot delivery not confirmed.");
   }
 
+  reportProgramActivity?: () => void;
   reportAgentProgress?: (deliveryId: string) => void;
   firstWordsUntil?: number;
   reportFirstWords(deliveryId: string): void {
@@ -345,8 +348,9 @@ export class HybridTransport implements Transport {
 
   async promptRequest(operation: PromptOperation, body: unknown, signal?: AbortSignal, reuseContextId?: string): Promise<unknown> {
     // turn-events-v1: an outcome rides in the next history batch (401 is handled where the batch settles).
-    const overloaded = operation === "outcome" && (body as { modelOverloaded?: unknown } | null)?.modelOverloaded === true;
-    if (operation === "outcome" && !overloaded && this.eventsEnabled()) {
+    const report = operation === "outcome" ? body as { state?: string; modelOverloaded?: unknown; botFailureReason?: unknown } : undefined;
+    const separate = report && (report.modelOverloaded === true || report.botFailureReason !== undefined);
+    if (operation === "outcome" && !separate && this.eventsEnabled()) {
       const event = CloudV2TurnEventSchema.safeParse({ t: "outcome", outcome: body });
       if (event.success) return this.enqueueEvent(event.data, signal);
     }
@@ -361,10 +365,13 @@ export class HybridTransport implements Transport {
       const pullMs = Math.min(CLOUD_V2_PROMPT_PUSH_POLL_MS, typeof waitMs === "number" && Number.isFinite(waitMs) ? Math.max(0, waitMs) : CLOUD_V2_PROMPT_POLL_MS) + 10_000;
       // begin (with its lease) runs several transactions: on a saturated database a 10 s deadline turned into a retry
       // that cost them all again (Alpha load, 2026-11-17). A retry is still safe; it is just rarer.
-      if (overloaded) {
-        // A header on a batch would attribute one turn's failure to every turn in it.
-        const { modelOverloaded: _overloaded, ...outcome } = body as { modelOverloaded: true };
-        return await this.request("prompts/outcome", outcome, lifetime, 10_000, undefined, false, { [MODEL_OVERLOADED_HEADER]: "1" });
+      if (separate) {
+        // Old servers require the original body. A batch header would affect unrelated turns.
+        const { modelOverloaded, botFailureReason, ...outcome } = report;
+        const headers: Record<string, string> = {};
+        if (modelOverloaded === true) headers[MODEL_OVERLOADED_HEADER] = "1";
+        if (outcome.state === "failed" && botFailureReason === "auth-required") headers[BOT_FAILURE_REASON_HEADER] = botFailureReason;
+        return await this.request("prompts/outcome", outcome, lifetime, 10_000, undefined, false, headers);
       }
       if (operation === "stop") {
         const { byPerson, ...stop } = body as { byPerson?: boolean };
@@ -677,6 +684,9 @@ export class HybridTransport implements Transport {
       if (!this.registered) {
         this.helloSequence++; this.mark("worker_hello_sent");
         const reply = await this.request("hello", helloBody(this.options.runtimeSha256, this.bootId), undefined, 30_000);
+        if (reply.programActivity === true) this.reportProgramActivity = () => {
+          void this.request("program-activity", {}, undefined, 3000).catch(() => {});
+        };
         if (reply.agentProgress === true) this.reportAgentProgress = (deliveryId) => {
           void this.request("agent-progress", { deliveryId }, undefined, 3000).catch(() => {});
         };
@@ -834,7 +844,7 @@ export class HybridTransport implements Transport {
         const idle = this.idle && completedAt === undefined;
         // A busy report that fails does not count: the next one is not held back behind it.
         const reported = this.lastBusy;
-        if (!idle) this.lastBusy = Date.now();
+        if (idle) this.toldIdle = true; else this.lastBusy = Date.now();
         const waiting = this.waitingDue() ? { seq: this.waitingSeq, chats: this.waiting } : undefined;
         if (waiting) this.waitingSent = waiting.seq;
         const reply = await (async () => {
@@ -856,6 +866,7 @@ export class HybridTransport implements Transport {
           for (const [key, reading] of pending) if (this.planUsage.get(key) === reading) this.planUsage.delete(key);
           return reply;
         })().catch(error => { if (!idle) this.lastBusy = reported; throw error; });
+        if (!idle) this.toldIdle = false;
         if (waiting && reply.waiting === waiting.seq) this.waitingConfirmed = waiting.seq;
         if (this.pendingCompletionAt === completedAt) this.pendingCompletionAt = undefined;
         if (reply.prompts) await this.handlers!.frame({ t: "prompts" });

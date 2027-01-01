@@ -118,11 +118,11 @@ describe.each(["/personal/a", "cloud://organization/a"])("a file in an older enc
     // The next letter can come before the file has been read again.
     insert(view, " ✓");
     await settle();
-    expect(mocks.save).toHaveBeenLastCalledWith(cwd, PATH, "café → ✓");
+    expect(mocks.save).toHaveBeenLastCalledWith(cwd, PATH, "café → ✓", { expectedContent: "café →" });
     await open("café → ✓", null);
     insert(view, "!");
     await settle();
-    expect(mocks.save).toHaveBeenLastCalledWith(cwd, PATH, "café → ✓!");
+    expect(mocks.save).toHaveBeenLastCalledWith(cwd, PATH, "café → ✓!", { expectedContent: "café → ✓" });
     expect(mocks.save).toHaveBeenCalledTimes(3);
   });
 
@@ -218,7 +218,7 @@ describe.each(["/personal/a", "cloud://organization/a"])("a file in an older enc
     expect(mocks.save).not.toHaveBeenCalled();
     expect(mocks.toast.info).not.toHaveBeenCalled();
     await act(async () => controls!.save());
-    expect(mocks.save).toHaveBeenCalledExactlyOnceWith(cwd, PATH, "café →");
+    expect(mocks.save).toHaveBeenCalledExactlyOnceWith(cwd, PATH, "café →", { expectedContent: "café, thé ✓ ✓" });
     expect(bars()).toEqual([]);
   });
 
@@ -229,7 +229,7 @@ describe.each(["/personal/a", "cloud://organization/a"])("a file in an older enc
     await open("café", null);
     expect(bars()).toEqual([]);
     await settle();
-    expect(mocks.save).toHaveBeenCalledExactlyOnceWith(cwd, PATH, "café →");
+    expect(mocks.save).toHaveBeenCalledExactlyOnceWith(cwd, PATH, "café →", { expectedContent: "café" });
     expect(mocks.toast.info).not.toHaveBeenCalled();
   });
 

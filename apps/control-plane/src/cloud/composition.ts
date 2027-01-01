@@ -8,6 +8,7 @@ import { authorizeWorkspaceMcpServer, keptForSignIn, keptWorkspaceMcpServers, re
 import type { CloudWorkspaceEnvironment } from "./environment-contract.js";
 import { workspaceCheckoutPath } from "./workspace-layout.js";
 import { readyCopyRestoreSource } from "./retention-restore-source.js";
+import { recordProgramActivity } from "./machine-activity.js";
 import { recordAgentProgress } from "./agent-progress.js";
 import { startReleasedRuntime } from "./released-runtimes.js";
 import { withExecutionLifetimeRetry } from "./execution/lifetime.js";
@@ -35,7 +36,7 @@ import { cloudAgentCredentialKeys } from "../agent-credentials/agent-credentials
 import type { CloudAgentCredentialMaterial } from "../agent-credentials/agent-credential-envelope.js";
 import { createCloudV2AgentLogins, createCloudV2CodexRefresh } from "./agent-logins.js";
 import { BoatCloudV2Compute } from "./boat.js";
-import { CloudMachineSizes } from "./machine-sizes.js";
+import { CloudMachineSizes, machineSizeByPlan } from "./machine-sizes.js";
 import { CloudV2DeletionReceipts } from "./boat-deletions.js";
 import type { CloudV2ControlFrame } from "./contract.js";
 import { CLOUD_V2_AUTOMATIC_BASE_BUDGET, CloudV2ComputerBuilder, CloudV2Computers } from "./computer.js";
@@ -60,7 +61,7 @@ import { CloudGithubHttp, withGithubReadScope } from "./github-http.js";
 import { readOnlyToken, resolveWorkspaceSubmodules, lifecycleSubmoduleToken, withoutReadOnlyToken, workerSubmodules, workspaceRepositoryToken, workspaceSubmoduleSource, type WorkspaceSubmoduleRepositoryInput } from "./workspace-submodules.js";
 import { createCloudGithubServices } from "./github-composition.js";
 import { CLOUD_V2_READY_CHANNEL, CLOUD_V2_BOOT_CHANNEL, WorkerReadySignals, notifyCloudV2WorkerBoot } from "./worker-ready.js";
-import { hydrateCloudRepository, type CloudSourceProof, type CloudSourceTarget } from "./source-authority.js";
+import { hydrateCloudRepository, isRepositoryAccessDenied, type CloudSourceProof, type CloudSourceTarget } from "./source-authority.js";
 import { createDevGithubChooser } from "./dev-github-chooser.js";
 import { executeDevFixturePr } from "./dev-github-pr.js";
 import { assertCloudGithubPrContext } from "./github-pr-service.js";
@@ -90,11 +91,16 @@ import { LiveRecoveryStore } from "./live-recovery-store.js";
 import { cloudV2Runtime } from "./runtime.js";
 import type { CloudV2RouteDeps } from "./routes.js";
 import { CloudStartRecords, START_CHANNEL } from "./start-records.js";
+import { CloudV2StartQueue } from "./start-queue.js";
 import { DevChatWriteProbe } from "./dev-chat-write-probe.js";
 import { CLOUD_V2_LIFECYCLE_NEXT_DUE_MS, CloudV2Store, cloudV2SandboxUnclaimed, cloudV2WorkspaceFromRow, setCloudV2RetentionDocuments, setCloudV2SleepRuleDocuments, type CloudV2LifecycleWorkspace, type CloudV2WorkerSession, type CloudV2Workspace } from "./store.js";
 import { CloudV2WorkerSigner } from "./worker-auth.js";
 import { openPortToken, sealPortToken } from "./worker-port-token.js";
 import { workerReroute, workerRouteQuestion } from "./worker-reroute.js";
+import { SmallBackupStops } from "./small-backup/stop-store.js";
+import { smallBackupRequests, signedObjects } from "./small-backup/requests.js";
+import { BACKUP_WAKE_CHANNEL, StopBackups } from "./small-backup/stop.js";
+import { SmallBackupWakes, WakeRestores } from "./small-backup/wake.js";
 import type { CloudV2WorkerRouteDeps } from "./worker-routes.js";
 import { cloudV2PreviewResourceScope, cloudV2ResourceOwner, cloudV2SandboxName } from "./resource-names.js";
 import { CloudV2PromptSignals } from "./prompt-signals.js";
@@ -211,18 +217,20 @@ export const machineTargets = (v2: { deviceCommands?: boolean | undefined; promp
 export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boolean; lifecycle: boolean }, securityEvents?: PostgresSecurityEventBroker, listenerPool: pg.Pool = pool, lockPool: pg.Pool = pool, leasePool: pg.Pool = pool) {
   const v2 = config.cloudV2;
   if (!v2) return null;
-  // Retention's document fields and Keep routes exist only where retention runs (CLOUD_V2_RETENTION_ENABLED).
-  setCloudV2RetentionDocuments(v2.retention === true);
+  // Only advertise dates and Keep when age-based removal is active.
+  setCloudV2RetentionDocuments(v2.ageRemoval === true);
   setCloudV2SleepRuleDocuments(v2.sleepRules === true);
   const owner = cloudV2ResourceOwner(config.development);
   const preview = typeof owner === "object" ? owner : undefined;
+  const verifiedPreview = preview && config.deploymentChannel === "development" && v2.boat.preview?.id === preview.id ? preview : undefined;
+  const previewBotHomes = !!verifiedPreview && v2.botsEnabled === true && !v2.readyCopies && v2.sharedBaseOverride?.kind === "off";
   const previewScope = preview ? cloudV2PreviewResourceScope(preview) : undefined;
   const keys = cloudAgentCredentialKeys(config.cloudAgentCredentials ?? null);
   if (!keys) throw new Error("Cloud v2 requires the credential encryption keyring");
   const devChatWrites = preview && { lease: preview.lease, probe: new DevChatWriteProbe(pool, preview) };
   const starts = new CloudStartRecords(pool);
-  const organizationLimits = config.organizationLimits === "note" ? new OrganizationLimits(pool, console) : undefined;
-  const store = new CloudV2Store(pool, keys, devChatWrites?.probe, organizationLimits, v2.agentProgress);
+  const organizationLimits = new OrganizationLimits(pool, console);
+  const store = new CloudV2Store(pool, keys, devChatWrites?.probe, organizationLimits, v2.agentProgress, previewBotHomes, v2.programActivity);
   const recoveryStore = new CloudRecoveryStore(pool);
   const runtime = cloudV2Runtime(v2.runtime.sha256, v2.runtime.store, previewScope);
   const installed = v2.installedRuntimes && !preview && (config.deploymentChannel === "alpha" || config.deploymentChannel === "production")
@@ -246,13 +254,27 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   };
   const largeMachines = !preview && v2.largeMachines;
   const deletions = preview ? undefined : new CloudV2DeletionReceipts(pool);
+  const checkPrivateBases = !preview && v2.readyCopies ? (name?: string): Promise<void> =>
+    computers.checkPrivateBases(compute, { channel: config.deploymentChannel, owner,
+      warn: line => console.warn(line), info: line => console.info(line) }, name) : undefined;
+  const startQueue = new CloudV2StartQueue();
   const compute = new BoatCloudV2Compute(new BoatApiClient({
     ...v2.boat, timeoutMs: 120_000,
   }), undefined, undefined, { channel: config.deploymentChannel, ...(previewScope ? { previewScope } : {}), cleanMachines: v2.cleanMachines ?? false,
-    freeStartsOnly: v2.freeStartsOnly === true,
-    ...(largeMachines ? { largeMachines } : {}),
+    ...(checkPrivateBases ? { snapshotRefused: checkPrivateBases } : {}),
+    freeStartsOnly: v2.freeStartsOnly === true, peopleWait: () => startQueue.waiting(),
+    ...(largeMachines ? { largeMachines: largeMachines === "plan" ? machineSizeByPlan(pool) : largeMachines } : {}),
     ...(deletions ? { recordDeletion: (op, machine) => deletions.record(op, machine) } : {}),
     unclaimed: id => cloudV2SandboxUnclaimed(pool, id) });
+  // Preview storage is scoped to v1 checkpoints. It cannot grant this separate namespace.
+  const backups = v2.smallBackup === true && !preview && !("credentialProvider" in v2.runtime.store)
+    ? { store: new SmallBackupStops(pool), objects: signedObjects(v2.runtime.store) } : undefined;
+  const savesSmall = async (pin: string, signal?: AbortSignal) => (await readInstalledRuntimeCapabilities(pin, v2.runtime.store, undefined, signal))
+    ?.features.includes("small-backup-v2") === true;
+  const stopBackups = roles.lifecycle && backups ? new StopBackups(backups.store, compute.exec.bind(compute), v2.apiUrl,
+    savesSmall, line => console.info(line)) : undefined;
+  const wakeRestores = roles.lifecycle && backups ? new WakeRestores(new SmallBackupWakes(pool), backups.objects, keys, compute.execLong.bind(compute),
+    savesSmall, line => console.info(line)) : undefined;
   const machineSizes = roles.lifecycle && largeMachines ? new CloudMachineSizes(pool, compute, largeMachines) : undefined;
   const apiCredentials = new CloudApiCredentials(pool), apiTokens = new CloudWorkspaceApiTokens(pool, keys);
   const localDevices = new CloudLocalDevices(pool), localCommandSignals = new CloudLocalCommandSignals(listenerPool, { signIn: v2.deviceEventsPush === true,
@@ -343,8 +365,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     });
   };
   const proxyBase = `${v2.apiUrl}${CLOUD_V2_PROXY_PREFIX}`;
-  // Zeros's shared base for the pinned runtime (shared-base.ts): the builder makes it whatever the ready-copies switch
-  // says; CLOUD_V2_SHARED_BASE_SNAPSHOT may pin a name or turn it off. Read through one resolver (cached a minute).
+  // The builder and project copies share one resolver, cached for a minute.
   const weeklyRefresh = !preview && v2.weeklyBaseRefresh === true;
   const sharedBaseScope = { channel: config.deploymentChannel, owner, weeklyRefresh };
   const sharedBases = new CloudV2SharedBases(pool);
@@ -359,14 +380,12 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     sharedBaseSeen.set(name, { at: Date.now(), present });
     return present;
   };
-  const verifiedPreview = preview && config.deploymentChannel === "development" && v2.boat.preview?.id === preview.id ? preview : undefined;
-  const previewBotHomes = !!verifiedPreview && v2.botsEnabled === true && !v2.readyCopies && v2.sharedBaseOverride?.kind === "off";
   const computers = new CloudV2Computers(pool, lockPool, github.resolveRepository, github.resolveRecentRepository,
     { readyCopies: v2.readyCopies === true, previewBotHomes, sharedBase, weeklyRefresh,
+      repairMissingBases: !!checkPrivateBases && v2.repairMissingBases === true,
       ...(v2.readyCopies === true ? { sharedBaseAvailable, runtimeSha256: runtime.sha256 } : {}),
       ...(v2.automaticBasePerHour || v2.automaticBasePerDay ? { automaticBaseBudget: { perHour: v2.automaticBasePerHour ?? CLOUD_V2_AUTOMATIC_BASE_BUDGET.perHour,
         perDay: v2.automaticBasePerDay ?? CLOUD_V2_AUTOMATIC_BASE_BUDGET.perDay } } : {}) });
-  // Ready copies (CLOUD_V2_READY_COPIES_ENABLED): absent while off, so creates and builds run as before.
   const readyCopies = v2.readyCopies === true ? new CloudV2ReadyCopies(pool) : null;
   const readyCopySecrets = readyCopies ? new CloudV2ReadyCopySecrets(pool, keys) : null;
   // Projects and GitHub at two levels ride the same setting.
@@ -445,10 +464,11 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
             async () => readSubmoduleLevel(await member(), repository, commit)),
           // The same read says whether GitHub reports it public: then it needs no access of the creator's own.
           resolve: async repository => {
+            const { api } = await memberGithub(organizationId, userId);
             try {
-              const identity = await resolveMemberRepository(organizationId, userId, repository);
+              const identity = await api.repository({ repository });
               return { repositoryId: identity.repositoryId, public: identity.private === false };
-            } catch (error) { if (error instanceof HttpError && [403, 404].includes(error.status)) return null; throw error; }
+            } catch (error) { if (isRepositoryAccessDenied(error)) return null; throw error; }
           },
           readable: target => source.targets(organizationId, userId, [target], false, { parallel: true }),
           // By id with the creator's own GitHub, on every create: a repository that turned private is private.
@@ -716,7 +736,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   // same flag folds a send's two checks into one statement (routes.ts promptGate).
   const authorityRevisions = startAuthorityRevisionCache(v2.authorityRevisionCache, listenerPool, pool,
     v2.workerSessionHeartbeatMs ? { heartbeatMs: v2.workerSessionHeartbeatMs } : {});
-  const botEvents = (projects && v2.botsEnabled) || previewBotHomes ? new CloudBotEvents(pool) : undefined;
+  const botEvents = (projects && v2.botsEnabled) || previewBotHomes ? new CloudBotEvents(pool, previewBotHomes) : undefined;
   const runtimeFeatures = async (pin: string) =>
     (await readRuntimeCapabilities(pin, v2.runtime.store, undefined, AbortSignal.timeout(3000), verifiedPreview))?.features;
   const claude56Ready = botClaude56Ready(v2.runtime, runtimeFeatures);
@@ -727,7 +747,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(v2.authorityRevisionCache === "on" || v2.authorityRevisionCache === "shadow" ? { promptGate: v2.authorityRevisionCache,
       promptGateMismatch: (id: string, reason: string) => authorityRevisions?.cache.mismatch(id, reason) } : {}),
     ...(devChatWrites ? { devChatWrites } : {}),
-    retention: v2.retention === true,
+    retention: v2.ageRemoval === true,
     actingUserDefault: v2.actingUserDefault === true,
     activeCreateRuntime,
     teamSharing,
@@ -739,8 +759,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     installedRepositories: organizationId => store.installedRepositories(organizationId),
     ...(projects && projectRoutes ? { projects, resolveMemberRepository, projectRoutes, projectAccess: github.projectAccess } : {}),
     ...(botEvents ? { bots: {
-      store: new CloudBots(pool),
-      // Development skips the staff check, so only verified previews may hand over a conversation there.
+      previewBotHomes,
+      store: new CloudBots(pool, previewBotHomes),
       agentChange: v2.promptOutbox === true && (config.deploymentChannel !== "development" || !!verifiedPreview),
       listProjects: (org, user) => projects ? projects.list(org, user) : Promise.resolve([]),
       readSource: async (bot, target, query, revision, check) => {
@@ -763,9 +783,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       getProject: (org: string, user: string, id: string) => projects ? projects.get(org, user, id) : noBotProject(),
       authorize: (org: string, user: string, targets: readonly CloudSourceTarget[]) =>
         projects ? github.source.targets(org, user, targets, true, { nameDenied: true, parallel: true }) : noBotProject(),
-      options: (org, user, existing) => readBotAgents(pool, org, user, claude56Ready, existing),
+      options: (org, user, existing) => readBotAgents(pool, org, user, claude56Ready, existing, previewBotHomes),
       // Synthetic Dev preview owners hold no staff role.
-      ...(config.deploymentChannel !== "development" ? { internalOnly: true } : {}),
     } } : {}),
     ...(projects && readyCopies ? { projectSubmodules } : {}),
     ...(readyCopies ? { readyCopies: { status: (organizationId: string, viewer?: string | null) => readyCopies.status(organizationId, viewer ?? null),
@@ -814,7 +833,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       token: route.portToken ? openPortToken(route.portToken, id, keys) : null };
   };
   const askRoute = { compute, store, sealPortToken: (token: string, id: string) => sealPortToken(token, id, keys) };
-  // A plain wake trusts the stored address (CLOUD_V2_FAST_WAKE_ENABLED): what refuses there is asked about first.
+  // A plain wake tries the stored address first.
   const confirmRoute = v2.fastWake === true ? workerRouteQuestion(askRoute) : undefined;
   const fileLinkPasses = fileLinks && roles.lifecycle ? new CloudFileLinkPasses({ store: fileLinks, route: workerRoute,
     dial: fileLinkDialer((id, boot) => signer.mint(id, boot)), ...(confirmRoute ? { confirm: route => confirmRoute(route) } : {}), mintLink: (id, boot, claims) => signer.mintLink(id, boot, claims), logger: console }) : undefined;
@@ -863,8 +882,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(readyCopies ? { firstCommitPublished: async (workspace: CloudV2Workspace, repository: string) => {
       await readyCopies.markStale(workspace.organizationId, { repository });
     } } : {}),
-    workerActivity: async (binding, idle, waiting) => {
-      const current = await store.relayActivity(binding, idle, waiting);
+    workerActivity: async (binding, idle, waiting, quietReports) => {
+      const current = await store.relayActivity(binding, idle, waiting, quietReports);
       if (!current) return null;
       const loginRevision = current.executionMode === "active" ? await refreshActivityLogins(current) : null;
       return { state: current.state, loginRevision: loginRevision ?? current.loginRevision, prompts: current.promptsPending };
@@ -892,7 +911,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   // Every instance answers worker pulls from its own barrier; its scans run only while workers pull it (at most one per 5 s).
   const authorityBarrier = new AuthorityBarrier(pool, undefined, console);
   const authorityPull = new AuthorityPull(pool, authorityBarrier, v2.agentProgress);
-  const workers: CloudV2WorkerRouteDeps = { compute, ...(workerSessions ? { workerSessionCache: workerSessions.cache } : {}), store, execution, timing, logger: console, authorizeSource, continueSource, config: workerConfig, githubToken, githubWorkerToken, runtimeSha256: v2.runtime.sha256, messageAuthority: v2.messageAuthority !== false, authority: authorityPull, ...(v2.runtime.previousSha256 ? { previousRuntimeSha256: v2.runtime.previousSha256 } : {}),
+  const workers: CloudV2WorkerRouteDeps = {
+    ...(backups ? { smallBackup: smallBackupRequests(backups.store, backups.objects, keys) } : {}),
+    compute, ...(workerSessions ? { workerSessionCache: workerSessions.cache } : {}), store, execution, timing, logger: console, authorizeSource, continueSource, config: workerConfig, githubToken, githubWorkerToken, runtimeSha256: v2.runtime.sha256, messageAuthority: v2.messageAuthority !== false, authority: authorityPull, ...(v2.runtime.previousSha256 ? { previousRuntimeSha256: v2.runtime.previousSha256 } : {}),
     ...(routes.bots?.conversations && v2.promptOutbox ? { botConversations: routes.bots.conversations } : {}),
     starts,
     helloTransaction: work => withSystemTx(pool, work),
@@ -901,6 +922,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       await withSystemTx(pool, tx => notifyCloudV2WorkerBoot(tx, id, boot, "applied"));
     },
     ...(v2.fastWake === true ? { wakeSamples: starts } : {}),
+    ...(v2.programActivity ? { programActivity: (workspace, boot) =>
+      recordProgramActivity(pool, workspace, boot, v2.agentProgress) } : {}),
     ...(v2.agentProgress ? { agentProgress: (workspace, boot, delivery) =>
       recordAgentProgress(pool, workspace, boot, delivery) } : {}),
     recovery: recoveryStore,
@@ -1056,7 +1079,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
             void relay?.refreshLogins(identity);
             return;
           }
-          source.invalidate({ ...(identity.ownerUserId ? { userId: identity.ownerUserId } : {}), ...(identity.organizationId ? { organizationId: identity.organizationId } : {}) });
+          source.invalidate({ ...(identity.ownerUserId ? { userId: identity.ownerUserId } : {}), ...(identity.organizationId ? { organizationId: identity.organizationId } : {}),
+            ...(notice.channel === "zeros_cloud_github_access" && typeof scope.claimId === "string" ? { claimId: scope.claimId } : {}) });
           relay?.revalidateSources(identity);
           if (notice.channel === "zeros_cloud_v2_logins") void relay?.refreshLogins(identity);
         }
@@ -1194,6 +1218,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     // The shared base: refreshed when due, organizations re-pointed onto it, missing ones repaired, old ones
     // deleted once nothing refers to them, and Boat's named snapshots inventoried daily (shared-base.ts).
     sharedBases: new CloudV2SharedBaseSweeper({ bases: sharedBases, compute, pool, scope: sharedBaseScope, runtime, publicKeys: signer.publicKeys,
+      ...(checkPrivateBases ? { checkPrivateBases } : {}),
       workerWatchdog: v2.workerWatchdog === true, designPreview: v2.directDesign === true,
       ...(v2.runtime.previousSha256 ? { previousRuntimeSha256: v2.runtime.previousSha256 } : {}), override: v2.sharedBaseOverride ?? null, logger: console }),
     logger: console,
@@ -1238,7 +1263,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     },
     logger: console,
   }) : null;
-  if (roles.lifecycle) void prepareProjects(pool, v2.readyCopies === true, console);
+  const projectsPrepared = roles.lifecycle ? prepareProjects(pool, v2.readyCopies === true, console) : undefined;
   const lifecycle = roles.lifecycle ? new CloudV2Lifecycle({
     fastWake: v2.fastWake === true, portKeyVersion: keys.currentKeyVersion,
     starts,
@@ -1256,9 +1281,10 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     }),
     ...(builder ? { builds: builder } : {}),
     ...(readyCopyForks ? { readyCopies: readyCopyForks } : {}),
+    ...(computers.options.repairMissingBases ? { waitForReplacement: computers.waitForReplacement.bind(computers) } : {}),
     ...(readyCopyBuilder ? { readyCopyBuilds: readyCopyBuilder } : {}),
     ...(config.workerEventScheduling ? { probeClaims: true } : {}),
-    sweepProbe: new CloudV2SweepProbe(pool, { lifecycle: now => cloudV2LifecycleDue(now, v2.agentProgress), leases: cloudV2LeasesDueTerm, heal: cloudV2HealDueTerm,
+    sweepProbe: new CloudV2SweepProbe(pool, { lifecycle: now => cloudV2LifecycleDue(now, v2.agentProgress, previewBotHomes, v2.programActivity), leases: cloudV2LeasesDueTerm, heal: cloudV2HealDueTerm,
       providerStop: cloudV2ProviderStopDueTerm, checkpointRetry: () => cloudV2CheckpointRetryDueTerm(v2.retention === true),
       maintenanceWake: cloudV2MaintenanceWakeDueTerm,
       ...(builder ? { computers: () => builder.due(), bases: () => builder.basesDue(), sharedBase: now => builder.sharedBaseDue(now) } : {}),
@@ -1321,16 +1347,20 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     pruneEnvironments: () => environments.prune(),
     checkpointRetry: v2.checkpointRetry === true,
     healFailed: v2.failedHeal !== false,
-    wakeBreaker: v2.wakeBreaker !== false,
+    startQueue, wakeBreaker: v2.wakeBreaker !== false,
     ...(v2.silentWorkerStop === true ? { silentWorkerStop: true,
       silentWorkerAbsent: silentWorkerProbe({ route: workerRoute, mint: (id, boot) => signer.mint(id, boot),
         ...(confirmRoute ? { confirm: route => confirmRoute(route) } : {}) }) } : {}),
-    // Retention (CLOUD_V2_RETENTION_ENABLED): absent while off, so stops checkpoint and restores create as before.
-    ...(v2.retention === true ? { retention: true, ...(v2.backupForksPerHour ? { backupForksPerHour: v2.backupForksPerHour } : {}),
+    // Saving and maintenance wakes can run without age-based removal.
+    ...(v2.retention === true ? { retention: true, ageRemoval: v2.ageRemoval === true, ...(v2.backupForksPerHour ? { backupForksPerHour: v2.backupForksPerHour } : {}),
       ...(v2.maintenancePerHour ? { maintenancePerHour: v2.maintenancePerHour } : {}), ...(v2.maintenancePerDay ? { maintenancePerDay: v2.maintenancePerDay } : {}),
       ...(readyCopies ? { restoreSource: readyCopyRestoreSource(readyCopies) } : {}) } : {}),
     publicKeys: signer.publicKeys, workerWatchdog: v2.workerWatchdog === true, sealPortToken: (token, id) => sealPortToken(token, id, keys),
     stopWorker: workspace => connections!.stopWorkspace(workspace),
+    ...(stopBackups ? { smallBackup: async (workspace: CloudV2LifecycleWorkspace, sandboxId: string): Promise<void> => {
+      if (lifecycleChanges?.healthy()) await stopBackups.run(workspace, sandboxId);
+    }, reportSmallBackups: () => stopBackups.report() } : {}),
+    ...(wakeRestores ? { smallRestore: (workspace: CloudV2LifecycleWorkspace, sandboxId: string, pin: string) => wakeRestores.run(workspace, sandboxId, pin) } : {}),
     bootEnv: async (workspace, selected) => ({ CLOUD_V2_API_URL: v2.apiUrl,
       CLOUD_V2_RUNTIME_SHA256: (selected ?? await runtimeForWorkspace(workspace)).sha256, ZEROS_WORKSPACE_ID: workspace.id,
       CLOUD_V2_LINK_SCHEME: workerLinkScheme(config.deploymentChannel) }),
@@ -1363,24 +1393,26 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   // Lifecycle rows notify on change; a notice's sweep probes which categories are due. Reconnecting sweeps every
   // category once, covering any notice lost meanwhile; the shared LISTEN session carries the channel.
   const lifecycleChanges = lifecycle ? postgresNotificationSubscription(listenerPool, {
-    channels: [CLOUD_V2_LIFECYCLE_CHANNEL, RECOVERY_CHANNEL, START_CHANNEL],
+    channels: [CLOUD_V2_LIFECYCLE_CHANNEL, RECOVERY_CHANNEL, START_CHANNEL, ...(stopBackups ? [BACKUP_WAKE_CHANNEL] : [])],
     onReady: () => { lifecycle.wake(); recovery?.wake(); void starts.reconnect(); },
     // Event scheduling: recovery's scan at rest trusts this session, so it must be proven to hear (deliveryProof); losing
     // proof or the session returns that scan to each minute, and proof returning replays through onReady.
-    ...(config.workerEventScheduling ? { deliveryProof: { pool }, onDisconnect: () => recovery?.wake() } : {}),
+    ...(config.workerEventScheduling ? { deliveryProof: { pool } } : {}),
+    onDisconnect: () => { if (config.workerEventScheduling) recovery?.wake(); stopBackups?.disconnect(); },
     onNotification: notice => {
-      if (notice.channel === START_CHANNEL) starts.notice(notice.payload);
+      if (notice.channel === BACKUP_WAKE_CHANNEL) stopBackups?.wake(notice.payload ?? "");
+      else if (notice.channel === START_CHANNEL) starts.notice(notice.payload);
       else if (notice.channel === RECOVERY_CHANNEL) recovery?.wake();
       else lifecycle.notice();
     },
   }) : null;
   void lifecycleChanges?.start().catch(() => {});
-  return { store, execution, authorityBarrier, compute, routes, proxy, authorityRevisions, workers, api, relay, connections, lifecycle, runtimeUpdates, loginChanges, promptChanges, receiptChanges, accountStream, accountStreamChanges, lifecycleChanges, promptSignals, localCommandSignals, teamSharing,
+  return { store, execution, authorityBarrier, projectsPrepared, compute, routes, proxy, authorityRevisions, workers, api, relay, connections, lifecycle, runtimeUpdates, loginChanges, promptChanges, receiptChanges, accountStream, accountStreamChanges, lifecycleChanges, promptSignals, localCommandSignals, teamSharing,
     processLease, deployDrain, fileLinkPasses,
     stopLiveRecovery: async () => { await liveRecovery?.close(); await liveSignals.stop(); },
     startAuthority: () => () => authorityBarrier.close(),
     organizationLimits,
-    startOrganizationLimits: () => organizationLimits?.start({ count: roles.lifecycle }) ?? (async () => {}),
+    startOrganizationLimits: () => organizationLimits.start({ count: roles.lifecycle }),
     startLocalCommands: (wakes?: WorkerWakes) => {
       if (!roles.lifecycle) return async () => {};
       const local = startLocalCommandMaintenance(localCommands,localCommandSignals,console,notifications,config.workerEventScheduling === true,devicePairings);

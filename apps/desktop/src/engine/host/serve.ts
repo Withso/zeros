@@ -2,6 +2,9 @@ import { getWorkspaceMeta, listWorkspaces, setWorkspaceMeta } from "../git/state
 import { HostArchives } from "./archives";
 import { HostAttachments } from "./attachments";
 import { HostScripts } from "./scripts";
+import { HostPreviews } from "./previews";
+import { PreviewShare } from "./preview-share";
+import { portSystem } from "./port-listeners";
 import { SpaceUnavailable } from "./spaces";
 import { HostCredentialTripwire } from "./credential-sources";
 import type Database from "better-sqlite3";
@@ -38,6 +41,7 @@ import { HostPairings } from "./pairing";
 import { RealHostEnginePort } from "./engine-port";
 import { diskFull } from "./file-problem";
 import { ensureHostIdentity, type HostIdentity } from "./host-db";
+import { openHostGroups } from "./linux-groups";
 import { endEarlierCommands } from "./session-marks";
 import { HostReceiptLedger } from "./receipt-ledger";
 import { recoverHostWorkspaceCreates } from "./recovery";
@@ -414,6 +418,9 @@ export function composeHostServices(
     installation, idle: () => !!sink.adapter?.idleForUpdate(), own: () => access?.machine?.kind === "personal", quiet: async () => await sink.adapter?.quietForUpdate() ?? false, managed: updaterManages(installation.root, profile.layout.root), start: () => startUpdater(installation.root),
   }) : undefined;
   const spaces = port instanceof RealHostEnginePort ? port.spaces : undefined, scripts = detector && new HostScripts(detector, spaces);
+  // Not on Windows yet.
+  const previews = scripts && portSystem() ? new HostPreviews(new PreviewShare(profile.layout.root, now)) : undefined;
+  if (previews) previews.spaces = spaces ?? null;
   const fromServer = directory && signer && options.handovers ? { directory, signer, options: options.handovers } : null;
   const archives: HostArchives | undefined = port instanceof RealHostEnginePort ? new HostArchives({
     identity: { hostId: options.hostId, profileId: options.profileId }, bindings, checkouts: port.checkouts,
@@ -431,7 +438,7 @@ export function composeHostServices(
     update, archives,
     attachments: port instanceof RealHostEnginePort ? new HostAttachments(db, port.attachments, bindings, now) : undefined,
     hostId: options.hostId, profileId: options.profileId, ledger, bindings, port,
-    scripts,
+    scripts, previews,
     ...(access ? { access } : {}),
     github: directory && signer ? new HostGithubAccess({
       signer, deviceKey: id => controllers.deviceKey(id), project: id => repositories.github(id), ask: askGithubAt(directory.origin),
@@ -589,7 +596,11 @@ export function hostServeSteps(options: {
     },
     installChatWorkspaceResolver: () => setChatWorkspaceResolver(hostChatWorkspaceResolver),
     uninstallChatWorkspaceResolver: () => setChatWorkspaceResolver(null),
-    endEarlierCommands: profile => endEarlierCommands(profile.identity.profileId, profile.layout.runtimeDir),
+    endEarlierCommands: async profile => {
+      await endEarlierCommands(profile.identity.profileId, profile.layout.runtimeDir);
+      // For its log. Somebody who starts it by hand can do nothing about it.
+      openHostGroups(line => { if (!process.stderr.isTTY) console.error(line); });
+    },
     // Host recovery, never the desktop lifecycle recovery: only creates proven
     // to be this profile's own are rolled forward or back.
     recoverWorkspaceLifecycles: profile => recoverHostWorkspaceCreates({

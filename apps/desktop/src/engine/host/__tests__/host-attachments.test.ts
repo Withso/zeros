@@ -1,14 +1,16 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { RemoteDirectorySchema } from "@zeros/protocol/remote-directory";
 import { ATTACHMENT_LIMITS, type AttachmentPiece, type MessageAttachments } from "../../../../shared/remote-attachment-contract";
+import { UPLOADS_PER_DEVICE } from "../../../../shared/remote-checkout-contract";
 import { getWorkspaceById } from "../../git/state";
 import { HostAttachments } from "../attachments";
 import { HostWorkspaceBindings } from "../bindings";
+import { HostCheckoutUploads } from "../checkout-uploads";
 import type { AttachmentPlace } from "../checkout-attachments";
 import { RealHostEnginePort } from "../engine-port";
 import { ensureHostIdentity } from "../host-db";
@@ -90,6 +92,16 @@ it("takes a file in pieces, asks for room before the first, and puts it beside t
   expect(await c.files.read({ ...c.at, workspaceId: randomUUID() }, { attachmentId, offset: 0, maxBytes: 1 })).toBeNull();
 });
 
+it("leaves a file where it is that Git tracks, also when nobody sends it", async () => {
+  const c = await checkout(), [detached, unsent] = [await c.attach(), await c.attach()], lies = (id: string) => existsSync(join(c.path, folder, id, "plan.png"));
+  git(c.path, "add", "--force", join(folder, detached, "plan.png"), join(folder, unsent, "plan.png"));
+  const before = git(c.path, "status", "--porcelain");
+  expect(await c.files.detach(c.at, c.me, detached)).toBe(true);
+  c.clock.now += ATTACHMENT_LIMITS.unsentMs + 1;
+  await c.files.prune();
+  expect([lies(detached), lies(unsent), c.rows(), git(c.path, "status", "--porcelain")]).toEqual([true, true, [], before]);
+});
+
 it("takes an empty file, and finds one it had put there before it stopped", async () => {
   const c = await checkout();
   await c.attach(Buffer.alloc(0), { name: "empty.txt", mimeType: "text/plain" });
@@ -102,6 +114,37 @@ it("takes an empty file, and finds one it had put there before it stopped", asyn
   writeFileSync(there, "somebody else's");
   expect(await c.files.attach(c.at, c.me, other.piece(), () => true)).toBeNull();
   expect(readFileSync(there, "utf8")).toBe("somebody else's");
+});
+
+it.each([true, false])("takes a file again that a crash left half written, and leaves nothing of it behind (sent again: %s)", async again => {
+  const c = await checkout(), { attachmentId, piece } = fileOf(Buffer.alloc(9000, 3)), crashed = join(c.home, "crashed");
+  const receive = HostCheckoutUploads.prototype.receive;
+  vi.spyOn(HostCheckoutUploads.prototype, "receive").mockImplementationOnce(function (this: HostCheckoutUploads, ...args) {
+    const receipt = receive.apply(this, args);
+    if (receipt?.state !== "complete") throw new Error("not whole");
+    return { ...receipt, content: { ...receipt.content, writeTo: fd => {
+      writeSync(fd, Buffer.alloc(4000, 3));
+      // The disk as it is when the computer stops here.
+      cpSync(c.path, crashed, { recursive: true });
+      throw new Error("stopped");
+    } } };
+  });
+  expect(await c.files.attach(c.at, c.me, piece(), () => true)).toBeNull();
+  vi.restoreAllMocks();
+  expect(existsSync(join(c.path, folder, attachmentId))).toBe(false);
+  cpSync(crashed, c.path, { recursive: true });
+  expect(readdirSync(join(c.path, folder, attachmentId))).toHaveLength(1);
+  c.db.prepare(`INSERT INTO host_attachments (attachment_id, workspace_id, binding_generation, sender_controller, name, mime_type, file, size, digest, unsent_since)
+    VALUES (?, ?, ?, ?, 'plan.png', 'image/png', 'plan.png', 9000, ?, ?)`).run(attachmentId, c.at.workspaceId, c.at.bindingGeneration, c.me.controllerId, piece().digest, c.clock.now);
+  if (again) {
+    expect(await c.files.attach(c.at, c.me, piece(), () => true)).toEqual({ attachmentId, state: "attached" });
+    expect(readFileSync(join(c.path, folder, attachmentId, "plan.png")).equals(Buffer.alloc(9000, 3))).toBe(true);
+    expect(readdirSync(join(c.path, folder, attachmentId))).toEqual(["plan.png"]);
+  } else {
+    c.clock.now += 25 * 60 * 60_000;
+    await c.files.prune();
+    expect([c.rows(), existsSync(join(c.path, folder, attachmentId))]).toEqual([[], false]);
+  }
 });
 
 it("leaves nothing half there when access ends, and takes the same file again", async () => {
@@ -188,6 +231,19 @@ it("keeps a workspace's files to 1 GB, asked before the first piece", async () =
   expect(await c.files.attach(c.at, c.me, fileOf(PNG, { size: ATTACHMENT_LIMITS.fileBytes - PNG.length }).piece(0, 0), () => true)).toMatchObject({ state: "receiving" });
 });
 
+it("says when it has no place for one more, and only then, so an app waits instead of giving up", async () => {
+  const c = await checkout(), first = fileOf(PNG), begin = (who = c.me, { piece } = fileOf(PNG)) => c.files.attach(c.at, who, piece(0, 5), () => true);
+  expect(await begin(c.me, first)).toMatchObject({ state: "receiving" });
+  for (let i = 1; i < UPLOADS_PER_DEVICE; i++) expect(await begin()).toMatchObject({ state: "receiving" });
+  await expect(begin()).rejects.toMatchObject({ code: "uploads-full" });
+  expect([c.rows().length, c.staged().length]).toEqual([UPLOADS_PER_DEVICE, 2 * UPLOADS_PER_DEVICE]);
+  // One that has its place, or can't lie here at all, is another matter.
+  expect(await c.files.attach(c.at, c.me, first.piece(0, 5), () => false)).toBeNull();
+  expect(await c.files.attach(c.at, { ...c.me, controllerId: randomUUID() }, fileOf(PNG).piece(0, 5), () => false)).toBeNull();
+  for (let i = 0; i < UPLOADS_PER_DEVICE; i++) expect(await begin({ ...c.me, controllerId: randomUUID() })).toMatchObject({ state: "receiving" });
+  await expect(begin({ ...c.me, controllerId: randomUUID() })).rejects.toMatchObject({ code: "uploads-full" });
+});
+
 it("gives the place of a file whose app went away to the next one", async () => {
   const c = await checkout(), minutes = (count: number) => { c.clock.now += count * 60_000; };
   const other = { ...c.me, controllerId: randomUUID() }, third = { ...c.me, controllerId: randomUUID() };
@@ -198,7 +254,7 @@ it("gives the place of a file whose app went away to the next one", async () => 
   // An app that quit four times in the middle of a file.
   const left: Awaited<ReturnType<typeof begin>>[] = [];
   for (let i = 0; i < 4; i++) { left.push(await begin()); minutes(1); }
-  expect((await begin()).answer).toBeNull();
+  await expect(begin()).rejects.toMatchObject({ code: "uploads-full" });
   expect(c.rows()).toHaveLength(4);
   minutes(6.5);
   // The oldest has been waiting for ten minutes. A file that is still on its way keeps its place.
@@ -220,11 +276,139 @@ it("gives the place of a file whose app went away to the next one", async () => 
   minutes(15);
   for (const { piece } of others) expect(await c.files.attach(c.at, other, piece(5, 9), () => true)).toMatchObject({ state: "receiving" });
   const before = c.rows();
-  expect((await begin(other)).answer).toBeNull();
+  await expect(begin(other)).rejects.toMatchObject({ code: "uploads-full" });
   expect(c.rows()).toEqual(before);
   // And no more go than one needs, though more have waited so long.
   const last = await begin();
   expect(c.rows()).toEqual([...before.filter(id => id !== left[3]!.attachmentId), last.attachmentId].sort());
+});
+
+describe("a clean-up that has to wait for the check of the checkout", () => {
+  const minutes = (c: { clock: { now: number } }, count: number) => { c.clock.now += count * 60_000; };
+  /** Holds every such check from now on, until each is let go in turn. */
+  function holding(c: Awaited<ReturnType<typeof checkout>>) {
+    const deps = c.port.attachments["deps"], proven = deps.proven.bind(deps), waiting: (() => void)[] = [];
+    let on = true;
+    const spy = vi.spyOn(deps, "proven").mockImplementation(async at => {
+      if (on) await new Promise<void>(resolve => { waiting.push(resolve); });
+      return proven(at);
+    });
+    onTestFinished(() => spy.mockRestore());
+    return {
+      waits: (count = 1) => expect.poll(() => waiting.length).toBe(count),
+      /** Later ones don't wait. The held ones still do. */
+      through: () => { on = false; },
+      release: (count = waiting.length) => { for (const go of waiting.splice(0, count)) go(); },
+    };
+  }
+  const half = async (c: Awaited<ReturnType<typeof checkout>>, who = c.me) => {
+    const file = fileOf(PNG);
+    expect(await c.files.attach(c.at, who, file.piece(0, 5), () => true)).toMatchObject({ state: "receiving" });
+    return file;
+  };
+  const isThere = (c: Awaited<ReturnType<typeof checkout>>, id: string) => existsSync(join(c.path, folder, id, "plan.png"));
+
+  it("leaves the file of a message that was accepted meanwhile", async () => {
+    const c = await checkout(), other = { ...c.me, controllerId: randomUUID() }, theirs = await half(c, other);
+    minutes(c, 1);
+    for (let i = 0; i < 7; i++) await half(c, { ...c.me, controllerId: randomUUID() });
+    minutes(c, 11);
+    const gate = holding(c), mine = fileOf(PNG), next = c.files.attach(c.at, c.me, mine.piece(0, 5), () => true);
+    await gate.waits();
+    // The other device is back: it is told to begin again, sends the whole file, and its message goes out with it.
+    gate.through();
+    expect(await c.files.attach(c.at, other, theirs.piece(5), () => true)).toEqual({ attachmentId: theirs.attachmentId, state: "restart" });
+    expect(await c.files.attach(c.at, other, theirs.piece(), () => true)).toEqual({ attachmentId: theirs.attachmentId, state: "attached" });
+    expect(c.files.ready(c.at, other, [theirs.attachmentId])).toBe(true);
+    const message = randomUUID();
+    c.files.send(message, [theirs.attachmentId]);
+    gate.release();
+    expect(await next).toMatchObject({ state: "receiving" });
+    expect([c.files.ids(message), isThere(c, theirs.attachmentId)]).toEqual([[theirs.attachmentId], true]);
+  });
+
+  it("leaves an upload that began again meanwhile, also before it is whole", async () => {
+    const c = await checkout(), other = { ...c.me, controllerId: randomUUID() }, theirs = await half(c, other);
+    minutes(c, 1);
+    for (let i = 0; i < 7; i++) await half(c, { ...c.me, controllerId: randomUUID() });
+    minutes(c, 11);
+    const gate = holding(c), next = c.files.attach(c.at, c.me, fileOf(PNG).piece(0, 5), () => true);
+    await gate.waits();
+    gate.through();
+    expect(await c.files.attach(c.at, other, theirs.piece(0, 9), () => true)).toMatchObject({ state: "receiving", received: 9 });
+    gate.release();
+    await next;
+    expect(c.rows()).toContain(theirs.attachmentId);
+    expect(await c.files.attach(c.at, other, theirs.piece(9), () => true)).toEqual({ attachmentId: theirs.attachmentId, state: "attached" });
+  });
+
+  it("forgets no file that its device sends again right after it was deleted", async () => {
+    const c = await checkout(), file = await half(c), { attachments } = c.port, remove = attachments.remove.bind(attachments);
+    vi.spyOn(attachments, "remove").mockImplementationOnce(async (...input) => {
+      const removed = await remove(...input);
+      expect(await c.files.attach(c.at, c.me, file.piece(0, 9), () => true)).toMatchObject({ state: "receiving" });
+      return removed;
+    });
+    expect(await c.files.detach(c.at, c.me, file.attachmentId)).toBe(true);
+    expect(c.rows()).toEqual([file.attachmentId]);
+    expect(await c.files.attach(c.at, c.me, file.piece(9), () => true)).toMatchObject({ state: "attached" });
+  });
+
+  it.each([false, true])("leaves none behind when it is sent again while it is deleted, and the disk is full just then (can't be deleted either: %s)", async stuck => {
+    const c = await checkout(), f = fileOf(PNG), { attachments } = c.port, deps = attachments["deps"], proven = deps.proven.bind(deps), full = Object.assign(new Error("full"), { code: "ENOSPC" });
+    const lies = () => existsSync(join(c.path, folder, f.attachmentId, "plan.png"));
+    await c.files.attach(c.at, c.me, f.piece(), () => true);
+    let go!: () => void;
+    const held = new Promise<void>(done => { go = done; });
+    const look = vi.spyOn(deps, "proven").mockImplementationOnce(async at => { await held; return proven(at); });
+    const taken = c.files.detach(c.at, c.me, f.attachmentId);
+    vi.spyOn(attachments, "receive").mockRejectedValueOnce(full);
+    // It can't be deleted then either: the clean-up finds it later.
+    if (stuck) look.mockRejectedValueOnce(new Error("busy"));
+    await expect(c.files.attach(c.at, c.me, f.piece(), () => true)).rejects.toBe(full);
+    go();
+    await taken;
+    expect([lies(), c.rows()]).toEqual([stuck, stuck ? [f.attachmentId] : []]);
+    c.clock.now += 8 * 24 * 60 * 60_000;
+    await c.files.prune();
+    expect([lies(), c.rows()]).toEqual([false, []]);
+  });
+
+  it("looks at each file again when its turn comes: one that runs again, or is whole by then, isn't idle", async () => {
+    const c = await checkout(), next4 = async () => { minutes(c, 1); return half(c); };
+    const [first, runs, whole, last] = [await next4(), await next4(), await next4(), await next4()];
+    minutes(c, 11);
+    const gate = holding(c), full = vi.spyOn(c.port.attachments, "full").mockReturnValue("theirs");
+    onTestFinished(() => full.mockRestore());
+    const next = c.files.attach(c.at, c.me, fileOf(PNG).piece(0, 5), () => true);
+    await gate.waits();
+    gate.through();
+    expect(await c.files.attach(c.at, c.me, runs.piece(5, 4), () => true)).toMatchObject({ state: "receiving", received: 9 });
+    expect(await c.files.attach(c.at, c.me, whole.piece(5), () => true)).toMatchObject({ state: "attached" });
+    gate.release();
+    await next;
+    expect([first, runs, whole, last].map(file => c.rows().includes(file.attachmentId))).toEqual([false, true, true, false]);
+    expect(await c.files.attach(c.at, c.me, runs.piece(9), () => true)).toMatchObject({ state: "attached" });
+    expect([c.files.ready(c.at, c.me, [whole.attachmentId]), isThere(c, whole.attachmentId)]).toEqual([true, true]);
+  });
+
+  it("lets no message name a file that is being taken away, though its last piece was in place just before", async () => {
+    const c = await checkout(), file = await half(c), gate = holding(c), { attachments } = c.port, receive = attachments.receive.bind(attachments);
+    let taken: Promise<boolean> | undefined;
+    vi.spyOn(attachments, "receive").mockImplementationOnce(async (...input) => {
+      const progress = await receive(...input);
+      taken = c.files.detach(c.at, c.me, file.attachmentId);
+      gate.through();
+      return progress;
+    });
+    const last = c.files.attach(c.at, c.me, file.piece(5), () => true);
+    await gate.waits();
+    gate.release();
+    expect([await last, c.files.ready(c.at, c.me, [file.attachmentId])]).toEqual([null, false]);
+    gate.release();
+    expect(await taken).toBe(true);
+    expect([c.rows(), c.staged(), isThere(c, file.attachmentId)]).toEqual([[], [], false]);
+  });
 });
 
 it("takes the first piece twice at once, and lets two files at once not past 1 GB", async () => {

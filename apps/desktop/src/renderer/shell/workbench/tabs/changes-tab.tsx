@@ -86,7 +86,8 @@ import {
 import { type TurnInfo } from "@/renderer/platform/turns";
 import { hashString, isFileViewed, publishChanges } from "./use-viewed-files";
 import { useScrollMemoryRef } from "../../scroll-memory";
-import { discardPath } from "./discard-file";
+import { editorDraftStamp, forgetEditorDraft } from "./code-editor/draft-journal";
+import { discardPath, type DiscardOutcome } from "./discard-file";
 import { primeWorkspaceFileDiff } from "../../workspace-file-data-cache";
 import {
   changesSnapshotKey,
@@ -1093,12 +1094,17 @@ export function useChangesModel({
           // No status hint — discardPath self-resolves from `git status`, so a
           // file the diff-vs-base parser labelled "added" but that's actually
           // committed (tracked) gets reverted, not silently skipped.
-          const outcome = file.discardRemote ? await file.discardRemote().then(() => file.isNewFile ? "removed" as const : "reverted" as const) : await discardPath(workspaceId, file.path, {
-            expectedNew: file.isNewFile === true,
-          });
+          let outcome: DiscardOutcome | null = null;
+          if (file.discardRemote) {
+            const confirmed = editorDraftStamp();
+            await file.discardRemote();
+            if (forgetEditorDraft(folder, file.path, confirmed)) outcome = file.isNewFile ? "removed" : "reverted";
+          } else {
+            outcome = await discardPath(workspaceId, file.path, { cwd: folder, expectedNew: file.isNewFile === true });
+          }
           // Target the workspace where this async operation began. If the user
           // switched worktrees while git ran, a same-named tab there is safe.
-          dispatch({
+          if (outcome) dispatch({
             type: "RECONCILE_WORKBENCH_FILE_DISCARD",
             scope: folder,
             path: file.path,
@@ -1151,6 +1157,7 @@ export function useChangesModel({
         files: turnFilter.files.map((f) => ({
           path: f.path,
           oldPath: f.oldPath,
+          tooLarge: f.tooLarge,
           status: f.status as FileChangeStatus,
           additions: f.additions,
           deletions: f.deletions,

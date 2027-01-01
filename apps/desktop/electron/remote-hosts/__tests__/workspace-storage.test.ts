@@ -794,3 +794,19 @@ it("takes back the send of a prompt the host never started, also behind one that
   await queue.restoreUnsent(remote, second);
   expect((await queue.list(remote))[1]).toMatchObject({ state: "uncertain", receiptHeld: true });
 });
+
+it("finds only a sendable queue head for the current pairing after restart", async () => {
+  const { queue, open } = fixture();
+  const pending = (deviceId = remote.deviceId, generation = 1) => open().queue.chats(remote, {
+    deviceId, pairingId: remote.pairingId, binding: () => generation,
+  });
+  await queue.keepDraft(remote, { text: "draft" });
+  expect(await pending()).toEqual([]);
+  await queue.putUnsent(remote, draft);
+  expect(await pending()).toHaveLength(1);
+  expect(await pending(randomUUID())).toEqual([]);
+  expect(await pending(undefined, 2)).toEqual([]);
+  await queue.claimUnsent(remote, draft.operationId);
+  await queue.putUnsent(remote, { ...draft, operationId: randomUUID() });
+  expect(await pending()).toEqual([]);
+});

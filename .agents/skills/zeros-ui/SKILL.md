@@ -26,8 +26,8 @@ Use the current shared primitives, token sources, and the checked-in frames in
    show keyboard focus on keyboard input.
    **Anti-slop.** `check:ui` blocks: raw colors and arbitrary values, decorative gradients, emoji in JSX, unlabeled badges, nested raised Surfaces. Reviewers check: no nested boxes, no centered hero layouts in dense chrome, one status per surface.
    Examples:
-   - “Sleeps after 15 minutes without agent activity. Servers and terminals
-     stop.” → “Sleeps after 15 min without agent activity. Servers and terminals
+   - “Sleeps after 5 minutes without activity. Waiting servers and terminals
+     stop.” → “Sleeps after 5 min without activity. Waiting servers and terminals
      stop.”
    - “Run a dev server or test command in this workspace.” → remove.
    - “The engine is reconnecting” → “Reconnecting…”. Ongoing connection states such as

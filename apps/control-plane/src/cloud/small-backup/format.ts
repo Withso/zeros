@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 export type Source = { id: string; root: string; workspaceRoot: string; bases: string[] };
 export type IndexEntry = { mode: string; oid: string; stage: number };
 export type Edit = { path: string; index?: IndexEntry[]; file: { oid: string; mode: number; kind: "file" | "link" } | null };
-export type Tree = { name: string; head: string; edits: Edit[]; original?: string };
+export type Tree = { name: string; head: string; edits: Edit[]; original?: string; main?: true };
 export type Repository = { id: string; bases: string[]; branches: [string, string][]; stashes: string[]; trees: Tree[];
   objects: string[] };
 export const reasons = ["file_limit", "workspace_limit", "unsafe", "drive", "dependency", "unreadable", "missing", "history", "encoding", "outside", "unstable", "timeout"] as const;

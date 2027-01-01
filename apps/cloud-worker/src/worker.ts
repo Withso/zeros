@@ -39,7 +39,7 @@ import type { Transport } from "./transport";
 import { ChatService } from "./workspace/chat-service";
 import { checkoutFailureOf, cloneMissingCheckout, fixtureGitEnvironment, prepareCheckout, type CheckoutRefresh, type CheckoutResult } from "./workspace/checkout";
 import { fetchPlannedSubmodules } from "./workspace/submodules";
-import { setupNotice, setupOutput } from "./workspace/setup-notices";
+import { setupNotice, setupOutput, setupDetails } from "./workspace/setup-notices";
 import { WorkspaceSetup, type SetupRunner } from "./workspace/setup";
 import { NotifyUserService } from "./notify-user/service";
 import { SyncService } from "./workspace/sync-service";
@@ -59,6 +59,7 @@ import { configureGitIdentity } from "./credentials/git-identity";
 import { commandRunner } from "./workspace/commands";
 import { Terminals, type TerminalPeople, withoutApi } from "./terminals/service";
 import { TERMINAL_CLIENT_FRAME_TYPES } from "@zeros/protocol/cloud-v2-terminal";
+import { TERMINAL_COMMANDS_CAPABILITY } from "@zeros/protocol/terminal-command";
 import { DIRECT_GITHUB_CAPABILITY, DIRECT_READ_REFUSED_CODE, DirectGithubPrReadParamsSchema, isDirectGithubFrame, isDirectReadFrame } from "@zeros/protocol/cloud-v2-reads";
 import { readDirectGithubPr } from "./github/direct-pr-read.js";
 import { ClosedFailure, classOf, closedFailure, errorCode, failureLine, tagged } from "./sharing/closed-failure";
@@ -79,6 +80,7 @@ import { McpGateway } from "./mcp/gateway";
 import { MCP_OUTPUT_DIRECTORY, MCP_OUTPUT_LINES, mcpOutputKey } from "./mcp/server-output";
 import { WorkspaceToolsMcp } from "./mcp/workspace-tools";
 import { WorkspaceAgentTools } from "./mcp/agent-tools";
+import { ProgramActivity } from "./resources/program-activity";
 import { MemoryWatchdog, type KillReport } from "./resources/watchdog";
 import { WorkerCodeReview } from "./workspace/code-review";
 import { measureStartup, recordStartupTiming, type StartupTimingObserver } from "./startup-timings";
@@ -177,6 +179,11 @@ interface Client extends AppClient { cutRevision?: boolean; setupRerun?: boolean
   link?: { id: string; role: FileLinkRole; paths: ReadonlySet<string>; folders: ReadonlySet<string>; each: boolean; repository?: SyncRepositoryClaim; reads: number; writes: number } }
 
 const TERMINAL_CLIENT_TYPES: ReadonlySet<string> = new Set(TERMINAL_CLIENT_FRAME_TYPES);
+/** How long a person's last input on a direct terminal counts as activity; the relay marks its own once a minute too. */
+const TYPING_MS = 60_000;
+/** The relay's rule for a terminal frame (`personInput`): a key or a command a person runs, never a terminal's own answer. */
+const typedByPerson = (frame: BridgeMessage): boolean => frame.type === "PTY_WRITE" ? !!frame.data && frame.inputSource !== "auto"
+  : frame.type === "PTY_CREATE" && !!frame.command && "run" in frame.command;
 const stableJson = (value: unknown): string => Array.isArray(value) ? `[${value.map(stableJson).join(",")}]`
   : value && typeof value === "object" ? `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableJson((value as Record<string, unknown>)[key])}`).join(",")}}`
   : JSON.stringify(value) ?? "null";
@@ -270,6 +277,7 @@ export class CloudWorker {
   private syncLayout?: SyncLayout;
   private terminals?: Terminals;
   private application?: ApplicationEnvironment;
+  private programs?: ProgramActivity;
   private watchdog?: MemoryWatchdog;
   private workspaceApi?: WorkspaceApiEnvironment;
   private setup?: WorkspaceSetup;
@@ -340,6 +348,10 @@ export class CloudWorker {
   private designEngine?: Promise<DesignEngine>;
   private activeMutations = 0;
   private heartbeat?: ReturnType<typeof setInterval>;
+  /** Finds within a minute what began or ended without a word, and a step (a push, a pull) that runs longer than that. */
+  private minuteCheck?: ReturnType<typeof setInterval>;
+  private longStep = false;
+  private typing?: ReturnType<typeof setTimeout>;
   private unsubscribers: Array<() => void> = [];
 
   constructor(private readonly options: WorkerOptions) {
@@ -670,7 +682,7 @@ export class CloudWorker {
     for (const timer of this.resourceWatchers.values()) clearInterval(timer);
     this.resourceWatchers.clear();
     if (this.disposed) return;
-    this.disposed = true; this.runtimeUpdater?.stop(); this.recoveryQuiesce?.stop(); this.watchdog?.stop(); clearInterval(this.heartbeat); this.tokens.dispose(); this.githubCredentials.invalidate();
+    this.disposed = true; this.runtimeUpdater?.stop(); this.recoveryQuiesce?.stop(); this.watchdog?.stop(); this.programs?.stop(); clearInterval(this.heartbeat); clearInterval(this.minuteCheck); clearTimeout(this.typing); this.tokens.dispose(); this.githubCredentials.invalidate();
     void this.designEngine?.then(engine => engine.stop(), () => {});
     for (const flight of this.repositoryGithub.values()) { flight.tokens.dispose(); flight.recovery.invalidate(); }
     const workspaceTools = this.workspaceMcp.dispose();
@@ -861,6 +873,7 @@ export class CloudWorker {
       return this.agents!.handle(client, frame);
     }
     if (frame.type.startsWith("PTY_")) {
+      if (client.terminal && typedByPerson(frame)) this.typed();
       if (frame.type !== "PTY_LIST") await this.touchCheckout();
       return this.terminals!.handle(client, frame);
     }
@@ -1146,7 +1159,7 @@ export class CloudWorker {
           }
         }
         return reply;
-      }, (chatId, version) => this.history?.acknowledgeChatEdit(chatId, version));
+      }, (chatId, version) => this.history?.acknowledgeChatEdit(chatId, version), config.botParent?.chatId);
       const inbox = this.promptInbox;
       if (config.botParent) inbox.resume("parent-configuration");
       // The negotiated cadence applies from the inbox's first poll, not from the next configuration.
@@ -1357,7 +1370,9 @@ export class CloudWorker {
               return terminals!.output({ ...request, ...(source === "auto" ? {} : { kind: source }), ...(userId ? { userId } : {}) });
             }
             const output = await setupOutput(setups(), request.maxLines, scope.several);
-            return output && { terminalId: "setup", ...output, lines: output.lines.map(line => application.text(line)) };
+            const details = await setupDetails(setups(), scope.several);
+            return { terminalId: "setup", lines: output?.lines.map(line => application.text(line)) ?? [],
+              truncated: output?.truncated ?? false, setup: details };
           }, diff: request => workspace!.git.agentDiff(request),
           ...(this.localCommandsEnabled && this.options.transport.localCommand ? { localCommands: { checkout: scope.root, reason: this.localCommandReason,
             run: (command, signal) => {
@@ -1384,7 +1399,7 @@ export class CloudWorker {
         this.options.transport.reportFirstWords?.(deliveryId);
       };
       agents.reportPlanUsage = reading => this.options.transport.reportPlanUsage?.(reading);
-      if (!config.botParent) agents.setupNotice = previous => setupNotice(setups(), previous, scope.several);
+      if (!config.botParent) agents.setupNotice = (previous, first) => setupNotice(setups(), previous, scope.several, first);
       agents.instructions = () => workspaceAgentInstructions(scope, entry => (entry.checkoutPath === scope.workspace.checkoutPath ? workspace
         : repositories.get(entry.repository.toLowerCase())?.service)?.agentInstructionContext());
       this.notifyUserService = new NotifyUserService({ activeTurn: executionId => agents!.activeTurn(executionId),
@@ -1478,11 +1493,22 @@ export class CloudWorker {
       this.unsubscribers.push(...unsubscribers); this.scope = scope; published = true;
       recordStartupTiming("worker_services", servicesStarted, timing);
       if (this.options.memoryWatchdog && process.platform === "linux" && process.getuid) this.startWatchdog(this.options.memoryWatchdog.runtimeRoots, process.getuid());
+      if (transport.reportProgramActivity && process.platform === "linux") {
+        this.programs = new ProgramActivity({
+          workspaceId: scope.workspace.id,
+          terminals: () => this.terminals?.programShells() ?? new Map(),
+          turn: chat => this.agents?.programTurn(chat),
+          progress: (chat, delivery) => this.agents?.busyCommand(chat, delivery),
+          program: () => transport.reportProgramActivity?.(),
+        });
+        this.programs.start();
+      }
       const refreshing = refresh?.start();
       // Before start: a file a hard stop left running reads as interrupted, never as this run.
       void setup?.reportCurrent();
       for (const entry of repositories.values()) void entry.setup?.reportCurrent();
       if (!config.botParent && !this.options.runtimeResume) {
+        for (const entry of repositories.values()) entry.setup?.planStart(entry.createdBranch || restored);
         asStarter(() => setup!.start(this.initialSetupNeeded || restored));
       }
       // Each other repository's setup runs in its own folder after the first's, one at a time.
@@ -1934,8 +1960,10 @@ export class CloudWorker {
     this.armIdleHeartbeat();
   }
   private armIdleHeartbeat(): void {
-    clearInterval(this.heartbeat);
+    clearInterval(this.heartbeat); clearInterval(this.minuteCheck);
     if (!this.started || this.disposed) return;
+    this.minuteCheck = setInterval(() => { this.longStep = this.activeMutations > 0; void this.reportIdle(); }, 60_000);
+    this.minuteCheck.unref?.();
     this.heartbeat = setInterval(() => { void this.reportIdle(this.busy); }, this.pushSignals ? PUSH_SIGNALS_REPORT_MS : 55_000);
     this.heartbeat.unref?.();
   }
@@ -2000,7 +2028,7 @@ export class CloudWorker {
     return createMessage({ type: "ENGINE_READY", source: "engine", version: "0.0.0", root: "", framework: "cloud", port: 0,
       protocolVersion: PROTOCOL_VERSION, minProtocolVersion: MIN_SUPPORTED_PROTOCOL, instanceId: this.instanceId,
       capabilities: [...(this.reviews?.enabled ? ["code-review-v1", CODE_REVIEW_DELETE_CAPABILITY, CODE_REVIEW_FILE_EDIT_CAPABILITY] : []), CLOUD_WORKSPACE_RESOURCES_CAPABILITY, CLOUD_WORKSPACE_RESOURCES_WATCH_CAPABILITY, SYNC_CAPABILITY, SYNC_BATCH_CAPABILITY, SYNC_HAVE_V2_CAPABILITY,
-        MCP_SERVER_OUTPUT_CAPABILITY, ...(this.directGithubEnabled ? [DIRECT_GITHUB_CAPABILITY] : [])] });
+        MCP_SERVER_OUTPUT_CAPABILITY, TERMINAL_COMMANDS_CAPABILITY, ...(this.directGithubEnabled ? [DIRECT_GITHUB_CAPABILITY] : [])] });
   }
   private async touchCheckout(): Promise<void> {
     await this.checkoutRefresh?.touch();
@@ -2020,7 +2048,7 @@ export class CloudWorker {
     await Promise.allSettled(others);
   }
   private async prepareStop(archive = false): Promise<void> {
-    clearInterval(this.heartbeat); this.watchdog?.stop();
+    clearInterval(this.heartbeat); clearInterval(this.minuteCheck); this.watchdog?.stop(); this.programs?.stop();
     const workspaceTools = this.workspaceMcp.dispose();
     // A delivery waiting behind a mutation can hold inbox/configuration drain.
     // Retire native inputs before either wait permits a late approval.
@@ -2056,7 +2084,14 @@ export class CloudWorker {
     return this.setup?.busy ?? null;
   }
   private get busy(): boolean {
-    return Boolean(this.agents?.busy || this.setupBusy || this.workspaceCommands?.busy);
+    return Boolean(this.typing || this.longStep || this.agents?.busy || this.setupBusy || this.workspaceCommands?.busy);
+  }
+  /** The control plane never sees a direct terminal's frames, so only this report keeps the computer awake for them. */
+  private typed(): void {
+    if (this.typing) { this.typing.refresh(); return; }
+    this.typing = setTimeout(() => { this.typing = undefined; void this.reportIdle(); }, TYPING_MS);
+    this.typing.unref?.();
+    void this.reportIdle();
   }
   get runtimeCensus(): RuntimeCensus {
     return {

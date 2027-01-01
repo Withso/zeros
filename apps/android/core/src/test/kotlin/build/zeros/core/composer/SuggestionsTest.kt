@@ -445,11 +445,6 @@ class SuggestionsTest {
             phone.skills = null
             phone.type("/")
 
-            assertEquals(
-                CommandTab.All,
-                phone.lists.menu.value
-                    ?.tab,
-            )
             assertEquals("/clear", phone.titles.last())
             assertEquals(
                 listOf(
@@ -464,15 +459,16 @@ class SuggestionsTest {
                     {"id":"zeros-workspaces","name":"zeros-workspaces","description":"","body":"x",
                      "path":"/home/user/.claude/skills/zeros-workspaces/SKILL.md"}]}""",
             )
-            phone.lists.show(CommandTab.Skills)
-            assertEquals(listOf("zeros-workspaces", "zeros-ui", "visualize"), phone.titles)
+            assertEquals("/clear", phone.titles.last())
+            assertEquals(
+                listOf("zeros-workspaces", "zeros-ui", "visualize"),
+                phone.rows
+                    .filter {
+                        (it as Suggestion.Command).command.kind == SlashCommand.Kind.Skill
+                    }.map { it.title.text },
+            )
 
             phone.type("/zer")
-            assertEquals(
-                CommandTab.Skills,
-                phone.lists.menu.value
-                    ?.tab,
-            )
             assertEquals(listOf("zeros-workspaces", "zeros-ui"), phone.titles)
             assertEquals(
                 "zer",
@@ -491,16 +487,10 @@ class SuggestionsTest {
             // This one lies outside the repository.
             assertNull((phone.rows.first() as Suggestion.Command).command.path)
 
-            phone.lists.show(CommandTab.Commands)
-            assertEquals(SuggestionList.NothingFound, phone.list)
-            // A new list starts on the first tab.
+            assertEquals(SuggestionList.NothingFound, phone.type("/unknown"))
             phone.type("")
             phone.type("/")
-            assertEquals(
-                CommandTab.All,
-                phone.lists.menu.value
-                    ?.tab,
-            )
+            assertEquals("/clear", phone.titles.last())
         }
 
     @Test

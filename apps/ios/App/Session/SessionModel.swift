@@ -51,6 +51,15 @@ final class SessionModel {
     var dropping: Bool { field.hover != nil }
     /// The chat shows its newest message.
     var atEnd = true
+    /// A running line can leave after its replacement has already appeared.
+    private var visibleMarks: Set<UUID> = []
+    var liveVisible: Bool { !visibleMarks.isEmpty }
+
+    func liveLine(_ id: UUID, visible: Bool) {
+        if visible { visibleMarks.insert(id) }
+        else { visibleMarks.remove(id) }
+    }
+
     /// The id of a message the chat should go to. The timeline clears it once it is there.
     var jumpTarget: String? {
         didSet { if jumpTarget == nil { quotePreview = nil } }

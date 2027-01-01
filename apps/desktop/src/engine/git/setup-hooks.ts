@@ -30,7 +30,7 @@ import { hasLfsRule, usesLfs } from "./lfs-files";
 // Reuse the engine's cached login-shell PATH resolver so an inline command
 // like `pnpm install` finds the user's tools (the Electron-spawned engine's
 // own PATH is often minimal). path-resolver has no engine imports → no cycle.
-import { getLoginShellPath } from "../agents/adapters/shared/login-shell-path";
+import { getLoginShellPath, LoginShellPathUnavailableError } from "../agents/adapters/shared/login-shell-path";
 // The PATH probe runs a login shell with OUR env, so it inherits any
 // node_modules/.bin the `pnpm run` that launched Zeros prepended — strip those
 // before handing the PATH to a script in a DIFFERENT project's worktree.
@@ -297,7 +297,8 @@ export async function repositoryScriptEnv(
   try {
     const loginPath = sanitizeProbedPath(await getLoginShellPath());
     if (loginPath) env.PATH = loginPath;
-  } catch {
+  } catch (error) {
+    if (error instanceof LoginShellPathUnavailableError) throw error;
     /* keep the allowlisted PATH */
   }
   return env;
@@ -351,7 +352,8 @@ export async function buildSetupCommandEnv(ctx: {
   try {
     const loginPath = sanitizeProbedPath(await getLoginShellPath());
     if (loginPath) env.PATH = loginPath;
-  } catch {
+  } catch (error) {
+    if (error instanceof LoginShellPathUnavailableError) throw error;
     /* keep the allowlisted PATH */
   }
   return env;
@@ -378,7 +380,7 @@ export async function resolveSetupCommand(opts: {
   return command ? `${GIT_LFS_SETUP_STEP}\n${command}` : GIT_LFS_SETUP_STEP;
 }
 
-async function resolveRepositorySetupCommand(opts: {
+export async function resolveRepositorySetupCommand(opts: {
   repoRoot: string;
   setupScript?: string;
   inlineCommand?: string;
@@ -399,7 +401,7 @@ async function resolveRepositorySetupCommand(opts: {
  * like a terminal; a failure or a missing git-lfs is reported, never fatal.
  * Git can't tell by the time whether a file changed in the second in which its
  * list was written, so a second later it compares the files once more. */
-const GIT_LFS_SETUP_STEP = [
+export const GIT_LFS_SETUP_STEP = [
   "if command -v git-lfs >/dev/null 2>&1; then",
   "  if git lfs pull; then sleep 1; git status >/dev/null",
   "  else echo \"Zeros: git lfs pull failed. Run it in the terminal to download this repository's Git LFS files.\" >&2; fi",

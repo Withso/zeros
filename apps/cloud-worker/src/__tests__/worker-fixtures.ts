@@ -61,7 +61,8 @@ export class FakeDriver implements Driver {
   }
   complete(response: PromptResponse = { stopReason: "end_turn" }): void { this.resolve?.(response); this.resolve = undefined; this.reject = undefined; }
   fail(error = new Error("Native request failed.")): void { this.reject?.(error); this.resolve = undefined; this.reject = undefined; }
-  async steer(content: ContentBlock[]): Promise<SteerOutcome> { this.steers.push(content); return this.steerResult; }
+  readonly steerOptions: unknown[] = [];
+  async steer(content: ContentBlock[], options?: { sendNow?: boolean }): Promise<SteerOutcome> { this.steers.push(content); this.steerOptions.push(options); return this.steerResult; }
   async setModel(model: string): Promise<void> { this.model = model; }
   async updateConfig(config: { model?: string; effort?: string; fast: boolean }): Promise<void> {
     if (config.model !== undefined) this.model = config.model;

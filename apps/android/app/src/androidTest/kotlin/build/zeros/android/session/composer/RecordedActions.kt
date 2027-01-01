@@ -5,7 +5,6 @@ import build.zeros.composer.ComposerActions
 import build.zeros.composer.intake.Received
 import build.zeros.composer.intake.Source
 import build.zeros.core.composer.AgentChoice
-import build.zeros.core.composer.CommandTab
 import build.zeros.core.composer.ConnectedTool
 import build.zeros.core.composer.Pill
 import build.zeros.core.composer.Suggestion
@@ -56,8 +55,6 @@ internal class RecordedActions : ComposerActions {
     override fun open(pill: Pill) = note("open $pill")
 
     override fun pick(row: Suggestion) = note("pick ${row.title.text}")
-
-    override fun show(tab: CommandTab) = note("show $tab")
 
     override fun loadListAgain() = note("load the list")
 

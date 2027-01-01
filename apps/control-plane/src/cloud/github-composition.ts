@@ -362,7 +362,7 @@ export function createCloudGithubServices(
    * read is made twice in one create. A repository the creator can't read, or
    * a branch it lacks, refuses the create and names it. */
   const projectAccess = (organizationId: string, userId: string,
-    repositories: readonly { repository: string; repositoryId: string; baseBranch?: string | null | undefined }[]) =>
+    repositories: readonly { repository: string; repositoryId: string; baseBranch?: string | null | undefined }[], includeBranchDetails = false) =>
     withGithubReadScope(async () => {
       await source.targets(organizationId, userId, repositories.map((entry) => ({ repository: entry.repository, repositoryId: entry.repositoryId })),
         true, { nameDenied: true, parallel: true });
@@ -375,7 +375,8 @@ export function createCloudGithubServices(
         const baseBranch = entry.baseBranch ?? await getDefaultBranch();
         const head = await checkedBranchHead(access, entry.repositoryId, baseBranch, getDefaultBranch);
         if (head === null)
-          throw new HttpError(404, "repository_branch_not_found", `Branch ${baseBranch} does not exist in ${entry.repository}.`);
+          throw new HttpError(404, "repository_branch_not_found", `Branch ${baseBranch} does not exist in ${entry.repository}.`,
+            includeBranchDetails ? { repository: entry.repository, branch: baseBranch } : undefined);
         return { repository: entry.repository, repositoryId: entry.repositoryId, baseBranch, baseCommit: head === EMPTY_REPOSITORY_HEAD ? null : head };
       });
       await access.assertCurrent();

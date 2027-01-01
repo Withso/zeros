@@ -8,8 +8,9 @@ import { HOST_GITHUB_CHANGES, HOST_GITHUB_READS, RemoteContinuedBranchSchema } f
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
 import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
 import { REMOTE_HISTORY_READS } from "@zeros/protocol/remote-history";
+import { PREVIEW_READS, PREVIEW_SERVER_READS } from "@zeros/protocol/remote-previews";
 import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remote-scripts";
-import { terminalChanges, terminalQuery } from "../../../shared/remote-terminal-contract";
+import { terminalChanges, terminalQuery, terminalSize } from "../../../shared/remote-terminal-contract";
 import { ATTACHMENT_CHANGES, ATTACHMENT_READS, AttachmentIdsSchema, saysSomething } from "../../../shared/remote-attachment-contract";
 import { checkoutPath, checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
 import { z } from "zod";
@@ -142,7 +143,7 @@ export const HOST_OPERATION_PARAMS = {
   /** The chat's model from its next turn: one its provider lists on this host, or null for the provider's default. */
   AGENT_SET_MODEL: z.object({ chatId: uuid, modelId: HostModelIdSchema.nullable(), ...modelSettings }).strict(),
   /** Opens a terminal running the provider's own login on the host; it is then read and written as a terminal. */
-  AGENT_SIGN_IN: terminalChanges.PTY_CREATE.extend({ provider: HostSignInProviderSchema }),
+  AGENT_SIGN_IN: terminalSize.extend({ provider: HostSignInProviderSchema }),
   /** Starts the provider's own login on the host for a link and code; `agents.signIn` reads them. */
   AGENT_SIGN_IN_LINK: RemoteAgentSignInLinkParamsSchema,
   AGENT_SIGN_IN_CANCEL: RemoteAgentSignInCancelParamsSchema,
@@ -174,6 +175,8 @@ export const HOST_READ_PARAMS = {
   "handout.answer": HANDOUT_READS["handout.answer"].params,
   "agent.handoverState": HANDED_WORK_READS["agent.handoverState"].params,
   "agent.handoverStop": HANDED_WORK_READS["agent.handoverStop"].params,
+  "previews.open": PREVIEW_READS["previews.open"].params,
+  "previews.servers": PREVIEW_SERVER_READS["previews.servers"].params,
   "workspace.setupInfo": REMOTE_SCRIPT_READS["workspace.setupInfo"].params,
   "workspace.runInfo": REMOTE_SCRIPT_READS["workspace.runInfo"].params,
   "workspace.runLog": REMOTE_SCRIPT_READS["workspace.runLog"].params,
@@ -225,4 +228,4 @@ export type HostOperationName = keyof typeof HOST_OPERATION_PARAMS;
 export type HostReadName = keyof typeof HOST_READ_PARAMS;
 
 /** Reads about the whole computer. They name it, and no workspace. */
-export const HOST_WIDE_READS: ReadonlySet<string> = new Set([HOST_AGENT_READS, HOST_UPDATE_READS, HOST_SPACES_READS, HOST_AUTOMATION_READS, HOST_GITHUB_READS, HOST_APPROVAL_READS, HANDOUT_READS, HANDED_WORK_READS].flatMap(reads => Object.keys(reads)));
+export const HOST_WIDE_READS: ReadonlySet<string> = new Set([HOST_AGENT_READS, HOST_UPDATE_READS, HOST_SPACES_READS, HOST_AUTOMATION_READS, HOST_GITHUB_READS, HOST_APPROVAL_READS, HANDOUT_READS, HANDED_WORK_READS, PREVIEW_READS].flatMap(reads => Object.keys(reads)));

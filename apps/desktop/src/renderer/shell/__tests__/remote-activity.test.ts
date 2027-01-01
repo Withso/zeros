@@ -96,6 +96,17 @@ it("shows work on another computer in its row and tab as Local work, and that it
   expect([mark(t.row()), mark(t.tab())]).toEqual([null, "Another computer"]);
 });
 
+it("shows a failure on both remote marks until the agent resumes, then stays clear on Stop", async () => {
+  const t = await open();
+  await t.event({ kind: "done", stopReason: "failed" });
+  expect([mark(t.row()), mark(t.tab())]).toEqual(["Failed", "Failed"]);
+  expect(t.row().textContent).toContain("Failed");
+  await t.event({ kind: "text", turnId: id(2), text: "Retry" });
+  expect([mark(t.row()), mark(t.tab())]).toEqual(["Agent working", "Agent working"]);
+  await t.event({ kind: "done", turnId: id(2), stopReason: "cancelled" });
+  expect([mark(t.row()), mark(t.tab())]).toEqual([null, "Another computer"]);
+});
+
 it("says what waits for this person, then goes on", async () => {
   const t = await open();
   await t.event({ kind: "text", text: "On it" });
@@ -142,7 +153,7 @@ it("has a silent computer looked after only while this window shows its work", a
   for (const connected of [false, true]) {
     const { length } = t.watch.mock.calls;
     await t.connection(connected);
-    expect(t.watch.mock.calls.slice(length)).toEqual([[[HOST]]]);
+    expect(t.watch.mock.calls.slice(length)).toEqual([[[HOST], [], false]]);
   }
 });
 
@@ -153,14 +164,7 @@ it("goes on looking after a computer that went away while an agent worked there"
   expect(t.watch.mock.lastCall![0]).toEqual([HOST]);
 });
 
-const staff = vi.hoisted(() => ({ focus: false }));
-vi.mock("../../features/settings/internal-features", async original => ({
-  ...await original<object>(), useInternalFeatureActive: (name: string) => name === "remoteChatFocus" && staff.focus,
-}));
-
 it("sends both visible remote panes once, leaving Personal, organization Local and Cloud alone", async () => {
-  staff.focus = true;
-  onTestFinished(() => { staff.focus = false; });
   const t = await open();
   const target = { hostId: HOST, workspaceId: WORKSPACE };
   const first = remoteScopedId(target, CHAT), side = remoteScopedId(target, id(4));

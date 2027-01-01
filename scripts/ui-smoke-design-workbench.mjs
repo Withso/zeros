@@ -1,4 +1,4 @@
-import { openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { openThemeEditor, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 /** Production conversation/workbench composition, with fixture transport. */
 export async function runDesignWorkbenchSmoke({ page, check }) {
   const origin = new URL(page.url()).origin;
@@ -82,8 +82,8 @@ async function exerciseDesignWorkbench({ page, check }) {
     designTab,
     filesTab,
   });
-  await exerciseLayersTabPerWorkspace({ page, check, canvas });
-  await showPanelTab(canvas, "Design");
+  await exerciseLayersPerWorkspace({ page, check, canvas });
+  await showPanel(canvas);
   await canvas
     .getByRole("button", { name: "Toggle properties panel" })
     .click();
@@ -210,41 +210,30 @@ async function switchWorkspace(page, suffix) {
     .waitFor({ state: "visible" });
 }
 
-const panelTab = (owner, name) =>
-  owner.locator('[data-design-inspector] [role="tab"]', { hasText: new RegExp(`^${name}$`) }).first();
-
-async function showPanelTab(owner, name) {
-  // A workspace first opens with its properties panel closed.
+async function showPanel(owner) {
   const toggle = owner.getByRole("button", { name: "Toggle properties panel" });
   if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
-  const tab = panelTab(owner, name);
-  await tab.waitFor({ state: "visible" });
-  // Radix tabs select on mousedown, not click.
-  if ((await tab.getAttribute("aria-selected")) !== "true") await tab.dispatchEvent("mousedown", { button: 0 });
+  await owner.locator('[data-design-floating-panel][data-design-panel-view="properties"]').waitFor();
 }
 
-/** Both owners remain mounted; each keeps its own Layers tab choice. */
-async function exerciseLayersTabPerWorkspace({ page, check, canvas }) {
+/** Both owners remain mounted. The first has its Layers card, the second its panel. */
+async function exerciseLayersPerWorkspace({ page, check, canvas }) {
   const second = page.locator('[data-design-retained-workspace="ws_design_harness_second"]');
-  const view = (owner) => owner.locator("[data-design-floating-panel]").getAttribute("data-design-panel-view");
-  await showPanelTab(canvas, "Layers");
+  const layers = owner => owner.locator('[data-design-card="layers"]');
+  await openLayersDrawer(page);
   await switchWorkspace(page, "-second");
-  await showPanelTab(second, "Design");
-  await page.evaluate(() => {
-    window.__retainedSecondLayers = document.querySelector('[data-design-retained-workspace="ws_design_harness_second"] [data-design-layers-slot]');
-  });
+  await showPanel(second);
+  const panel = second.locator("[data-design-floating-panel]");
+  await panel.evaluate(element => { window.__retainedPanel = element; });
   await switchWorkspace(page, "");
-  check(
-    "each workspace keeps its own Layers tab choice",
-    (await view(canvas)) === "layers" && (await view(second)) === "properties",
-  );
+  check("each workspace keeps its own Layers card choice",
+    await layers(canvas).isVisible() && !await layers(second).count());
   await switchWorkspace(page, "-second");
-  check(
-    "a retained workspace keeps its mounted Layers panel and its own tab",
-    (await view(second)) === "properties" &&
-      await page.evaluate(() => window.__retainedSecondLayers === document.querySelector('[data-design-retained-workspace="ws_design_harness_second"] [data-design-layers-slot]')),
-  );
+  check("a retained workspace keeps its mounted panel without the other owner's card",
+    await panel.isVisible() && await panel.evaluate(element => window.__retainedPanel === element) &&
+    !await layers(second).count());
   await switchWorkspace(page, "");
+  await canvas.getByRole("button", { name: "Close Layers" }).click();
 }
 
 /** A Design tab that goes inactive must not leave its tool window floating
@@ -262,10 +251,7 @@ async function exerciseInactiveDesignTools({
       () => false,
     );
   const themeWindow = page.locator("[data-design-theme-editor]");
-  const themeTrigger = canvas.getByRole("button", {
-    name: "Open theme editor",
-  });
-  await themeTrigger.click();
+  await openThemeEditor(page, canvas);
   await themeWindow.waitFor({ state: "visible" });
   const themePosition = await themeWindow.boundingBox();
   await filesTab.click();

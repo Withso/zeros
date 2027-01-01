@@ -5,6 +5,7 @@ import type {
   MessageContentSegment,
 } from "@zeros/protocol/agent-messages";
 import type { ChatThread } from "../../state/store";
+import { waitingForLocalRetry } from "./session-close-lifecycle";
 import type { SessionsActions } from "./sessions-context";
 import { messageToEditorContent } from "./composer-editor/reconstruct";
 import { encodeAttachments } from "./encode-attachments";
@@ -12,12 +13,13 @@ import { loadTranscriptSnapshot } from "./chat-transcript-attach";
 import { buildForkTranscriptAttachment, createForkedChat } from "./fork-chat";
 import { envForChat } from "./model-catalog";
 import type { ComposerAttachment } from "./composer-attachments";
-import { lastUserPrompt } from "./auth-prompt-recovery";
+import { isAutoFixNote, lastUserPrompt } from "./auth-prompt-recovery";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import type { ResumedMessage } from "./limit-resume";
 
 // Shared across retained surfaces/remounts; entries live only during a retry.
 const pending = new Set<string>();
+const pendingCloudPrompts = new Set<string>();
 
 function readRetryTranscript(
   source: ChatThread,
@@ -78,27 +80,28 @@ interface RetryDependencies {
     | "recoverCloudPrompt"
   >;
   getChat(id: string): ChatThread | undefined;
+  /** Asks Auto-fix to look again. It sends its own note, if there still is something to say. */
+  askAutoFix(chatId: string): Promise<void>;
   /** Publish route and destination in the same synchronous store transition. */
   publishChat(chat: ChatThread): void;
 }
 
 /** Whether this chat still ends with the prompt being retried, unchanged
  * since the user clicked: "busy" while it runs work (a compaction) or holds
- * queued messages, "idle" when a retry may send. */
+ * dispatchable messages, "idle" when a retry may send. */
 function ownsRetrySource(
   deps: Pick<RetryDependencies, "getChat"> & { sessions: Pick<SessionsActions, "getSession" | "getSendGeneration" | "getCloseActivity"> },
   source: ChatThread,
   prompt: AgentTextMessage,
   generation: number,
+  intent?: "manual",
 ): "idle" | "busy" | false {
   const chat = deps.getChat(source.id);
   const session = deps.sessions.getSession(source.id);
   if (!session || session.transcriptState !== "resident" || session.transcriptPresentation) return false;
   // The opening of a long turn may sit outside the resident window. Only
   // the engine-confirmed opening can authorize this explicit retry.
-  const opening = session.leadingPrompt;
-  const lastPrompt = lastUserPrompt(session.messages) ??
-    (opening?.kind === "text" && !opening.queued ? opening : undefined);
+  const lastPrompt = lastUserPrompt(session.messages, session.leadingPrompt);
   if (
     deps.sessions.getSendGeneration(source.id) !== generation ||
     chat?.agentId !== source.agentId ||
@@ -106,7 +109,7 @@ function ownsRetrySource(
     lastPrompt?.id !== prompt.id
   ) return false;
   const activity = deps.sessions.getCloseActivity(source.id);
-  return !activity.running && activity.queuedCount === 0 ? "idle" : "busy";
+  return !activity.running && (activity.queuedCount === 0 || waitingForLocalRetry(source.id, session, intent)) ? "idle" : "busy";
 }
 
 /** Explicit user retry. Keep the failed history and composer draft, reconstruct
@@ -116,7 +119,6 @@ export async function retryAgentTurn(
   deps: RetryDependencies,
 ): Promise<void> {
   const { chatId, prompt } = request;
-  if (pending.has(chatId)) return;
   const source = deps.getChat(chatId);
   const sourceSession = deps.sessions.getSession(chatId);
   if (!source?.agentId || !sourceSession) return;
@@ -124,15 +126,25 @@ export async function retryAgentTurn(
     // Durable failures stay retryable even when a later message is pending.
     // Recovery reads the original receipt first and uses the saved bytes; it
     // neither starts a bridge request nor reconstructs files from an idle VM.
-    pending.add(chatId);
+    const key = JSON.stringify([chatId, prompt.id]);
+    if (pendingCloudPrompts.has(key)) return;
+    pendingCloudPrompts.add(key);
     try { await deps.sessions.recoverCloudPrompt(chatId, prompt.id, true, ...(request.resumeAs ? [request.resumeAs] : [])); }
+    finally { pendingCloudPrompts.delete(key); }
+    return;
+  }
+  if (pending.has(chatId)) return;
+  if (request.resumeAs && isCloudWorkspace(source.folder)) return;
+  const sourceGeneration = deps.sessions.getSendGeneration(chatId);
+  const ownsSource = () => ownsRetrySource(deps, source, prompt, sourceGeneration, request.resumeAs ? undefined : "manual") === "idle";
+  if (!ownsSource()) return;
+  if (isAutoFixNote(prompt)) {
+    pending.add(chatId);
+    try { await deps.askAutoFix(chatId); }
+    catch { throw new Error("Could not retry. Please try again."); }
     finally { pending.delete(chatId); }
     return;
   }
-  if (request.resumeAs && isCloudWorkspace(source.folder)) return;
-  const sourceGeneration = deps.sessions.getSendGeneration(chatId);
-  const ownsSource = () => ownsRetrySource(deps, source, prompt, sourceGeneration) === "idle";
-  if (!ownsSource()) return;
   // A Design execution may recover only within its existing document scope.
   if (request.newChat && sourceSession.agentRole === "design") return;
   pending.add(chatId);
@@ -234,8 +246,10 @@ export async function retryAgentTurn(
         : {}),
     });
     if (!ownsDestination() || !ownsSource()) return;
-    const activity = deps.sessions.getCloseActivity(destination.id);
-    if (activity.running || activity.queuedCount > 0) return;
+    if (request.newChat) {
+      const activity = deps.sessions.getCloseActivity(destination.id);
+      if (activity.running || activity.queuedCount > 0) return;
+    }
     const original =
       prompt.retryText ?? prompt.authRecovery?.text ?? prompt.text;
     const continuing = turnProducedWork(request.events);
@@ -257,6 +271,7 @@ export async function retryAgentTurn(
       prompt.autoAction,
     ];
     if (wakeIntent) sendArgs[9] = wakeIntent;
+    if (request.resumeAs) sendArgs[13] = request.resumeAs.id;
     await deps.sessions.sendPrompt(...sendArgs);
   } finally {
     pending.delete(chatId);

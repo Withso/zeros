@@ -27,7 +27,7 @@ vi.mock("../../platform/bridge/active-bridge", () => ({
   onActiveBridgeConnected: () => () => {},
 }));
 
-import { notifyRemoteRouter, setRemoteRouter, type RemoteRouter } from "../../platform/bridge/remote-router";
+import { notifyRemoteRouter, setRemoteRouter } from "../../platform/bridge/remote-router";
 import {
   automaticRepositoryIconStateCountForTests,
   automaticRepositoryIconStateLimit,
@@ -214,7 +214,11 @@ describe("automatic repository icon cache", () => {
   it("asks another computer once it is connected, once, and saves nothing of its", async () => {
     const folder = "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
     let connected = false;
-    setRemoteRouter({ connected: () => connected } as unknown as RemoteRouter);
+    setRemoteRouter({
+      connected: () => connected,
+      fileListKey: cwd => connected && cwd === folder ? folder : undefined,
+      claims: () => true, request: vi.fn(), terminals: {} as never, opensPages: () => false, accessKey: () => folder,
+    });
     mocks.listWorkspaceFileListing.mockRejectedValueOnce(new Error("dropped")).mockResolvedValue({ files: ["favicon.png"], truncated: false });
     mocks.readWorkspaceFile.mockResolvedValue(FAVICON);
     const stop = subscribeAutomaticRepositoryIconForTests(folder, "origin");

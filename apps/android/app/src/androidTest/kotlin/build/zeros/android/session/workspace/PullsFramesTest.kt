@@ -110,6 +110,7 @@ class PullsFramesTest {
     fun logOfACheck() {
         pulls.show(PullsSamples.needsAttention)
         show { pulls.Page() }
+        compose.onNodeWithText("Checks").performClick()
         compose.onNodeWithText("Simulator UI").performClick()
         stage.save("pull-log")
     }

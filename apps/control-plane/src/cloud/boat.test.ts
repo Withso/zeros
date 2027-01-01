@@ -9,6 +9,17 @@ describe("cloud v2 Boat compute", () => {
   const workspace = { kind: "workspace", organizationId: "org-1", workspaceId: "ws-1" } as const;
   const backup = { ...workspace, kind: "backup-copy" } as const;
 
+  it("checks just the refused snapshot on a missing private base and preserves the original refusal", async () => {
+    const boat = client(), snapshotRefused = vi.fn(async () => {});
+    const compute = new BoatCloudV2Compute(boat, undefined, undefined, { channel: "alpha", snapshotRefused });
+    const error = Object.assign(new Error("gone"), { httpStatus: 404 });
+    boat.request.mockRejectedValue(error);
+    const input = { ...workspace, key: "key", name: "machine", env: {} };
+    await expect(compute.create({ ...input, from: "lost" })).rejects.toBe(error);
+    await expect(compute.create(input)).rejects.toBe(error);
+    expect(snapshotRefused).toHaveBeenCalledExactlyOnceWith("lost");
+  });
+
   it.each([null, undefined, "0", -1, 0.03, NaN])("free starts only accepts numeric zero, defers %s", async nextStartDollars => {
     const boat = client();
     boat.request.mockResolvedValue({ nextStartDollars });
@@ -67,6 +78,38 @@ describe("cloud v2 Boat compute", () => {
       }
       expect(log.mock.calls.map(([line]) => line)).toEqual(["free", "costs $0.03", "would fail", "not readable", "free"]
         .map(value => `[cloud-v2] Boat next start: ${value}`));
+    } finally { now.mockRestore(); }
+  });
+
+  it("starts nothing of our own while people wait for a place, and never asks a price for it", async () => {
+    const boat = client();
+    let waiting = true;
+    boat.request.mockResolvedValue({ nextStartDollars: 0 });
+    const compute = new BoatCloudV2Compute(boat, undefined, undefined, { channel: "alpha", freeStartsOnly: true, peopleWait: () => waiting, info: () => {} });
+    expect(await compute.freeStarts!.allow()).toBe(false);
+    expect(boat.request).not.toHaveBeenCalled();
+    // A person's start doesn't ask, whatever it costs.
+    await compute.resume("bx_source");
+    expect(boat.request.mock.calls.map(([path]) => path)).toEqual(["/sandboxes/bx_source/resume"]);
+    waiting = false;
+    expect(await compute.freeStarts!.allow()).toBe(true);
+  });
+
+  it("says once that Boat fills up over 70 %, and again only after it was below", async () => {
+    const boat = client(), log = vi.fn(), now = vi.spyOn(Date, "now");
+    try {
+      const compute = new BoatCloudV2Compute(boat, undefined, undefined, { channel: "alpha", freeStartsOnly: true, info: log });
+      let time = 0;
+      for (const activeSandboxes of [100, 231, 232, 300, 330, null, 231, 240]) {
+        now.mockReturnValue(time += 60_000);
+        boat.request.mockResolvedValueOnce({ nextStartDollars: 0, activeSandboxes, maxActiveSandboxes: 330 });
+        compute.freeStarts!.look!();
+        // Many starts in one minute look once.
+        compute.freeStarts!.look!();
+        await vi.waitFor(() => expect(boat.request).toHaveBeenCalledTimes(time / 60_000));
+        await Promise.resolve(); await Promise.resolve();
+      }
+      expect(log.mock.calls.map(([line]) => line)).toEqual([232, 240].map(taken => `[cloud-v2] Boat is filling up: ${taken} of 330 places taken`));
     } finally { now.mockRestore(); }
   });
 
@@ -669,6 +712,15 @@ describe("cloud v2 Boat compute", () => {
     expect(await compute.snapshotState("zeros-alpha-base-1a2b3c4d5e6f")).toBe("absent");
     boat.request.mockRejectedValueOnce(Object.assign(new Error("Unavailable"), { httpStatus: 503 }));
     await expect(compute.snapshotState("zeros-alpha-base-1a2b3c4d5e6f")).rejects.toThrow();
+  });
+
+  it("does not let an incomplete inventory confirm a missing private base", async () => {
+    const boat = client(), compute = new BoatCloudV2Compute(boat);
+    for (const partial of [{ partial: true }, { nextCursor: "more" }, { pageInfo: { hasMore: true } }, { truncated: true }]) {
+      boat.request.mockResolvedValueOnce({ snapshots: [{ name: "other", status: "ready" }], ...partial });
+      expect((await compute.listNamedSnapshots(3000)).partial).toBe(true);
+    }
+    expect(boat.request).toHaveBeenCalledWith("/saved-snapshots", { method: "GET", timeoutMs: 3000 });
   });
 
   it("lists saved snapshots with Boat's allowance", async () => {

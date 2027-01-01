@@ -108,6 +108,25 @@ it.each([
   expect(spawn).toHaveBeenCalledWith("open", ["-a", appPath, root], expect.anything());
 });
 
+it.each([
+  { installedNames: ["Grok Build.app"], expected: "Grok Build.app" },
+  { installedNames: ["Cursor.app"], expected: "Cursor.app" },
+  { installedNames: ["Cursor.app", "Grok Build.app"], expected: "Grok Build.app" },
+])("lists and opens one Grok Build editor without Spotlight for $installedNames", async ({ installedNames, expected }) => {
+  Object.defineProperty(process, "platform", { value: "darwin" });
+  try {
+    installed.apps = new Set(installedNames.map(name => `/Applications/${name}`));
+    const apps = await detectOpenApps({}, {} as never) as Array<{ id: string; name: string }>;
+    expect(apps.filter(app => app.id === "cursor")).toEqual([
+      expect.objectContaining({ name: "Grok Build", kind: "ide" }),
+    ]);
+    await openInApp({ appId: "cursor", path: root }, {} as never);
+    expect(spawn).toHaveBeenCalledWith("open", ["-a", `/Applications/${expected}`, root], expect.anything());
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+  }
+});
+
 it("gives a selected file itself to an editor", async () => {
   installed.apps = new Set(["/Applications/Sublime Text.app"]);
   await openInApp({ appId: "sublime-text", ...item() }, {} as never);

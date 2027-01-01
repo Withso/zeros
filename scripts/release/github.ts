@@ -78,7 +78,10 @@ export function githubClient(config: Pick<PromotionConfig, "repository" | "sourc
     const parent = await currentAlphaParent();
     return parent !== null && env.ZEROS_ALPHA_CI_FAST_PATH === "enabled";
   };
-  const fullChecks = () => Promise.all(REQUIRED_CI.map(async check => requiredCIEvidence(config, check.file, check.name,
+  // Other operator workflows also run on release branches. Keep their existing CI rule.
+  const releaseParent = `${config.repository}/.github/workflows/release.yml@refs/heads/${config.branch}`;
+  const candidate = env.GITHUB_WORKFLOW_REF === releaseParent ? { ...config, releaseBranch: config.branch } : config;
+  const fullChecks = () => Promise.all(REQUIRED_CI.map(async check => requiredCIEvidence(candidate, check.file, check.name,
     await read(`/actions/workflows/${check.file}/runs?head_sha=${config.sourceSha}&per_page=100`))));
   const requiredChecks = async () => await alphaFastPath() ? alphaRequiredChecks(config, read) : fullChecks();
   let admissionProof: { key: string; confirmed: Promise<void> } | undefined;
@@ -180,10 +183,10 @@ export function githubClient(config: Pick<PromotionConfig, "repository" | "sourc
       requireCheck(/^[\w.-]+\/[\w.-]+$/.test(config.repository), "Publication repository is invalid");
       const event = channel === "production" ? "workflow_dispatch" : "push";
       const label = channel === "production" ? "Production" : "Alpha";
-      // Production is published by release-promote.yml; release.yml published it
-      // before release candidates and now publishes only the `rc` candidate, whose
-      // step has another name, so its new runs never count.
-      const workflows = channel === "production" ? ["release-promote.yml", "release.yml"] : [`release-${channel}.yml`];
+      // release.yml publishes Production. For 0.1.30 to 0.1.35 it published only a
+      // release candidate, in a step with another name that never counts, and
+      // release-promote.yml published the version. GitHub keeps that workflow's runs.
+      const workflows = channel === "production" ? ["release.yml", "release-promote.yml"] : [`release-${channel}.yml`];
       const jobNames = [channel === "production" ? "Notarize + verify + publish (macOS arm64)"
         : `Build + publish ${label} (macOS arm64 · signed · NOT notarized)`, `Publish ${label} feed`];
       if (channel === "alpha") jobNames.push("Alpha publication / Publish Alpha feed");

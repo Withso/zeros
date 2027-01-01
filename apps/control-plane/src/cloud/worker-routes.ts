@@ -15,6 +15,7 @@ import { BotReplySchema, type BotCompletion, type CloudBotConversations } from "
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { WorkerLoaded } from "./command-time.js";
+import { QUIET_REPORT_FEATURE } from "./machine-activity.js";
 import { HttpError } from "../authz.js";
 import { createPrivateRateLimitKey, rateLimit } from "../ratelimit.js";
 import { requireWorkspaceCreator } from "./workspace-access.js";
@@ -29,7 +30,7 @@ import type { CloudStartRecords } from "./start-records.js";
 import type { CloudV2Store, CloudV2WorkerSession, CloudV2Workspace } from "./store.js";
 import { isCloudV2Token, hashCloudV2Token } from "./tokens.js";
 import type { LiveRecoveryProofBinding } from "./live-recovery-signals.js";
-import { MODEL_OVERLOADED_HEADER, CLOUD_PROMPT_ACTIVITY_FEATURE, CLOUD_PROMPT_BEGIN_ACK_FEATURE, CLOUD_PROMPT_SENDER_NAME_FEATURE, CLOUD_PROMPT_SPEED_FEATURE, CLOUD_V2_PROMPT_POLL_MS, CloudV2PromptAckSchema, CloudV2PromptBeginSchema, CloudV2PromptOutcomeSchema, CloudV2PromptPullSchema, CloudV2PromptStopReplySchema, CloudV2PromptStopSchema, CloudV2PromptCounterSchema, type CloudV2PromptPullReply } from "./prompt-contract.js";
+import { BOT_FAILURE_REASON_HEADER, MODEL_OVERLOADED_HEADER, CLOUD_PROMPT_ACTIVITY_FEATURE, CLOUD_PROMPT_BEGIN_ACK_FEATURE, CLOUD_PROMPT_SENDER_NAME_FEATURE, CLOUD_PROMPT_SPEED_FEATURE, CLOUD_V2_PROMPT_POLL_MS, CloudV2PromptAckSchema, CloudV2PromptBeginSchema, CloudV2PromptOutcomeSchema, CloudV2PromptPullSchema, CloudV2PromptStopReplySchema, CloudV2PromptStopSchema, CloudV2PromptCounterSchema, type CloudV2PromptPullReply } from "./prompt-contract.js";
 import { CloudGithubCheckoutSchema, type CloudGithubCheckout } from "./github-pr-contract.js";
 import type { CloudSourceContinuation, CloudSourceProof } from "./source-authority.js";
 import { cloudGithubFailure } from "./github-failure.js";
@@ -74,6 +75,7 @@ export const CLOUD_V2_WORKER_API = "/v2/cloud/worker";
 type ConfigFrame = Extract<CloudV2ControlFrame, { t: "config" }>;
 export type CloudV2WorkerRouteDeps = {
   starts?: Pick<CloudStartRecords, "firstWords">;
+  programActivity?: (workspace: string, boot: string) => Promise<void>;
   agentProgress?: (workspace: string, boot: string, delivery: string) => Promise<void>;
   botConversations?: Pick<CloudBotConversations, "source" | "reply" | "assignment" | "advance">;
   outboundProof?(binding: LiveRecoveryProofBinding): Promise<void>;
@@ -99,6 +101,7 @@ export type CloudV2WorkerRouteDeps = {
   runtimeSha256ForWorkspace?(workspace: CloudV2Workspace): Promise<string | { sha256: string; channel: boolean }>;
   runtimeUpdates?: RuntimeAdoption;
   runtimeHandoffs?: RuntimeHandoffStore;
+  smallBackup?: ReturnType<typeof import("./small-backup/requests.js").smallBackupRequests>;
   promptOutbox?: boolean;
   /** live-waiting-v1: activity reports may name the chats waiting for a person (live flag and prompt outbox). */
   liveWaiting?: boolean;
@@ -475,6 +478,18 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps, tickets?
     const { workspace } = await session(c, deps);
     return c.json(await tickets.cloud(workspace, await body(c, DriveRequest)));
   });
+
+  const backup = deps.smallBackup;
+  if (backup) app.post(`${CLOUD_V2_WORKER_API}/small-backup`, async c => {
+    // The ordinary worker session has ended. Each phase checks the bearer,
+    // boot and single-use reservation on the stopping machine under the lock.
+    if (!smallWorkerBody(c)) throw unauthorized();
+    try {
+      const grant = await backup(bearer(c), await c.req.json(), AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(5000)]));
+      credentialVerified(c);
+      return c.json(grant);
+    } catch { throw unauthorized(); }
+  });
   if (deps.execution) {
     const execution = deps.execution;
     app.post(`${CLOUD_V2_WORKER_API}/execution-leases/boot-clean`, async c => {
@@ -747,7 +762,8 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps, tickets?
         accessEpoch: workspace.accessEpoch, loginRevision: config.loginRevision ?? workspace.loginRevision,
       }, tx);
       if (!accepted) throw unauthorized();
-      if (features.has("runtime-update-v1")) await deps.runtimeHandoffs?.recordRuntime(token, input.bootId, input.runtimeSha256, tx);
+      if (features.has("runtime-update-v1")) await deps.runtimeHandoffs?.recordRuntime(token, input.bootId, input.runtimeSha256, tx,
+        !!backup && features.has("small-backup-v2"));
       return accepted;
     });
     if (ready.helloTiming) emitCloudV2Timing(deps.timing, { workspaceId: ready.id.slice(0, 8), phase: "worker_hello", ...ready.helloTiming, configMs });
@@ -756,7 +772,13 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps, tickets?
     if (ready.boatSandboxId) void deps.outboundProof?.({ workspaceId: ready.id, bootId: input.bootId,
       sandboxId: ready.boatSandboxId, accessEpoch: workspace.accessEpoch }).catch(() => {});
     // The envelope, outside the strict configuration, is ignored by older workers.
-    return c.json({ config, ...(deps.agentProgress && { agentProgress: true }), ...(deps.starts && ready.startRequestedAt && { firstWordsUntil: ready.startRequestedAt + 60_000 }) });
+    return c.json({ config, ...(deps.programActivity && { programActivity: true }), ...(deps.agentProgress && { agentProgress: true }), ...(deps.starts && ready.startRequestedAt && { firstWordsUntil: ready.startRequestedAt + 60_000 }) });
+  });
+  app.post(`${CLOUD_V2_WORKER_API}/program-activity`, async c => {
+    const { workspace, bootId } = await session(c, deps);
+    await body(c, z.object({}).strict());
+    await deps.programActivity?.(workspace.id, bootId);
+    return c.json({ ok: true });
   });
   app.post(`${CLOUD_V2_WORKER_API}/agent-progress`, async c => {
     const { workspace, bootId } = await session(c, deps);
@@ -935,7 +957,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps, tickets?
       // live-waiting-v1: a set this worker was not offered is ignored and left unconfirmed; the worker keeps it pending.
       const waiting = report.waiting && liveWaitingOffered(deps, workerFeatures(c)) ? report.waiting : undefined;
       const readings = report.planUsage && workerFeatures(c).has(PLAN_USAGE_FEATURE) ? report.planUsage : undefined;
-      const workspace = await deps.store.workerActivity(token, bootId, report.idle, waiting, readings);
+      const workspace = await deps.store.workerActivity(token, bootId, report.idle, waiting, readings, workerFeatures(c).has(QUIET_REPORT_FEATURE));
       if (!workspace) return privateActivity(token, bootId);
       credentialVerified(c);
       const loginRevision = workspace.executionMode === "active" ? await refreshLogins?.(workspace) : null;
@@ -1335,7 +1357,9 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps, tickets?
       let completed: BotCompletion | undefined;
       const outcome = await body(c, CloudV2PromptOutcomeSchema);
       const result = await outbox.outcome(auth.token, auth.bootId, {
-        ...outcome, ...(outcome.state === "failed" && c.req.header(MODEL_OVERLOADED_HEADER) === "1" ? { modelOverloaded: true } : {}),
+        ...outcome,
+        ...(outcome.state === "failed" && c.req.header(BOT_FAILURE_REASON_HEADER) === "auth-required" ? { botFailureReason: "auth-required" } : {}),
+        ...(outcome.state === "failed" && c.req.header(MODEL_OVERLOADED_HEADER) === "1" ? { modelOverloaded: true } : {}),
       },
         workerFeatures(c).has(SHARED_TURN_FOLLOW_UPS_FEATURE), bot => { completed = bot; });
       if (completed) await deps.botConversations?.advance(completed);

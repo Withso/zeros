@@ -49,8 +49,8 @@ export function resolveLocalStorageLocations(runtime: LocalStorageRuntime): Loca
 }
 
 /** electron-updater's download folder and Squirrel.Mac's staging folder. Only a
- * packaged app updates. The download folder is named by the package, so
- * Stable and Alpha share it; neither folder is ever modified from here. */
+ * packaged app updates. The download folder is named in
+ * app-update.yml, one for each app; neither folder is ever modified from here. */
 export function updaterLocations(input: {
   packaged: boolean;
   platform: NodeJS.Platform;

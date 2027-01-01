@@ -21,10 +21,11 @@ import { useCloudWorkspaceResources } from "../../platform/cloud-workspace-resou
 import { AddWorkspaceMachine } from "./add-workspace-machine";
 import { ConnectedMacs } from "./connected-macs";
 import { useWorkspaceMacs } from "./use-workspace-macs";
-import { cloudWorkspaceCanStop, cloudWorkspaceRunsAsViewer as runsAsViewer, toastCloudLifecycleFailure, type CloudLifecycleChange as LifecycleChange } from "../cloud-workspace-stop";
+import { cloudStartOperation, cloudWorkspaceCanStop, cloudWorkspaceRunsAsViewer as runsAsViewer, toastCloudLifecycleFailure, type CloudLifecycleChange as LifecycleChange } from "../cloud-workspace-stop";
 import { useMyUserId } from "../../platform/team-sharing-state";
 import { renameSharedCloudWorkspace } from "../../state/team-sharing-actions";
 import { memberName, useOrganizationRoster } from "../../state/organization-roster";
+import { formatAgentCost } from "../../shared/lib/format-agent-cost";
 import { workspaceNumberName } from "../../shared/lib/workspace-name";
 import { WorkspaceIdentityLabel, WorkspaceIdentityTrigger, useWorkspaceDetailsOpen } from "./workspace-identity";
 import { WorkspaceTitle } from "./workspace-title";
@@ -115,7 +116,7 @@ export function CloudWorkspaceDetailsCard({ workspace, title, statusLabel, resou
         {/* A failed workspace does not sleep: say why it failed instead. */}
         {workspace.status === "failed"
           ? workspace.error?.message && <span className="text-fg2">{workspace.error.message}</span>
-          : <span className="text-fg3">Sleeps after 15 minutes without agent activity. Servers and terminals stop.</span>}
+          : <span className="text-fg3">Sleeps after 5 minutes without activity. Waiting servers and terminals stop.</span>}
       </span>
     ) },
     ...(workspace.setup ? [{ Icon: Wrench, label: "Setup", value: onViewSetupLog ? <span className="inline-flex min-w-0 items-center justify-end gap-1">
@@ -124,7 +125,7 @@ export function CloudWorkspaceDetailsCard({ workspace, title, statusLabel, resou
     </span> : setupLabel(workspace.setup) }] : []),
     // Same rounding as a turn's usage card.
     ...(workspace.agentCost ? [{ Icon: CircleDollarSign, label: "Agent cost",
-      value: `$${workspace.agentCost.totalUsd.toFixed(2)}${workspace.agentCost.estimated ? " · estimated" : ""}` }] : []),
+      value: `${formatAgentCost(workspace.agentCost.totalUsd)}${workspace.agentCost.estimated ? " · estimated" : ""}` }] : []),
     ...(resources ? [
       { Icon: Cpu, label: "CPU", value: `${resources.cpu.cores} ${resources.cpu.cores === 1 ? "core" : "cores"} · ${formatPercent(resources.cpu.usedPercent)}` },
       { Icon: MemoryStick, label: "Memory", value: `${formatBytes(resources.memory.totalBytes)} · ${formatPercent(resources.memory.usedPercent)}` },
@@ -159,9 +160,7 @@ export function CloudWorkspaceDetailsCard({ workspace, title, statusLabel, resou
   );
 }
 
-/** A recoverable failure's machine may still be running: Start recovers it (stops it, starts it again) instead of waking. */
-export const cloudStartOperation = (workspace: CloudWorkspaceDocument): "wake" | "recover" =>
-  workspace.status === "failed" && workspace.capabilities.recoverable === true ? "recover" : "wake";
+export { cloudStartOperation } from "../cloud-workspace-stop";
 
 /** A control plane without sync-repositories-v1 refuses a sync grant for several repositories (sync_unsupported); the
  * person reads why where they would turn it on. */

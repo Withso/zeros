@@ -33,14 +33,14 @@ struct ComposerToolsSheet: View {
         ComposerMenuSheet(title: "Tools") {
             VStack(alignment: .leading, spacing: 12) {
                 if let sleeping {
-                    ComposerAsleepLine(model: sleeping).padding(.vertical, 6).composerCard()
+                    ComposerAsleepLine(model: sleeping)
                 }
                 if !tools.isEmpty {
-                    ComposerSheetCard { ForEach(tools) { row($0) } }
+                    VStack(spacing: 0) { ForEach(tools) { row($0) } }
                 }
                 if let note {
-                    Text(verbatim: note).boardFont(14).foregroundStyle(ZerosColor.quiet)
-                        .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 16)
+                    Text(verbatim: note).boardFont(14).foregroundStyle(ZerosColor.secondary)
+                        .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 6)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -51,9 +51,12 @@ struct ComposerToolsSheet: View {
         // The largest text leaves no room for a button beside the name.
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
             : AnyLayout(HStackLayout(spacing: 12))
+        let simple = !typeSize.isAccessibilitySize && tool.state != .needsSignIn && tool.state != .failed
+        let labels = simple ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
         return layout {
-            VStack(alignment: .leading, spacing: 0) {
+            labels {
                 Text(verbatim: tool.name).font(.body).foregroundStyle(ZerosColor.ink)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 Text(verbatim: tool.words).boardFont(14).foregroundStyle(tone(tool.state))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -61,15 +64,15 @@ struct ComposerToolsSheet: View {
             .accessibilityIdentifier("tool-\(tool.id)")
             control(tool)
         }
-        .padding(.horizontal, 16).padding(.vertical, 8)
-        .frame(minHeight: 60)
+        .padding(.horizontal, 6).padding(.vertical, 5)
+        .frame(minHeight: simple ? 44 : 54)
     }
 
     private func tone(_ state: SessionTool.State) -> Color {
         switch state {
         case .needsSignIn: Color("orange-text")
         case .failed: Color("red-text")
-        case .connected, .connecting, .notVerified, .off: ZerosColor.quiet
+        case .connected, .connecting, .notVerified, .off: ZerosColor.secondary
         }
     }
 
@@ -81,7 +84,8 @@ struct ComposerToolsSheet: View {
             if let tryAgain { button("Try again", tool, action: tryAgain) }
         case .connected, .connecting, .notVerified, .off:
             if let toggle {
-                ToolSwitch(name: tool.name, isOn: tool.state != .off) { toggle(tool, $0) }.fixedSize()
+                ToolSwitch(name: tool.name, isOn: tool.state != .off) { toggle(tool, $0) }
+                    .fixedSize().frame(minHeight: ComposerSize.touch)
             }
         }
     }
@@ -126,7 +130,7 @@ private struct ToolSwitch: UIViewRepresentable {
 
     func updateUIView(_ view: UISwitch, context: Context) {
         context.coordinator.turn = turn
-        if view.isOn != isOn { view.setOn(isOn, animated: true) }
+        if view.isOn != isOn { view.setOn(isOn, animated: !context.environment.accessibilityReduceMotion) }
         view.thumbTintColor = UIColor(isOn ? ZerosColor.canvas : ZerosColor.ink)
         view.accessibilityLabel = name
     }

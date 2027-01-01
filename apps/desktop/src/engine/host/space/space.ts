@@ -9,8 +9,10 @@ import type { Readable, Writable } from "node:stream";
 import { spaceFilter } from "./filter";
 import { alive, kill, type SpaceGroup } from "./groups";
 import { INSIDE } from "./inside";
+import type { Called, Pages } from "./pages";
 
-const PORT = 3128;
+/** Where its programs find the door. */
+export const PORT = 3128;
 /** The longest word a space may say at once. Whoever sends more has taken over the program that speaks for it. */
 const LONGEST = 256 * 1024;
 /** How long, of every so many milliseconds, the host listens to one space. What it says beyond waits, and with it whoever says it. */
@@ -89,6 +91,8 @@ export interface SpaceOptions {
   group: SpaceGroup;
   /** The socket of its one way out. */
   door: string;
+  /** The way in for its pages. */
+  pages?: Pages;
 }
 export interface JobOptions {
   cwd?: string;
@@ -110,7 +114,7 @@ export interface Job {
 }
 export type Space = Awaited<ReturnType<typeof openSpace>>;
 
-export async function openSpace({ bwrap, folder, checkout, tools = [], group, door }: SpaceOptions) {
+export async function openSpace({ bwrap, folder, checkout, tools = [], group, door, pages }: SpaceOptions) {
   const home = join(folder, "home"), temp = join(folder, "tmp"), made = join(folder, "made");
   // Of the last space, and what a host that ended had no time for.
   if (existsSync(temp)) discard(temp).catch(() => {});
@@ -134,7 +138,7 @@ export async function openSpace({ bwrap, folder, checkout, tools = [], group, do
     "--bind", home, "/home/user", "--bind", temp, "/tmp", "--bind", checkout, "/workspace",
     // Whatever Git knows of this workspace lies outside, and nothing can take its place.
     ...(existsSync(join(checkout, ".git")) ? ["--ro-bind", "/dev/null", "/workspace/.git"] : []),
-    ...tools.flatMap(path => ["--ro-bind", path, path]), "--ro-bind", door, "/run/door.sock", ...file("space.py", INSIDE), "--chdir", "/workspace"];
+    ...tools.flatMap(path => ["--ro-bind", path, path]), "--ro-bind", door, "/run/door.sock", ...(pages ? ["--ro-bind", pages.path, "/run/pages.sock"] : []), ...file("space.py", INSIDE), "--chdir", "/workspace"];
   const [program = "", ...prefix] = group.prefix;
   // What waits to be told to the account's programs is counted for all of them together, so a space gets a small part.
   // With 1, and only then, the kernel starts no program for a crash, which would run outside.
@@ -207,6 +211,14 @@ export async function openSpace({ bwrap, folder, checkout, tools = [], group, do
   const tell = (what: object) => { control.write(JSON.stringify(what) + "\n"); };
   const space = {
     folder, checkout, home, temp, group: group.path, pid, ended,
+    /** A connection to one of its own ports. `asked` gets what stops the attempt, which then still ends by itself. */
+    async connect(port: number, family: 4 | 6, waitMs: number, asked: (attempt: { destroy(): void }) => void = () => {}): Promise<Called> {
+      if (over || !pages || control.writableLength >= TYPED) return "failed";
+      return pages.call(token => {
+        asked({ destroy: () => { if (!over) tell({ leave: token }); } });
+        tell({ page: token, port, six: family === 6 });
+      }, waitMs);
+    },
     start(argv: readonly string[], { onData, readNext, ...options }: JobOptions = {}): Job {
       const id = String(++next);
       let done!: (end: { code: number | null; out: string }) => void;

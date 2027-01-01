@@ -2,6 +2,7 @@ import { afterEach, describe, it, expect, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 
 import {
+  ambientAgentEnv,
   completeAgentSpawnEnv,
   CONFIG_ROOT_ENV_VARS,
   ENGINE_AUTHORITY_ENV_VARS,
@@ -86,6 +87,18 @@ describe("preserveAmbientConfigRoots", () => {
 });
 
 describe("stripEngineAuthorityEnv", () => {
+  it("keeps Mac engine trust out of agents without changing other computers or shell settings", () => {
+    vi.stubEnv("ZEROS_PTY_HOST_RUNTIME_ELECTRON", "1");
+    vi.stubEnv("NODE_USE_SYSTEM_CA", "1");
+    expect(ambientAgentEnv("darwin").NODE_USE_SYSTEM_CA).toBeUndefined();
+    expect(ambientAgentEnv("linux").NODE_USE_SYSTEM_CA).toBe("1");
+    const shell = { NODE_USE_SYSTEM_CA: "0", NODE_EXTRA_CA_CERTS: "/shell/ca.pem", HTTPS_PROXY: "http://proxy.invalid" };
+    expect(completeAgentSpawnEnv(shell)).toMatchObject(shell);
+    expect(process.env.NODE_USE_SYSTEM_CA).toBe("1");
+    vi.stubEnv("ZEROS_PTY_HOST_RUNTIME_ELECTRON", undefined);
+    expect(ambientAgentEnv("darwin").NODE_USE_SYSTEM_CA).toBe("1");
+  });
+
   it("strips the neutral ripgrep courier without changing the provider's actual search path", () => {
     expect(stripEngineAuthorityEnv({ ZEROS_RIPGREP_PATH: "/pinned/rg", CURSOR_RIPGREP_PATH: "/pinned/rg" }))
       .toEqual({ CURSOR_RIPGREP_PATH: "/pinned/rg" });

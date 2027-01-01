@@ -17,11 +17,25 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 
+internal interface TileDraft {
+    val now: Draft
+    val chat: ChatAddress? get() = null
+
+    fun change(change: (Draft) -> Draft)
+
+    fun replace(
+        id: String,
+        others: List<Tile>,
+    ) = change { it.replace(id, others) }
+
+    fun find(id: String): Placed? = now.find(id)
+}
+
 /** What stands in the field: the draft of its chat, or in the meantime a message that is being changed. */
 internal class OpenDraft(
-    val chat: ChatAddress,
+    override val chat: ChatAddress,
     private val drafts: Drafts,
-) {
+) : TileDraft {
     data class Changing(
         val asked: MessageToChange,
         val draft: Draft = asked.message,
@@ -40,7 +54,7 @@ internal class OpenDraft(
 
     suspend fun restored(): Unit = drafts.restored()
 
-    val now: Draft get() = changing.value?.draft ?: drafts[chat]
+    override val now: Draft get() = changing.value?.draft ?: drafts[chat]
 
     val all: Flow<Draft> = combine(drafts.all, changing) { _, _ -> now }.distinctUntilChanged()
 
@@ -51,10 +65,29 @@ internal class OpenDraft(
     fun all(changed: String?): Flow<Draft?> =
         combine(drafts.all, changing) { _, _ -> of(changed) }.distinctUntilChanged()
 
+    private var restoring: DraftRevision? = null
+
     suspend fun savedRevision(): DraftRevision? {
         restored()
         if (changing.value != null || moving.value != null) return null
-        return drafts[chat].revision
+        return drafts[chat].revision.also { restoring = it }
+    }
+
+    /** A queued edit waits for the queue after reading its revision. Only that same read can be stale. */
+    fun latest(
+        id: String,
+        inSession: Boolean,
+        message: Draft,
+    ): Draft {
+        val before = restoring
+        restoring = null
+        if (before == null || before.message !== message || before.id != id ||
+            before.isInSession != inSession
+        ) {
+            return message
+        }
+        val revision = drafts[chat].revision
+        return if (revision?.id == id && revision.isInSession == inSession) revision.message else message
     }
 
     fun submit(
@@ -80,7 +113,11 @@ internal class OpenDraft(
     fun begin(message: MessageToChange?) {
         retryMove = null
         val previous = changing.value?.asked
-        mutableChanging.value = message?.let(::Changing)
+        mutableChanging.value =
+            message?.let {
+                val next = if (it.restorable) latest(it.id, it.isInSession, it.message) else it.message
+                Changing(it, next)
+            }
         if (message?.restorable == true || previous?.restorable == true) saveRevision()
     }
 
@@ -95,7 +132,7 @@ internal class OpenDraft(
         drafts.change(chat) { it.copy(revision = revision) }
     }
 
-    fun change(change: (Draft) -> Draft) {
+    override fun change(change: (Draft) -> Draft) {
         val changing = changing.value
         if (changing == null) {
             drafts.change(chat, change)
@@ -110,7 +147,7 @@ internal class OpenDraft(
     fun changeOwn(change: (Draft) -> Draft): Unit = drafts.change(chat, change)
 
     /** A tile can be on its way in one of the two while the other one is shown. */
-    fun replace(
+    override fun replace(
         id: String,
         others: List<Tile>,
     ) {
@@ -121,10 +158,10 @@ internal class OpenDraft(
                     it.key.workspace == chat.workspace && it.value.find(id) != null
                 }?.key
         if (owner != null) drafts.change(owner) { it.replace(id, others) }
-        if (changing.value != null) change { it.replace(id, others) }
+        if (changing.value?.draft?.find(id) != null) change { it.replace(id, others) }
     }
 
     fun at(address: ChatAddress): OpenDraft = OpenDraft(address, drafts)
 
-    fun find(id: String): Placed? = now.find(id) ?: drafts[chat].find(id)
+    override fun find(id: String): Placed? = now.find(id) ?: drafts[chat].find(id)
 }

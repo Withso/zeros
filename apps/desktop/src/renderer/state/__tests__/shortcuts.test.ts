@@ -234,7 +234,7 @@ describe("the keys as text", () => {
     const files = (await readdir(root, { recursive: true })).filter((file) => /\.tsx?$/.test(file) && !/__tests__|harnesses/.test(file));
     const source = (await Promise.all(files.map((file) => readFile(new URL(file, root), "utf8")))).join("");
     const ids = SHORTCUT_CATEGORIES.flatMap(({ shortcuts }) => shortcuts.filter(({ fixed }) => !fixed).map(({ id }) => id));
-    expect(ids).toHaveLength(61);
+    expect(ids).toHaveLength(62);
     const git = Object.keys(GIT_SHORTCUTS).map((kind) => `git-${kind}`);
     expect(ids.filter((id) => !git.includes(id) && !new RegExp(`(use|on)Shortcut\\("${id}"`).test(source))).toEqual([]);
   });

@@ -4,7 +4,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { HttpError } from "../authz.js";
 import { grantTestPro } from "../test-pro.js";
-import { CloudMachineSizes } from "./machine-sizes.js";
+import { withPlanOperator } from "../test-organization-plan.js";
+import { cloudUsage } from "../cloud-usage.js";
+import { withSystemTx } from "../db.js";
+import { BoatCloudV2Compute } from "./boat.js";
+import { CloudMachineSizes, machineSizeByPlan } from "./machine-sizes.js";
 import { CloudV2Lifecycle } from "./lifecycle.js";
 import { CloudV2Store } from "./store.js";
 import { CloudStartRecords, START_CHANNEL, startSteps } from "./start-records.js";
@@ -114,6 +118,70 @@ database("start records", () => {
     const [row] = await read();
     expect(row.steps.first_words).toBeUndefined();
     expect(row.steps.first_file).toBeUndefined();
+  });
+
+  const assign = (plan: string) => withPlanOperator(pool, user, tx => tx.query(
+    "INSERT INTO organization_plans(org_id,plan) VALUES($1,$2) ON CONFLICT(org_id) DO UPDATE SET plan=excluded.plan", [org, plan]));
+
+  it("reads the effective plan on every allocation and leaves a disk alone when the plan is unavailable", async () => {
+    await running();
+    const request = vi.fn().mockResolvedValue({ sandbox: { id: "bx_child123" } });
+    const compute = new BoatCloudV2Compute({ request }, undefined, undefined, { channel: "alpha", largeMachines: machineSizeByPlan(pool, warn) });
+    const sizes = new CloudMachineSizes(pool, compute, "plan", warn);
+    const check = async (type: string, wake?: string) => {
+      const args = { kind: "workspace", organizationId: org, workspaceId: id, key: randomUUID() } as const;
+      await compute.create({ ...args, name: "machine", env: {} });
+      await compute.fork("bx_source12", { ...args, key: randomUUID(), ttlSeconds: 600 });
+      await compute.resume("bx_source12", 600, await sizes.resumeType(id, org, "sandbox-one"));
+      expect(request.mock.calls.map(([, options]) => options.body.type)).toEqual([type, type, wake]);
+      if (!wake) expect(request.mock.calls[2]![1].body).not.toHaveProperty("type");
+      request.mockClear();
+    };
+    await check("default"); // No plan
+    for (const plan of ["free", "lite", "pro"]) {
+      await assign(plan);
+      await check("default");
+    }
+    for (const plan of ["max", "ultra", "internal"]) {
+      await assign(plan);
+      await check("large", "large");
+    }
+    const stopAtSize = async (cpus: number) => {
+      const { rows } = await withSystemTx(pool, tx => tx.query(
+        "SELECT cloud_awake_cpus(id,'sandbox-one',$2) AS ok FROM cloud_awake_periods WHERE workspace_id=$1 AND ended_at IS NULL", [id, cpus]));
+      expect(rows).toEqual([{ ok: true }]);
+      await store.transition(id, ["running"], "stopping");
+      await store.transition(id, ["stopping"], "stopped");
+    };
+    await assign("max");
+    await stopAtSize(8);
+    await assign("pro");
+    await check("default", "default");
+    expect(await sizes.resumeType(id, org, "another-disk")).toBeUndefined();
+    await store.transition(id, ["stopped"], "starting");
+    await store.acceptWorkerHello(await store.rotateWorkerToken(id), randomUUID());
+    await stopAtSize(4);
+    await assign("max");
+    await check("large", "large");
+    expect(warn).not.toHaveBeenCalled();
+    const unavailable = vi.spyOn(pool, "connect").mockRejectedValue(new Error("unavailable"));
+    try { await check("default"); } finally { unavailable.mockRestore(); }
+    expect(warn).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(["max", "pro"])("counts a minute on eight CPUs as four even when the plan is %s by confirmation", async plan => {
+    await assign("max");
+    await running();
+    const sizes = new CloudMachineSizes(pool, { inspect: async () => ({ name: null, state: "running", cpus: 8 }) }, "plan", warn);
+    const from = new Date(Date.now() - 120_000), until = new Date(from.getTime() + 60_000);
+    await pool.query("UPDATE cloud_awake_periods SET started_at=$2 WHERE workspace_id=$1", [id, from]);
+    await pool.query(`INSERT INTO cloud_first_uses(workspace_id,org_id,first_message_at) VALUES($1,$2,$3)
+      ON CONFLICT(workspace_id) DO UPDATE SET first_message_at=excluded.first_message_at`, [id, org, from]);
+    if (plan !== "max") await assign(plan);
+    await sizes.confirm(id);
+    const usage = await withSystemTx(pool, tx => cloudUsage(tx, org, { from, until }));
+    expect(usage.bySize.get(8)).toEqual({ seconds: 60, cloudMinutes: 4 });
+    expect(usage.cloudMinutes).toBe(4);
   });
 
   it("fills in confirmed CPUs for this start only, without guessing from a request", async () => {

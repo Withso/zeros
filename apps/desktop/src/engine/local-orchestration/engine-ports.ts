@@ -18,14 +18,15 @@ import { existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import type {
   InitializeResponse,
+  LoadSessionResponse,
   QuestionRequest,
   QuestionResponse,
   RequestPermissionRequest,
   RequestPermissionResponse,
 } from "@zeros/protocol/agent-events";
-import { LocalOrchestrationError, type LocalLinkScheme } from "@zeros/protocol/local-orchestration";
+import { LocalOrchestrationError, localModeForLevel, type LocalLinkScheme } from "@zeros/protocol/local-orchestration";
 import { getChat, listChats, updateChatPermissionMode, upsertChat, wasChatDeleted } from "../db/chats";
-import { isHumanStopped } from "../db/local-orchestration";
+import { isHumanStopped, isUnstartedLocalChild } from "../db/local-orchestration";
 import { listProjects, projectForRoot } from "../db/projects";
 import { runGitRead } from "../git/git-exec";
 import { getWorkspaceById } from "../git/state";
@@ -33,6 +34,7 @@ import { listWorkspaces, whenSeedingSettled } from "../git/worktree";
 import { opSettingsResolve } from "../settings/ops";
 import type { TransportClient } from "../transport/types";
 import { createMessage, type CardAnsweredBy, type EngineMessage } from "../types";
+import { chatModeOf } from "./spawn-settings";
 import type { LocalElsewherePort, LocalMessagePresentation, LocalOrchestrationPorts, LocalPendingCardRecord, LocalStartTurnInput, LocalStartTurnOutcome } from "./types";
 
 /** What the engine lends the ports. Everything here is a read of engine
@@ -45,7 +47,7 @@ export interface LocalEngineHost {
   /** The accepted turn on an execution. `ended` once its terminal state was
    * published, even before the engine releases the record. */
   activePrompt(executionId: string): { turnId: string; startedAt: number; cancelled: boolean; ended: boolean } | null;
-  currentModeId(executionId: string): string | null;
+  session(executionId: string): LoadSessionResponse | undefined;
   chatForExecution(executionId: string): string | null;
   activeChatIds?(): string[];
   ownerStopped?(chatId: string): void;
@@ -169,6 +171,18 @@ export interface LocalEnginePorts extends LocalOrchestrationPorts {
   readonly awaitingSetup: ReadonlyMap<string, boolean>;
 }
 
+const POSTURE_OPTION = "zeros.permissionPosture";
+
+function sessionPermissions(session: LoadSessionResponse | undefined) {
+  const options = session?.configOptions;
+  const mode = options?.find(o => o.category === "mode" || o.id === "mode")?.currentValue;
+  const posture = options?.find(o => o.id === POSTURE_OPTION)?.currentValue;
+  return {
+    modeId: mode === undefined ? session?.modes?.currentModeId ?? null : String(mode),
+    ...(posture === undefined ? {} : { permissionPosture: String(posture) }),
+  };
+}
+
 export function createLocalEnginePorts(host: LocalEngineHost): LocalEnginePorts {
   const engineId = randomUUID();
   /** Workspace id → whether create resolved a setup command. */
@@ -183,19 +197,58 @@ export function createLocalEnginePorts(host: LocalEngineHost): LocalEnginePorts 
     throw new LocalOrchestrationError("UNAVAILABLE", failureText(reply));
   };
 
+  const configureChild = async (input: LocalStartTurnInput, executionId: string, receiver: Receiver, firstTurn: boolean) => {
+    const { chatId, agentId } = input;
+    const chat = getChat(chatId);
+    if (!chat || chat.agentId !== agentId) return false;
+    // Opening the tab can expose the provider's default before the requested mode is applied.
+    // A later message derives its env from that live default, so use the worker's saved choice.
+    const saved = firstTurn ? chatModeOf(chat) : null;
+    const modeId = saved ? saved.modeId : input.env.ZEROS_PERMISSION_MODE;
+    const permissionPosture = saved ? (saved.level === "full" ? "bypass" : "ask") : input.permissionPosture;
+    const bound = () => host.executionForChat(chatId)?.executionId === executionId && !host.activePrompt(executionId);
+    const current = () => sessionPermissions(host.session(executionId));
+    const effectiveMode = () => current().modeId ?? localModeForLevel(agentId, "ask");
+    if (!bound() || !modeId || !permissionPosture || saved?.level === null) return false;
+    if (effectiveMode() !== modeId) {
+      await host.dispatchAgent(createMessage({
+        type: "AGENT_SET_MODE", source: "engine", agentId, sessionId: executionId, modeId,
+      }), receiver.client);
+      if (!bound() || effectiveMode() !== modeId) return false;
+    }
+    if (current().permissionPosture !== permissionPosture) {
+      const revision = host.session(executionId)?.configRevision;
+      if (revision === undefined) return false;
+      await host.dispatchAgent(createMessage({
+        type: "AGENT_UPDATE_CONFIG", source: "engine", agentId, sessionId: executionId, executionId,
+        env: {}, option: { configId: POSTURE_OPTION, value: permissionPosture, revision },
+      }), receiver.client);
+    }
+    return bound() && effectiveMode() === modeId && current().permissionPosture === permissionPosture;
+  };
+
+  const readyExecution = async (input: LocalStartTurnInput, executionId: string, created = false) => {
+    if (!input.permissionPosture) return { executionId };
+    const firstTurn = isUnstartedLocalChild(input.chatId);
+    if (!created && !firstTurn) return { executionId };
+    const receiver = new Receiver();
+    if (await configureChild(input, executionId, receiver, firstTurn).catch(() => false)) return { executionId };
+    // A chat-wide close would also retire a replacement opened while the mode change was pending.
+    if (host.executionForChat(input.chatId)?.executionId === executionId && !host.activePrompt(executionId)) {
+      await host.dispatchAgent(createMessage({
+        type: "AGENT_CLOSE_SESSION", source: "engine", agentId: input.agentId, sessionId: executionId, executionId,
+      }), receiver.client);
+    }
+    return { failed: "Could not apply this chat's permissions." };
+  };
+
   /** Bind a live execution to the chat, resuming its provider conversation
    * when it has one, exactly as opening the tab would. */
-  const ensureExecution = async (input: {
-    chatId: string;
-    agentId: string;
-    folder: string;
-    workspaceId?: string;
-    env: Record<string, string>;
-  }): Promise<{ executionId: string } | { superseded: true } | { failed: string; code?: "UNAVAILABLE" | "STALE" | "OUTCOME_UNKNOWN"; failureKind?: string }> => {
+  const ensureExecution = async (input: LocalStartTurnInput): Promise<{ executionId: string } | { superseded: true } | { failed: string; code?: "UNAVAILABLE" | "STALE" | "OUTCOME_UNKNOWN"; failureKind?: string }> => {
     const live = host.executionForChat(input.chatId);
     if (live) {
       if (live.agentId !== input.agentId) return { failed: "That chat's live session belongs to a different agent.", code: "STALE" };
-      return { executionId: live.executionId };
+      return readyExecution(input, live.executionId);
     }
     const chat = getChat(input.chatId);
     if (!chat) return { failed: "That chat no longer exists.", code: "STALE" };
@@ -215,8 +268,8 @@ export function createLocalEnginePorts(host: LocalEngineHost): LocalEnginePorts 
       : createMessage({ type: "AGENT_NEW_SESSION", ...common });
     await host.dispatchAgent(message, receiver.client);
     const reply = receiver.reply(message.id);
-    if (reply?.type === "AGENT_SESSION_CREATED") return { executionId: reply.session.executionId };
-    if (reply?.type === "AGENT_SESSION_LOADED") return { executionId: reply.executionId };
+    if (reply?.type === "AGENT_SESSION_LOADED") return readyExecution(input, reply.executionId);
+    if (reply?.type === "AGENT_SESSION_CREATED") return readyExecution(input, reply.session.executionId, true);
     // The user opened the tab at the same moment and its bind won: use it.
     if (failureKind(reply) === "lifecycle-superseded") return { superseded: true };
     const kind = failureKind(reply);
@@ -299,7 +352,7 @@ export function createLocalEnginePorts(host: LocalEngineHost): LocalEnginePorts 
         executionId: live.executionId,
         agentId: live.agentId,
         activeTurn: prompt && !prompt.ended ? { turnId: prompt.turnId, cancelled: prompt.cancelled, startedAt: prompt.startedAt } : null,
-        modeId: host.currentModeId(live.executionId),
+        ...sessionPermissions(host.session(live.executionId)),
       };
     },
     activeChatIds: () => host.activeChatIds?.() ?? [],
@@ -353,7 +406,8 @@ export function createLocalEnginePorts(host: LocalEngineHost): LocalEnginePorts 
         if (claim && !claim.current()) {
           return { kind: "failed", message: "This chat is no longer shared.", code: "STALE" };
         }
-        if (!claim && isHumanStopped(input.chatId)) {
+        if (input.wanted && !input.wanted()) return { kind: "failed", message: "This is no longer wanted.", code: "STALE" };
+        if (!claim && !input.wanted && isHumanStopped(input.chatId)) {
           return { kind: "failed", message: "The user stopped that chat. It starts again only when the user writes there.", code: "STOPPED_BY_USER" };
         }
         if (getChat(input.chatId)?.archived !== false) {

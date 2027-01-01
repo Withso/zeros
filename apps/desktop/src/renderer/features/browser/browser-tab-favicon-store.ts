@@ -89,6 +89,15 @@ export function publishBrowserTabFavicon(
   return true;
 }
 
+/** The icon of a page of another computer, for its own tab alone: `localhost:5173` is another site on each of them. */
+export function showBrowserTabFavicon(frameName: string, pageUrl: string, icon: string | null): void {
+  const origin = browserTabOrigin(pageUrl), dataUrl = icon && validFaviconDataUrl(icon) ? icon : null;
+  const previous = faviconByFrameName.get(frameName);
+  if (!origin || (previous?.origin === origin && previous.dataUrl === dataUrl)) return;
+  setBounded(faviconByFrameName, frameName, { origin, dataUrl });
+  notifyBrowserTabFavicon(frameName);
+}
+
 export function currentBrowserTabFavicon(
   frameName: string | undefined,
 ): string | null {

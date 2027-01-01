@@ -10,6 +10,8 @@ import {
   truncateChatMessagesFrom, upsertChatMessagesBulk,
 } from "../../db/messages";
 import { CredentialTripwire } from "../credential-tripwire";
+import { startTurn } from "../../db/turns";
+import { settleOrphanRunningTurns } from "../../git/turn-recovery";
 import { StoredChatHistory } from "../stored-history";
 
 const scope = { workspaceId: randomUUID(), nativeWorkspaceId: "ws_123abc-main", bindingGeneration: 1 };
@@ -48,6 +50,21 @@ afterEach(() => {
   closeZerosDb();
   setZerosDbPathForTesting(null);
   rmSync(dir, { recursive: true, force: true });
+});
+
+it("keeps only the host's restart reason on another computer", async () => {
+  const { history } = connect();
+  history.interruption = () => "restart";
+  write(row("prompt", { role: "user" }), row("answer", { turnId: "prompt" }));
+  startTurn({ chatId: localId, turnId: "prompt", workspaceId: null, folder: dir,
+    agentId: "claude", startedAt: 100, summary: null, preSnapshot: null });
+  const { cursor } = tail(history.page(scope, ask, allowed));
+  await settleOrphanRunningTurns(500);
+  expect(history.changes(scope, { chatId, since: cursor }, allowed)).toMatchObject({ rows: [] });
+  expect(getChatMessagesFrom(localId, "prompt")!.rows.at(-1)?.kind).toBe("error_notice");
+  expect(tail(history.page(scope, ask, allowed)).rows).toMatchObject([
+    { msgId: "prompt", message: { interruption: "restart" } }, { msgId: "answer" },
+  ]);
 });
 
 it("opens an existing Local chat, flushes the growing reply, keeps the opening and refuses a foreign page id", () => {

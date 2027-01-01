@@ -112,7 +112,10 @@ export function writeWorkspaceFile(
   const guarded = opts?.expectedContent !== undefined && encoding === undefined;
   const creationMode =
     opts?.expectedContent === null ? opts.creationMode : undefined;
-  const inspect = () => inspectExpectedWorkspaceContent(root, rel, opts!.expectedContent!);
+  // A Local file read can descend into an embedded checkout. Keep the
+  // workspace root and every alias check when comparing that existing file.
+  const inspect = () => inspectExpectedWorkspaceContent(root, rel, opts!.expectedContent!,
+    !remote && typeof opts?.expectedContent === "string");
   let expectedGeneration: string | undefined;
   if (guarded) {
     try {
