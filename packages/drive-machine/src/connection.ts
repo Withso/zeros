@@ -63,10 +63,11 @@ export class Connection {
     drive: string,
     private ticket: string,
     stream: (msg: Reply) => void,
-    closed: (reason: "expired" | "removed" | "replaced" | "offline") => void,
+    closed: (reason: "expired" | "removed" | "replaced" | "offline" | "unavailable") => void,
   ) {
     this.url = new URL("/" + drive, origin);
-    this.socket = new WebSocket(this.url, { headers: this.headers(), handshakeTimeout: 15000, maxPayload: 2_000_000 });
+    // Bun's ws changes the URL object it is given to ws:. Transfers still need the original.
+    this.socket = new WebSocket(this.url.href, { headers: this.headers(), handshakeTimeout: 15000, maxPayload: 2_000_000 });
     const ws = this.socket;
     let heartbeat: NodeJS.Timeout | undefined, deadline: NodeJS.Timeout | undefined;
     ws.on("pong", () => clearTimeout(deadline));
@@ -94,13 +95,17 @@ export class Connection {
               ? "expired"
               : code === 4003 || denied
                 ? "removed"
-                : "offline",
+                : code === 1006 && !answered
+                  ? "offline"
+                  : "unavailable",
         );
       });
     });
-    let denied = false,
+    let answered = false,
+      denied = false,
       expired = false;
     ws.on("error", (error) => {
+      answered = error.message.startsWith("Unexpected server response: ");
       expired = error.message === "Unexpected server response: 401";
       denied = error.message === "Unexpected server response: 403";
     });

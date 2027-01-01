@@ -147,6 +147,9 @@ export class Room extends Real {
   example(name: string) {
     return example(this.ctx.storage.sql, name);
   }
+  exhaustMoves() {
+    this.ctx.storage.sql.exec("INSERT OR REPLACE INTO move_window VALUES(1,?,2000)", Date.now() + 3600000);
+  }
   async stats() {
     return {
       counter: this.store.counter,

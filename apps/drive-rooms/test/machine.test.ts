@@ -74,6 +74,28 @@ async function seed(d: string, ...paths: string[]) {
   return { c, versions };
 }
 
+it("answers a throttled rename immediately and sends the next agent save within two seconds", async () => {
+  const d = "rename-throttle";
+  const { c } = await seed(d, "old/note");
+  const m = await open(d, "desktop-mac");
+  const room = h.inspect(d);
+  await room.exhaustMoves();
+  const move = { folder: true as const, path: "old", name: "new", saveId: crypto.randomUUID() };
+  const start = performance.now();
+  expect(await m.rename(d, move)).toMatchObject({ result: "refused", code: "slow" });
+  expect(performance.now() - start).toBeLessThan(1000);
+  expect(m.pending).toBe(0);
+  const sent = performance.now();
+  writeFileSync(join(root(d, "desktop-mac"), "agent"), "after the refusal");
+  await m.scan();
+  await expect.poll(async () => (await room.stats()).counter, { interval: 25, timeout: 2000 }).toBe(2);
+  expect(performance.now() - sent).toBeLessThan(2000);
+  await room.setTime(Date.now() + 3600001);
+  expect(await m.rename(d, move)).toMatchObject({ result: "same" });
+  await expect.poll(() => read(join(root(d, "desktop-mac"), "new/note"))).toBe("initial");
+  c.close();
+}, 10000);
+
 it.each([false, true])("cleans only folders vacated by a remote delete (concurrent writer %s)", async (writer) => {
   const io = await import("@zeros/drive-machine/folder-io");
   const d = writer ? "writing" : "vacated",
@@ -547,6 +569,205 @@ it("removes the old copy when several remote renames arrive together", async () 
   await expect.poll(() => read(join(folder, "new"))).toBe("initial");
   await expect.poll(() => existsSync(join(folder, "old"))).toBe(false);
   expect(m.list(d).map((x) => x.path)).toEqual(["new"]);
+  c.close();
+});
+
+it("fetches a large file only into the workspace that asked for it", async () => {
+  const d = "one-copy",
+    a = await open(d, "source");
+  const bytes = Buffer.alloc(1_000_001, 65);
+  writeFileSync(join(root(d, "source"), "video"), bytes);
+  await expect.poll(() => a.list(d).length, { timeout: 8000 }).toBe(1);
+  const m = new DriveMachine({
+    directory: join(dir, d, "state"),
+    origin: await h.url(),
+    ticket: ticket(d, "reader"),
+    folders: ["left", "right"].map((key) => ({ drive: d, key, root: root(d, key) })),
+  });
+  machines.push(m);
+  await m.start();
+  await m.fetch(d, "video", "right");
+  expect(readFileSync(join(root(d, "right"), "video")).equals(bytes)).toBe(true);
+  expect(existsSync(join(root(d, "left"), "video"))).toBe(false);
+});
+
+it("puts the starting turn first and keeps each folder's copy proof independent", async () => {
+  const io = await import("@zeros/drive-machine/folder-io");
+  const d = "priority",
+    { c } = await seed(d, "one", "two", "three");
+  const m = new DriveMachine({
+    directory: join(dir, d, "state"),
+    origin: await h.url(),
+    ticket: ticket(d, "reader"),
+    folders: ["first", "second", "turn"].map((key) => ({ drive: d, key, root: root(d, key) })),
+  });
+  machines.push(m);
+  const writes: string[] = [];
+  const publish = io.publish;
+  const spy = vi.spyOn(io, "publish").mockImplementation(async (...args) => {
+    if (!args[1].startsWith(".")) writes.push(args[0]);
+    return publish(...args);
+  });
+  try {
+    m.prioritize(d, "turn");
+    await m.start();
+    await m.drain(AbortSignal.timeout(8000));
+    expect(writes.slice(0, 3)).toEqual(Array(3).fill(root(d, "turn")));
+    expect(new Set(["first", "second", "turn"].map((id) => statSync(join(root(d, id), "one")).ino)).size).toBe(3);
+  } finally {
+    spy.mockRestore();
+    c.close();
+  }
+});
+
+it("lets independent first copies through while one write stalls and preserves a competing local file", async () => {
+  const io = await import("@zeros/drive-machine/folder-io");
+  const d = "turn-start",
+    dirName = root(d, "turn");
+  const { c } = await seed(d, "one", "two", "three");
+  const machine = new DriveMachine({
+    directory: join(dir, d, "state"),
+    origin: await h.url(),
+    ticket: ticket(d, "reader"),
+    folders: [{ drive: d, key: "turn", root: dirName }],
+  });
+  machines.push(machine);
+  const publish = io.publish;
+  let release!: () => void,
+    held = "";
+  const blocked = new Promise<void>((done) => {
+    release = done;
+  });
+  const spy = vi.spyOn(io, "publish").mockImplementation(async (...args) => {
+    if (!held && !args[1].startsWith(".")) {
+      held = args[1];
+      await blocked;
+    }
+    return publish(...args);
+  });
+  try {
+    machine.prioritize(d, "turn");
+    await machine.start();
+    await expect
+      .poll(() => ["one", "two", "three"].filter((n) => read(join(dirName, n)) === "initial").length, { timeout: 1500 })
+      .toBe(2);
+    writeFileSync(join(dirName, held), "mine");
+    release();
+    await machine.drain(AbortSignal.timeout(7000));
+    expect(read(join(dirName, held))).toBe("mine");
+  } finally {
+    release();
+    spy.mockRestore();
+    c.close();
+  }
+}, 12000);
+
+it("takes newest files first in Finder, shares the Mac limit, and never infers deletion from the rest", async () => {
+  const { FinderSpace } = await import("@zeros/drive-machine");
+  const a = "newest",
+    b = "also",
+    c = "low";
+  const seeds = await Promise.all([seed(a, "a", "b", "c"), seed(b, "d", "e", "f"), seed(c, "g")]);
+  let free = 11e9;
+  const finder = new FinderSpace({ perDrive: 14, total: 21, available: () => free });
+  const openFinder = async (d: string) => {
+    const m = new DriveMachine({
+      directory: join(dir, d, "s"),
+      origin: await h.url(),
+      ticket: ticket(d, "reader"),
+      folders: [{ drive: d, key: "finder", root: root(d, "finder"), finder }],
+    });
+    machines.push(m);
+    await m.start();
+    await m.drain(AbortSignal.timeout(8000));
+    return m;
+  };
+  const aMac = await openFinder(a);
+  expect(read(join(root(a, "finder"), "c"))).toBe("initial");
+  expect(read(join(root(a, "finder"), "b"))).toBe("initial");
+  expect(read(join(root(a, "finder"), "a"))).toBeUndefined();
+  const bMac = await openFinder(b);
+  expect(read(join(root(b, "finder"), "f"))).toBe("initial");
+  expect(read(join(root(b, "finder"), "e"))).toBeUndefined();
+  expect(bMac.list(b)).toHaveLength(3);
+  expect(aMac.pending + bMac.pending).toBe(0);
+  await aMac.fetch(a, "a", "finder");
+  await aMac.drain(AbortSignal.timeout(8000));
+  expect(read(join(root(a, "finder"), "a"))).toBe("initial");
+  expect(read(join(root(a, "finder"), "b"))).toBe("initial");
+  free = 9_999_999_999;
+  const other = new FinderSpace({ available: () => free });
+  const low = new DriveMachine({
+    directory: join(dir, c, "s"),
+    origin: await h.url(),
+    ticket: ticket(c, "reader"),
+    folders: [{ drive: c, root: root(c, "finder"), finder: other }],
+  });
+  machines.push(low);
+  await low.start();
+  await low.drain(AbortSignal.timeout(8000));
+  expect(read(join(root(c, "finder"), "g"))).toBeUndefined();
+  expect(low.pending).toBe(0);
+  for (const { c } of seeds) c.close();
+});
+
+it("keeps an evicted Finder video out after restart without deleting it from the room", async () => {
+  const { FinderSpace } = await import("@zeros/drive-machine");
+  const drive = "finder-video",
+    a = await open(drive, "source"),
+    folder = root(drive, "finder");
+  const data = Buffer.alloc(1_000_001, 65);
+  writeFileSync(join(root(drive, "source"), "video"), data);
+  await expect.poll(() => a.list(drive).length, { timeout: 8000 }).toBe(1);
+  const reader = async () => {
+    const m = new DriveMachine({
+      directory: join(dir, drive, "state"),
+      origin: await h.url(),
+      ticket: ticket(drive, "finder"),
+      folders: [{ drive, key: "finder", root: folder, finder: new FinderSpace({ available: () => 15e9 }) }],
+    });
+    machines.push(m);
+    await m.start();
+    return m;
+  };
+  const first = await reader();
+  await expect.poll(() => existsSync(join(folder, "video")), { timeout: 5000 }).toBe(true);
+  rmSync(join(folder, "video"));
+  await first.drain(AbortSignal.timeout(5000));
+  await first.stop();
+  const next = await reader();
+  await next.drain(AbortSignal.timeout(5000));
+  expect(existsSync(join(folder, "video"))).toBe(false);
+  expect(next.list(drive)).toHaveLength(1);
+  expect(next.pending).toBe(0);
+  await next.fetch(drive, "video", "finder");
+  expect(readFileSync(join(folder, "video")).equals(data)).toBe(true);
+});
+
+it("starts from an existing list without a ticket and sends the offline edit only after renewal", async () => {
+  const drive = "offline-mac",
+    { c } = await seed(drive, "note"),
+    folder = root(drive, "mac");
+  const original = await open(drive, "mac");
+  await expect.poll(() => read(join(folder, "note"))).toBe("initial");
+  await original.stop();
+  const offline = new DriveMachine({
+    directory: join(dir, drive, "mac", "state"),
+    origin: await h.url(),
+    ticket: "",
+    keepOffline: true,
+    folders: [{ drive, root: folder }],
+  });
+  machines.push(offline);
+  await offline.start();
+  writeFileSync(join(folder, "note"), "offline");
+  const status = () => offline.command(drive, ["drive", "status"], { workspace: folder });
+  await expect.poll(status, { timeout: 3000 }).toMatchObject({ pending: 1 });
+  expect((await h.inspect(drive).stats()).counter).toBe(1);
+  await offline.renew(ticket(drive, "mac"));
+  await expect.poll(status, { timeout: 5000 }).toMatchObject({ pending: 0 });
+  c.send("read", { path: "note" });
+  expect((await c.next("read")).text).toBe("offline");
   c.close();
 });
 

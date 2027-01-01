@@ -89,6 +89,7 @@ export class CloudDrive {
   private since?: number;
   private refusals = 0;
   private nextRequest = 0;
+  private serverDelay = 0;
   private refreshNeeded = false;
   private primaryRemoved = false;
   constructor(
@@ -111,7 +112,13 @@ export class CloudDrive {
     this.nextRequest = performance.now() + 30000;
     this.refreshNeeded = false;
     this.refreshing = this.open()
-      .catch(() => this.schedule(30000))
+      .catch((error: unknown) => {
+        const status = z.object({ status: z.number() }).safeParse(error).data?.status;
+        const busy = status === 429 || (status !== undefined && status >= 500);
+        this.serverDelay = busy ? Math.min(600000, this.serverDelay * 2 || 60000) : 0;
+        this.nextRequest = performance.now() + (this.serverDelay || 60000);
+        this.schedule(0);
+      })
       .finally(() => {
         this.refreshing = undefined;
         if (this.refreshNeeded) this.schedule(0);
@@ -127,6 +134,7 @@ export class CloudDrive {
     const { binding, scope } = this;
     const raw = await this.issue(binding, this.controller.signal);
     if (this.ended) return;
+    this.serverDelay = 0;
     const refused =
       raw === null
         ? 403
@@ -162,8 +170,11 @@ export class CloudDrive {
       await this.disconnect();
       if (this.ended) return;
     }
-    if (this.machine) await this.machine.renew(ticket);
-    else {
+    if (this.machine) {
+      this.primaryRemoved = false;
+      this.personal = binding.private ? drives.find((d) => d.kind === "private")?.id : undefined;
+      await this.machine.renew(ticket);
+    } else {
       await exclude(scope, binding.private ? [".context/drive", ".context/drive-private"] : [".context/drive"]);
       if (this.ended) return;
       const directory = join(dirname(this.directory), "drive", scope.workspace.id);
@@ -185,7 +196,7 @@ export class CloudDrive {
         origin,
         ticket,
         folders,
-        report: (id, reason) => {
+        report: (id, reason, retryMs) => {
           if (this.ended || this.machine !== machine) return;
           if (reason === "replaced") {
             this.ended = true;
@@ -196,7 +207,14 @@ export class CloudDrive {
             // this ticket can still be live until the next issuance.
             if (id === this.primary) this.primaryRemoved = true;
             if (id === this.personal) this.personal = undefined;
-            this.identity = undefined;
+            // A removed replica is stopped. An expired one keeps its
+            // journal and retry history and can accept the next ticket.
+            if (reason === "removed") this.identity = undefined;
+            else if (retryMs === 0) {
+              // Sleep can leave the monotonic startup guard in the future.
+              if (this.refreshing) return;
+              if (!this.serverDelay) this.nextRequest = 0;
+            } else this.nextRequest = Math.max(this.nextRequest, performance.now() + (retryMs ?? 0));
             this.refreshNeeded = true;
             this.schedule(0);
           } else this.log?.("[drive] " + reason);
