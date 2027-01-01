@@ -11,7 +11,9 @@ import worker from "../src/index";
 // Local-only timing and fault injection at the Worker boundary.
 export default {
   async fetch(request: Request, env: Parameters<typeof worker.fetch>[1]) {
-    if (!new URL(request.url).pathname.endsWith("/texts")) return worker.fetch(request, env);
+    const path = new URL(request.url).pathname;
+    if (!path.endsWith("/texts") && !(path.includes("/content/") && request.headers.get("X-Test-Get") === "fail"))
+      return worker.fetch(request, env);
     let gets = 0;
     const mode = request.headers.get("X-Test-Get");
     const bucket = env.FILES!;
