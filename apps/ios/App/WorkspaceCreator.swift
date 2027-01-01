@@ -33,6 +33,7 @@ nonisolated enum CreateFailure: Equatable {
 
     private static func refusal(_ code: String) -> LocalizedStringKey {
         switch code {
+        case "cloud_computer_changed": return "The Cloud Computer changed. Try again."
         case "cloud_computer_build_required", "cloud_computer_rebuild_required":
             return "Build the Cloud Computer in Zeros on your Mac first."
         case "cloud_computer_preparing": return "The Cloud Computer is preparing. Try again in a minute."
@@ -41,7 +42,7 @@ nonisolated enum CreateFailure: Equatable {
         case "repository_branch_not_found": return "That branch no longer exists. Pick another."
         case "repository_branch_required": return "Pick a branch for this repository."
         default:
-            if code.hasPrefix("github_") || code == "cloud_source_review_required" {
+            if code.hasPrefix("github_") || code == "cloud_source_review_required" || code == "cloud_source_access_denied" {
                 return "Cloud’s GitHub connection can’t reach this repository. Check it in Zeros on your Mac."
             }
             return "Couldn’t create the workspace."
@@ -67,6 +68,7 @@ nonisolated struct PendingWorkspace: Sendable, Equatable {
     let agentName: String?
     let agent: AgentChoice?
     var project: CloudProject?
+    var starts: [NewSessionStartSelection] = []
     var checking = false
     var messages: [PendingMessage] = []
     /// A try is on its way.
@@ -84,6 +86,18 @@ final class WorkspaceDraft: AttachmentComposer {
     let projects: NewSessionProjects
     private(set) var repository: RepositoryChoice?
     private var repositoryID: String?
+    var draftOwner: OrganizationKey? { owner }
+    private(set) var start: NewSessionStart?
+    private var otherStarts: [NewSessionStart] = []
+
+    func pickStart(_ next: NewSessionStart, in scope: OrganizationStores) {
+        guard valid, pending == nil, scope.newWorkspace === self, scope.canStartWorkspace,
+              projects.rows == nil, let repository, next.scope == repository.startScope(scope.key) else { return }
+        if start?.missingBranch != nil { failure = nil }
+        start = next
+        branch = next.pullNumber == nil ? next.branch : nil
+    }
+
     var legacyName: String? { repositoryID }
     private(set) var legacyProjectID: String?
     var branch: String? { didSet { changed() } }
@@ -135,7 +149,7 @@ final class WorkspaceDraft: AttachmentComposer {
     /// Such a session isn't listed anywhere until a message creates it, so each keeps a way back here until the server
     /// lists it or nothing waits there: its composer is empty and the server took every message saved there. Their
     /// stores are held, so the composer you come back to is the one you left.
-    private(set) var unsent: [(chat: ChatCacheKey, store: ChatStore)] = []
+    private(set) var unsent: [(chat: ChatCacheKey, store: ChatStore, closedPull: Int?)] = []
     /// The session the New workspace screen gave its place to: its way back shows once that screen shows again, not
     /// while it gives way.
     private var opening: ChatCacheKey?
@@ -153,6 +167,69 @@ final class WorkspaceDraft: AttachmentComposer {
     private var restored = false
     private var receipt: NewSessionProjectReceipt?
     private var originals: [PendingMessage] = []
+    private(set) var pullUnconfirmed = false
+    var confirmedWorkspace: Bool { receipt?.workspace != nil }
+    var canCheckPullDraft: Bool { confirmedWorkspace && interrupted?.sourceBranch != nil }
+    var targetIssue: NewSessionStartSelection? {
+        guard let issue = receipt?.targetIssue,
+              let observed = receipt?.targets?[issue.scope.repository]?.observed else { return receipt?.targetIssue }
+        return .init(start: issue.start.merging(into: observed), defaultBranch: issue.defaultBranch)
+    }
+
+    func startNotice(in store: WorkspaceStore) -> NewSessionStartNotice? {
+        guard valid, store.owner == owner, !storageProblem, failure != .notSaved else { return nil }
+        if let receipt {
+            let number = receipt.starts?.first?.start.pullNumber
+            if let number, pullUnconfirmed { return .unchecked(number) }
+            if let number, receipt.keepingDraft == true, receipt.workspace != nil { return .kept(number) }
+            if let issue = receipt.targetIssue {
+                return .target((receipt.starts?.count ?? 0) > 1 ? issue.scope.repository.repositoryName : nil)
+            }
+            if let number, correctionSource == nil { return .unchecked(number) }
+            return nil
+        }
+        if let number = unsent.last(where: { $0.chat != opening && Self.shows($0.store) })?.closedPull {
+            return .kept(number)
+        }
+        guard selections.count == 1, let item = selections.first, let number = item.start.pullNumber,
+              item.start.missingBranch == nil, let lists = store.starts[item.scope] else { return nil }
+        if lists.denied || lists.pulls.missed { return .unchecked(number) }
+        guard let pulls = lists.pulls.value, !lists.pulls.loading,
+              item.start.plan(in: item.scope, allowPullRequests: true, pulls: pulls) == nil else { return nil }
+        return pulls.confirmsAbsence(of: number) ? .closed(number) : .unchecked(number)
+    }
+
+    /// Open is never a create retry. The durable no-send decision must precede the tap.
+    func openKeptPull(in scope: OrganizationStores) async -> ChatCacheKey? {
+        guard valid, scope.newWorkspace === self, scope.canStartWorkspace, pending == nil,
+              case .kept = startNotice(in: scope.workspaces) else { return nil }
+        if let receipt {
+            guard receipt.keepingDraft == true, let workspace = receipt.workspace,
+                  receipt.intent.request?.sourceBranch != nil, checkReceipt(in: scope),
+                  let chat = await attempt?.value, valid, chat.workspace == workspace,
+                  scope.mayWrite(in: workspace), openUnsent(in: scope) == chat else { return nil }
+            return chat
+        }
+        guard let kept = unsent.last(where: { $0.chat != opening && Self.shows($0.store) }),
+              kept.closedPull != nil, scope.mayWrite(in: kept.chat.workspace),
+              scope.chats.store(for: kept.chat) === kept.store else { return nil }
+        return kept.chat
+    }
+
+    func replaceTarget(_ pick: NewSessionStart, in scope: OrganizationStores) {
+        guard valid, scope.newWorkspace === self, scope.canStartWorkspace, pending == nil,
+              pick.scope == targetIssue?.scope, let next = pick.destination, pick.scope.accepts(next),
+              next != receipt?.intent.request?.sourceBranch else { return }
+        if let old = receipt?.targets?[pick.scope.repository] {
+            guard let corrected = old.corrected(to: next) else { return }
+            receipt?.targets?[pick.scope.repository] = corrected
+        }
+        if receipt?.replacements == nil { receipt?.replacements = [:] }
+        receipt?.replacements?[pick.scope.repository] = next
+        receipt?.targetIssue = nil
+        changed()
+    }
+
     var interrupted: CloudWorkspaceCreateRequest? { receipt?.intent.request }
     var interruptedName: String {
         if let name = receipt?.project?.name { return name }
@@ -215,6 +292,8 @@ final class WorkspaceDraft: AttachmentComposer {
             }
             repositoryID = saved.repository
             legacyProjectID = saved.legacyProjectID
+            start = saved.start
+            otherStarts = saved.otherStarts ?? []
             branch = saved.branch
             picked = saved.choice
             attachments = []
@@ -253,7 +332,7 @@ final class WorkspaceDraft: AttachmentComposer {
         guard valid, !applying, let persistence else { return }
         let content = parts()
         let snapshot = NewSessionSnapshot(text: content.tail, attachments: content.files + arriving, repository: repositoryID,
-                                          branch: branch, choice: picked,
+                                          branch: branch, start: start, otherStarts: otherStarts, choice: picked,
                                           waiting: transferring + (pending?.messages ?? []) + content.messages,
                                           destination: destination, receipt: destination == nil ? nil : intent.key,
                                           completedReceipt: completedReceipt, legacyProjectID: legacyProjectID, attempt: receipt)
@@ -268,8 +347,14 @@ final class WorkspaceDraft: AttachmentComposer {
             return
         }
         if let current = rows.first(where: { $0.id.caseInsensitiveCompare(repositoryID ?? "") == .orderedSame }) {
+            if let owner, let start, start.scope != current.startScope(owner) {
+                repository = nil
+                return
+            }
             repository = current
             legacyProjectID = current.projectId ?? legacyProjectID
+        } else if start != nil || branch != nil {
+            repository = nil
         } else if rows.count == 1 {
             choose(rows[0])
         } else {
@@ -298,8 +383,15 @@ final class WorkspaceDraft: AttachmentComposer {
 
     func choose(_ choice: RepositoryChoice) {
         guard valid else { return }
-        if repositoryID != choice.id {
-            branch = nil
+        if let owner, repositoryID != choice.id || (start != nil && start?.scope != choice.startScope(owner)) {
+            if let start {
+                otherStarts.removeAll { $0.scope == start.scope }
+                otherStarts.append(start)
+            }
+            start = otherStarts.first { $0.scope == choice.startScope(owner) }
+            otherStarts.removeAll { $0.scope == choice.startScope(owner) }
+            branch = start?.pullNumber == nil ? start?.branch : nil
+            if failure == .refused("repository_branch_not_found") { failure = nil }
         }
         repositoryID = choice.id
         legacyProjectID = choice.projectId
@@ -330,13 +422,15 @@ final class WorkspaceDraft: AttachmentComposer {
         guard let receipt, !originals.isEmpty, returned == originals,
               text == originals.map(\.text).filter({ !$0.isEmpty }).joined(separator: "\n\n"),
               attachments.map(\.id) == originals.flatMap({ $0.attachments.map(\.id) }) else { return false }
+        if let starts = receipt.starts { return starts == selections }
         if let project = projects.request { return project == receipt.intent.request }
         guard let request = receipt.intent.request, request.projectId == nil, let repository else { return false }
         return repository.repository.caseInsensitiveCompare(request.repository) == .orderedSame && branch == request.baseBranch
     }
 
     func canResumeCorrection(in store: WorkspaceStore) -> Bool {
-        guard !storageProblem, showingOriginal, let (options, choice) = correction(in: store),
+        guard !storageProblem, showingOriginal, targetIssue == nil, !pullUnconfirmed, receipt?.keepingDraft != true,
+              let (options, choice) = correction(in: store),
               let picked, options.requested(picked, keeping: nil) == choice else { return false }
         return options.missing(agent: choice.agent, model: choice.model) == nil
     }
@@ -367,15 +461,10 @@ final class WorkspaceDraft: AttachmentComposer {
             guard canResumeCorrection(in: scope.workspaces) else { return false }
             return checkReceipt(in: scope)
         }
-        let request: CloudWorkspaceCreateRequest
-        if let project = projects.request {
-            request = project
-        } else if projects.rows == nil, let repository {
-            request = CloudWorkspaceCreateRequest(organizationId: scope.key.organizationID, repository: repository.repository,
-                                                   baseBranch: branch)
-        } else { return false }
+        guard let request = startRequest(in: scope.workspaces, verify: false) else { return false }
         if let interrupted {
-            guard interrupted == request, parts().tail.isEmpty, parts().files.isEmpty, !originals.isEmpty,
+            guard interrupted == request, receipt?.starts == nil || receipt?.starts == selections,
+                  parts().tail.isEmpty, parts().files.isEmpty, !originals.isEmpty,
                   picked == receipt?.choice else { return false }
             return checkReceipt(in: scope)
         }
@@ -392,10 +481,10 @@ final class WorkspaceDraft: AttachmentComposer {
             guard options.missing(agent: choice.agent, model: choice.model) == nil else { return false }
             picked = choice
         }
-        let from = request.baseBranch ?? projects.selected?.repositories.first?.defaultBranch ?? repository?.defaultBranch
+        let from = request.sourceBranch ?? request.baseBranch ?? projects.selected?.repositories.first?.defaultBranch ?? repository?.defaultBranch
         pending = PendingWorkspace(round: rounds, request: request, branch: from,
                                    agentName: agentName, agent: agentChoice(in: scope.workspaces)?.choice ?? picked,
-                                   project: projects.selected)
+                                   project: projects.selected, starts: selections)
         enqueue()
         retry(in: scope)
         return true
@@ -406,8 +495,10 @@ final class WorkspaceDraft: AttachmentComposer {
     private func checkReceipt(in scope: OrganizationStores) -> Bool {
         guard let receipt, let request = receipt.intent.request, request.isValid,
               request.organizationId == scope.key.organizationID, receipt.intent == intent, intent.key != nil,
+              receipt.workspace.map({ scope.key.workspace($0.workspaceID) == $0 }) ?? true,
               !storageProblem else { return false }
-        if let (options, choice) = correction(in: scope.workspaces),
+        // Keeping a closed pull's prompt as a local draft does not require an available model.
+        if !canCheckPullDraft, let (options, choice) = correction(in: scope.workspaces),
            options.missing(agent: choice.agent, model: choice.model) != nil { return false }
         let later = parts()
         applying = true
@@ -418,7 +509,7 @@ final class WorkspaceDraft: AttachmentComposer {
         rounds += 1
         pending = PendingWorkspace(round: rounds, request: request, branch: receipt.branch,
                                    agentName: receipt.agentName, agent: receipt.choice, project: receipt.project,
-                                   checking: true, messages: originals)
+                                   starts: receipt.starts ?? [], checking: true, messages: originals)
         applying = false
         changed()
         retry(in: scope)
@@ -544,6 +635,149 @@ final class WorkspaceDraft: AttachmentComposer {
         }
     }
 
+    /// Save the completion marker with the returned messages, or after a verified copy to
+    /// the session. A cold launch then ignores even a create journal whose cleanup was interrupted.
+    private func finishConfirmedReceipt(copied: Bool = false) async -> Bool {
+        guard let key = intent.key, receipt?.intent.key == key, let messages = pending?.messages else { return false }
+        let previous = completedReceipt
+        completedReceipt = key
+        destination = nil
+        if copied { pending?.messages = [] }
+        changed()
+        await settled()
+        guard valid else { return false }
+        guard !storageProblem else {
+            completedReceipt = previous
+            pending?.messages = messages
+            refuseHandoff(scopeDenied: false)
+            failure = .notSaved
+            return false
+        }
+        await clearReceipt()
+        return valid
+    }
+
+    /// Only an explicit source rejection can release a create for editing. An incomplete list,
+    /// a changed directory or a repository-access error cannot establish that the branch is gone.
+    private func rejectBranch(repository slug: String?, name: String?, in scope: OrganizationStores) async -> Bool {
+        guard let choices = receipt?.starts, let item = choices.first(where: {
+            if let slug { return $0.scope.repository.caseInsensitiveCompare(slug) == .orderedSame }
+            return choices.count == 1
+        }), let missing = name ?? item.start.branch ?? item.defaultBranch, item.scope.accepts(missing) else { return false }
+        let rejected = item.start.rejected(missing)
+        let expected = item.start.branch ?? item.defaultBranch ?? receipt?.intent.request?.baseBranch
+        guard expected == nil || expected == missing else { return false }
+        if let source = receipt?.project, selections.contains(item) {
+            projects.pickStart(rejected, in: source)
+        } else if receipt?.project == nil, repository?.startScope(scope.key) == item.scope, selections.contains(item) {
+            start = rejected
+        }
+        guard await finishConfirmedReceipt() else { return true }
+        failure = .refused("repository_branch_not_found")
+        refuseHandoff(scopeDenied: false)
+        return true
+    }
+
+    private func sourceReady(_ workspace: ChatCacheKey.Workspace, in scope: OrganizationStores) async -> Bool {
+        let end = ContinuousClock.now + .seconds(90)
+        while valid, scope.canStartWorkspace, let row = scope.workspaces.document(workspace) {
+            guard receipt?.workspace == workspace, row.id == workspace.workspaceID,
+                  row.organizationId == workspace.organizationID, row.creatorUserId == workspace.account.accountID,
+                  let request = receipt?.intent.request,
+                  row.repository.caseInsensitiveCompare(request.repository) == .orderedSame else { break }
+            // Only creating rows can resolve a pending source. A failed pending row never
+            // reached a VM, including when the source check itself ended in an access denial.
+            if row.state == .known(.failed), row.sourcePending == true {
+                let code = row.errorCode ?? "cloud_unavailable"
+                if code == "repository_branch_not_found",
+                   await rejectBranch(repository: row.repository, name: row.sourceExisting == true ? row.branch : row.baseBranch,
+                                      in: scope) { return false }
+                guard await finishConfirmedReceipt() else { return false }
+                failure = .refused(code)
+                refuseHandoff(scopeDenied: false)
+                return false
+            }
+            if row.sourcePending != true {
+                if scope.mayWrite(in: workspace) { return true }
+                break
+            }
+            guard row.state == .known(.creating), ContinuousClock.now < end,
+                  (try? await Task.sleep(for: .seconds(1))) != nil, valid else { break }
+            await scope.workspaces.refresh(workspace)
+        }
+        if valid { refuseHandoff(scopeDenied: false) }
+        return false
+    }
+
+    /// Check again found the original workspace but no matching open pull. Keep a local
+    /// draft there without posting, waking the worker or changing its checkout.
+    private func keepPullDraft(in scope: OrganizationStores, workspace: ChatCacheKey.Workspace,
+                               request: CloudWorkspaceCreateRequest, key: String) async -> ChatCacheKey? {
+        func authorized() -> Bool {
+            guard valid, !Task.isCancelled, scope.newWorkspace === self, scope.canStartWorkspace,
+                  receipt?.intent.key == key, receipt?.workspace == workspace, scope.mayWrite(in: workspace),
+                  let row = scope.workspaces.document(workspace) else { return false }
+            return row.creatorUserId == workspace.account.accountID && row.organizationId == workspace.organizationID
+                && row.id == workspace.workspaceID && row.repository.caseInsensitiveCompare(request.repository) == .orderedSame
+                && (row.projectId == nil || row.projectId == request.projectId) && row.sourceExisting != false
+                && row.state != .known(.deleted) && row.state != .known(.deleting)
+        }
+        guard let row = await scope.workspaces.creationDetail(workspace), authorized() else {
+            if valid { pullUnconfirmed = true; refuseHandoff(scopeDenied: false) }
+            return nil
+        }
+        if row.sourcePending == true {
+            guard await sourceReady(workspace, in: scope) else { return nil }
+        }
+        guard authorized(), let messages = pending?.messages, !messages.isEmpty else {
+            if valid { refuseHandoff(scopeDenied: false) }
+            return nil
+        }
+        guard let chat = scope.workspaces.pullSession(in: workspace, reserved: receipt?.sessionID),
+              let store = scope.chats.store(for: chat) else {
+            refuseHandoff(scopeDenied: false)
+            return nil
+        }
+        // Persist the destination and the no-send decision before writing any tiles. An
+        // interrupted copy must resume here, even if the pull is subsequently reopened.
+        receipt?.sessionID = chat.chatID
+        receipt?.keepingDraft = true
+        pending?.made = true
+        await settled()
+        let composer = store.composer
+        let words = ComposerText(messages.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n"))
+        let files = messages.flatMap(\.attachments)
+        do {
+            guard authorized(), !storageProblem else { throw SendError.notSaved }
+            await composer.load()
+            for file in files {
+                guard authorized() else { throw SendError.notSaved }
+                if !composer.items.contains(where: { $0.id == file.id && $0.file == file.id }) {
+                    await composer.bring(file)
+                }
+            }
+            guard authorized() else { throw SendError.notSaved }
+            composer.returnWords(words)
+            let tiles = files.map { DraftAttachment(id: $0.id, name: $0.name, state: .ready($0)) }
+            try await verifyDraft(composer, tiles: tiles)
+            for file in files { _ = try await composer.files.open(file.id, in: chat) }
+            guard authorized(), composer.text.behind(words) != nil else { throw SendError.notSaved }
+        } catch {
+            if valid {
+                refuseHandoff(scopeDenied: false)
+                failure = .notSaved
+            }
+            return nil
+        }
+        let number = receipt?.starts?.first?.start.pullNumber
+        guard await finishConfirmedReceipt(copied: true) else { return nil }
+        keepWayBack(to: chat, store: store, closedPull: number)
+        if pendingShown, scope.mayWrite(in: workspace) { opened = chat }
+        pending?.running = false
+        if !pendingShown { pending = nil }
+        return chat
+    }
+
     /// Creates the workspace, starts a session in it and hands the waiting messages to that session's own durable
     /// queue, in order. Returns that session.
     private func run(_ request: CloudWorkspaceCreateRequest, round: Int, in scope: OrganizationStores) async -> ChatCacheKey? {
@@ -590,10 +824,16 @@ final class WorkspaceDraft: AttachmentComposer {
             return nil
         }
         let fresh = intent.key == nil
+        pullUnconfirmed = false
+        if fresh, request.sourceBranch != nil, pending?.starts != selections {
+            refuseHandoff(scopeDenied: false)
+            return nil
+        }
         let key = intent.key(for: request) { uuid().uuidString.lowercased() }
-        if !checking, let pending {
+        if fresh, !checking, let pending {
             receipt = NewSessionProjectReceipt(intent, project: source, branch: pending.branch,
                                                agentName: pending.agentName, choice: pending.agent)
+            receipt?.starts = pending.starts
             changed()
             await settled()
             guard valid else { return nil }
@@ -611,18 +851,46 @@ final class WorkspaceDraft: AttachmentComposer {
             }
         }
         guard valid else { return nil }
+        let confirmation = await scope.workspaces.starts.confirmation(request, starts: receipt?.starts ?? [])
+        guard valid else { return nil }
+        if receipt?.keepingDraft == true {
+            guard !fresh, let workspace = receipt?.workspace, request.sourceBranch != nil,
+                  confirmation != .unavailable else {
+                pullUnconfirmed = true
+                refuseHandoff(scopeDenied: false)
+                return nil
+            }
+            return await keepPullDraft(in: scope, workspace: workspace, request: request, key: key)
+        }
+        guard confirmation == .confirmed else {
+            if confirmation == .absent, receipt?.workspace != nil {
+                receipt?.keepingDraft = true
+            } else {
+                pullUnconfirmed = true
+            }
+            if fresh { await clearReceipt() }
+            refuseHandoff(scopeDenied: false)
+            return nil
+        }
+        guard valid, receipt?.intent.key == key else { return nil }
         guard scope.canStartWorkspace, checking || (projects.permits(request, source: source) && projects.permits(pending?.agent)) else {
             if fresh { await clearReceipt() }
             refuseHandoff(scopeDenied: !scope.canStartWorkspace)
             return nil
         }
-        let workspace: ChatCacheKey.Workspace
+        let created: CloudWorkspaceDocument
         do {
-            workspace = try await scope.workspaces.create(request, key: key)
+            created = try await scope.workspaces.create(request, key: key)
         } catch let refusal as CloudRefusal {
             guard valid else { return nil }
             if let source, request.projectId == source.id { projects.refused(refusal, for: source) }
-            if fresh, ["repository_branch_not_found", "repository_branch_required", "invalid_request",
+            if refusal.status == 403 || (refusal.status == 404 && refusal.code == "github_repository_unavailable") {
+                scope.workspaces.starts.deny(refusal.repository ?? (request.repositories == nil ? request.repository : nil))
+            }
+            // A retry can fail validation while the first POST is still preparing its receipt.
+            if fresh, refusal.status == 404, refusal.code == "repository_branch_not_found", receipt?.workspace == nil,
+               await rejectBranch(repository: refusal.repository, name: refusal.branch, in: scope) { return nil }
+            if fresh, refusal.status != 403, refusal.status != 404, ["repository_branch_required", "invalid_request",
                        "cloud_computer_build_required", "cloud_computer_rebuild_required", "repository_not_in_project",
                        "repository_not_installed", "cloud_computer_preparing", "cloud_computer_preparation_failed",
                        "cloud_unavailable"].contains(refusal.code) {
@@ -641,6 +909,12 @@ final class WorkspaceDraft: AttachmentComposer {
             return nil
         }
         guard valid else { return nil }
+        let workspace = scope.key.workspace(created.id)
+        guard receipt?.workspace == nil || receipt?.workspace == workspace else {
+            refuseHandoff(scopeDenied: false)
+            return nil
+        }
+        receipt?.workspace = workspace
         guard scope.mayWrite(in: workspace), correctionSource == nil || correctionSource == workspace else {
             refuseHandoff()
             return nil
@@ -653,13 +927,19 @@ final class WorkspaceDraft: AttachmentComposer {
             pending = nil
             return nil
         }
-        guard let chat = scope.workspaces.startSession(in: workspace), let store = scope.chats.store(for: chat) else {
+        if scope.workspaces.document(workspace)?.sourcePending == true {
+            guard await sourceReady(workspace, in: scope) else { return nil }
+        }
+        let session = request.sourceBranch == nil ? scope.workspaces.startSession(in: workspace)
+            : scope.workspaces.pullSession(in: workspace, reserved: receipt?.sessionID)
+        guard let chat = session, let store = scope.chats.store(for: chat) else {
             // The workspace exists, so trying again would make another: its messages come back to the composer.
             giveBack(pending?.messages ?? [])
             pending?.messages = []
             fail(.noSession)
             return nil
         }
+        if request.sourceBranch != nil { receipt?.sessionID = chat.chatID }
         destination = chat
         changed()
         await settled()
@@ -719,6 +999,40 @@ final class WorkspaceDraft: AttachmentComposer {
         }
         let options = read == nil ? nil : store.sendOptions(read)
         if options != nil { await store.sender.load() }
+        // A destination model read may have been in flight. Check the running checkout
+        // and the original pull after joining it, immediately before handing over words.
+        if let receipt, !fresh || request.sourceBranch != nil || receipt.starts?.contains(where: { $0.start.destination != nil }) == true {
+            let handoff = NewSessionStartHandoff(scope: scope, workspace: workspace, created: created, key: key, receipt: receipt) {
+                self.valid && self.pending?.round == round && self.receipt?.intent.key == key
+            } save: { target, issue in
+                guard self.valid, self.pending?.round == round, self.receipt?.intent.key == key else { return false }
+                if let target {
+                    if self.receipt?.targets == nil { self.receipt?.targets = [:] }
+                    self.receipt?.targets?[target.key.scope.repository] = target
+                }
+                if issue != nil || self.receipt?.targetIssue?.scope == target?.key.scope {
+                    self.receipt?.targetIssue = issue
+                }
+                self.changed()
+                await self.settled()
+                return self.valid && !self.storageProblem && self.receipt?.intent.key == key
+            }
+            do { try await handoff.prepare() } catch {
+                if valid { refuseHandoff(scopeDenied: false) }
+                return nil
+            }
+            guard valid, scope.mayWrite(in: workspace) else { refuseHandoff(); return nil }
+        }
+        let checked = await scope.workspaces.starts.confirmation(request, starts: receipt?.starts ?? [])
+        guard valid, receipt?.intent.key == key else { return nil }
+        guard checked == .confirmed else {
+            // A complete read proved closure after creation. Even if the pull reopens,
+            // this receipt may only recover the words locally in its original session.
+            if checked == .absent { receipt?.keepingDraft = true }
+            pullUnconfirmed = checked == .unavailable
+            refuseHandoff(scopeDenied: false)
+            return nil
+        }
         var left: [PendingMessage] = []
         // Photos rarely fit inside a message: then they go up first, from the session's composer, and it goes by itself.
         var goes = options != nil
@@ -918,9 +1232,9 @@ final class WorkspaceDraft: AttachmentComposer {
     /// The New workspace screen's way back to a session the server doesn't list, with words or files it hasn't taken,
     /// beside any other session's that still waits. Words that land in a session move its way back to the end: Open
     /// session goes first to the session whose words came last.
-    private func keepWayBack(to chat: ChatCacheKey, store: ChatStore) {
+    private func keepWayBack(to chat: ChatCacheKey, store: ChatStore, closedPull: Int? = nil) {
         unsent.removeAll { $0.chat == chat }
-        unsent.append((chat: chat, store: store))
+        unsent.append((chat: chat, store: store, closedPull: closedPull))
     }
 
     /// A session's unsent words still wait there: in its composer, or saved there with the server yet to take them. A
@@ -991,6 +1305,8 @@ final class WorkspaceDraft: AttachmentComposer {
         transferring = []
         destination = nil
         repositoryID = nil
+        start = nil
+        otherStarts = []
         repository = nil
         branch = nil
         text = ""
@@ -1055,6 +1371,7 @@ struct WorkspaceCreator: View {
     let opened: (Route) -> Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @State private var repair: NewSessionStartSelection?
     @State private var sheet: Sheet?
     @State private var screen = UUID()
     @State private var voice = VoiceInput()
@@ -1062,7 +1379,7 @@ struct WorkspaceCreator: View {
     @State private var focused = false
 
     private enum Sheet: Int, Identifiable {
-        case repositories, branches
+        case repositories, branches, target, repair
         var id: Self { self }
     }
 
@@ -1075,22 +1392,27 @@ struct WorkspaceCreator: View {
         projects.rows == nil ? draft.repository?.repository : project?.name
     }
 
-    private var base: String? {
-        guard let project else { return draft.branch }
-        guard project.repositories.count == 1, let row = project.repositories.first else { return nil }
-        return projects.branch(for: row.repository)
+    private var singleStart: NewSessionStartSelection? {
+        draft.selections.count == 1 ? draft.selections.first : nil
     }
 
-    private var defaultBase: String? {
-        if let project { return project.repositories.first?.defaultBranch }
-        return draft.repository?.defaultBranch
+    private var problem: NewSessionStartSelection? {
+        draft.selections.first { $0.start.missingBranch != nil } ?? draft.selections.first { item in
+            item.plan(store.starts, single: draft.selections.count == 1, verify: true) == nil
+        }
+    }
+
+    private var suffix: String? {
+        if let missing = problem?.start.missingBranch { return missing }
+        guard let singleStart else { return nil }
+        return singleStart.start.suffix(defaultBranch: singleStart.effectiveDefault(in: store.starts))
     }
 
     private var startTitle: String {
         if let project, project.repositories.count > 1 {
             return String(localized: "\(project.repositories.count) repositories")
         }
-        return base ?? defaultBase ?? String(localized: "Default branch")
+        return suffix ?? singleStart?.effectiveDefault(in: store.starts) ?? String(localized: "Default branch")
     }
 
     private var agentChoice: (options: CloudAgentOptions, choice: AgentChoice)? {
@@ -1115,23 +1437,14 @@ struct WorkspaceCreator: View {
         return ComposerAgentMenu(agentChoice.options, wanted: agentChoice.choice, savedAgent: nil)
     }
 
-    private var branchMissing: Bool {
-        guard project == nil, let repository = draft.repository, let branch = draft.branch,
-              let rows = store.branches(repository.id)?.value else { return false }
-        return rows.count < 100 && !rows.contains { $0.name == branch }
-    }
-
     private var ready: Bool {
-        guard allowed, draft.loadedDraft, draft.canCreate, !branchMissing, missingChoice == nil else { return false }
+        guard allowed, draft.loadedDraft, draft.canCreate, missingChoice == nil else { return false }
         if draft.interrupted != nil { return draft.canResumeCorrection(in: store) }
-        if let request = projects.request { return request.isValid }
+        guard draft.startRequest(in: store, verify: true)?.isValid == true else { return false }
+        if project != nil { return true }
         guard let repository = draft.repository,
               case .listing(let list) = store.repositories.value,
               list.repositories?.contains(where: { $0.id == repository.id }) == true else { return false }
-        if draft.branch != nil {
-            guard let branches = store.branches(repository.id), branches.value != nil, !branches.failed,
-                  !branches.loading else { return false }
-        }
         if let source {
             switch store.agentOptions(source)?.value {
             case .options: return agentChoice != nil && missingChoice == nil
@@ -1219,7 +1532,7 @@ struct WorkspaceCreator: View {
         .onChange(of: scope.chats.online) {
             if scope.chats.online {
                 Task { await scope.recheckMembership() }
-                if allowed { Task { await projects.reconnect(in: scope) } }
+                if allowed { Task { await projects.reconnect(in: scope); await draft.recheckStarts(in: store) } }
             }
         }
         .onChange(of: scenePhase) {
@@ -1236,10 +1549,8 @@ struct WorkspaceCreator: View {
         .task(id: source) {
             if let source, allowed { await store.loadAgentOptions(source, again: true) }
         }
-        .task(id: draft.repository?.id) {
-            if project == nil, let repository = draft.repository, draft.branch != nil {
-                await store.loadBranches(repository.id, again: true)
-            }
+        .task(id: draft.selections) {
+            if allowed { await draft.recheckStarts(in: store) }
         }
         .sheet(item: $sheet, onDismiss: { focused = !voice.active }) { item in
             switch item {
@@ -1249,13 +1560,33 @@ struct WorkspaceCreator: View {
                 } else {
                     NewSessionProjectsPicker(scope: scope)
                 }
+            case .repair:
+                if let item = repair, let project {
+                    NewSessionStartPicker(store: store, repository: item.scope.repository, projectID: project.id,
+                                          defaultBranch: item.defaultBranch, selected: item.start.branch,
+                                          repositoryID: item.scope.repositoryID, current: item.start,
+                                          allowPullRequests: project.repositories.count == 1) { next in
+                        projects.pickStart(next, in: project)
+                        sheet = nil
+                    }
+                    .id(item.scope)
+                }
+            case .target:
+                if let item = draft.targetIssue {
+                    NewSessionStartPicker(store: store, repository: item.scope.repository, projectID: item.scope.projectID,
+                                          defaultBranch: item.defaultBranch, selected: nil, repositoryID: item.scope.repositoryID,
+                                          current: item.start, allowPullRequests: false, targetOnly: true) { next in
+                        draft.replaceTarget(next, in: scope)
+                    }
+                }
             case .branches:
                 if let project {
-                    NewSessionProjectsBranches(project: project, projects: projects, store: store)
+                    NewSessionProjectsBranches(project: project, projects: projects, store: store).id(project.id)
                 } else if let repository = draft.repository {
-                    BranchPicker(store: store, repository: repository, selection: Binding(
-                        get: { draft.branch }, set: { if draft.repository?.id == repository.id { draft.branch = $0 } }
-                    ))
+                    NewSessionStartPicker(store: store, repository: repository.repository, projectID: repository.projectId,
+                                          defaultBranch: repository.defaultBranch, selected: draft.branch, current: draft.start,
+                                          allowPullRequests: true) { draft.pickStart($0, in: scope) }
+                        .id(repository.startScope(scope.key))
                 }
             }
         }
@@ -1281,12 +1612,53 @@ struct WorkspaceCreator: View {
     }
 
     @ViewBuilder private var notices: some View {
+        if draft.pending == nil, let notice = draft.startNotice(in: store) {
+            Text(verbatim: notice.message)
+                .font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            Button(notice.button) { handle(notice) }
+                .buttonStyle(.glass).controlSize(.large)
+                .accessibilityIdentifier(notice.buttonID)
+        } else {
+            otherNotices
+        }
+    }
+
+    private func handle(_ notice: NewSessionStartNotice) {
+        guard draft.presenting == screen, draft.startNotice(in: store) == notice else { return }
+        switch notice {
+        case .closed:
+            repair = singleStart
+            sheet = project == nil ? .branches : .repair
+        case .kept:
+            Task {
+                guard let chat = await draft.openKeptPull(in: scope), draft.presenting == screen else { return }
+                _ = opened(.chat(chat))
+            }
+        case .unchecked:
+            if draft.interrupted != nil {
+                _ = draft.send(in: scope, checking: true)
+            } else {
+                Task { await draft.recheckStarts(in: store) }
+            }
+        case .target:
+            sheet = .target
+        }
+    }
+
+    @ViewBuilder private var otherNotices: some View {
         if draft.interrupted != nil && draft.pending == nil && !ready {
-            if draft.correctionSource == nil {
-                Text("Not sure if it was made").font(.subheadline).foregroundStyle(ZerosColor.secondary)
+            if draft.correctionSource == nil || draft.targetIssue != nil || draft.pullUnconfirmed {
+                if draft.failure == .notSaved {
+                    Text(CreateFailure.notSaved.message).font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                } else if draft.confirmedWorkspace {
+                    Text("Couldn’t confirm the workspace branch.").font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                } else {
+                    Text("Not sure if it was made").font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                }
             }
             Text(verbatim: draft.interruptedName).font(.subheadline)
-            if draft.correctionSource == nil || missingChoice == nil {
+            if draft.correctionSource == nil || missingChoice == nil || draft.canCheckPullDraft {
                 Button("Check again") {
                     guard draft.presenting == screen else { return }
                     _ = draft.send(in: scope, checking: true)
@@ -1346,7 +1718,22 @@ struct WorkspaceCreator: View {
         if draft.storageProblem {
             Button("Couldn’t save draft. Try again") { draft.retrySaving() }
                 .frame(minHeight: 44)
-        } else if draft.interrupted == nil, let failure = draft.shownFailure {
+        } else if let item = problem, draft.interrupted == nil {
+            let retry = {
+                repair = item
+                sheet = project == nil ? .branches : .repair
+            }
+            if let missing = item.start.missingBranch {
+                Text("Branch \(missing) is gone.").font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                Button("Pick another") { retry() }.buttonStyle(.glass).frame(minHeight: 44)
+            } else if item.start.pullNumber != nil, store.starts[item.scope]?.pulls.failed == true || store.starts[item.scope]?.denied == true {
+                Button("Couldn’t load pull requests.") { retry() }.frame(minHeight: 44)
+            } else if store.starts[item.scope]?.branches.failed == true || store.starts[item.scope]?.denied == true {
+                Button("Couldn’t load branches. Try again") { retry() }.frame(minHeight: 44)
+            } else if store.starts[item.scope]?.branches.value != nil || store.starts[item.scope]?.pulls.value != nil {
+                Button("Pick another") { retry() }.buttonStyle(.glass).frame(minHeight: 44)
+            }
+        } else if draft.interrupted == nil, let failure = draft.shownFailure, failure != .refused("repository_branch_not_found") {
             Text(failure.message).font(.subheadline).multilineTextAlignment(.center)
         } else if let project, project.readyCopy == "building" {
             Text("\(project.name) is still being built. This takes a little longer.")
@@ -1356,12 +1743,6 @@ struct WorkspaceCreator: View {
             Button("Couldn’t load models. Try again") {
                 Task { await store.loadAgentOptions(source, again: true) }
             }.frame(minHeight: 44)
-        } else if branchMissing {
-            Button("That branch no longer exists. Pick another.") { sheet = .branches }.frame(minHeight: 44)
-        } else if project == nil, let repository = draft.repository, draft.branch != nil, store.branches(repository.id)?.failed == true {
-            Button("Couldn’t load branches. Try again") {
-                Task { await store.loadBranches(repository.id, again: true) }
-            }.frame(minHeight: 44)
         }
     }
 
@@ -1370,7 +1751,7 @@ struct WorkspaceCreator: View {
         return NewSessionField(text: $draft.fieldText, selection: $draft.selection, focused: $focused, busy: draft.creating,
                                ready: ready, dictate: dictate, send: create, paste: draft.pasteFiles) {
             NewSessionOptions(projects: projects, store: store, project: projectName,
-                              branch: startTitle, suffix: base == defaultBase ? nil : base,
+                              branch: startTitle, suffix: suffix, missing: problem?.start.missingBranch != nil,
                               models: models, pickProject: { sheet = .repositories }, pickBranch: { sheet = .branches }) { choice in
                 guard let models, let agentChoice, models.now == agentChoice.choice, allowed else { return }
                 let next = models.pick(choice)
@@ -1496,74 +1877,6 @@ private struct RepositoryPicker: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("repo-" + row.repository)
         .boardRow(last: last, vertical: 6)
-    }
-}
-
-struct BranchPicker: View {
-    let store: WorkspaceStore
-    let repository: RepositoryChoice
-    @Binding var selection: String?
-    @Environment(\.dismiss) private var dismiss
-    @State private var search = ""
-
-    var body: some View {
-        let resource = store.branches(repository.repository)
-        NavigationStack {
-            List {
-                if resource?.failed == true {
-                    Button("Couldn’t load branches. Try again") {
-                        Task { await store.loadBranches(repository.repository, again: true) }
-                    }
-                }
-                if let branches = resource?.value {
-                    let matches = branches.filter { search.isEmpty || $0.name.localizedStandardContains(search) }
-                    Section {
-                        ForEach(matches, id: \.name) { branch in
-                            // Unpicked, the server starts from the branch the Cloud Computer installed.
-                            let chosen = selection.map { $0 == branch.name } ?? (branch.name == repository.defaultBranch)
-                            Button {
-                                selection = branch.name
-                                dismiss()
-                            } label: {
-                                // As on the board: the branch glyph, the name in mono, "Default" under it.
-                                HStack(spacing: 16) {
-                                    Image("lucide-git-branch").font(.subheadline).foregroundStyle(ZerosColor.quiet)
-                                        .accessibilityHidden(true)
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(verbatim: branch.name).font(.subheadline.monospaced()).foregroundStyle(ZerosColor.ink)
-                                        if branch.isDefault {
-                                            Text("Default").boardFont(14).foregroundStyle(ZerosColor.quiet)
-                                        }
-                                    }
-                                    Spacer()
-                                    PickerCheck(selected: chosen)
-                                }
-                                .frame(minHeight: 40)
-                                .contentShape(.rect)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(chosen ? .isSelected : [])
-                            .accessibilityIdentifier("branch-" + branch.name)
-                            .boardRow(last: branch.name == matches.last?.name, vertical: 6)
-                        }
-                    } footer: {
-                        if !matches.isEmpty {
-                            Text("The agent works on a new branch from this one.").font(.footnote).foregroundStyle(ZerosColor.quiet)
-                                .padding(.horizontal, 20).padding(.vertical, 14)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .listRowInsets(EdgeInsets())
-                        }
-                    }
-                    if matches.isEmpty && !search.isEmpty { ContentUnavailableView.search(text: search) }
-                } else if resource?.failed != true {
-                    ProgressView("Loading branches")
-                }
-            }
-            .pickerSheet("Base branch", search: $search, prompt: "Branches…") { dismiss() }
-        }
-        // A shorter sheet, as on the board; it still opens fully for a long list.
-        .presentationDetents([.fraction(0.75), .large])
-        .task { await store.loadBranches(repository.repository) }
     }
 }
 

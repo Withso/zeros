@@ -243,8 +243,12 @@ actor WorkspaceBridge: WorkspaceRequests {
             do {
                 try await socket.send(text)
             } catch {
-                // It never left. The connection is broken, so its receive ends too and the next one takes it.
-                waiting[id]?.sent = false
+                // A socket error can follow delivery. Target changes reconcile against the checkout.
+                if call.fields["op"] == "git.changeTarget" {
+                    settle(id, .failure(WorkspaceRequestFailure.noAnswer(mayHaveRun: true)))
+                } else {
+                    waiting[id]?.sent = false
+                }
                 socket.close()
                 return
             }

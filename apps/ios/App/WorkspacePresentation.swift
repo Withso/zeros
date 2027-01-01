@@ -20,6 +20,7 @@ nonisolated struct CloudRefusal: Error {
     let status: Int
     let code: String
     var repository: String? = nil
+    var branch: String? = nil
 }
 
 nonisolated enum RepositoryAvailability: Codable, Sendable {

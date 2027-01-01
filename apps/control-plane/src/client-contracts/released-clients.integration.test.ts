@@ -182,6 +182,7 @@ for (const { name, contract } of clientContracts("ios")) {
         if (String(value) === "https://storage.example.test/build-log") return new Response("Build failed");
         const review = reviewAnswer(pathname, f.workspace.branch);
         if (review) return Response.json(review);
+        if (pathname.endsWith("/branches/topic")) return Response.json({ ...head, name: "topic" });
         if (pathname.endsWith("/branches")) return Response.json([head]);
         return pathname.endsWith("/branches/main") ? Response.json(head) : github(value, init);
       });
@@ -233,11 +234,18 @@ for (const { name, contract } of clientContracts("ios")) {
       const response = await f.call(route, entry.method, request, f.creator, fill(entry.headers, values, entry.id));
       const body: unknown = await response.json().catch(() => null);
       expect(response.status, `${entry.id} answered ${JSON.stringify(body)}`).toBeLessThan(300);
-      if (entry.id === "projects.multiple" || entry.id === "projects.single") {
+      if (["projects.multiple", "projects.single", "projects.branch", "projects.pull"].includes(entry.id)) {
         const replay = await f.call(fill(entry.path, values, entry.id, encodeURI), entry.method,
           fill(entry.body, values, entry.id), f.creator, fill(entry.headers, values, entry.id));
         expect(replay.status).toBe(201);
         expect(await replay.json()).toEqual(body);
+        if (entry.id === "projects.branch" || entry.id === "projects.pull") {
+          const pull = entry.id === "projects.pull";
+          const id = (body as { workspace: { id: string } }).workspace.id;
+          const { rows } = await pool.query("SELECT branch, base_branch, source_existing FROM cloud_v2_workspaces WHERE id=$1", [id]);
+          expect(rows).toEqual([{ branch: pull ? "topic" : expect.not.stringMatching(/^topic$/),
+            base_branch: pull ? "main" : "topic", source_existing: pull }]);
+        }
         if (entry.id === "projects.multiple") {
           expect(body).toMatchObject({ workspace: { projectId } });
           // The receipt has no list of checkouts. Check what was committed while the old computer was active.

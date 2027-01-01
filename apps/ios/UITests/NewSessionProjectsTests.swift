@@ -33,27 +33,6 @@ final class NewSessionProjectsTests: SessionCase {
         row(app, "Project").tap()
     }
 
-    /// Sample the empty leading margin beside the last item and below it, away from text and glass.
-    @MainActor private func checkSheetGround(_ app: XCUIApplication, at item: XCUIElement, below: Bool = true,
-                                             line: UInt = #line) {
-        let frame = item.frame
-        guard let picture = app.screenshot().image.cgImage else { return XCTFail("Missing sheet", line: line) }
-        let scale = CGFloat(picture.width) / app.frame.width
-        for y in below ? [frame.midY, frame.maxY + 44] : [frame.midY] {
-            let rect = CGRect(x: 18 * scale, y: y * scale, width: 3 * scale, height: 3 * scale)
-            guard let patch = picture.cropping(to: rect) else { return XCTFail("Sheet outside screen", line: line) }
-            var rgba = [UInt8](repeating: 0, count: 4)
-            rgba.withUnsafeMutableBytes { bytes in
-                CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?
-                    .draw(patch, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-            }
-            for (actual, expected) in zip(rgba, [28, 28, 30]) {
-                XCTAssertLessThanOrEqual(abs(Int(actual) - expected), 3, "Sheet at \(y) has \(rgba)", line: line)
-            }
-        }
-    }
-
     @MainActor func testChooseSearchSwitchAndRestore() {
         let app = home("many")
         let field = write(app)

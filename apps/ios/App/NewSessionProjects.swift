@@ -20,6 +20,7 @@ nonisolated enum ProjectDirectory: Codable, Sendable {
 nonisolated struct ProjectPreferences: Codable, Sendable {
     var directory: ProjectDirectory?
     var recent: [String] = []
+    var starts: [NewSessionStart]?
     var bases: [String: [String: String]] = [:]
     var access: [String: ProjectAccess] = [:]
     var connected = false
@@ -39,6 +40,7 @@ final class NewSessionProjects {
     private var valid = true
     private var reconnecting = false
     private var chosen: String?
+    private weak var starts: NewSessionStartStore?
     private var transport: (any ProjectReads)?
     @ObservationIgnored private var checks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var revisions: [String: UUID] = [:]
@@ -124,6 +126,7 @@ final class NewSessionProjects {
     func refresh(in scope: OrganizationStores, reconnected: Bool = false) async {
         guard valid, scope.key == owner else { return }
         let store = scope.workspaces
+        starts = store.starts
         let reader = scope.recovery as? any ProjectReads
         transport = reader
         let key = scope.key
@@ -171,6 +174,7 @@ final class NewSessionProjects {
                 cancel(project.id)
                 preferences.access[project.id] = nil
                 preferences.bases[project.id] = nil
+                preferences.starts?.removeAll { $0.scope.projectID == project.id }
             }
             preferences.recent.removeAll { id in !current.contains { $0.id == id } }
         } else if case .legacy(let result) = directory.value {
@@ -227,6 +231,9 @@ final class NewSessionProjects {
                 preferences.migrated = true
                 if let base = draft.branch { preferences.bases[match.id, default: [:]][source.repository] = base }
                 choose(match)
+                if let start = draft.start?.migrated(to: match.startScope(source)) {
+                    pickStart(start, in: match)
+                }
                 return
             }
         }
@@ -252,9 +259,29 @@ final class NewSessionProjects {
         return preferences.bases[selected.id]?[repository]
     }
 
+    func start(for row: CloudProject.Repository, in project: CloudProject) -> NewSessionStart {
+        let key = project.startScope(row)
+        return preferences.starts?.first { $0.scope == key }
+            ?? .init(scope: key, selected: preferences.bases[project.id]?[row.repository])
+    }
+
+    func pickStart(_ start: NewSessionStart, in project: CloudProject) {
+        guard valid, selected?.sameSources(as: project) == true,
+              let row = project.repositories.first(where: { project.startScope($0) == start.scope }),
+              start.pullNumber == nil || project.repositories.count == 1 else { return }
+        let start = start.inheriting(row.defaultBranch ?? starts?[start.scope]?.branches.value?.reportedDefault)
+        var picks = preferences.starts ?? []
+        picks.removeAll { $0.scope == start.scope }
+        picks.append(start)
+        preferences.starts = picks
+        preferences.bases[project.id, default: [:]][start.scope.repository] = start.pullNumber == nil ? start.branch : nil
+        save()
+    }
+
     func pick(_ base: String?, in project: CloudProject, repository: String) {
         guard valid, selected?.sameSources(as: project) == true,
               project.repositories.contains(where: { $0.repository == repository }) else { return }
+        preferences.starts?.removeAll { $0.scope.projectID == project.id && $0.scope.repository == repository }
         preferences.bases[project.id, default: [:]][repository] = base
         save()
     }
@@ -317,6 +344,7 @@ final class NewSessionProjects {
         guard valid, rows?.contains(where: { $0.sameSources(as: project) }) == true,
               let issue = ProjectAccess(refusal, project: project, connected: preferences.connected) else { return }
         cancel(project.id)
+        if case .denied(let name) = issue { starts?.deny(name) } else { starts?.deny(nil) }
         preferences.access[project.id] = issue
         save()
     }

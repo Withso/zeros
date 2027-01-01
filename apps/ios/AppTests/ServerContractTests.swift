@@ -157,6 +157,42 @@ import ZerosCore
         #expect(wire.sent()?.value(forHTTPHeaderField: "Idempotency-Key") == key)
     }
 
+    @Test func pullReplayKeepsHeadAndNamedBranchRefusal() async throws {
+        let wire = Wire()
+        let (transport, account) = try await signedIn(wire)
+        let owner = OrganizationKey(account: account, organizationID: Self.org)
+        let scope = NewSessionStart.Scope(organizationID: Self.org, projectID: Self.project, repository: "example/project")
+        let query = try RepositoryPullRequests.openRequest(api: await transport.api, organizationID: Self.org, repository: scope.repository)
+        wire.answer(Data(#"""
+        {"pullRequests":[{"number":7,"title":"Test","headRepository":"example/project","headBranch":"topic","baseBranch":"main","isDraft":false}]}
+        """#.utf8))
+        let data = try await transport.pullRequests(query, account)
+        let list = try RepositoryPullRequests.starts(data, in: scope)
+        let start = NewSessionStart(scope: scope, selected: nil).choosing(try #require(list.matches("").first))
+        let plan = try #require(start.plan(in: scope, allowPullRequests: true, pulls: list))
+        let create = CloudWorkspaceCreateRequest(organizationId: Self.org, repository: scope.repository,
+                                                 baseBranch: plan.baseBranch, projectId: Self.project, sourceBranch: plan.sourceBranch)
+        var intent = CloudCreateIntent()
+        let key = intent.key(for: create) { Self.request }
+        wire.answer(Data(#"""
+        {"error":{"code":"repository_branch_not_found","details":{"repository":"example/project","branch":"topic"}}}
+        """#.utf8), status: 404)
+        do {
+            _ = try await transport.createWorkspace(owner, create, key: key)
+            Issue.record("Expected a named branch refusal")
+        } catch let refusal as CloudRefusal {
+            #expect(refusal.status == 404 && refusal.code == "repository_branch_not_found")
+            #expect(refusal.repository == scope.repository && refusal.branch == "topic")
+        }
+        let original = try #require(wire.sent()?.httpBody)
+        let saved = try JSONDecoder().decode(CloudCreateIntent.self, from: JSONEncoder().encode(intent))
+        wire.answer(try JSONEncoder().encode(sample("workspaces.create")))
+        _ = try await transport.createWorkspace(owner, #require(saved.request), key: #require(saved.key))
+        #expect(saved.request?.sourceBranch == "topic" && saved.request?.baseBranch == "main")
+        #expect(wire.sent()?.httpBody == original)
+        #expect(wire.sent()?.value(forHTTPHeaderField: "Idempotency-Key") == key)
+    }
+
     @Test func onlyTheUnregisteredProjectRouteUsesLegacyRepositories() async throws {
         let wire = Wire()
         let (transport, account) = try await signedIn(wire)
@@ -239,6 +275,16 @@ import ZerosCore
             entry("projects.single", CloudWorkspaceCreateReply.self, sampleID: "workspaces.create") {
                 let request = CloudWorkspaceCreateRequest(organizationId: Self.org, repository: "example/project",
                                                           baseBranch: "main", projectId: Self.project)
+                _ = try await transport.createWorkspace(owner, request, key: Self.request)
+            },
+            entry("projects.branch", CloudWorkspaceCreateReply.self, sampleID: "workspaces.create") {
+                let request = CloudWorkspaceCreateRequest(organizationId: Self.org, repository: "example/project",
+                                                          baseBranch: "topic", projectId: Self.project)
+                _ = try await transport.createWorkspace(owner, request, key: Self.request)
+            },
+            entry("projects.pull", CloudWorkspaceCreateReply.self, sampleID: "workspaces.create") {
+                let request = CloudWorkspaceCreateRequest(organizationId: Self.org, repository: "example/project",
+                                                          baseBranch: "main", projectId: Self.project, sourceBranch: "topic")
                 _ = try await transport.createWorkspace(owner, request, key: Self.request)
             },
             entry("projects.multiple", CloudWorkspaceCreateReply.self, sampleID: "workspaces.create") {
