@@ -12,6 +12,8 @@ nonisolated struct NewSessionSnapshot: Sendable {
     var receipt: String?
     var completedReceipt: String?
     var needsCleanup = false
+    var legacyProjectID: String?
+    var attempt: NewSessionProjectReceipt?
 
     var fileIDs: Set<String> {
         Set(attachments.compactMap { $0.prepared?.id } + waiting.flatMap { $0.attachments.map(\.id) })
@@ -50,6 +52,8 @@ nonisolated struct NewSessionStorage: Sendable {
         let destination: ChatCacheKey?
         let receipt: String?
         let completedReceipt: String?
+        var legacyProjectID: String?
+        var attempt: NewSessionProjectReceipt?
     }
 
     @concurrent func load() async throws -> NewSessionSnapshot? {
@@ -63,6 +67,7 @@ nonisolated struct NewSessionStorage: Sendable {
         for tile in record.tiles {
             if let message = tile.message, transferred.contains(message) { continue }
             let item = await restore(tile)
+            if record.attempt != nil && tile.message != nil && item.prepared == nil { throw AttachmentFilesError.failed }
             if let id = tile.message, let file = item.prepared { files[id, default: []].append(file) }
             else { attachments.append(item) }
         }
@@ -76,7 +81,8 @@ nonisolated struct NewSessionStorage: Sendable {
         let completed = waiting.isEmpty && record.destination != nil ? record.receipt : record.completedReceipt
         return NewSessionSnapshot(text: record.text, attachments: attachments, repository: record.repository,
                                   branch: record.branch, choice: choice, waiting: waiting, completedReceipt: completed,
-                                  needsCleanup: record.destination != nil)
+                                  needsCleanup: record.destination != nil, legacyProjectID: record.legacyProjectID,
+                                  attempt: completed == record.attempt?.intent.key ? nil : record.attempt)
     }
 
     /// An organization switch can also interrupt a write after a prompt was transferred.
@@ -86,7 +92,7 @@ nonisolated struct NewSessionStorage: Sendable {
                                            waiting: unsaved.waiting.map(\.id))
         var next = unsaved
         next.waiting.removeAll { ids.contains($0.id) }
-        if next.waiting.isEmpty { next.completedReceipt = next.receipt }
+        if next.waiting.isEmpty { next.completedReceipt = next.receipt; next.attempt = nil }
         next.receipt = nil
         next.destination = nil
         next.needsCleanup = true
@@ -161,7 +167,7 @@ nonisolated struct NewSessionStorage: Sendable {
                             agent: draft.choice?.agent, model: draft.choice?.model, effort: draft.choice?.effort,
                             speed: draft.choice?.speed, waiting: draft.waiting.map { Message(id: $0.id, text: $0.text) },
                             destination: draft.destination, receipt: draft.receipt,
-                            completedReceipt: draft.completedReceipt)
+                            completedReceipt: draft.completedReceipt, legacyProjectID: draft.legacyProjectID, attempt: draft.attempt)
         let change = SavedReadChange(name, in: .organization(owner.organizationID), value: try JSONEncoder().encode(record))
         #if DEBUG
         if NewSessionTyping.enabled { await NewSessionTyping.shared?.beforeWrite(owner) }

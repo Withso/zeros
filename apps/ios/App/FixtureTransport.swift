@@ -22,6 +22,11 @@ actor FixtureTransport: ShellTransport {
     static let photoWriteFails = Mutex(fullPhoto)
     static let fullDisk = Mutex(ProcessInfo.processInfo.arguments.contains("-fixture-full-disk"))
 
+    var projectScenario = FixtureTransport.projectExample
+    var projectReads = 0
+    private var legacyReads = 0
+    var projectGate: AsyncStream<Void>?
+    var projectAttempts: [(CloudWorkspaceCreateRequest, String)] = []
     var listScenario = FixtureTransport.listExample
     var listsAfterSend = 0
     var markedReady = false
@@ -37,11 +42,14 @@ actor FixtureTransport: ShellTransport {
         guard account == Self.account else { throw ShellError.mismatchedOwner }
         identityReads += 1
         let removed = Self.accessRemoved && identityReads > 1, none = Self.noOrganization
-        guard removed || none || Self.viewOnly, let url = Bundle.main.url(forResource: "FixtureIdentity", withExtension: "json"),
+        let change = projectMembership(after: identityReads)
+        guard removed || none || Self.viewOnly || change != nil,
+              let url = Bundle.main.url(forResource: "FixtureIdentity", withExtension: "json"),
               var me = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any],
               let organizations = me["organizations"] as? [[String: Any]] else { return try decode("FixtureIdentity") }
         me["organizations"] = organizations.filter { !none && (!removed || $0["id"] as? String != organizationID) }.map {
-            Self.viewOnly ? $0.merging(["seat": "free"]) { $1 } : $0
+            if let change, $0["id"] as? String == organizationID { return $0.merging(change) { $1 } }
+            return Self.viewOnly ? $0.merging(["seat": "free"]) { $1 } : $0
         }
         return try decode(me)
     }
@@ -213,6 +221,11 @@ actor FixtureTransport: ShellTransport {
     /// With `-fixture-lists` the first repository has a picture and the second one of the Mac picker's icons.
     func repositoryIcons(_ owner: OrganizationKey) throws -> RepositoryIconList {
         let picture = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFUlEQVR42mP4XxW5YfJTBiB26fwPADcvB+9mZ8Q6AAAAAElFTkSuQmCC"
+        if owner.account == Self.account, owner.organizationID == organizationID,
+           projectScenario == "many" || projectScenario == "denied" {
+            return try decode(["icons": [["repository": "Example/docs", "icon": ["kind": "upload", "dataUrl": picture]]],
+                               "canEdit": false])
+        }
         let icons: [[String: Any]] = [
             ["repository": "Example/project", "icon": ["kind": "upload", "dataUrl": picture]],
             ["repository": "example/notes", "icon": ["kind": "lucide", "value": "rocket"]],
@@ -224,6 +237,10 @@ actor FixtureTransport: ShellTransport {
 
     func branches(_ owner: OrganizationKey, repository: String) throws -> [CloudSourceBranches.Branch] {
         guard owner.account == Self.account, owner.organizationID == organizationID else { throw ShellError.mismatchedOwner }
+        if projectScenario != nil {
+            return [.init(name: "main", isDefault: true), .init(name: "develop", isDefault: false),
+                    .init(name: "release/2.0", isDefault: false)]
+        }
         guard repository == "example/project" else { throw CloudRefusal(status: 404, code: "github_repository_unavailable") }
         return [.init(name: "trunk", isDefault: true), .init(name: "release/2.0", isDefault: false)]
     }
@@ -232,10 +249,14 @@ actor FixtureTransport: ShellTransport {
         -> CloudWorkspaceCreateReply {
         guard owner.account == Self.account, owner.organizationID == organizationID,
               request.organizationId == organizationID else { throw ShellError.mismatchedOwner }
+        if projectScenario == "missingBranch", request.baseBranch == "removed" {
+            throw CloudRefusal(status: 404, code: "repository_branch_not_found", repository: request.repository)
+        }
         createTries += 1
         if Self.slowCreate { while true { try await Task.sleep(for: .seconds(3_600)) } }
         if Self.createUnreachable && createTries == 1 { throw URLError(.notConnectedToInternet) }
         if let id = createKeys[key], let row = created.first(where: { $0["id"] as? String == id }) {
+            try checkReceipt(request, key: key)
             return try decode(["workspace": row])
         }
         // The notes repository is made, then its answer refused, as a replay can be after GitHub access changes: the
@@ -246,11 +267,13 @@ actor FixtureTransport: ShellTransport {
         row["id"] = id
         row["name"] = "New workspace"
         row["repository"] = request.repository
+        if let project = request.projectId { row["projectId"] = project }
         row["branch"] = "zeros/new-workspace-" + String(id.prefix(8))
         row["createdAt"] = "2026-03-01T00:00:00.000Z"
         row["activeAt"] = "2026-03-01T00:00:00.000Z"
         created.insert(row, at: 0)
         createKeys[key] = id
+        try checkReceipt(request, key: key)
         if refuse { throw CloudRefusal(status: 409, code: "github_authorization_changed") }
         return try decode(["workspace": row])
     }
@@ -282,6 +305,7 @@ actor FixtureTransport: ShellTransport {
         }
         if firstList == nil { firstList = Date() }
         var list = try rows(owner)
+        if projectScenario == "first" { list = created }
         if Self.changedList, isLaterList { list = Self.changed(list) }
         if owner.organizationID == personalID { return try decode(["workspaces": list]) }
         let matches = list.filter { row in
@@ -348,6 +372,15 @@ actor FixtureTransport: ShellTransport {
     func repositories(_ owner: OrganizationKey) throws -> RepositoryListing {
         guard owner.account == Self.account else { throw ShellError.mismatchedOwner }
         switch owner.organizationID {
+        case organizationID where projectScenario == "legacyOffline":
+            throw URLError(.notConnectedToInternet)
+        case organizationID where projectScenario == "legacySheet":
+            legacyReads += 1
+            if legacyReads == 2 { throw CloudRefusal(status: 409, code: "github_authorization_expired") }
+            return try decode("FixtureRepositories")
+        case organizationID where projectScenario == "legacyExpired":
+            throw CloudRefusal(status: 409, code: "github_authorization_expired")
+        case organizationID where projectScenario == "admin" || projectScenario == "member": return RepositoryListing(repositories: nil)
         case organizationID: return try decode("FixtureRepositories")
         case emptyID: return RepositoryListing(repositories: [])
         case personalID: return RepositoryListing(repositories: nil)
@@ -355,7 +388,7 @@ actor FixtureTransport: ShellTransport {
         }
     }
 
-    private func decode<T: Decodable>(_ object: [String: Any]) throws -> T {
+    func decode<T: Decodable>(_ object: [String: Any]) throws -> T {
         try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: object))
     }
 
@@ -588,6 +621,9 @@ actor FixtureTransport: ShellTransport {
             if key.chatID == "retry" || key.chatID == "model" {
                 return try failedTurn(index, missingModel: key.chatID == "model")
             }
+            if key.chatID == "chat-1", FixtureDock.agents || (FixtureDock.stream && index == 5) {
+                return try FixtureDock.history(index)
+            }
             if key.chatID == "chat-1", let trouble = FixtureTrouble.chosen { return try trouble.row(index) }
             if Self.slow.contains("-fixture-written-plan"), key.chatID == "chat-6" {
                 let payload = switch index {
@@ -651,6 +687,10 @@ actor FixtureTransport: ShellTransport {
                 if key.chatID == "chat-1", let row = try sideChatRow(index) { return row }
                 let offset = longTurn ? (index == 501 ? 4 : index - 1) : index
                 guard sample.indices.contains(offset) else { throw ShellError.missingFixture }
+                if key.chatID == "chat-1", index == 4, Self.slow.contains("-fixture-dock-tasks") {
+                    let payload = #"{"toolCallId":"run","toolKind":"background_task","title":"Run tests","status":"in_progress","rawInput":{"taskId":"run","taskType":"local_bash","name":"Run tests"}}"#
+                    return ["index": index, "msgId": "plan-5", "kind": "tool", "createdAt": sample[offset].createdAt, "payload": payload]
+                }
                 if Self.changeCount, key.chatID == "chat-1", index == 4 { return Self.editRow(index) }
                 if FixtureBridge.liveRows, key.chatID == "chat-7" {
                     return FixtureBridge.checks(finished: false)[index].merging(["index": index]) { $1 }
@@ -751,7 +791,7 @@ actor FixtureTransport: ShellTransport {
         guard key.account == Self.account, key.organizationID == organizationID, writable(key.workspaceID) else {
             throw CloudRefusal(status: 403, code: "forbidden")
         }
-        if key.workspaceID == Self.writableID, let bridge = Self.pullBridge() { return bridge }
+        if key.workspaceID == Self.writableID, !FixtureDock.agents, let bridge = Self.pullBridge() { return bridge }
         if ["failed", "connecting", "live-empty"].contains(Self.toolsExample ?? "") || Self.toolsExample == "asleep" && started {
             var sample = SessionSample(answers: ["AGENT_LOAD_SESSION": ["agentId": "claude", "executionId": "run",
                 "sessionId": "run", "promptActive": false, "response": ["executionId": "run", "sessionId": "run"]]])
@@ -808,6 +848,9 @@ actor FixtureTransport: ShellTransport {
     private let answeredAsks = FixtureBridge.Answered()
     private let uploads = FixtureAttachments()
     private var lostReceiptPage = false
+    private var dockFailed = false
+
+    func failDockTurn() { dockFailed = true }
 
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) throws -> CloudPromptListResponse {
         guard ownsChat(key), query.chatId == key.chatID else { throw ShellError.mismatchedOwner }
@@ -841,6 +884,10 @@ actor FixtureTransport: ShellTransport {
         let items = try mine.filter { (Int($0.sequence) ?? 0) > after }.prefix(query.limit).map { receipt in
             if let status = try stopStatus(receipt, epoch: epoch) { return status }
             let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(receipt))
+            if Self.dockFailure, key.chatID == "chat-1", receipt.sequence == "1" {
+                return ["receipt": encoded, "state": dockFailed ? "failed" : "accepted", "begun": true,
+                        "payload": NSNull(), "cancelRequested": false] as [String: Any]
+            }
             return ["receipt": encoded, "state": "completed", "payload": NSNull(), "cancelRequested": false] as [String: Any]
         }
         return try decode(["epoch": String(epoch), "items": items, "nextAfter": NSNull(), "queueRevision": sent.count])
@@ -1087,6 +1134,33 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "messages.window",
                   "result": ["messages": Self.checks(finished: true), "messageFeed": ["epoch": "run", "sequence": 4]]])
             feed.finish()
+        case "WORKSPACE_REQUEST" where FixtureDock.stream && ["messages.window", "messages.changes"].contains(frame["op"] as? String ?? ""):
+            guard let op = frame["op"] as? String, (frame["params"] as? [String: Any])?["chatId"] as? String == "chat-1" else { return }
+            let step = await OpeningReplies.shared.step
+            push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": op,
+                  "result": try FixtureDock.messages(op, step: step)])
+            if step < 3 {
+                Task { [weak self] in
+                    await OpeningReplies.shared.wait(for: step + 1)
+                    self?.push(["type": "DB_CHANGED", "kinds": ["messages"], "chatIds": ["chat-1"]])
+                }
+            }
+        case "AGENT_LOAD_SESSION" where chat == "chat-1" && (FixtureDock.agents || FixtureDock.stream):
+            let step = await OpeningReplies.shared.step
+            push(FixtureDock.loaded(frame["id"] as? String ?? "", active: step > 0))
+            if FixtureDock.question, step > 0, !answered.contains("q:runner-question") {
+                var question = Self.question
+                question["chatId"] = chat
+                push(question)
+            }
+        case "AGENT_LOAD_SESSION" where chat == "chat-1" && ProcessInfo.processInfo.arguments.contains("-fixture-dock-tasks"):
+            var tasks = [["taskId": "run", "taskType": "local_bash", "name": "Run tests"]]
+            if ProcessInfo.processInfo.arguments.contains("-fixture-long-task-list") {
+                for n in 2...8 { tasks.append(["taskId": "run-\(n)", "taskType": "local_bash", "name": "Run suite \(n)"]) }
+            }
+            push(["type": "AGENT_SESSION_LOADED", "requestId": frame["id"] as? String ?? "", "agentId": "claude",
+                  "executionId": "run", "sessionId": "run", "promptActive": true,
+                  "response": ["backgroundTasks": ["tasks": tasks, "waiting": false] as [String: Any]]])
         case "AGENT_LOAD_SESSION" where chat == "chat-5" && arguments.contains("-fixture-commands"):
             push(["type": "AGENT_SESSION_LOADED", "requestId": frame["id"] as? String ?? "", "agentId": "claude",
                   "executionId": "next", "sessionId": "next", "promptActive": false,
@@ -1187,7 +1261,7 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             push(question ? ["type": "AGENT_QUESTION_SETTLED", "chatId": chat, "questionId": id, "outcome": outcome]
                           : ["type": "AGENT_PERMISSION_SETTLED", "chatId": chat, "permissionId": id, "outcome": "selected"])
             if repeatApproval, id == "next-run" { push(Self.question) }
-        case "WORKSPACE_REQUEST" where FixtureTransport.changeCount:
+        case "WORKSPACE_REQUEST" where FixtureTransport.changeCount || FixtureDock.agents:
             if frame["op"] as? String == "file.read" {
                 FixtureTransport.allowCountSave.continuation.finish()
                 for await _ in FixtureTransport.countSaved.stream {}

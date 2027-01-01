@@ -58,8 +58,8 @@ nonisolated struct SessionTrouble: Identifiable, Equatable, Sendable {
                 found.append(SessionTrouble(id: "turn-\(id)", kind: kind))
             }
         }
-        found += turn?.toolSignIns(busy: busy) ?? []
         if let lostWork { found.append(SessionTrouble(id: "work-\(lostWork.stoppedAt)", kind: .workLost)) }
+        found += turn?.toolSignIns(busy: busy) ?? []
         return found.first { !closed.contains($0.id) }
     }
 

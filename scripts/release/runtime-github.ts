@@ -9,7 +9,7 @@ import { command, jsonClient, type Command } from "./io";
 import type { RuntimeReleaseConfig } from "./runtime-contracts";
 import { requireCurrentAlphaRuntime } from "./runtime-alpha";
 import { readAlphaReceipt, requireCheckedReceipt } from "./runtime-receipt";
-import { runtimeCaller, runtimeJobNames } from "./runtime-caller";
+import { runtimeApproval, runtimeCaller } from "./runtime-caller";
 
 export function runtimeGithub(config: RuntimeReleaseConfig, env: NodeJS.ProcessEnv, options: { fetch?: typeof fetch; command?: Command } = {}) {
   const json = jsonClient(options.fetch), execute = options.command ?? command;
@@ -86,12 +86,12 @@ export function runtimeGithub(config: RuntimeReleaseConfig, env: NodeJS.ProcessE
           head_sha: z.string(), name: z.string(), status: z.string(), conclusion: z.string().nullable(),
           steps: z.array(z.object({ name: z.string(), status: z.string(), conclusion: z.string().nullable() })) })) }).safeParse(
           await read(`/actions/runs/${config.runId}/attempts/${config.runAttempt}/jobs?per_page=100`));
-        // The runner's own protected approval job, in this exact attempt. The release's first approval never stands in for it.
-        const names = runtimeJobNames(file, "approval");
+        // A protected approval job in this exact attempt, and only the one this workflow asks with.
+        const approval = runtimeApproval(file);
         requireCheck(jobs.success && jobs.data.jobs.length === jobs.data.total_count && jobs.data.jobs.filter(job =>
-          names.includes(job.name) && String(job.run_id) === config.runId && job.run_attempt === config.runAttempt &&
+          approval.jobs.includes(job.name) && String(job.run_id) === config.runId && job.run_attempt === config.runAttempt &&
           job.head_sha === config.workflowSha && job.status === "completed" && job.conclusion === "success" &&
-          job.steps.some(step => step.name === "Record runtime approval" && step.status === "completed" && step.conclusion === "success")).length === 1,
+          job.steps.some(step => step.name === approval.step && step.status === "completed" && step.conclusion === "success")).length === 1,
           "Production runtime promotion requires this exact attempt's protected approval job");
       }
       if (config.sourceSha && config.sourceSha !== config.workflowSha) await mainSource(config.sourceSha);

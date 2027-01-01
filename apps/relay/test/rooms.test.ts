@@ -24,10 +24,10 @@ it("reserves at most ten room slots atomically per host owner", async () => {
     other = key();
   const service = await ownerRooms(owner);
   const results = await Promise.all(
-    Array.from({ length: 11 }, () => service.reserve(owner, id(), key())),
+    Array.from({ length: 201 }, () => service.reserve(owner, id(), key())),
   );
   expect(results.map((r) => r.status).sort()).toEqual([
-    ...Array(10).fill("issued"),
+    ...Array(200).fill("issued"),
     "room-limit",
   ]);
   expect(
@@ -163,7 +163,7 @@ it("uses a new reservation on reissue, and a delayed release cannot remove a rep
   expect(await register(first.headers)).toBe(401);
   expect(await register(a.headers)).toBe(201);
   const { owner, roomId, ledger, slot } = a;
-  for (let n = 1; n < 10; n++) await ticket(owner);
+  for (let n = 1; n < 200; n++) await ticket(owner);
   expect((await ledger.reserve(owner, id(), key())).status).toBe("room-limit");
   expect(await ledger.remove(owner, roomId, slot)).toBe("removed");
   expect(await register(a.headers)).toBe(401);
@@ -181,9 +181,9 @@ it("limits reissues across the account and ages out the rolling hour", async () 
     roomKey = key();
   const ledger = await ownerRooms(owner);
   const results = await Promise.all(
-    Array.from({ length: 31 }, () => ledger.reserve(owner, roomId, roomKey)),
+    Array.from({ length: 401 }, () => ledger.reserve(owner, roomId, roomKey)),
   );
-  expect(results.filter((r) => r.status === "issued")).toHaveLength(30);
+  expect(results.filter((r) => r.status === "issued")).toHaveLength(400);
   expect((await ledger.reserve(owner, id(), key())).status).toBe(
     "ticket-limit",
   );
@@ -197,15 +197,15 @@ it("limits reissues across the account and ages out the rolling hour", async () 
 it("reclaims a timed-out reservation without reclaiming an active room", async () => {
   const a = await ticket();
   expect(await register(a.headers)).toBe(201);
-  for (let n = 1; n < 10; n++) await ticket(a.owner);
+  for (let n = 1; n < 200; n++) await ticket(a.owner);
   const db = await mf.unsafeGetDurableObjectStorage("relay", "OwnerRooms", {
     name: a.owner,
   });
   await db.exec("UPDATE slots SET issuedAt=issuedAt-600000");
   const results = await Promise.all(
-    Array.from({ length: 10 }, () => a.ledger.reserve(a.owner, id(), key())),
+    Array.from({ length: 200 }, () => a.ledger.reserve(a.owner, id(), key())),
   );
-  expect(results.filter((r) => r.status === "issued")).toHaveLength(9);
+  expect(results.filter((r) => r.status === "issued")).toHaveLength(199);
 });
 
 it("cancels an unused reservation without touching another owner's room", async () => {
@@ -228,7 +228,7 @@ it.each(["binding", "deleting"])(
       name: a.owner,
     });
     await db.exec("UPDATE slots SET issuedAt=issuedAt-600000, state=?", state);
-    for (let n = 1; n < 10; n++) await ticket(a.owner);
+    for (let n = 1; n < 200; n++) await ticket(a.owner);
     expect((await a.ledger.reserve(a.owner, id(), key())).status).toBe(
       "room-limit",
     );

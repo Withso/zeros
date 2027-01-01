@@ -266,10 +266,11 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
         #expect(work.stage == .merged)
     }
 
-    @Test(arguments: ["headSha", "baseSha", "baseBranch", "number", "permission", "unchanged"])
+    @Test(arguments: ["headSha", "baseSha", "baseBranch", "number", "permission", "conflict", "unchanged"])
     func readyRequiresTheSameDraftAndPermission(_ change: String) async throws {
         let draft = pull(["state": "draft"])
-        let fresh = pull(["state": "draft", change: change == "number" ? 8 : "different"])
+        let fresh = change == "conflict" ? pull(["state": "draft", "mergeableState": "dirty", "isMergeable": false])
+            : pull(["state": "draft", change: change == "number" ? 8 : "different"])
         let server = GithubScript(["gh.prSync": [draft], "gh.prGet": [draft, draft, fresh], "gh.prChecks": [["checks": []]],
                                    "gh.prMarkReady": [pull()]], authority: [
             "repositoryId": "1", "repository": "example/api", "branch": "topic", "baseBranch": "main",
@@ -689,6 +690,69 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
         #expect(work.page(file)?.value == .noLines)
     }
 
+    @Test func anAutoMergeConflictOutranksAnEarlierRepositoryWithFailedChecks() async throws {
+        let row = try await document(["repositories": [
+            ["repository": "example/app", "checkoutPath": "/workspace/app", "branch": "topic", "baseBranch": "main"],
+            ["repository": "example/api", "checkoutPath": "/workspace/api", "branch": "topic", "baseBranch": "main"],
+        ]])
+        let failed: CloudJSONValue = ["number": 7, "state": "ready", "headSha": "aaa", "baseSha": "bbb", "mergeableState": "blocked"]
+        let conflict: CloudJSONValue = ["number": 8, "state": "ready", "headSha": "ccc", "baseSha": "ddd", "mergeableState": "dirty",
+                                         "autoMerge": ["method": "squash", "enabledAt": 1], "isMergeable": false]
+        let checks: CloudJSONValue = ["checks": [["name": "Tests", "status": "completed", "conclusion": "failure", "required": true]],
+                                      "total": 1, "failed": 1]
+        let server = GithubScript(["gh.prSync": [failed, conflict], "gh.prGet": [failed, failed, conflict, conflict], "gh.prChecks": [checks]])
+        let work = WorkspaceWork(workspace: place, transport: server, now: { Date() }, saved: nil, saves: SerialSaves(),
+                                 document: { row }, mayReadGit: { true }, ask: { _, _ in throw ShellError.missingFixture })
+        for pull in work.pulls { await pull.read() }
+        #expect(work.pulls.map(\.stage) == [.failed(1), .conflicts])
+        #expect(work.pull?.repository == "example/api" && work.pull?.number == 8)
+        #expect(work.orderedPulls.map(\.number) == [8, 7])
+    }
+
+    @Test func aConflictedDraftComesBeforeFailedChecksUntilItIsClean() async throws {
+        let row = try await document(["repositories": [
+            ["repository": "example/app", "checkoutPath": "/workspace/app", "branch": "topic", "baseBranch": "main"],
+            ["repository": "example/api", "checkoutPath": "/workspace/api", "branch": "topic", "baseBranch": "trunk"],
+        ]])
+        let failed: CloudJSONValue = ["number": 7, "state": "ready", "headSha": "aaa", "baseSha": "bbb", "mergeableState": "blocked"]
+        let dirty: CloudJSONValue = ["number": 8, "state": "draft", "headSha": "ccc", "baseSha": "ddd", "canMerge": true,
+                                     "mergeableState": "dirty", "isMergeable": false]
+        let clean: CloudJSONValue = ["number": 8, "state": "draft", "headSha": "eee", "baseSha": "ddd", "canMerge": true,
+                                     "mergeableState": "clean", "isMergeable": true]
+        let checks: CloudJSONValue = ["checks": [["name": "Tests", "status": "completed", "conclusion": "failure", "required": true]]]
+        let server = GithubScript(["gh.prSync": [failed, dirty], "gh.prGet": [failed, failed, dirty, dirty, clean, clean], "gh.prChecks": [checks]])
+        let work = WorkspaceWork(workspace: place, transport: server, now: Date.init, saved: nil, saves: SerialSaves(),
+                                 document: { row }, mayReadGit: { true }, ask: { _, _ in throw ShellError.missingFixture })
+        for pull in work.pulls { await pull.read() }
+        let draft = try #require(work.pulls.last)
+        #expect(work.pulls.map(\.stage) == [.failed(1), .conflicts])
+        #expect(work.pull === draft && work.orderedPulls.map(\.number) == [8, 7])
+        let face = SessionPullRequestFace.of(try #require(draft.stage), number: draft.number, base: "trunk")
+        #expect(face.step == .resolve && face.tone == .bad)
+        #expect(face.offering { _ in false }.step == nil)
+        await draft.read(again: true)
+        #expect(draft.stage == .draft && draft.pull?.canMerge == true && !draft.missed)
+        #expect(work.pull?.number == 7 && work.orderedPulls.map(\.number) == [7, 8])
+    }
+
+    @Test func closedRepositoriesComeBeforeReadyOnesAndKeepTheirOrder() async throws {
+        let row = try await document(["repositories": [
+            ["repository": "example/app", "checkoutPath": "/workspace/app", "branch": "topic", "baseBranch": "main"],
+            ["repository": "example/web", "checkoutPath": "/workspace/web", "branch": "topic", "baseBranch": "release"],
+            ["repository": "example/api", "checkoutPath": "/workspace/api", "branch": "topic", "baseBranch": "trunk"],
+        ]])
+        let ready: CloudJSONValue = ["number": 2, "state": "ready", "headSha": "aaa", "baseSha": "bbb",
+                                     "mergeableState": "clean", "canMerge": true, "allowedMergeMethods": ["squash"]]
+        let server = GithubScript(["gh.prSync": [ready, ["number": 9, "state": "closed"], ["number": 3, "state": "closed"]],
+                                   "gh.prGet": [ready], "gh.prChecks": [["checks": []]]])
+        let work = WorkspaceWork(workspace: place, transport: server, now: Date.init, saved: nil, saves: SerialSaves(),
+                                 document: { row }, mayReadGit: { true }, ask: { _, _ in throw ShellError.missingFixture })
+        for pull in work.pulls { await pull.read() }
+        #expect(work.pulls.map(\.stage) == [.ready(allowed: true), .closed, .closed])
+        #expect(work.orderedPulls.map(\.number) == [9, 3, 2])
+        #expect(work.pull?.repository == "example/web")
+    }
+
     @Test func severalRepositories() async throws {
         func repository(_ name: String, _ base: String) -> CloudJSONValue {
             ["repository": .string("example/" + name), "checkoutPath": .string("/workspace/" + name), "branch": "zeros/new", "baseBranch": .string(base)]
@@ -874,9 +938,14 @@ private extension SessionSampleTransport {
             sample.answers["git.log"] = ["commits": [["sha": .string(tip), "parents": [.string(parent)]]]]
         }
         if state == "asleep" { sample.workspace["state"] = "stopped" }
+        sample.answers["git.status"] = ["untracked": []]
+        sample.answers["git.diff"] = ["hunks": [], "files": [["path": "List.swift", "status": "modified", "additions": 20, "deletions": 4]]]
         let model = try await opened(sample)
         await read(model)
         let face = try #require(model.pullRequestFace)
+        let pill = try #require(SessionPullRequestPill(model: model).status)
+        let changes = state == "later" || state == "uncommitted"
+        #expect(pill.lines == (changes ? SessionPillLines(added: 20, removed: 4) : .none))
         #expect(face.words == "Merged" && face.tone == .merged && face.number == 1598)
         #expect(face.step == (state == "later" || state == "uncommitted" ? .create : .archive))
     }
@@ -1101,6 +1170,7 @@ private extension SessionSampleTransport {
         let restored = try await recordedFiles(asleep)
         #expect(asleep.work.changes.list.value == nil && restored.count == 1)
         #expect(asleep.changedFiles == 3 && asleep.pullRequestFace?.words == "3 changed files")
+        #expect(SessionPullRequestPill(model: asleep).status?.lines == SessionPillLines.none)
         asleep.scope.invalidate()
 
         try await cache.purge(place.account)
@@ -1296,6 +1366,7 @@ private extension SessionSampleTransport {
         await read(model)
         if moment == "after" {
             #expect(pull.newWork && model.changedFiles == 1)
+            #expect(SessionPullRequestPill(model: model).status?.lines == SessionPillLines(added: 1, removed: nil))
             model.scope.organization = { free }
             calls.removeAll()
         }
@@ -1304,6 +1375,8 @@ private extension SessionSampleTransport {
         await model.work.changes.load(again: true)
         #expect(pull.pull?.title != nil && !pull.missed)
         #expect(!pull.newWork && pull.submission == nil)
+        #expect(model.work.changes.pillLines == .none)
+        #expect(SessionPullRequestPill(model: model).status?.lines == SessionPillLines.none)
         #expect(model.work.changes.counts == nil && model.work.changes.current == nil)
         #expect(calls.count == (moment == "during" ? 1 : 0))
     }

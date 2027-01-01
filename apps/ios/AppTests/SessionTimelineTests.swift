@@ -143,6 +143,16 @@ struct SessionTimelineTests {
         SessionTimelineEnd(seen: top + 700 - field, content: content, room: 700 - field, below: field)
     }
 
+    @Test func anInsetChangeFollowsOnlyWhenReadingTheEnd() {
+        let previous = end(400, content: 1000)
+        for height: CGFloat in [154, 330, 450] {
+            let next = end(400, content: 1000, field: height)
+            #expect(next.step(from: previous, wasAtEnd: true, isHeld: true) == .follow)
+            #expect(next.step(from: previous, wasAtEnd: false, isHeld: true) == .at(false))
+            #expect(next.step(from: previous, wasAtEnd: true, isHeld: false) == .at(false))
+        }
+    }
+
     @Test func theEndIsOverTheMessageField() {
         #expect(end(1_400, content: 2_000).isNear)
         #expect(end(1_390, content: 2_000).isNear)

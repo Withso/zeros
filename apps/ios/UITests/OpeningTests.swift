@@ -107,9 +107,12 @@ final class OpeningTests: SessionAsksCase {
         XCTAssertTrue(eventually { (app.buttons["session-title"].firstMatch.value as? String)?.contains("Revised plan") == true })
         XCTAssertEqual(message.frame.minY, top, accuracy: 1)
         event(app, "online 1")
-        XCTAssertTrue(eventually { app.buttons["new-activity"].exists || app.buttons["jump-latest"].exists })
+        let latest = app.buttons["jump-latest"]
+        XCTAssertTrue(eventually { latest.exists && latest.value as? String == "New messages" })
+        XCTAssertFalse(app.buttons["new-activity"].exists)
+        shoot(app, "dock-news", settled: latest)
         XCTAssertEqual(message.frame.minY, top, accuracy: 1)
-        press(app.buttons["new-activity"].exists ? app.buttons["new-activity"] : app.buttons["jump-latest"])
+        press(latest)
         XCTAssertTrue(words(app, "You said: The tests passed.").waitForExistence(timeout: 10))
     }
 

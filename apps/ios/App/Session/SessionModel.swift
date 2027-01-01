@@ -51,9 +51,16 @@ final class SessionModel {
     var dropping: Bool { field.hover != nil }
     /// The chat shows its newest message.
     var atEnd = true
+    var unseen = false
+    var jumpToEnd = 0
+
     /// A running line can leave after its replacement has already appeared.
     private var visibleMarks: Set<UUID> = []
     var liveVisible: Bool { !visibleMarks.isEmpty }
+
+    // When the running line scrolls away, its mark moves to the title.
+    var movesChatLoader: Bool { !liveVisible && status(of: key.chatID) != .working }
+    var movesQueueLoader: Bool { movesChatLoader && !store.transcript.loading }
 
     func liveLine(_ id: UUID, visible: Bool) {
         if visible { visibleMarks.insert(id) }
@@ -117,6 +124,9 @@ final class SessionModel {
 
     /// The agent works on this chat, or your message is on its way to it.
     var isWorking: Bool { store.sender.atWork }
+    var animatesDock: Bool {
+        !store.sender.canStop && chat.page?.live == nil && !store.transcript.loading
+    }
 
     /// The cards above the field fold while this is true.
     var isWriting: Bool {
