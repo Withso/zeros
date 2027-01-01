@@ -99,6 +99,9 @@ internal class SessionEditor(
     val onSubmitted: (OrganizationHome, String) -> Unit,
     private val submit: suspend (WorkspaceCreates, CreateDraft, Boolean) -> String?,
 ) {
+    // Keep the name for the warning, never a usable selection or an offline confirmation.
+    private var blockedProject by mutableStateOf<CreateProject?>(null)
+    val blockedName: String? get() = if (draft.project == null && projects != null) blockedProject?.name else null
     var deniedRepository: String? by mutableStateOf(null)
         private set
     private var offline by mutableStateOf(false)
@@ -141,6 +144,19 @@ internal class SessionEditor(
             val fresh = projects?.projects?.find { it.key == selected.key } ?: return draft
             return if (fresh == selected) draft else draft.copy(project = fresh)
         }
+
+    private fun showProjects(list: CreateProjects) {
+        projects = list
+        if (list.needsComputer) {
+            // A null legacy installation supplies no names. Only a previous legacy choice can identify it.
+            blockedProject = (draft.project ?: blockedProject)?.takeIf { it.id == null }
+            deniedRepository = null
+        } else {
+            val target = blockedProject?.target ?: return
+            blockedProject = list.projects.find { it.target == target && deniedRepository != null }
+            if (blockedProject == null) deniedRepository = null
+        }
+    }
 
     private fun owner(home: OrganizationHome) = home.creates(saved, composers.drafts)
 
@@ -203,6 +219,10 @@ internal class SessionEditor(
 
     fun edit(next: CreateDraft) {
         if (!membership.isActive || next == draft) return
+        if (next.project != null && blockedProject != null) {
+            blockedProject = null
+            deniedRepository = null
+        }
         draft = next
         dirty = true
         save()
@@ -331,7 +351,7 @@ internal class SessionEditor(
                 try {
                     val list = home.createCatalog.projects()
                     if (place?.home !== home) return@launch
-                    projects = list
+                    showProjects(list)
                     val selected = draft.project
                     if (selected != null) {
                         val fresh = list.projects.find { it.key == selected.key }
@@ -340,11 +360,12 @@ internal class SessionEditor(
                         list.projects.singleOrNull()?.let { edit(draft.choose(it)) }
                     }
                     firstVisit = false
-                    draft.project?.let { check(home, it) }
+                    val denied = blockedProject?.takeIf { deniedRepository != null }
+                    (draft.project ?: denied)?.let { check(home, it) }
                 } catch (failure: CloudFailure) {
                     if (place?.home !== home) return@launch
                     if (failure.status == 409 && failure.code == "cloud_computer_rebuild_required") {
-                        projects = CreateProjects(emptyList(), needsComputer = true)
+                        showProjects(CreateProjects(emptyList(), needsComputer = true))
                     } else {
                         projectsFailed = true
                     }
@@ -389,14 +410,12 @@ internal class SessionEditor(
                 val selected = target == draft.project?.target
                 if (!selected && projects?.projects.orEmpty().none { it.target == target }) return@launch
                 checks[target] = result
-                if (selected && CreateProblem.NoAccess in result.values) {
-                    val denied = result.entries.first { it.value == CreateProblem.NoAccess }.key
-                    deniedRepository = if (denied == project.id) project.name else denied.substringAfter('/')
-                    deselect()
-                } else if (selected ||
-                    project.repositories.any { it.repository.substringAfter('/') == deniedRepository }
-                ) {
-                    deniedRepository = null
+                if (selected || target == blockedProject?.target) {
+                    val denied = result.entries.firstOrNull { it.value == CreateProblem.NoAccess }?.key
+                    val current = projects?.projects?.find { it.target == target } ?: project
+                    blockedProject = current.takeIf { denied != null }
+                    deniedRepository = if (denied == current.key) current.name else denied?.substringAfter('/')
+                    if (selected && denied != null) deselect()
                 }
             } catch (_: CloudFailure) {
                 // An outage says nothing about access.

@@ -1,11 +1,16 @@
 package build.zeros.home.create
 
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.ParagraphStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import build.zeros.core.Organization
@@ -67,7 +72,8 @@ internal fun SessionEditor.CreationProblem(organization: Organization) {
             }
 
             CreateProblem.GitHubExpired -> {
-                stringResource(R.string.creating_expired)
+                ExpiredConnection()
+                return
             }
 
             CreateProblem.Sso -> {
@@ -107,4 +113,23 @@ internal fun SessionEditor.CreationProblem(organization: Organization) {
             }
         }
     Line(message)
+}
+
+@Composable
+private fun ExpiredConnection() {
+    val sentences = stringResource(R.string.creating_expired)
+    val message = sentences.replace('\n', ' ')
+    val style = ZerosType.text.copy(lineBreak = LineBreak.Heading, textAlign = TextAlign.Center)
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(12.dp)) {
+        val width = rememberTextMeasurer().measure(message, style, maxLines = 1).size.width
+        val text =
+            buildAnnotatedString {
+                append(message)
+                val split = sentences.indexOf('\n')
+                if (split >= 0 && width > constraints.maxWidth) {
+                    addStyle(ParagraphStyle(), split + 1, length)
+                }
+            }
+        Text(text, Modifier.fillMaxWidth(), color = ZerosColors.fg2, style = style)
+    }
 }

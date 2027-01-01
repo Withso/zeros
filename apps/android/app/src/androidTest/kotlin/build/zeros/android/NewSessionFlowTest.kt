@@ -398,12 +398,15 @@ class NewSessionFlowTest {
             }
         }
         compose.onNode(hasText("Folder9") and !hasSetTextAction()).performClick()
-        app.waitUntil { text("Choose project").isDisplayed() }
+        app.waitUntil { text("Your GitHub access doesn’t include folder9.").isDisplayed() }
+        text("Folder9").assertIsDisplayed()
         button("Send").assertIsNotEnabled()
         field().assertTextContains(words)
         setup.denied = null
         button("Close").performClick()
         tap(words)
+        app.waitUntil { text("Choose project").isDisplayed() }
+        button("Send").assertIsNotEnabled()
         tap("Choose project")
         tap("All projects")
         field().performTextInput("Folder9")
@@ -547,7 +550,8 @@ class NewSessionFlowTest {
                 setup.denied = "sample/library"
             }.isEmpty(),
         )
-        text("Choose project").assertIsDisplayed()
+        text("Library").assertIsDisplayed()
+        text("Your GitHub access doesn’t include library.").assertIsDisplayed()
         button("Send").assertIsNotEnabled()
     }
 
@@ -716,7 +720,49 @@ class NewSessionFlowTest {
         text("Library, No access to library").assertIsNotEnabled()
         compose.pressBack()
         compose.pressBack()
-        text("Choose project").assertIsDisplayed()
+        text("Library").assertIsDisplayed()
+        button("Send").assertIsNotEnabled()
+        field().assertTextContains(words)
+    }
+
+    @Test
+    fun aDeniedProjectCanBeReplacedWithoutLosingTheDraft() {
+        val mobile = SampleProject("Mobile", listOf("sample/android", "sample/api"))
+        setup.projects = listOf(mobile)
+        open()
+        app.waitUntil { text("Mobile").isDisplayed() }
+        setup.denied = "sample/api"
+        button("Close").performClick()
+        setup.projects += SampleProject("Library")
+        tap(words)
+        app.waitUntil { text("Your GitHub access doesn’t include api.").isDisplayed() }
+        button("Send").assertIsNotEnabled()
+        tap("Mobile")
+        text("Mobile, No access to api").assertIsNotEnabled()
+        text("Start from").assertDoesNotExist()
+        tap("Library")
+        ready()
+        field().assertTextContains(words)
+        text("Your GitHub access doesn’t include api.").assertDoesNotExist()
+    }
+
+    @Test
+    fun accessReturningDoesNotSelectTheBlockedProject() {
+        setup.projects = listOf(SampleProject("Mobile", listOf("sample/android", "sample/api")))
+        setup.denied = "sample/api"
+        open()
+        val warning = "Your GitHub access doesn’t include api."
+        app.waitUntil { text(warning).isDisplayed() }
+        button("Close").performClick()
+        tap(words)
+        text("Mobile").assertIsDisplayed()
+        text(warning).assertIsDisplayed()
+        button("Close").performClick()
+        setup.denied = null
+        tap(words)
+        app.waitUntil { text("Choose project").isDisplayed() }
+        text(warning).assertDoesNotExist()
+        button("Send").assertIsNotEnabled()
         field().assertTextContains(words)
     }
 

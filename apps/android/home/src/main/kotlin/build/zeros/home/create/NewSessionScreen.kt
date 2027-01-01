@@ -218,7 +218,7 @@ internal fun NewSessionScreen(
             controls = {
                 val pending = editor.state?.pending
                 val canRecover = pending?.values?.any { !it.active } == true
-                SettingsButton(field, draft, gone, !canRecover && editor.projects?.projects?.isEmpty() == true) {
+                SettingsButton(field, editor, gone, !canRecover && editor.projects?.projects?.isEmpty() == true) {
                     if (project != null) {
                         editor.check(home, project)
                         menu = Menu.Settings
@@ -313,19 +313,21 @@ internal fun NewSessionScreen(
 @Composable
 private fun SettingsButton(
     field: LocalField,
-    draft: CreateDraft,
+    editor: SessionEditor,
     gone: Boolean,
     empty: Boolean,
     open: () -> Unit,
 ) {
+    val draft = editor.displayDraft
     val project = draft.project
+    val name = project?.name ?: editor.blockedName
     val color =
         when {
+            name != null -> ZerosColors.fg2
             empty -> ZerosColors.fg3
-            project == null -> ZerosColors.fg1
-            else -> ZerosColors.fg2
+            else -> ZerosColors.fg1
         }
-    val title = project?.name ?: stringResource(if (empty) R.string.create_empty else R.string.create_choose)
+    val title = name ?: stringResource(if (empty) R.string.create_empty else R.string.create_choose)
     val text =
         buildAnnotatedString {
             append(title.withShortWords())
