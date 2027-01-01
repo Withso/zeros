@@ -5,6 +5,25 @@ import ZerosCore
 @MainActor @Observable
 final class ChatStore {
     let key: ChatCacheKey
+    private(set) var startNotice: StartNotice?
+    private var noticeScope: SavedReadScope {
+        .workspace(organizationID: key.workspace.organizationID, workspaceID: key.workspace.workspaceID)
+    }
+
+    func saveStart(_ notice: StartNotice) async throws {
+        guard startNotice != notice else { return }
+        let change = SavedReadChange("workspaceStart.v1", in: noticeScope, value: try JSONEncoder().encode(notice))
+        try await cache.save([change], of: key.workspace.account, at: Date())
+        startNotice = notice
+    }
+
+    func loadStart() async {
+        guard startNotice == nil,
+              let read = try? await cache.savedRead("workspaceStart.v1", in: noticeScope, of: key.workspace.account),
+              let notice = try? JSONDecoder().decode(StartNotice.self, from: read.value), notice.chatID == key.chatID,
+              startNotice == nil else { return }
+        startNotice = notice
+    }
     private(set) var requestedOlder = false
     private(set) var missedLatest = false
     /// When this chat was last brought up to date in this launch, for "Offline · saved 9:12".
@@ -37,6 +56,9 @@ final class ChatStore {
     let asks: LiveAskConnection
     /// The agent, model, effort and mode picked in this chat's composer, until the chat closes.
     var picked: AgentChoice?
+    var newChatPlan: NewChatPlan?
+    /// Only the first appearance of the field after sending from New chat continues that visit.
+    @ObservationIgnored var openingAfterSend = false
     /// The words in `composer`, which alone changes them: whatever you write for this chat goes there.
     private(set) var draft = "" { didSet { if draft != oldValue { drafted(draft, hasFiles) } } }
     /// The message you are writing in this chat, with its pills and uploads.
@@ -227,6 +249,13 @@ final class ChatStore {
         if !transcript.loading { requestedOlder = older }
         let fetch: @MainActor () async throws -> TranscriptPage = {
             let base = try await self.cache.read(self.key)
+            // Reconcile the durable queue handoff before even cached history can offer the written plan.
+            if self.transcript.value == nil, let sent = try? await NewChatPlan.committed(from: self.key, cache: self.cache) {
+                try Task.checkCancellation()
+                for id in sent.keys where !self.planDecisions.closed(id) {
+                    self.planDecisions.keep(.handedOff, for: id)
+                }
+            }
             try Task.checkCancellation()
             if self.transcript.value == nil {
                 self.needsHistory = base.snapshot?.rows.isEmpty != false
@@ -354,6 +383,30 @@ final class ChatRegistry {
     var nameFirst: (ChatCacheKey, String) async -> Void = { _, _ in }
     var chatMissing: (ChatCacheKey) -> Void = { _ in }
     private var recovery: Task<Void, Never>?
+    private var newDrafts: [ChatCacheKey.Workspace: NewChatDraft] = [:]
+
+    func newDraft(in workspace: ChatCacheKey.Workspace) -> NewChatDraft {
+        if let draft = newDrafts[workspace] { return draft }
+        let draft = NewChatDraft(workspace: workspace, cache: cache)
+        guard valid, owner.workspace(workspace.workspaceID) == workspace else {
+            draft.invalidate()
+            return draft
+        }
+        while newDrafts.count >= capacity, let idle = newDrafts.first(where: { $0.value.canEvict }) {
+            newDrafts.removeValue(forKey: idle.key)?.invalidate()
+        }
+        newDrafts[workspace] = draft
+        return draft
+    }
+
+    /// An earlier version or a deleted chat can leave an unsent first message outside the server list.
+    func earlierDraft(in workspace: ChatCacheKey.Workspace, excluding listed: Set<String>) async -> ChatCacheKey? {
+        await recovery?.value
+        guard valid, owner.workspace(workspace.workspaceID) == workspace,
+              let id = drafts.unlisted(in: workspace.workspaceID, listed: listed) else { return nil }
+        return ChatCacheKey(workspace: workspace, chatID: id)
+    }
+
     private var recent: [ChatStore] = []
     private var entries: [ChatCacheKey: WeakStore] = [:]
     let allowances = ChatAllowances()
@@ -689,12 +742,17 @@ final class ChatRegistry {
         lastChats.removeAll { $0.hasPrefix(prefix) && (chatIDs?.contains(String($0.dropFirst(prefix.count))) ?? true) }
         settings?.set(lastChats, forKey: Self.lastChatsKey)
         guard chatIDs == nil else { return }
+        for key in newDrafts.keys where key.workspaceID.lowercased() == id {
+            newDrafts.removeValue(forKey: key)?.invalidate()
+        }
         drafts.forget(id)
         bridges.close { $0.account == workspace.account && $0.workspaceID.lowercased() == id }
     }
 
     func invalidate() {
         valid = false
+        for draft in newDrafts.values { draft.invalidate() }
+        newDrafts.removeAll()
         for entry in entries.values { entry.store?.invalidate() }
         entries.removeAll()
         recent.removeAll()

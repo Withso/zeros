@@ -10,6 +10,8 @@ struct NewSessionField<Options: View, Add: View, Tiles: View>: View {
     let dictate: () -> Void
     let send: () -> Void
     let paste: ([NSItemProvider]) -> Void
+    let canHold: Bool
+    let hold: () -> Void
     @ViewBuilder let options: () -> Options
     @ViewBuilder let add: () -> Add
     @ViewBuilder let tiles: () -> Tiles
@@ -33,12 +35,20 @@ struct NewSessionField<Options: View, Add: View, Tiles: View>: View {
                             .frame(width: 44, height: 44).contentShape(.rect)
                     }
                     .accessibilityLabel("Dictate").accessibilityIdentifier("voice")
-                    Button(action: send) {
-                        ComposerAction(kind: .send, side: 32).dynamicTypeSize(.large)
+                    ZStack {
+                        Button(action: send) {
+                            ComposerAction(kind: .send, side: 32).dynamicTypeSize(.large)
+                        }
+                        .disabled(!ready)
+                        .opacity(ready ? 1 : 0.4)
+                        .accessibilityLabel("Send").accessibilityIdentifier("create-workspace")
                     }
-                    .disabled(!ready)
-                    .opacity(ready ? 1 : 0.4)
-                    .accessibilityLabel("Send").accessibilityIdentifier("create-workspace")
+                    .contentShape(.rect)
+                    .contextMenu {
+                        if canHold {
+                            Button("Create without sending", systemImage: "clock", action: hold)
+                        }
+                    }
                 }
             }
             .buttonStyle(.plain)
@@ -71,7 +81,7 @@ struct NewSessionField<Options: View, Add: View, Tiles: View>: View {
 }
 
 /// Keep the new workspace field's own accessibility identity on the native text view.
-private struct NewSessionEditor: UIViewRepresentable {
+struct NewSessionEditor: UIViewRepresentable {
     // These must be dynamic properties of the representable itself. A stored, nested
     // ComposerTextView could hand UIKit the previous render's selection as an outside edit.
     @Binding var text: ComposerText
@@ -82,10 +92,12 @@ private struct NewSessionEditor: UIViewRepresentable {
     let send: () -> Void
     let paste: ([NSItemProvider]) -> Void
     let overflows: (Bool) -> Void
+    var identifier = "workspace-draft"
+    var placeholder = String(localized: "Plan, ask, build…")
 
     private var field: ComposerTextView {
         ComposerTextView(text: $text, selection: $selection, isEditing: $focused,
-                         placeholder: String(localized: "Plan, ask, build…"), fillsHeight: expanded,
+                         placeholder: placeholder, fillsHeight: expanded,
                          workspace: "", pillMenu: { _, _ in nil }, key: { key in
             guard key == .send, ready else { return false }
             send()
@@ -100,7 +112,7 @@ private struct NewSessionEditor: UIViewRepresentable {
     func makeCoordinator() -> ComposerTextView.Coordinator { field.makeCoordinator() }
     func makeUIView(context: Context) -> ComposerTextInput {
         let input = context.coordinator.input
-        input.accessibilityIdentifier = "workspace-draft"
+        input.accessibilityIdentifier = identifier
         #if DEBUG
         NewSessionTyping.shared?.input = input
         #endif
@@ -126,9 +138,12 @@ private struct NewSessionEditor: UIViewRepresentable {
 
 struct NewSessionVoice: View {
     let voice: VoiceInput
-    let keep: (String) -> Void
+    let draft: WorkspaceDraft
+    let finish: () -> Void
 
     var body: some View {
-        VoiceBar(voice: voice, send: keep)
+        ComposerInlineDictation(voice: voice, text: draft.fieldText, selection: draft.selection,
+                                tiles: draft.attachments.isEmpty ? nil : AttachmentStrip(store: draft, session: true),
+                                cancel: voice.cancel, finish: finish)
     }
 }

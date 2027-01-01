@@ -74,6 +74,7 @@ public struct CloudWorkspaceCreateReply: Codable, Sendable {
     public let workspace: CloudWorkspaceDocument
     /// The one sentence naming submodules the create skipped; absent when none.
     public let submoduleNotice: String?
+    public let unreadableSubmoduleCount: Int?
 }
 
 /// GET /v1/cloud-v2/organizations/{org}/github/repositories/{owner}/{name}/branches, read as the organization's cloud
@@ -98,12 +99,16 @@ public struct CloudSourceBranches: Codable, Sendable {
 public struct CloudCreateIntent: Codable, Sendable, Equatable {
     public private(set) var request: CloudWorkspaceCreateRequest?
     public private(set) var key: String?
+    public private(set) var body: Data?
 
     public init() {}
 
     public mutating func key(for request: CloudWorkspaceCreateRequest, fresh: () -> String) -> String {
         if let key, self.request == request { return key }
         let next = fresh()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        body = try? encoder.encode(request)
         self.request = request
         key = next
         return next
@@ -113,6 +118,7 @@ public struct CloudCreateIntent: Codable, Sendable, Equatable {
     public mutating func finish() {
         request = nil
         key = nil
+        body = nil
     }
 }
 

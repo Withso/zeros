@@ -13,7 +13,7 @@ nonisolated extension SessionTrouble {
         case compactAgain
         /// Opens the sign-in page of a connected tool, by the tool's id.
         case signIn(server: String)
-        case gotIt
+        case newChat, gotIt
 
         var title: String {
             switch self {
@@ -23,6 +23,7 @@ nonisolated extension SessionTrouble {
             case .compact: String(localized: "Compact")
             case .goOn: String(localized: "Continue")
             case .signIn: String(localized: "Sign in")
+            case .newChat: String(localized: "New chat")
             case .gotIt: String(localized: "Got it")
             }
         }
@@ -30,6 +31,7 @@ nonisolated extension SessionTrouble {
 
     var title: String {
         switch kind {
+        case .expired: String(localized: "This chat can’t go on")
         case .stopped: String(localized: "The agent stopped")
         case .limit: String(localized: "Usage limit reached")
         case .signedOut(let agent): String(localized: "\(agent) is signed out")
@@ -65,7 +67,7 @@ nonisolated extension SessionTrouble {
         case .signedOut: String(localized: "Sign in again in Zeros on your Mac")
         case .workLost:
             String(localized: "The workspace was rebuilt. Work that was never pushed is gone. The chat is complete.")
-        case .creatorLogin, .missingCreator, .planUsage, .limit, .modelUnavailable, .tooLong, .noRoom, .cutOff, .asleep, .silent, .toolSignIn, .notSaved: nil
+        case .expired, .creatorLogin, .missingCreator, .planUsage, .limit, .modelUnavailable, .tooLong, .noRoom, .cutOff, .asleep, .silent, .toolSignIn, .notSaved: nil
         }
     }
 
@@ -73,6 +75,7 @@ nonisolated extension SessionTrouble {
     func action(now: Date) -> Action? {
         switch kind {
         case .limit(let until?) where until > now: .continueThen(until)
+        case .expired: .newChat
         case .stopped, .limit, .notSaved: .tryAgain
         case .signedOut, .creatorLogin, .missingCreator, .planUsage: nil
         case .modelUnavailable: .chooseModel

@@ -61,9 +61,10 @@ final class OpeningTests: SessionAsksCase {
         open(app)
         press(app.buttons["session-title"].firstMatch)
         press(app.buttons["New chat"].firstMatch)
-        XCTAssertTrue(eventually(10) { field.exists && field.value as? String == "Check the notes\n\nNext draft" })
+        let recovered = app.textViews["workspace-draft"]
+        XCTAssertTrue(eventually(10) { recovered.exists && recovered.value as? String == "Check the notes\n\nNext draft" })
         XCTAssertFalse(app.buttons["queue-card"].exists)
-        XCTAssertTrue(app.buttons["composer-send"].isEnabled)
+        XCTAssertTrue(app.buttons["create-workspace"].isEnabled)
     }
 
     @MainActor func testLastChatIsReadableWhileTheWorkspaceAndHistoryRefresh() {

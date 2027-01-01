@@ -89,7 +89,7 @@ final class SessionComposerTests: SessionUploadCase {
         let app = home()
         shoot(app, "field-home-new-entry", settled: element(app, "home-composer"))
         press(app.buttons["home-voice"])
-        let cancel = app.buttons["voice-cancel"]
+        let cancel = app.buttons["dictation-cancel"]
         XCTAssertTrue(cancel.waitForExistence(timeout: 5))
         shoot(app, "field-home-dictating", settled: cancel)
         press(cancel)
@@ -104,7 +104,7 @@ final class SessionComposerTests: SessionUploadCase {
         shoot(app, "field-home-largest", settled: element(app, "home-composer"))
         press(menu)
         press(item(app, "Dictate a new workspace"))
-        XCTAssertTrue(app.buttons["voice-cancel"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["dictation-cancel"].waitForExistence(timeout: 5))
     }
 
     @MainActor private func openWorkspace(_ app: XCUIApplication) {

@@ -30,7 +30,7 @@ struct SessionComposer: View {
         .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: field.isFull)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: composer.note)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: field.picking?.isOpen)
-        .offersPaste(.shared)
+        .offersPaste(.shared, in: model.store)
         .task(id: model.key) {
             composer.inserted = { [weak model] in model?.draftInserted() }
             composer.isAsleep = { [weak model] in model?.isAsleep == true }

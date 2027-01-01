@@ -4,6 +4,7 @@ import Synchronization
 import ZerosCore
 
 actor FixtureTransport: ShellTransport {
+    @MainActor static let shareProbe = ProcessInfo.processInfo.arguments.contains("-fixture-share") ? TransferProbe() : nil
     nonisolated let chatEvents = AsyncStream<AccountStreamEffect>.makeStream()
     private static let workingAfterSend = ProcessInfo.processInfo.arguments.contains("-fixture-working-after-send")
     private static let compacting = ProcessInfo.processInfo.arguments.contains("-fixture-compacting")
@@ -24,10 +25,12 @@ actor FixtureTransport: ShellTransport {
 
     var projectScenario = FixtureTransport.projectExample
     var projectReads = 0
+    var projectWarms = 0
     private var legacyReads = 0
     var projectGate: AsyncStream<Void>?
     var projectAttempts: [(CloudWorkspaceCreateRequest, String)] = []
     var listScenario = FixtureTransport.listExample
+    private var newChatFiles: Bool { listScenario == "new-chat-files" }
     var listsAfterSend = 0
     var markedReady = false
     var listNames: [String: String] = [:]
@@ -257,6 +260,7 @@ actor FixtureTransport: ShellTransport {
             throw URLError(.networkConnectionLost)
         }
         if projectScenario == "closedPull"
+            || (projectScenario == "closingPull" && startAttempts.count > 1)
             || (["closedAfterCreate", "closedDenied"].contains(projectScenario ?? "") && !startAttempts.isEmpty) {
             return Data(#"{"pullRequests":[]}"#.utf8)
         }
@@ -279,7 +283,11 @@ actor FixtureTransport: ShellTransport {
         guard owner.account == Self.account, owner.organizationID == organizationID,
               request.organizationId == organizationID else { throw ShellError.mismatchedOwner }
         startAttempts.append((request, key))
-        if projectScenario == "retryMissing", startAttempts.count == 2 {
+        if Self.slow.contains("-fixture-start-denied") {
+            if startAttempts.count > 1 { throw CloudRefusal(status: 409, code: "cloud_computer_preparing") }
+            throw CloudRefusal(status: 403, code: "github_cloud_access_denied", repository: request.repository)
+        }
+        if projectScenario == "missingAtSubmit" || (projectScenario == "retryMissing" && startAttempts.count == 2) {
             throw CloudRefusal(status: 404, code: "repository_branch_not_found",
                                repository: request.repository, branch: request.baseBranch)
         }
@@ -308,6 +316,7 @@ actor FixtureTransport: ShellTransport {
         row["name"] = "New workspace"
         row["repository"] = request.repository
         if let project = request.projectId { row["projectId"] = project }
+        if projectScenario == "wrongShareProject" { row["projectId"] = "77777777-0000-4000-8000-000000000002" }
         let branch = request.sourceBranch ?? ("zeros/new-workspace-" + String(id.prefix(8)))
         row["branch"] = branch
         row["baseBranch"] = request.baseBranch ?? request.repositories?.first?.baseBranch ?? "trunk"
@@ -322,9 +331,19 @@ actor FixtureTransport: ShellTransport {
         } else {
             startCheckouts[id] = [request.repository: StartFixtureCheckout(branch: branch, base: request.baseBranch ?? "trunk")]
         }
+        if (Self.slow.contains("-fixture-create-preparing") && created.isEmpty) || ["baseWait", "baseFailed"].contains(projectScenario ?? "") {
+            row["boatSandboxId"] = nil
+            row["state"] = "creating"
+            row["preparing"] = "computer"
+        }
         if ["delayedMissing", "changedComputer", "sourceDenied", "sourceTimeout"].contains(projectScenario ?? "") {
             row["sourcePending"] = true
             row["state"] = "creating"
+        }
+        if created.isEmpty && Self.slow.contains("-fixture-start-terminal") {
+            row["state"] = "creating"
+            row["sourcePending"] = true
+            row["boatSandboxId"] = nil
         }
         row["createdAt"] = "2026-03-01T00:00:00.000Z"
         row["activeAt"] = "2026-03-01T00:00:00.000Z"
@@ -335,6 +354,9 @@ actor FixtureTransport: ShellTransport {
         if projectScenario == "loseCreate" || projectScenario == "retryMissing" { throw URLError(.networkConnectionLost) }
         try checkReceipt(request, key: key)
         if refuse { throw CloudRefusal(status: 409, code: "github_authorization_changed") }
+        if ProcessInfo.processInfo.arguments.contains("-fixture-create-notice") {
+            return try decode(["workspace": row, "unreadableSubmoduleCount": 2, "submoduleNotice": "legacy notice"])
+        }
         return try decode(["workspace": row])
     }
 
@@ -385,7 +407,9 @@ actor FixtureTransport: ShellTransport {
 
     func chatTools(_ chat: ChatCacheKey) async throws -> CloudChatTools? {
         guard let example = Self.toolsExample, chat.workspace.workspaceID == Self.writableID,
-              chat.chatID.hasPrefix("chat-") else { return nil }
+              chat.chatID.hasPrefix("chat-") || (example == "new-chat" && sent.contains {
+                  $0.workspaceId == chat.workspace.workspaceID && $0.chatId == chat.chatID
+              }) else { return nil }
         if example == "failed", !failedTools {
             failedTools = true
             throw CloudReadFailure.unavailable
@@ -401,8 +425,46 @@ actor FixtureTransport: ShellTransport {
     }
 
     private var started = false
+    private var attemptedBridge = false
+    private static let waitsForWake = ProcessInfo.processInfo.arguments.contains("-fixture-new-chat-wake")
+    private(set) var explicitStarts: [ChatCacheKey.Workspace] = []
+
+    private(set) var recoveries: [ChatCacheKey.Workspace] = []
+
+    func recoverWorkspace(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
+        guard startCheckouts[key.workspaceID] != nil, ["recoverable", "loseRecovery", "lateRecovery"].contains(projectScenario ?? "")
+        else { throw ShellError.missingFixture }
+        recoveries.append(key)
+        // Detail still sees the old failed row until the transaction commits.
+        if projectScenario == "lateRecovery" { throw URLError(.networkConnectionLost) }
+        let lost = projectScenario == "loseRecovery"
+        projectScenario = "capacityWait"
+        if lost { throw URLError(.networkConnectionLost) }
+        return try await detail(key)
+    }
+
+    private(set) var workspaceStops: [ChatCacheKey.Workspace] = []
+
+    func stopWorkspace(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
+        let before = try await detail(key)
+        workspaceStops.append(key)
+        if Self.slow.contains("-fixture-hold-workspace-stop") { try await Task.sleep(for: .seconds(3600)) }
+        if projectScenario == "unchangedStop" { return before }
+        if let index = created.firstIndex(where: { $0["id"] as? String == key.workspaceID }) {
+            let base = before.workspace.preparing == "computer"
+            created[index]["state"] = base ? "failed" : "stopped"
+            created[index]["errorCode"] = base ? "cloud_create_stopped" : nil
+            created[index]["preparing"] = nil
+        }
+        if projectScenario == "lostStop" { throw URLError(.networkConnectionLost) }
+        return try await detail(key)
+    }
 
     func startWorkspace(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
+        explicitStarts.append(key)
+        if projectScenario == "idleAfterCreate", startCheckouts[key.workspaceID] != nil {
+            return try await detail(key)
+        }
         guard Self.asleep, !started, !Self.viewOnly, key.workspaceID == Self.writableID else { throw ShellError.missingFixture }
         started = true
         return try await detail(key)
@@ -426,13 +488,82 @@ actor FixtureTransport: ShellTransport {
                 return try decode(["workspace": team])
             }
         }
+        if key.workspaceID == "99999999-aaaa-4999-8999-000000000001",
+           Self.slow.contains("-fixture-resume-base") || Self.slow.contains("-fixture-resume-failed"),
+           var row = list.first(where: { $0["id"] as? String == Self.writableID }) {
+            row["id"] = key.workspaceID
+            row["branch"] = "zeros/new-workspace-99999999"
+            row["repository"] = "example/project"
+            row["boatSandboxId"] = nil
+            if Self.slow.contains("-fixture-resume-failed") {
+                row["state"] = "failed"
+                row["sourcePending"] = nil
+                row["errorCode"] = "cloud_computer_preparation_failed"
+            } else if workspaceStops.contains(key) {
+                row["state"] = "failed"
+                row["errorCode"] = "cloud_create_stopped"
+            } else {
+                row["state"] = "creating"
+                row["preparing"] = "computer"
+            }
+            return try decode(["workspace": row])
+        }
         guard var row = list.first(where: { $0["id"] as? String == key.workspaceID }) else {
             throw ShellError.missingFixture
+        }
+        if Self.slow.contains("-fixture-start-terminal"), row["sourcePending"] as? Bool == true {
+            row["state"] = "failed"
+            row["errorCode"] = "worker_boot_timeout"
+        }
+        if startCheckouts[key.workspaceID] != nil && workspaceStops.isEmpty {
+            switch projectScenario {
+            case "stoppedAfterOptions", "wokeAfterStop":
+                row["state"] = projectScenario == "stoppedAfterOptions" ? "stopped" : "running"
+                row["personStoppedAt"] = "2026-03-01T00:00:01.000Z"
+            case "baseFailed":
+                row["state"] = "failed"
+                row["preparing"] = nil
+                row["errorCode"] = "cloud_computer_preparation_failed"
+                if let index = created.firstIndex(where: { $0["id"] as? String == key.workspaceID }) { created[index] = row }
+            case "baseReady":
+                row["state"] = "running"
+                row["preparing"] = nil
+            case "recoverable", "loseRecovery", "lateRecovery", "failedAgain":
+                row["state"] = "failed"
+                row["recoverable"] = true
+                row["updatedAt"] = projectScenario == "failedAgain" ? "2026-03-01T00:03:00.000Z" : "2026-03-01T00:01:00.000Z"
+            case "capacityWait":
+                row["state"] = "starting"
+            default: break
+            }
+            if projectScenario == "stoppedElsewhere" {
+                row["state"] = "failed"
+                row["errorCode"] = "cloud_create_stopped"
+            } else if projectScenario == "stoppedDuringAllocation" {
+                row["state"] = "creating"
+                row["personStoppedAt"] = "2026-03-01T00:00:01.000Z"
+            }
         }
         if ["delayedMissing", "changedComputer", "sourceDenied", "sourceTimeout"].contains(projectScenario ?? ""), row["sourcePending"] as? Bool == true {
             row["state"] = "failed"
             row["errorCode"] = ["changedComputer": "cloud_computer_changed", "sourceDenied": "cloud_source_access_denied",
                                 "sourceTimeout": "worker_boot_timeout"][projectScenario ?? ""] ?? "repository_branch_not_found"
+        }
+        if projectScenario == "idleAfterCreate", startCheckouts[key.workspaceID] != nil, !explicitStarts.contains(key) {
+            row["state"] = "stopped"
+        }
+        if var sources = row["repositories"] as? [[String: Any]], !sources.isEmpty {
+            switch projectScenario {
+            case "extraCheckout":
+                var added = sources[0]
+                added["repository"] = "example/extra"
+                added["checkoutPath"] = "/home/user/example/extra"
+                sources.append(added)
+            case "otherBase": sources[0]["baseBranch"] = "other"
+            case "otherOrder": sources.reverse()
+            default: break
+            }
+            row["repositories"] = sources
         }
         if let checkouts = startCheckouts[key.workspaceID], let name = row["repository"] as? String {
             row["github"] = checkouts[name]?.github
@@ -567,7 +698,14 @@ actor FixtureTransport: ShellTransport {
             && !chats.contains(where: { $0["id"] as? String == receipt.chatId }) { started.append(receipt.chatId) }
         if !started.isEmpty { listsAfterSend += 1 }
         let named = listScenario == "named" || (listScenario == "renamed" && listsAfterSend > 1)
-        let listed = (started.map { ["id": $0, "title": listNames[$0] ?? (named ? "My title" : "")] } + chats).map { chat -> [String: Any] in
+        let newChats = started.enumerated().map { index, id -> [String: Any] in
+            let title: String
+            if Self.toolsExample == "new-chat" { title = "Listed tools chat" }
+            else if Self.slow.contains("-fixture-new-chat-plan") { title = "Accepted implementation" }
+            else { title = listNames[id] ?? (named ? "My title" : "") }
+            return ["id": id, "title": title, "updatedAt": 1_800_000_000_000 + index]
+        }
+        let listed = (newChats + chats).map { chat -> [String: Any] in
             let more = written.count { $0.workspace == workspace.workspaceID && $0.chat == chat["id"] as? String }
             guard more > 0 else { return chat }
             let held = chat["historyCache"] as? [String: Int] ?? [:]
@@ -588,8 +726,13 @@ actor FixtureTransport: ShellTransport {
     private let viewerAsk: Bool
     private let steerStatus: String?
 
-    init(viewerQuestion: Bool = ProcessInfo.processInfo.arguments.contains("-fixture-viewer-question"), steerStatus: String? = nil) {
+    private let shareUploads: Bool
+
+    init(viewerQuestion: Bool = ProcessInfo.processInfo.arguments.contains("-fixture-viewer-question"), steerStatus: String? = nil,
+         shareUploads: Bool = ProcessInfo.processInfo.arguments.contains("-fixture-share")) {
+        self.shareUploads = shareUploads
         self.steerStatus = steerStatus
+        if Self.slow.contains("-fixture-new-chat-photo") { listScenario = "new-chat-files" }
         viewerAsk = Self.viewerApproval || viewerQuestion
     }
 
@@ -691,10 +834,9 @@ actor FixtureTransport: ShellTransport {
             }
             let place = index - (history.messageCount - own.count)
             if place >= 0 {
-                var fields = ["role": "user", "text": own[place].text]
-                fields["retryText"] = own[place].retryText
-                let payload = try JSONEncoder().encode(fields)
-                return ["index": index, "msgId": own[place].id, "kind": "text", "createdAt": 1_767_225_600_000 + place,
+                let payload = try JSONEncoder().encode(own[place].message)
+                return ["index": index, "msgId": own[place].id, "kind": "text",
+                        "createdAt": Self.workingAfterSend ? own[place].startedAt : 1_767_225_600_000 + place,
                         "payload": String(decoding: payload, as: UTF8.self)]
             }
             if key.chatID == "retry" || key.chatID == "model" {
@@ -853,9 +995,16 @@ actor FixtureTransport: ShellTransport {
 
     private var stopCount: String?
     func stopsAt(_ count: String) { stopCount = count }
+    private(set) var promptAttempts: [(creates: Int, prompt: CloudPromptRequest)] = []
     private var sent: [CloudPromptReceipt] = []
     /// What you sent, which the chat's history keeps as the server's does.
-    private var written: [(workspace: String, chat: String, id: String, text: String, retryText: String?)] = []
+    private nonisolated struct WrittenMessage: Encodable {
+        let role = "user"
+        let text: String
+        let retryText: String?
+        let attachments: [CloudPromptAttachment]?
+    }
+    private var written: [(workspace: String, chat: String, id: String, message: WrittenMessage, startedAt: Int)] = []
     /// Names of the photos and files each accepted message carried, in order.
     private(set) var sentAttachments: [[String]] = []
     private var epoch = 0
@@ -867,8 +1016,12 @@ actor FixtureTransport: ShellTransport {
 
     /// The writable workspace's bridge: "Needs you" waits on a question and an approval until each is answered.
     func openBridge(_ key: ChatCacheKey.Workspace) throws -> any BridgeSocket {
+        if Self.waitsForWake, key.workspaceID == Self.writableID { attemptedBridge = true }
         guard key.account == Self.account, key.organizationID == organizationID, writable(key.workspaceID) else {
             throw CloudRefusal(status: 403, code: "forbidden")
+        }
+        if projectScenario == "linkedUpload", startCheckouts[key.workspaceID] != nil {
+            return SessionSampleBridge(SessionSample(uploads: uploads))
         }
         if key.workspaceID == Self.writableID, !FixtureDock.agents, let bridge = Self.pullBridge() { return bridge }
         if ["failed", "connecting", "live-empty"].contains(Self.toolsExample ?? "") || Self.toolsExample == "asleep" && started {
@@ -908,7 +1061,9 @@ actor FixtureTransport: ShellTransport {
         let upgrade = WebSocketBridge.request(url: url, protocols: [CloudBridge.explicitWake])
         // A kept pull draft uploads its tiles through the session composer before any prompt is sent.
         let pullWorkspace = created.contains { $0["id"] as? String == key.workspaceID && $0["sourceExisting"] as? Bool == true }
-        return FixtureBridge(answered: answeredAsks, uploads: uploads, pullWorkspace: pullWorkspace, upgrade: upgrade) { [weak self] frame in
+        return FixtureBridge(answered: answeredAsks, uploads: uploads, pullWorkspace: pullWorkspace,
+                             newChatFiles: newChatFiles, shareUploads: shareUploads && startCheckouts[key.workspaceID] != nil,
+                             upgrade: upgrade) { [weak self] frame in
             await self?.startReply(frame, in: key)
         }
     }
@@ -954,7 +1109,18 @@ actor FixtureTransport: ShellTransport {
             if Self.stopScenario == .teammate { item["stoppedByUserId"] = "99999999-9999-4999-8999-999999999999" }
             return try decode(["epoch": "1", "items": [item], "nextAfter": NSNull(), "queueRevision": 2])
         }
+        let newChat = UUID(uuidString: key.chatID) != nil && startCheckouts[key.workspace.workspaceID] != nil
+        if newChat && projectScenario == "unreadableCount" { throw URLError(.networkConnectionLost) }
+        if (Self.waitsForWake || newChatFiles),
+           mine.isEmpty && epoch == 0, UUID(uuidString: key.chatID) != nil {
+            return try decode(["epoch": "0", "items": [], "nextAfter": NSNull(), "queueRevision": 0,
+                               "stopCount": stopCount ?? "0.0.0"])
+        }
         if mine.isEmpty && epoch == 0 {
+            if newChat && query.after == "0" {
+                return try decode(["epoch": "0", "items": [], "nextAfter": NSNull(), "queueRevision": 0,
+                                   "stopCount": stopCount ?? "0.0.0"])
+            }
             guard key.chatID == "chat-1" || ((Self.workingAfterSend || Self.compacting) && key.chatID == "chat-2"),
                   query.after == "0" else { throw ShellError.mismatchedOwner }
             if let count = stopCount ?? (Self.stopDuringUpload ? Self.uploadStopped.withLock({ $0 ? "0.1.0" : "0.0.0" }) : nil) {
@@ -971,9 +1137,11 @@ actor FixtureTransport: ShellTransport {
                 return ["receipt": encoded, "state": dockFailed ? "failed" : "accepted", "begun": true,
                         "payload": NSNull(), "cancelRequested": false] as [String: Any]
             }
-            return ["receipt": encoded, "state": "completed", "payload": NSNull(), "cancelRequested": false] as [String: Any]
+            return ["receipt": encoded, "state": Self.waitsForWake ? "queued" : "completed", "payload": NSNull(), "cancelRequested": false] as [String: Any]
         }
-        return try decode(["epoch": String(epoch), "items": items, "nextAfter": NSNull(), "queueRevision": sent.count])
+        var page: [String: Any] = ["epoch": String(epoch), "items": items, "nextAfter": NSNull(), "queueRevision": sent.count]
+        if newChat || newChatFiles { page["stopCount"] = stopCount ?? "0.0.0" }
+        return try decode(page)
     }
 
     private var refusedForRetry: Data?
@@ -985,6 +1153,28 @@ actor FixtureTransport: ShellTransport {
         if Self.openingDeleted, key.chatID == "chat-1" { return .neverLeft }
         guard ownsChat(key), let prompt = try? JSONDecoder().decode(CloudPromptRequest.self, from: body),
               prompt.chatId == key.chatID else { return .refused("mismatched_owner") }
+        promptAttempts.append((startAttempts.count, prompt))
+        if Self.waitsForWake {
+            guard Self.asleep, !started, !attemptedBridge, sent.isEmpty,
+                  UUID(uuidString: key.chatID) != nil, key.workspace.workspaceID == Self.writableID,
+                  let fields = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  fields["expectedStopCount"] as? String == "0.0.0" else { return .refused("invalid_request") }
+        }
+        if Self.slow.contains("-fixture-new-chat-plan") {
+            let message = PromptAttachment.recover(prompt)
+            let markdown = "# One loader for working rows\n1. Read the rows.\n2. Use the run stream."
+            guard UUID(uuidString: key.chatID) != nil, key.workspace.workspaceID == Self.writableID,
+                  sent.isEmpty, prompt.agentId == .codex, prompt.permissionMode == .bypass,
+                  prompt.prompt.count == 2, prompt.planReview == nil,
+                  case .text("Implement the attached approved plan.", _) = prompt.prompt[0],
+                  message.text == "Implement the attached approved plan.",
+                  message.attachments.count == 1, message.attachments[0].name == "plan.md",
+                  message.attachments[0].content == .text(markdown) else { return .refused("invalid_request") }
+        }
+        if Self.slow.contains("-fixture-new-chat-working"),
+           prompt.agentId != .codex || prompt.permissionMode != .plan || !sent.isEmpty {
+            return .refused("invalid_request")
+        }
         if listScenario == "retry-once" {
             guard let refusedForRetry else {
                 self.refusedForRetry = body
@@ -992,11 +1182,37 @@ actor FixtureTransport: ShellTransport {
             }
             guard body == refusedForRetry else { return .refused("prompt_conflict") }
         }
+        if Self.slow.contains("-fixture-long-side-chat"), UUID(uuidString: key.chatID) != nil {
+            guard let context = prompt.preamble(nil), context.contains("The notebook is ready."),
+                  prompt.bubble?.retryText == context + "Show the examples",
+                  prompt.bubble?.displayText == "Show the examples" else { return .refused("invalid_request") }
+        }
+        if newChatFiles, UUID(uuidString: key.chatID) != nil, !sent.contains(where: { $0.chatId == key.chatID }) {
+            guard key.workspace.workspaceID == Self.writableID,
+                  let fields = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  fields["expectedStopCount"] as? String == (stopCount ?? "0.0.0"),
+                  let files = prompt.bubble?.attachments, !files.isEmpty else { return .refused("attachment_missing") }
+            if Self.slow.contains("-fixture-new-chat-photo"),
+               files.count != 1 || files.first?.kind != .image || prompt.bubble?.displayText != "Keep these words" {
+                return .refused("attachment_missing")
+            }
+            for item in files {
+                guard item.delivery == .reference, let id = item.attachmentId, let path = item.diskPath,
+                      path == AttachmentPolicy.path(id: id, name: item.name),
+                      let file = await uploads.file(path), file.type == item.mimeType,
+                      Double(file.bytes.count) == item.size else { return .refused("attachment_missing") }
+            }
+        }
         if Self.fieldCase == "refusal" {
             let fields = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
             if fields?["speed"] as? String == "fast" { return CloudSendOutcome(status: 503, code: "prompt_speed_unavailable") }
         }
         if let previous = sent.first(where: { $0.userMessageId == prompt.userMessageId }) { return .accepted(previous) }
+        if startCheckouts[key.workspace.workspaceID] != nil,
+           let fields = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+           let count = fields["expectedStopCount"] as? String, count != (stopCount ?? "0.0.0") {
+            return .refused("workspace_stopped")
+        }
         if FixtureTrouble.chosen == .refused || FixtureTrouble.chosen == .mineRefused {
             guard let refusedForLogin else {
                 self.refusedForLogin = body
@@ -1017,17 +1233,26 @@ actor FixtureTransport: ShellTransport {
         guard let receipt: CloudPromptReceipt = try? decode([
             "workspaceId": key.workspace.workspaceID, "chatId": key.chatID, "userMessageId": prompt.userMessageId,
             "sequence": String(sent.count + 1), "epoch": String(epoch), "acceptedAt": "2026-01-01T00:00:00.000Z",
-            "workspaceState": "running",
+            "workspaceState": Self.waitsForWake ? "starting" : "running",
         ]) else { return .lost }
         sent.append(receipt)
         if Self.workingAfterSend {
-            chatEvents.continuation.yield(.live([key.workspace.workspaceID: [key.chatID: .working]]))
+            // A live event is a workspace snapshot. The original chat is still running too.
+            var chats: [String: AccountStreamLiveState] = [key.chatID: .working]
+            if Self.slow.contains("-fixture-new-chat-working") { chats["chat-1"] = .working }
+            chatEvents.continuation.yield(.live([key.workspace.workspaceID: chats]))
         }
+        if Self.waitsForWake { return .accepted(receipt) }
         let text = prompt.bubble?.displayText ?? PromptAttachment.recover(prompt).text
-        if !text.isEmpty {
-            written.append((key.workspace.workspaceID, key.chatID, prompt.userMessageId, text, prompt.bubble?.retryText))
+        let files = newChatFiles ? prompt.bubble?.attachments : nil
+        if !text.isEmpty || files?.isEmpty == false {
+            let message = WrittenMessage(text: text, retryText: prompt.bubble?.retryText, attachments: files)
+            written.append((key.workspace.workspaceID, key.chatID, prompt.userMessageId, message, prompt.startedAt))
         }
         sentAttachments.append(prompt.bubble?.attachments?.map(\.name) ?? [])
+        if let probe = await Self.shareProbe {
+            await probe.observe(prompt.bubble?.attachments?.count == 1 ? .accepted(receipt) : .refused("attachment_missing"))
+        }
         return listScenario == "lost" ? .lost : .accepted(receipt)
     }
 
@@ -1062,6 +1287,17 @@ actor FixtureTransport: ShellTransport {
             agent("codex", "Codex", [model("gpt-5.5", "GPT-5.5", ["low", "medium", "high"], "high")]),
             agent("cursor", "Cursor", []),
         ]
+        if projectScenario == "lostEffort", startCheckouts[key.workspaceID] != nil {
+            agents[0] = agent("claude", "Claude", [model("claude-opus-5-5", "Claude Opus 5.5", ["medium"], "medium")])
+        }
+        if projectScenario == "lostFast" || projectScenario == "fastRestored" {
+            var opus = model("claude-opus-5-5", "Claude Opus 5.5", levels, "medium")
+            opus["supportsFast"] = projectScenario == "fastRestored" || startCheckouts[key.workspaceID] == nil
+            agents[0] = agent("claude", "Claude", [opus])
+        }
+        if projectScenario == "noModels", startCheckouts[key.workspaceID] != nil {
+            agents = [agent("claude", "Claude", []), agent("codex", "Codex", [])]
+        }
         FixtureTrouble.chosen?.options(&agents)
         if Self.slow.contains("-fixture-missing-agent") { agents.removeAll { $0["id"] as? String == "cursor" } }
         if refusedForLogin != nil, !reportedMissingLogin {
@@ -1119,12 +1355,17 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
     private let features: Set<String>
     private let uploads: FixtureAttachments
     private let pullWorkspace: Bool
+    private let newChatFiles: Bool
+    private let shareUploads: Bool
 
     private let startReply: (@Sendable (CloudJSONValue) async -> CloudJSONValue?)?
 
-    init(answered: Answered, uploads: FixtureAttachments, pullWorkspace: Bool, upgrade: URLRequest? = nil,
+    init(answered: Answered, uploads: FixtureAttachments, pullWorkspace: Bool, newChatFiles: Bool, shareUploads: Bool,
+         upgrade: URLRequest? = nil,
          startReply: (@Sendable (CloudJSONValue) async -> CloudJSONValue?)? = nil) {
         self.startReply = startReply
+        self.newChatFiles = newChatFiles
+        self.shareUploads = shareUploads
         self.uploads = uploads
         self.pullWorkspace = pullWorkspace
         let names = upgrade?.value(forHTTPHeaderField: "X-Zeros-Client-Features") ?? ""
@@ -1362,12 +1603,30 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
                 for await _ in FixtureTransport.countSaved.stream {}
             }
             if let answer = Self.changeAnswer(frame) { push(answer) }
+        case "WORKSPACE_REQUEST" where newChatFiles && frame["op"] as? String == "file.read":
+            guard let params = frame["params"] as? [String: Any], let path = params["path"] as? String,
+                  let file = await uploads.file(path) else { throw ShellError.missingFixture }
+            var result: [String: Any] = ["path": path, "bytes": file.bytes.count]
+            if file.type.hasPrefix("image/") {
+                result["kind"] = "image"
+                result["dataUrl"] = "data:\(file.type);base64," + file.bytes.base64EncodedString()
+            } else {
+                result["kind"] = "text"
+                result["content"] = String(decoding: file.bytes, as: UTF8.self)
+            }
+            push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "file.read", "result": result])
         case "WORKSPACE_REQUEST" where frame["op"] as? String == "attachment.write"
-            && (pullWorkspace || FixtureTransport.uploadAfterNext || FixtureTransport.fullPhoto
-                || FixtureTransport.reviews || FixtureTransport.quoteBack):
+            && (shareUploads || pullWorkspace || newChatFiles || FixtureTransport.uploadAfterNext || FixtureTransport.fullPhoto || FixtureTransport.reviews
+                || FixtureTransport.quoteBack || StartUploadProbe.enabled
+                || ProcessInfo.processInfo.arguments.contains("-fixture-new-attachments")):
             if FixtureTransport.resumeFile { return try writePart(frame) }
             let request = try JSONDecoder().decode([String: CloudJSONValue].self, from: Data(text.utf8))
-            feed.yield(try await uploads.reply(request))
+            let reply = try await uploads.reply(request, keepFile: newChatFiles)
+            if StartUploadProbe.enabled, let params = request["params"]?.objectValue,
+               case .string(let chunk) = params["resume"]?.objectValue?["chunk"] ?? params["base64"], !chunk.isEmpty {
+                await StartUploadProbe.shared?.hold()
+            }
+            feed.yield(reply)
         default: break
         }
     }

@@ -51,7 +51,7 @@ struct PendingSession: View {
         .toolbar {
             if shown != nil {
                 ToolbarItem(placement: .principal) { title }
-                ToolbarItem(placement: .topBarTrailing) { menu }
+                ToolbarItem(placement: .topBarTrailing) { WorkspaceWaitingMenu() }
             }
         }
         .onChange(of: draft.pending, initial: true) { _, pending in
@@ -72,35 +72,8 @@ struct PendingSession: View {
     /// The session's title, as a session started here has it until the server names it, so it doesn't change when the
     /// session takes this screen's place. The workspace has no other sessions to switch to yet.
     private var title: some View {
-        Menu {
-            Picker("Sessions", selection: .constant(0)) { Text("New session").tag(0) }
-                .pickerStyle(.inline)
-        } label: {
-            HStack(spacing: 6) {
-                Text("New session").font(.headline).foregroundStyle(ZerosColor.ink).lineLimit(1)
-                Image("lucide-chevron-down").font(.caption2).foregroundStyle(ZerosColor.quiet)
-                    .accessibilityHidden(true)
-            }
-            .frame(maxWidth: 220, minHeight: 44).contentShape(.rect)
-            .accessibilityShowsLargeContentViewer { Text("New session") }
-        }
-        .menuOrder(.fixed)
-        .accessibilityLabel("New session")
-        .accessibilityIdentifier("pending-title")
-    }
-
-    /// The workspace's ⋯ menu, as in any session: what it offers waits for the workspace to exist.
-    private var menu: some View {
-        Menu {
-            Button {} label: { Label { Text("New session") } icon: { Image("lucide-square-pen") } }
-                .disabled(true)
-            Button {} label: { Label { Text("Workspace status") } icon: { Image("lucide-info") } }
-                .disabled(true)
-        } label: {
-            Label { Text("Workspace menu") } icon: { Image("lucide-ellipsis") }
-        }
-        .menuOrder(.fixed)
-        .accessibilityLabel("Workspace menu")
+        Text("New workspace").font(.headline).lineLimit(1)
+            .accessibilityIdentifier("pending-title")
     }
 }
 
@@ -138,7 +111,7 @@ private struct PendingComposerArea: View {
     /// The screen's bottom inset, read on the screen itself.
     let safeBottom: CGFloat
     @State private var voice = VoiceInput()
-    @FocusState private var focused: Bool
+    @State private var focused = false
     @Environment(\.scenePhase) private var scenePhase
 
     private var draft: WorkspaceDraft { scope.newWorkspace }
@@ -157,7 +130,9 @@ private struct PendingComposerArea: View {
                 VoiceProblemNotice(problem: problem) { voice.dismissProblem() }
             }
             if voice.active {
-                VoiceBar(voice: voice, send: sendSpoken).transition(.opacity)
+                ComposerInlineDictation(voice: voice, text: draft.fieldText, selection: draft.selection,
+                                         tiles: draft.attachments.isEmpty ? nil : AttachmentStrip(store: draft, session: true),
+                                         cancel: voice.cancel, finish: keepSpoken)
             } else {
                 composer
             }
@@ -187,11 +162,11 @@ private struct PendingComposerArea: View {
             if !draft.attachments.isEmpty { AttachmentStrip(store: draft) }
             HStack(alignment: .bottom, spacing: 0) {
                 AttachmentAddMenu(composer: draft).padding(.leading, 9).padding(.bottom, 8)
-                TextField("Add to queue…", text: $draft.text, axis: .vertical)
-                    .lineLimit(1...8)
-                    .focused($focused)
-                    .padding(.leading, 8).padding(.vertical, 19)
-                    .accessibilityIdentifier("pending-composer")
+                NewSessionEditor(text: $draft.fieldText, selection: $draft.selection, focused: $focused, expanded: false,
+                                 ready: draft.canQueue && !pending.made && !pending.checking, send: queue,
+                                 paste: draft.pasteFiles, overflows: { _ in }, identifier: "pending-composer",
+                                 placeholder: String(localized: "Add to queue…"))
+                    .padding(.vertical, 19)
                 trailing.padding(.trailing, 7).padding(.bottom, 8)
             }
         }
@@ -212,8 +187,8 @@ private struct PendingComposerArea: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Dictate").accessibilityIdentifier("voice")
             if hasContent {
-                let canQueue = draft.canQueue && !pending.made
-                Button { draft.queue(in: scope) } label: { ComposerAction(kind: .send) }
+                let canQueue = draft.canQueue && !pending.made && !pending.checking
+                Button(action: queue) { ComposerAction(kind: .send) }
                     .buttonStyle(.plain)
                     .disabled(!canQueue).opacity(canQueue ? 1 : 0.4)
                     .accessibilityLabel("Add to queue").accessibilityIdentifier("send")
@@ -221,181 +196,91 @@ private struct PendingComposerArea: View {
         }
     }
 
-    /// The tick: the words join anything already typed and join the queue as one message. Words that land once the
-    /// screen has gone, or turned into its session, wait unsent: in that session, or in the New workspace composer.
-    /// Either way they stay with the send this screen waited for, even if another began meanwhile.
-    private func sendSpoken(_ words: String) {
-        guard !words.isEmpty else { return }
-        guard !voice.leftWhileFinishing, draft.pending?.round == pending.round, !draft.handed(pending.round) else {
-            draft.keep(spoken: words, in: scope, from: pending.round)
-            return
-        }
-        draft.text = VoiceText.join(draft.text, words)
+    private func queue() {
+        guard draft.pending?.round == pending.round, draft.canQueue, !pending.made, !pending.checking else { return }
         draft.queue(in: scope)
+        ComposerPasteOffer.shared.sentFromWorkspace()
     }
 
     private func keepSpoken() {
         guard let leaving = voice.leave() else { return }
         let draft = draft, scope = scope, round = pending.round
-        Task { draft.keep(spoken: await leaving.value, in: scope, from: round) }
+        let before = draft.fieldText, insertion = draft.selection
+        let starts = draft.starts.map(\.id)
+        Task {
+            let words = await leaving.value
+            guard !words.isEmpty, scope.canStartWorkspace, scope.authorizes(.creating(scope.key)) else { return }
+            if draft.handed(round) || (draft.pending == nil && draft.starts.map(\.id) == starts) {
+                draft.keep(spoken: words, in: scope, from: round)
+            } else if draft.pending?.round == round {
+                let unchanged = draft.fieldText == before && draft.selection == insertion
+                let range = unchanged ? insertion : NSRange(location: draft.text.utf16.count, length: 0)
+                let edit = ComposerSpeech(words, in: draft.fieldText, at: range).edit
+                draft.fieldText = edit.text
+                if unchanged { draft.selection = NSRange(location: edit.cursor, length: 0) }
+                if !draft.attachments.isEmpty { draft.refit() }
+            }
+        }
     }
 }
 
-/// One compact card above the composer, as the chat's queue card: "Creating workspace 0:08 · zeros" while the
-/// workspace is made, "Not sent · Workspace not created" with Retry when it wasn't. Tap to see the messages.
+extension PendingWorkspace {
+    var waitingWords: [String] { messages.map(\.waitingWords) }
+
+    func waitingReason(at date: Date) -> String {
+        switch failure {
+        case nil: WorkspaceProgress.creating(since: since, at: date)
+        case .noSession: String(localized: "Session didn’t start")
+        case .uncertain, .unreachable: String(localized: "Not sure if it was made")
+        default: String(localized: "Not sent")
+        }
+    }
+}
+
 private struct PendingCard: View {
     let scope: OrganizationStores
     let pending: PendingWorkspace
-    @State private var expanded = false
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .subheadline) private var rowHeight: CGFloat = 44
+    @State private var admitted: [String] = []
 
     private var draft: WorkspaceDraft { scope.newWorkspace }
     private var canRetry: Bool { pending.failure != nil && !pending.running && !pending.made && !pending.messages.isEmpty }
-    private var stacked: Bool { QueueCardRow.stacks(typeSize) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            let top = QueueCardRow.layout(stacked)
-            top {
-                Button(action: toggle) { header }
-                    .buttonStyle(.plain)
-                    .accessibilityHint(expanded ? "Hides queued messages" : "Shows queued messages")
-                    .accessibilityIdentifier("pending-card")
-                if canRetry {
-                    // Accent text, as the board draws the card's action, then the chevron that opens the card.
-                    HStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 8) {
+            let since = pending.failure == nil ? pending.since : nil
+            WorkspaceWaitClock(since: since) { date in
+                let rows = pending.messages.map {
+                    SessionQueuedMessage(pending: $0, editable: !pending.made, retry: canRetry && $0.id == pending.messages.first?.id)
+                }
+                WorkspaceWaitingCard(preview: pending.made && !admitted.isEmpty ? admitted : pending.waitingWords,
+                                     rows: rows, reason: pending.waitingReason(at: date), moving: pending.failure == nil,
+                                     since: since, error: pending.failure != nil, act: handle) {
+                    if canRetry {
                         QueueCardStyle.action("Retry", id: "retry-create") { draft.retry(in: scope) }
-                        if !stacked {
-                            QueueCardStyle.chevron(open: expanded)
-                                .padding(.horizontal, 6).frame(minHeight: 44).contentShape(.rect)
-                                .onTapGesture(perform: toggle)
-                        }
                     }
-                    .padding(stacked ? .leading : .trailing, stacked ? QueueCardStyle.words - 4 : 8)
-                    .padding(.bottom, stacked ? 6 : 0)
                 }
             }
-            // The board's line says only that the workspace wasn't made; a refusal also says why.
-            if let failure = pending.failure, failure != .unreachable {
+            .onChange(of: pending, initial: true) {
+                if !pending.made { admitted = pending.waitingWords }
+            }
+            if let failure = pending.failure, failure != .unreachable, failure != .uncertain {
                 Text(failure.message).boardFont(13).foregroundStyle(ZerosColor.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, QueueCardStyle.words).padding(.trailing, 14).padding(.bottom, 10)
+                    .padding(.horizontal, QueueCardStyle.words)
             }
-            if expanded && !pending.messages.isEmpty {
-                List {
-                    ForEach(Array(pending.messages.enumerated()), id: \.element.id) { index, message in
-                        row(message, first: index == 0)
-                    }
-                }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-                .frame(height: min(CGFloat(pending.messages.count) * rowHeight, 224))
-            }
-        }
-        .queueCardSurface()
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Queued messages")
-    }
-
-    private func toggle() {
-        withAnimation(.snappy) { expanded.toggle() }
-    }
-
-    /// One line, as on the board. Neither part is held to one line: at larger text each wraps in its place, since a
-    /// line limit fails the Dynamic Type and clipped-text audits. At accessibility sizes they stack instead.
-    private var header: some View {
-        HStack(spacing: QueueCardStyle.gap) {
-            Group {
-                if pending.failure == nil {
-                    ProgressView().controlSize(.small).tint(ZerosColor.secondary)
-                } else {
-                    Image("lucide-circle-alert").font(.footnote).foregroundStyle(Color("red-text"))
-                }
-            }
-            .frame(width: QueueCardStyle.icon)
-            .accessibilityHidden(true)
-            let words = QueueCardRow.words(stacked)
-            words {
-                Text(pending.failure == nil ? "Creating workspace" : "Not sent")
-                    .boardFont(14, weight: .medium).foregroundStyle(ZerosColor.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .layoutPriority(1)
-                // Secondary, not the board's quieter grey: on the card the quieter grey fails the contrast audit.
-                subtitle.boardFont(13).foregroundStyle(ZerosColor.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 8)
-            if !canRetry || stacked { QueueCardStyle.chevron(open: expanded) }
-        }
-        .padding(.leading, QueueCardStyle.lead).padding(.trailing, canRetry && !stacked ? 0 : 14)
-        .padding(.vertical, stacked ? 10 : 0)
-        .frame(minHeight: 44).contentShape(.rect)
-    }
-
-    @ViewBuilder private var subtitle: some View {
-        let name = pending.request.repository.repositoryName
-        switch pending.failure {
-        case nil:
-            if let since = pending.since {
-                TimelineView(.periodic(from: since, by: 1)) { context in
-                    let elapsed = Duration.seconds(max(0, context.date.timeIntervalSince(since).rounded(.down)))
-                    Text("\(elapsed, format: .time(pattern: .minuteSecond)) · \(name)")
-                }
-            } else {
-                Text(verbatim: name)
-            }
-        case .noSession?: Text("Session didn’t start")
-        default: Text("Workspace not created")
         }
     }
 
-    private func row(_ message: PendingMessage, first: Bool) -> some View {
-        QueueCardMessage(text: message.text, attachments: message.attachments.map(\.name)) {
-            if first && canRetry {
-                QueueCardIcon(image: "lucide-circle-arrow-up", label: "Send now") { draft.retry(in: scope) }
-            }
-            if !pending.made {
-                QueueCardIcon(image: "lucide-pencil", label: "Edit") { draft.edit(message.id) }
-                    .accessibilityIdentifier("edit-pending-" + message.id)
-                QueueCardIcon(image: "lucide-trash-2", label: "Delete") { draft.remove(message.id) }
-            }
+    private func handle(_ action: SessionQueueRowAction) {
+        guard let current = draft.pending, current.round == pending.round, !current.made else { return }
+        switch action {
+        case .edit(let id): draft.edit(id)
+        case .delete(let id): draft.remove(id)
+        case .copy(let id):
+            if let message = current.messages.first(where: { $0.id == id }) { SessionClipboard.copy(message.text) }
+        case .sendNow(let id):
+            if canRetry, current.messages.first?.id == id { draft.retry(in: scope) }
+        default: break
         }
-        .swipeActions(edge: .trailing) {
-            if !pending.made {
-                Button("Delete", systemImage: "trash", role: .destructive) { draft.remove(message.id) }
-            }
-        }
-        // The same menu as a queued message in a chat.
-        .contextMenu {
-            if !pending.made {
-                Button("Edit", systemImage: "pencil") { draft.edit(message.id) }
-                if first && canRetry {
-                    Button("Send now", systemImage: "arrow.up.circle") { draft.retry(in: scope) }
-                }
-                Button("Delete", systemImage: "trash", role: .destructive) { draft.remove(message.id) }
-            }
-        }
-        // A container, so the row's name doesn't replace its buttons' own.
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("pending-" + message.id)
-    }
-}
-
-/// A queue card's top row, as on the Send board: the header, then the card's action, on one line, with the title and
-/// subtitle side by side. At accessibility text sizes one line has no room for them (run 50426178028 recorded the
-/// subtitle squeezed to a letter a line, spilling over the screen), so the title and subtitle stack and the action
-/// moves under the header.
-enum QueueCardRow {
-    static func stacks(_ size: DynamicTypeSize) -> Bool { size.isAccessibilitySize }
-
-    /// The header and the action.
-    static func layout(_ stacked: Bool) -> AnyLayout {
-        stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 8))
-    }
-
-    /// The title and subtitle.
-    static func words(_ stacked: Bool) -> AnyLayout {
-        stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
     }
 }

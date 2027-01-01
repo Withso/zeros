@@ -1,6 +1,7 @@
 import Intents
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 import ZerosCore
 
 /// "Zeros" in the share sheet of another app. What you share goes into the folder this extension has in common with the
@@ -33,8 +34,9 @@ final class ShareViewController: UIViewController, UIAdaptivePresentationControl
         self.intake = intake
         Task {
             let asked = (extensionContext?.intent as? INSendMessageIntent)?.conversationIdentifier
-            let share = ComposerShare(chats: await inbox?.chats() ?? [], asked: asked)
+            let share = ComposerShare(chats: await inbox?.chats() ?? [], asked: asked, options: await inbox?.options())
             show(share, intake)
+            guard !share.chats.isEmpty || share.options != nil else { return }
             let brought = (extensionContext?.inputItems as? [NSExtensionItem] ?? []).flatMap { $0.attachments ?? [] }
             intake.read(brought, into: share)
         }
@@ -46,10 +48,19 @@ final class ShareViewController: UIViewController, UIAdaptivePresentationControl
             send: { [weak self] in self?.send(share, intake) }))
         sheet.overrideUserInterfaceStyle = .dark
         sheet.sheetPresentationController?.detents = [
+            .custom(identifier: .init("session")) { min(340, $0.maximumDetentValue) },
             .custom(identifier: .init("share")) { min(ComposerShareSheet.height, $0.maximumDetentValue) }, .large(),
         ]
+        sheet.sheetPresentationController?.selectedDetentIdentifier = .init("share")
         sheet.sheetPresentationController?.prefersGrabberVisible = true
         sheet.presentationController?.delegate = self
+        share.enterSession = { [weak sheet] in
+            guard let sheet, let controller = sheet.sheetPresentationController else { return }
+            let large = sheet.traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+            let next: UISheetPresentationController.Detent.Identifier = large ? .large : .init("session")
+            if UIAccessibility.isReduceMotionEnabled { controller.selectedDetentIdentifier = next }
+            else { controller.animateChanges { controller.selectedDetentIdentifier = next } }
+        }
         present(sheet, animated: true)
     }
 
@@ -63,25 +74,41 @@ final class ShareViewController: UIViewController, UIAdaptivePresentationControl
             ComposerShareSheet(share: share, pictures: intake.pictures, remove: { id in
                 share.remove(id)
                 intake.discard(id)
-            }, close: close, send: send)
+            }, close: close, send: send, addFiles: { urls in
+                let files = urls.map { url in
+                    let provider = NSItemProvider(item: url as NSURL, typeIdentifier: UTType.fileURL.identifier)
+                    provider.suggestedName = url.lastPathComponent
+                    return provider
+                }
+                intake.read(files, into: share)
+            })
             // Outside an app nothing says that the sheet is in use, and the loader would stand still.
             .environment(\.scenePhase, .active)
         }
     }
 
     private func send(_ share: ComposerShare, _ intake: ShareIntake) {
-        guard !isSending, let inbox, let message = share.message(at: Date()),
-              let chat = share.chats.first(where: { $0.id == share.chosen }) else { return }
+        guard !isSending, let inbox, share.canSend else { return }
+        let message = share.message(at: .now), session = share.session(at: .now)
+        let chat = share.chats.first { $0.key == message?.chat }
         isSending = true
+        share.sending = true
+        presentedViewController?.isModalInPresentation = true
         Task {
             do {
-                try await inbox.add(message, from: intake.folder)
-                ShareSuggestions.sent(to: chat)
+                if let session {
+                    try await inbox.add(session, from: intake.folder)
+                } else if let message, let chat {
+                    try await inbox.add(message, from: intake.folder)
+                    ShareSuggestions.sent(to: chat)
+                } else { throw SharedInboxError.unavailable }
                 leave(sent: true)
             } catch {
+                if let issue = error as? SharedInboxError { await share.recover(from: inbox, after: issue) }
                 isSending = false
-                // A chat you lost meanwhile isn't there any more. Anything else, you can try again.
-                share.offer(await inbox.chats())
+                share.sending = false
+                presentedViewController?.isModalInPresentation = false
+                share.failed = true
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
             }
         }

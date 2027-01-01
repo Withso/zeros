@@ -15,6 +15,7 @@ nonisolated enum Route: Hashable, Codable {
     case createWorkspace(OrganizationKey)
     /// A new workspace's session while the workspace is made (Decision 8).
     case creating(OrganizationKey)
+    case starting(OrganizationKey, String)
     case workspace(ChatCacheKey.Workspace)
     case chat(ChatCacheKey)
 }
@@ -37,6 +38,8 @@ protocol ShellTransport: RepositoryIconReads, SessionTroubleRequests, WorkspaceA
     /// Creates a cloud workspace. The same key answers with the workspace a lost earlier try already made.
     func createWorkspace(_ owner: OrganizationKey, _ request: CloudWorkspaceCreateRequest, key: String) async throws
         -> CloudWorkspaceCreateReply
+    func createWorkspace(_ owner: OrganizationKey, intent: CloudCreateIntent,
+                         beforePost: @Sendable () throws -> Void) async throws -> CloudWorkspaceCreateReply
     /// Opens the workspace's bridge for live questions and approvals, without waking it.
     func openBridge(_ key: ChatCacheKey.Workspace) async throws -> any BridgeSocket
 }
@@ -44,6 +47,13 @@ protocol ShellTransport: RepositoryIconReads, SessionTroubleRequests, WorkspaceA
 /// Reading scripts in tests that never create a workspace or show a repository's icon. `@concurrent`, because an actor
 /// that takes one of these from here crashes as it is called when Xcode 27.0 built it.
 extension ShellTransport {
+    @concurrent nonisolated func createWorkspace(_ owner: OrganizationKey, intent: CloudCreateIntent,
+                                                 beforePost: @Sendable () throws -> Void) async throws -> CloudWorkspaceCreateReply {
+        guard let request = intent.request, let key = intent.key else { throw ShellError.mismatchedOwner }
+        try beforePost()
+        return try await createWorkspace(owner, request, key: key)
+    }
+
     @concurrent nonisolated func repositoryIcons(_ owner: OrganizationKey) async throws -> RepositoryIconList {
         throw ShellError.missingFixture
     }
@@ -108,10 +118,13 @@ struct AppDependencies {
     static func fixture() -> Self {
         prepareSessionPaste()
         var counter: UInt32 = 0
-        let cache = FixtureTransport.openingCache == nil ? GRDBChatCache.inMemory() : GRDBChatCache(), fixture = FixtureTransport()
+        let inbox = ProcessInfo.processInfo.arguments.contains("-fixture-share")
+            ? Bundle.main.bundleIdentifier.flatMap(AppChannel.init(rawValue:)).flatMap { SharedInbox(channel: $0) } : nil
+        let cache = FixtureTransport.openingCache == nil ? GRDBChatCache.inMemory(shared: inbox) : GRDBChatCache(shared: inbox)
+        let fixture = FixtureTransport()
         let sample = SessionSample.chosen
         let transport: any ShellTransport
-        if let probe = TransferProbe() {
+        if FixtureTransport.shareProbe == nil, let probe = TransferProbe() {
             transport = CreationReplies(fixture, probe: probe)
         } else if ProcessInfo.processInfo.arguments.contains("-fixture-new-provider-gone") {
             transport = CreationReplies(fixture, removeOnCreate: true)
@@ -133,6 +146,7 @@ struct AppDependencies {
 
 @MainActor @Observable
 final class SessionStore {
+    let entries = AppEntries()
     private enum Credentials {
         case fixture(any ShellTransport, () -> ChatCacheKey.Account)
         case native(NativeAccount)
@@ -317,6 +331,10 @@ final class SessionStore {
             choices = choices.filter { writable.contains($0.key.organizationID) }
             if let scope, scope.organization()?.viewOnly != false || scope.isCloudOff { scope.chats.allowances.forgetAll() }
             if let scope, writable.contains(scope.key.organizationID) { scope.chats.writeAccessReturned() }
+            if let inbox = cache.shared {
+                try? await inbox.restrictSharing(to: writable, of: current)
+                guard identity === request, account == current else { return }
+            }
             let cache = cache, at = now()
             identitySaves.enqueue { await SavedIdentity.save(me, cache, current, at: at) }
         }
@@ -329,7 +347,8 @@ final class SessionStore {
         // After an organization's access ended, the next one waits for you to pick it.
         guard identity === request, account == current, scope == nil, removed == nil,
               let id = organizations.first?.id else { return }
-        select(id)
+        let preferred = entries.initialOrganization(for: current)
+        select(organizations.first { $0.id == preferred }?.id ?? id)
     }
 
     /// The saved sign-in was checked after the app opened on the saved copy: Home goes by who the check found the
@@ -340,6 +359,7 @@ final class SessionStore {
         await open(fresh: true, checked: checked)
         // The saved copy can be of an organization you have left since: it goes as a refused read would take it.
         if let shown { await leaveIfGone(shown, name: name) }
+        entries.verified()
         await scope?.workspaces.refreshSaved()
         await scope?.icons.reconnected()
     }
@@ -348,7 +368,10 @@ final class SessionStore {
     func identitySaved() async { await identitySaves.settled() }
 
     private func resetScope() {
-        if let account { SessionCardHints.clear(account) }
+        if let account {
+            entries.discard()
+            SessionCardHints.clear(account)
+        }
         choices.removeAll()
         sessionDraftWrites = NewSessionWrites()
         scope?.invalidate()
@@ -382,6 +405,11 @@ final class SessionStore {
         let next = OrganizationStores(key: key, generation: uuid(), transport: transport, cache: cache,
                                       isPersonal: organization.isPersonal, now: now, views: views, settings: settings,
                                       draftWrites: sessionDraftWrites)
+        next.shareIdentityConfirmed = { [weak self, weak next] in
+            guard let self, let next, self.scope === next, !self.identity.missed, !self.outdated else { return false }
+            if let native = self.native { return native.phase == .signedIn && !native.unverified }
+            return true
+        }
         next.organization = { [identity] in identity.value?.organizations.first { $0.id == id } }
         // Home resumes queues before any session screen exists. An unverified saved identity
         // can show Home but cannot authorize a post. A workspace outside the current page is unknown.
@@ -393,6 +421,15 @@ final class SessionStore {
         }
         if let saved = choices.removeValue(forKey: key) { next.chats.allowances.choices = saved }
         next.recheckMembership = { [weak self] in await self?.accessMayHaveEnded(key) }
+        // A queued refusal check can return before it reads membership. An external entry needs
+        // an answer requested after delivery, for this exact instance of the organization.
+        next.confirmEntryMembership = { [weak self, weak next] in
+            guard let self, let next, self.scope === next else { return false }
+            let name = next.organization()?.name
+            await self.open(fresh: true)
+            await self.leaveIfGone(next, name: name)
+            return self.scope === next && !self.identity.missed && self.native?.unverified != true
+        }
         next.workspaces.accessRefused = { [weak self] in
             Task { await self?.accessMayHaveEnded(key) }
         }
@@ -411,16 +448,27 @@ final class OrganizationStores {
     let generation: UUID
     let workspaces: WorkspaceStore
     let chats: ChatRegistry
+    #if DEBUG
+    var newChatStream: NewChatFixtureStream?
+    #endif
     let icons: RepositoryIcons
     /// What you shared into this organization's chats; nil in a build without the share extension.
     let shared: SharedMessages?
+    var shareIdentityConfirmed: () -> Bool = { false }
     /// The organization as the account was last read: its name in links, and what it and you may do.
     var organization: @MainActor () -> CloudOrganizationSummary? = { nil }
     /// What the cards above a chat's message field ask of the server beside sending a message.
     let recovery: any SessionTroubleRequests
     /// The new workspace being written on Home, for this organization only.
     let newWorkspace: WorkspaceDraft
+    var startsActive = true
+    /// Tests can move the scheduled check without changing foreground or manual checks.
+    var startCheckDelay: Duration?
+    func resumeStarts() {
+        for item in newWorkspace.starts { item.check(in: self, automatic: true) }
+    }
     var recheckMembership: @MainActor () async -> Void = {}
+    var confirmEntryMembership: @MainActor () async -> Bool = { true }
     /// The account's own store: what lies in it goes at sign-out, and with an organization or workspace you lose.
     let cache: any AppCache
     /// Purges and reactivations of saved workspace data, one at a time in the order access changed.
@@ -434,6 +482,10 @@ final class OrganizationStores {
         self.generation = generation
         self.cache = cache
         recovery = transport
+        #if DEBUG
+        // Keep the uncertain card available through the accessibility audit.
+        if transport is FixtureTransport, FixtureTransport.createUnreachable { startCheckDelay = .seconds(3_600) }
+        #endif
         newWorkspace = WorkspaceDraft(journal: cache, owner: key, writes: draftWrites)
         newWorkspace.loadDraft()
         let copy = SavedCopy(journal: cache, owner: key)
@@ -457,6 +509,13 @@ final class OrganizationStores {
         chats.mayAllow = { [weak self] chat in
             guard let self, organization() != nil, authorizes(.chat(chat)) else { return false }
             return mayWrite(in: chat.workspace) && workspaces.hasConfirmedSession(chat) && !workspaces.isClosed(chat)
+        }
+        workspaces.abandonedStart = { [weak newWorkspace] in newWorkspace?.abandoned.contains($0) == true }
+        workspaces.startChanged = { [weak self] id in
+            guard let self else { return }
+            for item in newWorkspace.starts where item.receipt.workspace?.workspaceID.lowercased() == id {
+                item.check(in: self, automatic: true)
+            }
         }
         workspaces.writingEnded = { [weak chats] in chats?.allowances.forget($0) }
         workspaces.chatEnded = { [weak chats] in chats?.allowances.forget($0) }
@@ -493,6 +552,8 @@ final class OrganizationStores {
         guard valid else { return false }
         switch route {
         case .createWorkspace(let owner), .creating(let owner): return owner == key
+        case .starting(let owner, let id):
+            return owner == key && (newWorkspace.starts.contains { $0.id == id } || newWorkspace.finished[id] != nil)
         case .workspace(let workspace):
             return key.workspace(workspace.workspaceID) == workspace && !workspaces.isRevoked(workspace.workspaceID)
         case .chat(let chat): return workspaces.session(chat) != nil || workspaces.isStarted(chat)
@@ -519,6 +580,7 @@ final class OrganizationStores {
             Task { await chat.noticed(revision: revision) }
         case .live(let snapshot):
             workspaces.setLive(snapshot)
+            workspaces.updateCoverage(chats.provesLive)
             chats.setLive(snapshot, workspaceID: { self.workspaces.workspaceID(matching: $0) })
         case .removed(let workspaceID):
             // The server's word that access ended (a refusal or a lost socket is not): forget it in memory, then erase
@@ -541,7 +603,9 @@ final class OrganizationStores {
                   let workspaceID = workspaces.workspaceID(matching: target.workspaceId),
                   let chat = chats.existing(ChatCacheKey(workspace: key.workspace(workspaceID), chatID: chatID)) else { return }
             Task { await chat.sender.receiptsChanged() }
-        case .send, .renew, .followAt, .coverageChanged:
+        case .coverageChanged:
+            workspaces.updateCoverage(chats.provesLive)
+        case .send, .renew, .followAt:
             break
         }
     }

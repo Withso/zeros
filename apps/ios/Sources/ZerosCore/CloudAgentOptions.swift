@@ -50,7 +50,7 @@ public struct CloudAgentOptions: Codable, Sendable, Equatable {
 }
 
 /// What a send runs with, picked from a workspace's agent options. Ids are the server's.
-public struct AgentChoice: Sendable, Equatable {
+public struct AgentChoice: Sendable, Equatable, Codable {
     public var agent: String
     public var model: String
     public var effort: String?

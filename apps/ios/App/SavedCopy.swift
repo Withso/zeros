@@ -113,6 +113,11 @@ nonisolated struct SavedCopy: Sendable {
         try? await journal.save([SavedReadChange(Self.list(filter), in: organization, value: nil)], of: owner.account, at: date)
     }
 
+    @concurrent func startNotice(_ id: String) async throws -> StartNotice? {
+        guard let read = try await journal.savedRead("workspaceStart.v1", in: workspace(id), of: owner.account) else { return nil }
+        return try JSONDecoder().decode(StartNotice.self, from: read.value)
+    }
+
     /// The workspaces with a finish nobody has seen on this phone, and the chats at work when last heard of.
     @concurrent func unread() async throws -> WorkspaceUnread? {
         guard let read = try await journal.savedRead(Self.unread, in: organization, of: owner.account) else { return nil }

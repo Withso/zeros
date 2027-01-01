@@ -782,7 +782,8 @@ public actor AuthSession {
     public nonisolated var diagnostics: RequestDiagnostics { wire.diagnostics }
     #endif
 
-    public func cloudRead(_ source: URLRequest, owner: ChatCacheKey.Account, route: CloudReadRoute) async throws -> Data {
+    public func cloudRead(_ source: URLRequest, owner: ChatCacheKey.Account, route: CloudReadRoute,
+                          beforeSend: @Sendable () throws -> Void = {}) async throws -> Data {
         if let terminal { throw terminal }
         guard let url = source.url, url.scheme == "https", url.host == wire.config.api.host,
               url.port == nil, url.user == nil, url.password == nil, url.path.hasPrefix("/v1/"),
@@ -793,6 +794,7 @@ public actor AuthSession {
             try Task.checkCancellation()
             if let terminal { throw terminal }
             guard !transitioning, issued.generation == generation else { throw AuthFailure.signedOut }
+            try beforeSend()
             let (data, response) = try await wire.read(wire.config.prepare(source, bearer: issued.bearer), route: route)
             guard !transitioning, issued.generation == generation else { throw AuthFailure.signedOut }
             if let terminal { throw terminal }

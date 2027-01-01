@@ -18,14 +18,14 @@ struct SessionQueueCard: SessionDockCard {
 
     static func blocks(_ desk: SessionDesk) -> Bool {
         guard let face = desk.queue else { return false }
-        return SessionQueueWords.blocks(face, isFull: desk.sender.queue.isFull)
+        return SessionQueueWords.blocks(face, isFull: desk.sender.queue.isFull, openingID: desk.store.startNotice?.firstID)
     }
 
     var body: some View {
         if let face = desk.queue {
             SessionQueueBody(face: face, messages: desk.messages, why: desk.why, busy: desk.queueBusy,
                              isFull: desk.sender.queue.isFull, small: form == .small, oneLine: form == .line,
-                             agents: agents(face), onFold: onFold) {
+                             openingID: desk.store.startNotice?.firstID, agents: agents(face), onFold: onFold) {
                 desk.act($0)
             } row: { desk.act($0) }
         }

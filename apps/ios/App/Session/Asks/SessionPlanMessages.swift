@@ -5,7 +5,7 @@ import ZerosCore
 nonisolated extension SessionPlan {
     /// The agent reads these, as the Mac sends them, so they are never translated.
     static let goAhead = "Implement the approved plan."
-    private static let attached = "Implement the attached approved plan."
+    static let attached = "Implement the attached approved plan."
 
     /// The first message of a new chat that does this plan.
     func handoff() -> SendContent {

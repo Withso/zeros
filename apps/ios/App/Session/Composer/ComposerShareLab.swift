@@ -8,7 +8,7 @@ struct ComposerShareLab: View {
     let name: String
 
     var body: some View {
-        if name == "share-inbox" { ShareInboxLab() } else { ShareSheetLab(hasMany: name == "share-32-tiles") }
+        if name == "share-inbox" { ShareInboxLab() } else { ShareSheetLab(name: name) }
     }
 
     static var chats: [SharedChat] {
@@ -28,10 +28,30 @@ struct ComposerShareLab: View {
 }
 
 private struct ShareSheetLab: View {
-    @State private var share = ComposerShare(chats: ComposerShareLab.chats)
+    @State private var share: ComposerShare
     @State private var pictures: [String: UIImage] = [:]
     @State private var sent: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
     let hasMany: Bool
+
+    init(name: String) {
+        hasMany = name == "share-32-tiles"
+        if name == "share-session" {
+            let data = Data(#"""
+            {"connections":[{"provider":"codex","models":["gpt-5.5"],"connected":true,"health":{"status":"ready"}}]}
+            """#.utf8)
+            let agents = try! JSONDecoder().decode(CloudAgentConnections.self, from: data)
+            let org = UUID().uuidString, id = UUID().uuidString
+            let scope = NewSessionStart.Scope(organizationID: org, projectID: id, repository: "example/docs")
+            let source = SharedSessionOptions.Source(start: .init(scope: scope, selected: nil), defaultBranch: "main", branches: [])
+            let options = SharedSessionOptions(account: .init(environment: "lab", accountID: "lab"), organizationID: org,
+                                               projects: [.init(id: id, name: "Docs", sources: [source])],
+                                               selected: id, options: agents.options, preferred: nil)
+            _share = State(initialValue: ComposerShare(chats: [], options: options))
+        } else {
+            _share = State(initialValue: ComposerShare(chats: ComposerShareLab.chats))
+        }
+    }
 
     var body: some View {
         ComposerLabPage { if let sent { Text(verbatim: sent).accessibilityIdentifier("lab-sent") } }
@@ -39,7 +59,8 @@ private struct ShareSheetLab: View {
                 ComposerShareSheet(share: share, pictures: pictures, remove: { share.remove($0) },
                                    close: { sent = "closed" },
                                    send: { sent = share.message(at: Date()).map(ComposerShareLab.words) })
-                    .presentationDetents([.height(ComposerShareSheet.height), .large])
+                    .presentationDetents(share.newSession && typeSize.isAccessibilitySize
+                                         ? [.large] : [.height(ComposerShareSheet.height), .large])
                     .presentationDragIndicator(.visible)
             }
             .task {
