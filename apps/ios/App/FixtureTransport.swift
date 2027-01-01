@@ -621,6 +621,9 @@ actor FixtureTransport: ShellTransport {
             if key.chatID == "retry" || key.chatID == "model" {
                 return try failedTurn(index, missingModel: key.chatID == "model")
             }
+            if key.chatID == "chat-1", FixtureDock.agents || (FixtureDock.stream && index == 5) {
+                return try FixtureDock.history(index)
+            }
             if key.chatID == "chat-1", let trouble = FixtureTrouble.chosen { return try trouble.row(index) }
             if Self.slow.contains("-fixture-written-plan"), key.chatID == "chat-6" {
                 let payload = switch index {
@@ -684,6 +687,10 @@ actor FixtureTransport: ShellTransport {
                 if key.chatID == "chat-1", let row = try sideChatRow(index) { return row }
                 let offset = longTurn ? (index == 501 ? 4 : index - 1) : index
                 guard sample.indices.contains(offset) else { throw ShellError.missingFixture }
+                if key.chatID == "chat-1", index == 4, Self.slow.contains("-fixture-dock-tasks") {
+                    let payload = #"{"toolCallId":"run","toolKind":"background_task","title":"Run tests","status":"in_progress","rawInput":{"taskId":"run","taskType":"local_bash","name":"Run tests"}}"#
+                    return ["index": index, "msgId": "plan-5", "kind": "tool", "createdAt": sample[offset].createdAt, "payload": payload]
+                }
                 if Self.changeCount, key.chatID == "chat-1", index == 4 { return Self.editRow(index) }
                 if FixtureBridge.liveRows, key.chatID == "chat-7" {
                     return FixtureBridge.checks(finished: false)[index].merging(["index": index]) { $1 }
@@ -784,7 +791,7 @@ actor FixtureTransport: ShellTransport {
         guard key.account == Self.account, key.organizationID == organizationID, writable(key.workspaceID) else {
             throw CloudRefusal(status: 403, code: "forbidden")
         }
-        if key.workspaceID == Self.writableID, let bridge = Self.pullBridge() { return bridge }
+        if key.workspaceID == Self.writableID, !FixtureDock.agents, let bridge = Self.pullBridge() { return bridge }
         if ["failed", "connecting", "live-empty"].contains(Self.toolsExample ?? "") || Self.toolsExample == "asleep" && started {
             var sample = SessionSample(answers: ["AGENT_LOAD_SESSION": ["agentId": "claude", "executionId": "run",
                 "sessionId": "run", "promptActive": false, "response": ["executionId": "run", "sessionId": "run"]]])
@@ -841,6 +848,9 @@ actor FixtureTransport: ShellTransport {
     private let answeredAsks = FixtureBridge.Answered()
     private let uploads = FixtureAttachments()
     private var lostReceiptPage = false
+    private var dockFailed = false
+
+    func failDockTurn() { dockFailed = true }
 
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) throws -> CloudPromptListResponse {
         guard ownsChat(key), query.chatId == key.chatID else { throw ShellError.mismatchedOwner }
@@ -874,6 +884,10 @@ actor FixtureTransport: ShellTransport {
         let items = try mine.filter { (Int($0.sequence) ?? 0) > after }.prefix(query.limit).map { receipt in
             if let status = try stopStatus(receipt, epoch: epoch) { return status }
             let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(receipt))
+            if Self.dockFailure, key.chatID == "chat-1", receipt.sequence == "1" {
+                return ["receipt": encoded, "state": dockFailed ? "failed" : "accepted", "begun": true,
+                        "payload": NSNull(), "cancelRequested": false] as [String: Any]
+            }
             return ["receipt": encoded, "state": "completed", "payload": NSNull(), "cancelRequested": false] as [String: Any]
         }
         return try decode(["epoch": String(epoch), "items": items, "nextAfter": NSNull(), "queueRevision": sent.count])
@@ -1120,6 +1134,33 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "messages.window",
                   "result": ["messages": Self.checks(finished: true), "messageFeed": ["epoch": "run", "sequence": 4]]])
             feed.finish()
+        case "WORKSPACE_REQUEST" where FixtureDock.stream && ["messages.window", "messages.changes"].contains(frame["op"] as? String ?? ""):
+            guard let op = frame["op"] as? String, (frame["params"] as? [String: Any])?["chatId"] as? String == "chat-1" else { return }
+            let step = await OpeningReplies.shared.step
+            push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": op,
+                  "result": try FixtureDock.messages(op, step: step)])
+            if step < 3 {
+                Task { [weak self] in
+                    await OpeningReplies.shared.wait(for: step + 1)
+                    self?.push(["type": "DB_CHANGED", "kinds": ["messages"], "chatIds": ["chat-1"]])
+                }
+            }
+        case "AGENT_LOAD_SESSION" where chat == "chat-1" && (FixtureDock.agents || FixtureDock.stream):
+            let step = await OpeningReplies.shared.step
+            push(FixtureDock.loaded(frame["id"] as? String ?? "", active: step > 0))
+            if FixtureDock.question, step > 0, !answered.contains("q:runner-question") {
+                var question = Self.question
+                question["chatId"] = chat
+                push(question)
+            }
+        case "AGENT_LOAD_SESSION" where chat == "chat-1" && ProcessInfo.processInfo.arguments.contains("-fixture-dock-tasks"):
+            var tasks = [["taskId": "run", "taskType": "local_bash", "name": "Run tests"]]
+            if ProcessInfo.processInfo.arguments.contains("-fixture-long-task-list") {
+                for n in 2...8 { tasks.append(["taskId": "run-\(n)", "taskType": "local_bash", "name": "Run suite \(n)"]) }
+            }
+            push(["type": "AGENT_SESSION_LOADED", "requestId": frame["id"] as? String ?? "", "agentId": "claude",
+                  "executionId": "run", "sessionId": "run", "promptActive": true,
+                  "response": ["backgroundTasks": ["tasks": tasks, "waiting": false] as [String: Any]]])
         case "AGENT_LOAD_SESSION" where chat == "chat-5" && arguments.contains("-fixture-commands"):
             push(["type": "AGENT_SESSION_LOADED", "requestId": frame["id"] as? String ?? "", "agentId": "claude",
                   "executionId": "next", "sessionId": "next", "promptActive": false,
@@ -1220,7 +1261,7 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             push(question ? ["type": "AGENT_QUESTION_SETTLED", "chatId": chat, "questionId": id, "outcome": outcome]
                           : ["type": "AGENT_PERMISSION_SETTLED", "chatId": chat, "permissionId": id, "outcome": "selected"])
             if repeatApproval, id == "next-run" { push(Self.question) }
-        case "WORKSPACE_REQUEST" where FixtureTransport.changeCount:
+        case "WORKSPACE_REQUEST" where FixtureTransport.changeCount || FixtureDock.agents:
             if frame["op"] as? String == "file.read" {
                 FixtureTransport.allowCountSave.continuation.finish()
                 for await _ in FixtureTransport.countSaved.stream {}

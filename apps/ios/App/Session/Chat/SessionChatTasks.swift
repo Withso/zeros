@@ -44,8 +44,6 @@ nonisolated struct SessionBackground: Equatable, Sendable {
     var leftovers: Set<String> = []
     /// The workspace has said once what goes on, or can't be asked.
     var heard = false
-    /// You folded the card. It stays so while the chat is open.
-    var folded = false
 }
 
 /// When the phone listens for a chat's background tasks. A connection costs battery, so there must be something to hear:
