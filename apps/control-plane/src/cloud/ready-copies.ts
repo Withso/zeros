@@ -173,30 +173,31 @@ const expiringCopies = (now: SqlFragment) => sql`FROM cloud_v2_ready_copies c WH
   AND c.stopped_at <= ${now} - make_interval(secs => ${nonNegative(READY_COPY_EXPIRY_MS)}::double precision / 1000)`;
 const interruptedCopies = (now: SqlFragment) => sql`FROM cloud_v2_ready_copies c WHERE c.state='building' AND c.started_at IS NOT NULL
   AND coalesce(c.heartbeat_at, c.started_at) < ${now} - interval '5 minutes'`;
-/** The latest generation failed while `r`, an older one, is still ready: due its automatic retry an hour later, unless
- * the last READY_COPY_RETRY_LIMIT failed on the same inputs with none started by hand (retryState then says stopped). */
-const failedUpdate = (now: SqlFragment) => sql`EXISTS (SELECT 1 FROM cloud_v2_ready_copies f WHERE f.project_id=r.project_id AND f.generation>r.generation AND f.state='failed'
-  AND coalesce(f.finished_at, f.updated_at) <= ${now} - make_interval(secs => ${nonNegative(READY_COPY_RETRY_FIRST_MS)}::double precision / 1000)
-  AND NOT EXISTS (SELECT 1 FROM cloud_v2_ready_copies n WHERE n.project_id=f.project_id AND n.generation>f.generation)
-  AND (SELECT count(*) < ${nonNegative(READY_COPY_RETRY_LIMIT)} OR bool_or(x.manual_retry AND x.generation > f.generation - ${nonNegative(READY_COPY_RETRY_LIMIT - 1)})
-    FROM cloud_v2_ready_copies x WHERE x.project_id=f.project_id AND x.generation > f.generation - ${nonNegative(READY_COPY_RETRY_LIMIT)}
-      AND x.state='failed' AND x.inputs IS NOT DISTINCT FROM f.inputs))`;
-/** Due by age only while workspaces use it; a failed update is retried either way. A personal project refreshes only
- * while personal projects are allowed and its member stays. */
+/** A personal project refreshes only while personal projects are allowed and its member stays. */
 const refreshableCopies = (now: SqlFragment) => sql`FROM cloud_v2_ready_copies r
   JOIN organizations o ON o.id=r.org_id AND ${ORGANIZATION_AVAILABLE_SQL}
   JOIN cloud_projects p ON p.id=r.project_id AND p.org_id=r.org_id
   WHERE r.state='ready'
-    AND (${failedUpdate(now)} OR (r.stale OR r.stopped_at <= ${now} - make_interval(secs => ${nonNegative(READY_COPY_REFRESH_MS)}::double precision / 1000))
-      AND coalesce(r.last_forked_at, r.created_at) > ${now} - make_interval(secs =>
-        (CASE WHEN p.level='organization' THEN ${nonNegative(READY_COPY_UNUSED_MS)} ELSE ${nonNegative(READY_COPY_PRIVATE_UNUSED_MS)} END)::double precision / 1000))
+    AND (r.stale OR r.stopped_at <= ${now} - make_interval(secs => ${nonNegative(READY_COPY_REFRESH_MS)}::double precision / 1000))
+    AND coalesce(r.last_forked_at, r.created_at) > ${now} - make_interval(secs =>
+      (CASE WHEN p.level='organization' THEN ${nonNegative(READY_COPY_UNUSED_MS)} ELSE ${nonNegative(READY_COPY_PRIVATE_UNUSED_MS)} END)::double precision / 1000)
     AND (p.level='organization' OR ${PERSONAL_BUILDABLE_SQL})
     AND NOT EXISTS (SELECT 1 FROM cloud_v2_ready_copies b WHERE b.project_id=r.project_id AND b.state='building')`;
-const UNRECOVERED_COPIES = sql`FROM cloud_v2_ready_copies f
-  JOIN organizations o ON o.id=f.org_id AND ${ORGANIZATION_AVAILABLE_SQL}
-  JOIN cloud_projects p ON p.id=f.project_id AND p.org_id=f.org_id AND (p.level='organization' OR ${PERSONAL_BUILDABLE_SQL})
-  WHERE f.state='failed' AND NOT EXISTS (SELECT 1 FROM cloud_v2_ready_copies n
-    WHERE n.project_id=f.project_id AND (n.state IN ('building','ready') OR n.generation>f.generation))`;
+/** Projects whose latest generation failed, none building. Those rows are found first (OFFSET keeps the planner from
+ * joining), then each one's organization and project are looked up alone: a sweep asks this every time, and joined it
+ * would ask for the plan of every organization there is (organization-plan-lookup.integration.test.ts). */
+const failedCopies = (which: SqlFragment) => sql`FROM (SELECT f.* FROM cloud_v2_ready_copies f WHERE f.state='failed'
+    AND NOT EXISTS (SELECT 1 FROM cloud_v2_ready_copies n WHERE n.project_id=f.project_id AND (n.state='building' OR n.generation>f.generation))
+    AND ${which} OFFSET 0) f
+  WHERE (SELECT count(*) FROM organizations o JOIN cloud_projects p ON p.id=f.project_id AND p.org_id=o.id
+    WHERE o.id=f.org_id AND ${ORGANIZATION_AVAILABLE_SQL} AND (p.level='organization' OR ${PERSONAL_BUILDABLE_SQL}))>0`;
+const NONE_READY = sql`NOT EXISTS (SELECT 1 FROM cloud_v2_ready_copies r WHERE r.project_id=f.project_id AND r.state='ready')`;
+/** With an older one still ready, `f` is due its automatic retry an hour later, unless the last READY_COPY_RETRY_LIMIT
+ * failed on the same inputs with none started by hand (retryState then says stopped). */
+const updateRetryDue = (now: SqlFragment) => sql`(coalesce(f.finished_at, f.updated_at) <= ${now} - make_interval(secs => ${nonNegative(READY_COPY_RETRY_FIRST_MS)}::double precision / 1000)
+  AND (SELECT count(*) < ${nonNegative(READY_COPY_RETRY_LIMIT)} OR bool_or(x.manual_retry AND x.generation > f.generation - ${nonNegative(READY_COPY_RETRY_LIMIT - 1)})
+    FROM cloud_v2_ready_copies x WHERE x.project_id=f.project_id AND x.generation > f.generation - ${nonNegative(READY_COPY_RETRY_LIMIT)}
+      AND x.state='failed' AND x.inputs IS NOT DISTINCT FROM f.inputs))`;
 const REQUESTED_WITH_BASE = sql`FROM cloud_projects p JOIN organizations o ON o.id=p.org_id AND ${ORGANIZATION_AVAILABLE_SQL}
   JOIN cloud_v2_computers c ON c.org_id=p.org_id
   JOIN cloud_v2_computer_builds b ON b.id=c.active_build_id AND b.org_id=c.org_id AND b.state='succeeded' AND b.base_only
@@ -355,7 +356,7 @@ export class CloudV2ReadyCopies {
    * candidates for an automatic retry once the backoff allows. */
   async unrecovered(limit = 100): Promise<CloudV2ReadyCopy[]> {
     const { rows } = await this.tx(tx => tx.query<Row>(
-      `SELECT DISTINCT ON (f.project_id) f.* ${UNRECOVERED_COPIES.text} ORDER BY f.project_id, f.generation DESC LIMIT $1`, [limit]));
+      `SELECT DISTINCT ON (f.project_id) f.* ${failedCopies(NONE_READY).text} ORDER BY f.project_id, f.generation DESC LIMIT $1`, [limit]));
     return rows.map(copy);
   }
 
@@ -401,7 +402,7 @@ export class CloudV2ReadyCopies {
   due(now: Date): SqlFragment {
     const at = SqlFragment.timestamp(now);
     return anyRow([UNAVAILABLE_ORGANIZATION, UNAVAILABLE_PROJECT, REMOVED_CONNECTION, expiringCopies(at), interruptedCopies(at),
-      refreshableCopies(at), UNRECOVERED_COPIES, REQUESTED_WITH_BASE, queuedCopies(at), cleanableCopies(at)]);
+      refreshableCopies(at), failedCopies(sql`(${NONE_READY} OR ${updateRetryDue(at)})`), REQUESTED_WITH_BASE, queuedCopies(at), cleanableCopies(at)]);
   }
 
   /** `due(now)` on its own, in one statement. */
@@ -583,12 +584,20 @@ export class CloudV2ReadyCopies {
     return rowCount ?? 0;
   }
 
-  /** Ready copies due a new generation: a later one failed, or stale, or stopped a week ago, and forked
+  /** Ready copies due a new generation: stale, or stopped a week ago, and forked
    * within the last 60 days (14 for a personal project), not while one builds.
    * The retry backoff is the caller's (retryState). */
   async refreshCandidates(now: Date, limit = 100): Promise<CloudV2ReadyCopy[]> {
     const { rows } = await this.tx(tx => tx.query<Row>(
       `SELECT r.* ${refreshableCopies(BOUND_NOW).text} ORDER BY r.stale DESC, r.stopped_at, r.id LIMIT $2`, [now, limit]));
+    return rows.map(copy);
+  }
+
+  /** Ready copies whose latest update failed and is due its automatic retry, in use or not. */
+  async failedUpdates(now: Date, limit = 100): Promise<CloudV2ReadyCopy[]> {
+    const { rows } = await this.tx(tx => tx.query<Row>(
+      `SELECT r.* FROM cloud_v2_ready_copies r WHERE r.state='ready' AND r.project_id IN (SELECT f.project_id ${failedCopies(updateRetryDue(BOUND_NOW)).text})
+       ORDER BY r.stopped_at, r.id LIMIT $2`, [now, limit]));
     return rows.map(copy);
   }
 
@@ -1077,7 +1086,7 @@ export class CloudV2ReadyCopyBuilder {
     await copies.retireUnavailable();
     await copies.markExpiring(now);
     await copies.failInterrupted(now);
-    for (const ready of await copies.refreshCandidates(now)) {
+    for (const ready of [...await copies.refreshCandidates(now), ...await copies.failedUpdates(now)]) {
       if (this.closed) return;
       const base = await copies.base(ready.organizationId), project = await copies.project(ready.projectId);
       const creator = project ? copyCreator(project) : null;

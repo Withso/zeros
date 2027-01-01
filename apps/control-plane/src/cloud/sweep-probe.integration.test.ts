@@ -357,7 +357,7 @@ suite("cloud sweep probe", () => {
       await failed(2);
       expect(await probe(new Date(now + 59 * 60_000))).toEqual(NONE);
       expect(await probe(new Date(now + 61 * 60_000))).toEqual(only("readyCopies"));
-      expect((await copies.refreshCandidates(new Date(now + 61 * 60_000))).length).toBe(1);
+      expect((await copies.failedUpdates(new Date(now + 61 * 60_000))).length).toBe(1);
       for (let generation = 3; generation <= 1 + READY_COPY_RETRY_LIMIT; generation++) await failed(generation);
       expect(await probe(new Date(now + 61 * 60_000))).toEqual(NONE);
       await q("UPDATE cloud_v2_ready_copies SET manual_retry=true WHERE generation=4");
