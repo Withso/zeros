@@ -135,7 +135,15 @@ internal class FakeLink(
         type: String,
         fields: JsonObject,
         timeout: Duration,
+    ): JsonElement = error("an interaction is answered with reply")
+
+    override suspend fun reply(
+        type: String,
+        fields: JsonObject,
+        currentConnection: LinkFrame?,
+        sent: (String) -> Unit,
     ): JsonElement {
+        if (currentConnection != null && state.value != LinkState.Open) throw CloudFailure(Reason.Unreachable)
         withTimeoutOrNull(PATIENCE) {
             state.first {
                 if (it == LinkState.Asleep) throw CloudFailure(Reason.Refused, code = "cloud_workspace_not_running")
@@ -144,17 +152,19 @@ internal class FakeLink(
             }
         } ?: throw CloudFailure(Reason.Unreachable)
         val reply = CompletableDeferred<JsonElement>()
-        sent += JsonObject(fields + json("""{"type":"$type"}"""))
+        this.sent += JsonObject(fields + json("""{"type":"$type"}"""))
+        val replyId = "reply-${this.sent.size}"
+        sent(replyId)
         val fault = fault
         this.fault = null
-        if (fault != Fault.Lost) scope.launch { take(fields, fault, reply) }
+        if (fault != Fault.Lost) scope.launch { take(fields, fault, reply, replyId) }
         val broken =
             scope.launch {
                 state.first { it != LinkState.Open }
                 reply.completeExceptionally(CloudFailure(Reason.Unreachable))
             }
         try {
-            return withTimeoutOrNull(timeout) { reply.await() } ?: throw CloudFailure(Reason.Unreachable)
+            return withTimeoutOrNull(PATIENCE) { reply.await() } ?: throw CloudFailure(Reason.Unreachable)
         } finally {
             broken.cancel()
         }
@@ -164,6 +174,7 @@ internal class FakeLink(
         fields: JsonObject,
         fault: Fault?,
         reply: CompletableDeferred<JsonElement>,
+        replyId: String,
     ) {
         delay(way)
         val id = fields.ownId
@@ -184,7 +195,8 @@ internal class FakeLink(
             waiting.remove(id)
             taken += response.toString()
             val outcome = response.child("outcome")?.text("outcome").orEmpty()
-            answered[id] = response.toString() to settled(frame, outcome)
+            val result = json("""{"reason":"answered","replyId":"$replyId"}""")
+            answered[id] = response.toString() to JsonObject(settled(frame, outcome) + ("result" to result))
         }
         // The same answer again is told again as well.
         if (fault != Fault.CutOff) answered[id]?.let { tell(it.second) }

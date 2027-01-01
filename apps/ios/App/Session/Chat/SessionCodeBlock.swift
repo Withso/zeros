@@ -31,7 +31,7 @@ struct SessionCodeBlock: View {
         .overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(ZerosColor.ink.opacity(0.08), lineWidth: 0.5) }
         .task(id: code) { await colour() }
         .task(id: isCopied) {
-            guard isCopied, (try? await Task.sleep(for: .seconds(2))) != nil else { return }
+            guard isCopied, (try? await Task.sleep(for: SessionNotice.duration(.seconds(2)))) != nil else { return }
             isCopied = false
         }
     }
@@ -50,6 +50,9 @@ struct SessionCodeBlock: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(isCopied ? Text("Copied") : Text("Copy code"))
+            #if DEBUG
+            .accessibilityIdentifier("copy-code")
+            #endif
             // The button reaches over the head, which is lower than a finger needs.
             .padding(.vertical, -4)
         }

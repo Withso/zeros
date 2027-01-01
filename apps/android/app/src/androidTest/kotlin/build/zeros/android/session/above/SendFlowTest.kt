@@ -34,6 +34,7 @@ import build.zeros.core.composer.Words
 import build.zeros.core.home.AccountPlace
 import build.zeros.core.live.LiveState
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -415,32 +416,76 @@ class SendFlowTest : AboveFlow() {
     }
 
     @Test
-    fun aNoteSurvivesLosingTheRightToAnswer() {
+    fun aNoteSurvivesLosingTheRightToAnswer() = offlineAnswer("Approve with note", ours = false)
+
+    @Test
+    fun ourApprovalInHistorySendsTheNoteOnce() = offlineAnswer("Approve with note", ours = true)
+
+    @Test
+    fun anotherRejectionLeavesOurWordsInTheDraft() = offlineAnswer("Reject", ours = false)
+
+    @Test
+    fun ourRejectionInHistorySendsTheChangeOnce() = offlineAnswer("Reject", ours = true)
+
+    @Test
+    fun anotherAnswerLeavesOurWordsInTheDraft() = offlineAnswer("Send", ours = false)
+
+    @Test
+    fun ourWrittenAnswerInHistoryLeavesNoDraft() = offlineAnswer("Send", ours = true)
+
+    private fun offlineAnswer(
+        action: String,
+        ours: Boolean,
+    ) {
         workspace.fields["canExecute"] = JsonPrimitive(true)
         app.cloud.actingUserId = SampleAccount.ID
         app.cloud.change(workspace)
         open()
-        play("plan")
-        waitFor(hasText("Plan ready for review"))
-        app.cloud.answers["AGENT_PERMISSION_RESPONSE"] = {}
-        write("Leave the gallery out")
-        press("Approve with note")
-        app.waitUntil { app.cloud.frames.any { it.text("type") == "AGENT_PERMISSION_RESPONSE" } }
+        val question = action == "Send"
+        play(if (question) "question" else "plan")
+        waitFor(hasText(if (question) QUESTION else "Plan ready for review"))
+        val type = if (question) "AGENT_QUESTION_RESPONSE" else "AGENT_PERMISSION_RESPONSE"
+        val reply = app.cloud.answers.getValue(type)
+        var arrive: (() -> Unit)? = null
+        app.cloud.answers[type] = { frame ->
+            arrive = {
+                when {
+                    ours -> reply(frame)
+
+                    question -> app.cloud.answerElsewhere(chat)
+
+                    // Another phone can choose the very same option without ever seeing our note.
+                    else -> reply(JsonObject(frame + ("id" to JsonPrimitive("elsewhere"))))
+                }
+            }
+        }
+        val words = "Leave the gallery out"
+        write(words)
+        press(action)
+        app.waitUntil { arrive != null }
         compose.runOnIdle { app.cloud.isOnline = false }
         app.waitUntil { !app.cloud.isConnected(workspace) }
         compose.runOnIdle {
-            app.cloud.answerElsewhere(chat)
+            checkNotNull(arrive).invoke()
             app.cloud.isOnline = true
         }
         app.waitUntil { app.cloud.isConnected(workspace) }
         compose.mainClock.advanceTimeBy(4_000)
-        assertTrue(prompts.isEmpty())
         val home = (app.home.place.value as AccountPlace.Inside).home
         val address = home.chats.open(workspace.id, chat.id).address
+        if (ours) {
+            waitFor(hasText(words) and !hasSetTextAction())
+            compose.onAllNodes(hasText(words)).assertCountEquals(1)
+            assertEquals(if (question) emptyList() else listOf(words), prompts.map { it.text })
+        } else {
+            assertTrue(prompts.isEmpty())
+            waitFor(hasText(words) and hasSetTextAction())
+            field.assertTextContains(words)
+        }
         app.home.enter(OTHER)
         app.waitUntil { (app.home.place.value as? AccountPlace.Inside)?.home !== home }
         compose.waitForIdle()
-        assertEquals("Leave the gallery out", app.drafts[address].words.text)
+        assertEquals(if (ours) "" else words, app.drafts[address].words.text)
     }
 
     @Test

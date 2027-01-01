@@ -32,7 +32,8 @@ describe.runIf(process.platform === "darwin")("Drive with Finder", () => {
   let stop: (() => Promise<void>) | undefined;
   const store = () => openDriveStore()!;
   const sync = () => driveFolders()!;
-  const file = (name: string) => store().byPath(drive, name);
+  // Bun's driver answers null for a missing row, Node's undefined.
+  const file = (name: string) => store().byPath(drive, name) ?? undefined;
   const open = () => sync().open(null, repo, { end: true });
 
   beforeEach(async () => {

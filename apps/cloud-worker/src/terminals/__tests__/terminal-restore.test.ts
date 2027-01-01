@@ -4,7 +4,7 @@ import { afterEach, expect, it } from "vitest";
 import { Terminal } from "@xterm/headless";
 import type { BridgeMessage } from "@zeros/protocol/messages";
 import type { AppClient } from "../../agents";
-import { browserFrame } from "../../__tests__/worker-fixtures";
+import { NO_PROCESS, browserFrame } from "../../__tests__/worker-fixtures";
 import { repositoryFixture } from "../../workspace/__tests__/repository-fixture";
 import { Terminals, type TerminalProcess, type TerminalSpawnOptions } from "../service";
 
@@ -17,7 +17,7 @@ function client(id: string) {
   return { client, frames, created: () => frames.find(message => message.type === "PTY_CREATED") };
 }
 class FakeProcess implements TerminalProcess {
-  pid = 4242; killed = false;
+  pid = NO_PROCESS; killed = false;
   private data: (data: string) => void = () => {};
   private exit: (exit: { exitCode: number; signal?: number }) => void = () => {};
   onData(callback: (data: string) => void) { this.data = callback; return { dispose() {} }; }

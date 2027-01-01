@@ -297,6 +297,48 @@ class AskSessionTest {
         }
 
     @Test
+    fun aRefusedConnectionReturnsTheUnconfirmedNoteWithoutANotice() =
+        runTest {
+            val phone = phone(Frames.plan())
+            phone.link.fault = Fault.Lost
+            phone.answer(Answer.Approve("Only on the phone"))
+            phone.link.state.value = LinkState.Refused
+            phone.pass()
+            assertEquals(listOf("Only on the phone"), phone.returned)
+            assertEquals(emptyList(), phone.waiting)
+            assertNull(phone.notice)
+        }
+
+    @Test
+    fun anApprovalWithoutAReplyIdDoesNotSendAnUnconfirmedNote() =
+        runTest {
+            val phone = phone(Frames.plan())
+            phone.link.fault = Fault.Lost
+            phone.answer(Answer.Approve("Only on the phone"))
+            phone.link.ends("2b7e", APPROVED)
+            phone.pass(12.seconds)
+            assertEquals(listOf("Only on the phone"), phone.returned)
+            assertEquals(emptyList(), phone.followUps)
+        }
+
+    @Test
+    fun aDecisionInHistoryWithoutAReplyIdDoesNotConsumeOurWords() =
+        runTest {
+            val phone = phone(Frames.plan().ours())
+            phone.session.restrict { actor, _ -> actor == "me" }
+            phone.link.fault = Fault.Lost
+            phone.answer(Answer.Reject("Only on the phone"))
+            phone.link.breaks()
+            phone.link.ends("2b7e", isHeard = false)
+            phone.writes("tool-plan-2b7e", """{"toolCallId":"plan-2b7e",$APPROVED}""")
+            phone.link.opens()
+            phone.pass()
+            assertEquals(1, phone.link.sent.size)
+            assertEquals(listOf("Only on the phone"), phone.returned)
+            assertEquals(emptyList(), phone.followUps)
+        }
+
+    @Test
     fun `the card goes when the ask is over, even if the receipt is lost`() =
         runTest {
             val phone = phone(question)

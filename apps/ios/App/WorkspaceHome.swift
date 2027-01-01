@@ -83,7 +83,7 @@ struct WorkspaceHome: View {
         .overlay(alignment: .top) {
             if let stopNotice {
                 SessionNoticePill(notice: stopNotice).task(id: stopNotice.id) {
-                    do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                    do { try await Task.sleep(for: SessionNotice.duration(.seconds(3))) } catch { return }
                     self.stopNotice = nil
                 }
             }

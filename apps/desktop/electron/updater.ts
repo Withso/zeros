@@ -13,8 +13,11 @@ import { onClientUpgrade } from "./client-upgrade-signal";
 import { installedVersion } from "./installed-version";
 import { startUpdateRelaunchGuard } from "./relaunch-guard";
 import type { ChildProcess } from "node:child_process";
-import { accessSync, constants, rmSync, statSync } from "node:fs";
-import { dirname } from "node:path";
+import { accessSync, constants, readFileSync, rmSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { parseUpdaterCacheDirName } from "./local-storage/updater-cache";
+import { keepEarlierDownload, loadOnlyChanges, type DownloadExecutor } from "./update-changes";
 
 let wired = false;
 let relaunchGuard: ChildProcess | null = null;
@@ -713,6 +716,49 @@ function abortInstall(message: string): void {
   publish({ kind: "error", message });
 }
 
+/** The file name of the download kept for the next one, when this process kept it. */
+let earlierDownload: string | null = null;
+
+/** electron-updater empties its folder before a new download, right after it found one. */
+function keepEarlier(wanted: readonly string[]): void {
+  try {
+    const name = parseUpdaterCacheDirName(readFileSync(join(process.resourcesPath, "app-update.yml"), "utf8"));
+    if (name) earlierDownload = keepEarlierDownload(join(homedir(), "Library", "Caches", name), wanted) ?? earlierDownload;
+  } catch { /* without it the whole file is downloaded */ }
+}
+
+function reuseEarlierDownload(): void {
+  // Not in electron-updater's types. Without it every download is a whole one.
+  const executor = (autoUpdater as unknown as { httpExecutor?: DownloadExecutor | null }).httpExecutor;
+  if (!executor) return;
+  loadOnlyChanges(executor, {
+    fetch: (url, init) => net.fetch(url, init),
+    address: finalAddress,
+    earlierMapUrl() {
+      const version = earlierDownload && /-(\d+\.\d+\.\d+(?:-alpha\.\d+)?)-arm64-mac\.zip$/.exec(earlierDownload)?.[1];
+      if (!version) return null;
+      return `${RELEASES}/download/${channel() === "stable" ? `v${version}` : channel()}/${encodeURIComponent(earlierDownload!)}.blockmap`;
+    },
+  });
+}
+
+/** Where a release link finally leads. net.fetch follows it without saying so, and
+ * every range would ask GitHub again. */
+function finalAddress(url: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let address = url;
+    const request = net.request({ url, redirect: "manual", headers: { Range: "bytes=0-0" } });
+    request.on("redirect", (_status, _method, next) => { address = next; request.followRedirect(); });
+    request.on("response", (response) => {
+      request.abort();
+      if (response.statusCode === 206) resolve(address);
+      else reject(new Error(`the release answered with HTTP ${response.statusCode}`));
+    });
+    request.on("error", reject);
+    request.end();
+  });
+}
+
 export function setupUpdater(): void {
   if (wired) return;
   wired = true;
@@ -754,9 +800,11 @@ export function setupUpdater(): void {
   // Download in the background as soon as a newer version is found; it installs
   // only when the person chooses Restart (or the restart preference they set).
   autoUpdater.autoDownload = true;
-  // The release CDN rejects the multi-range requests a differential download
-  // makes (HTTP 501), so every update already ended in a full download.
+  // electron-updater's own differential download makes multi-range requests, which
+  // the release CDN rejects (HTTP 501), and keeps a second copy of every zip.
+  // update-changes.ts loads the changed parts in its place.
   autoUpdater.disableDifferentialDownload = true;
+  reuseEarlierDownload();
   // Squirrel.Mac installs whatever it has staged when the app quits, so an
   // ordinary Cmd-Q must find nothing staged: with this off, electron-updater
   // hands the verified zip to Squirrel only from quitAndInstall.
@@ -791,6 +839,7 @@ export function setupUpdater(): void {
 
   autoUpdater.on("update-available", (info) => {
     pendingVersion = info?.version ?? "";
+    keepEarlier((info?.files ?? []).map((file) => file.sha512));
     publishUnlessReady({
       kind: "available",
       version: pendingVersion,

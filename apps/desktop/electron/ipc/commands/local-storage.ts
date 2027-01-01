@@ -11,11 +11,11 @@ import {
 import { appIdentity } from "../../../src/engine/db/paths";
 import { measureWithDu } from "../../local-storage/du";
 import {
-  parseUpdaterCacheDirName,
   resolveLocalStorageLocations,
   updaterLocations,
   type LocalStorageLocations,
 } from "../../local-storage/locations";
+import { parseUpdaterCacheDirName } from "../../local-storage/updater-cache";
 import { planLocalStorage, revealTarget } from "../../local-storage/plan";
 import { createLocalStorageService, type LocalStorageService } from "../../local-storage/service";
 import { logStoreDir } from "../../log-store";

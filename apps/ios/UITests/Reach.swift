@@ -33,10 +33,12 @@ extension XCUIApplication {
         staticTexts["Speed up your typing by sliding your finger across the letters to compose a word."]
     }
 
-    // A failed test may have left notes off. The chat reads this default once, so the toggle still works across chats.
-    @MainActor func launchForTest() {
+    @MainActor func launchForTest(realNoticeTiming: Bool = false) {
+        // A failed test may have left notes off. The chat reads this default once, so the toggle still works across chats.
         let notes = "-session.inBetweenMessages"
         if !launchArguments.contains(notes) { launchArguments += [notes, "YES"] }
+        // Waiting for idle and taking a screenshot can outlast even the six-second Undo button.
+        launchEnvironment["UI_TEST_NOTICE_SECONDS"] = realNoticeTiming ? nil : "120"
         launch()
     }
 

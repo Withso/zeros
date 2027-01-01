@@ -36,6 +36,38 @@ class AskLinkTest {
         }
     }
 
+    @Test
+    fun historyMustMatchBothTheCallAndTheReplyAndCanWinOnlyOnce() =
+        runTest {
+            val link = LinkPhone(this)
+            link.open(CHAT)
+            link.loads(Frames.plan())
+            val phone = AskPhone(this, link.link)
+            phone.answer(Answer.Approve("Keep the tests"))
+            val sent = link.received().single()
+            val ours = checkNotNull(sent.text("id"))
+
+            fun history(
+                call: String,
+                reply: String,
+            ) {
+                val row = message("tool-$call", """{"toolCallId":"$call","rawOutput":{"message":"Approved"}}""", "tool")
+                val result = json("""{"reason":"answered","replyId":"$reply"}""")
+                phone.session.read(listOf(row.copy(result = result)))
+                phone.pass(AskPhone.MOMENT)
+            }
+
+            history("other", ours)
+            history("plan-2b7e", "elsewhere")
+            assertEquals(emptyList(), phone.followUps)
+            history("plan-2b7e", ours)
+            assertEquals("Keep the tests", assertIs<FollowUp.Message>(phone.followUps.single()).text)
+            link.machine.result(sent, """{"accepted":true}""")
+            phone.pass(1.seconds)
+            assertEquals(1, phone.followUps.size)
+            assertEquals(emptyList(), phone.returned)
+        }
+
     private val question = Frames.question(RealRequests.claudeQuestions)
     private val answer = Answer.Picks(mapOf("q0" to Pick(setOf("o0")), "q1" to Pick(setOf("o1"))))
     private val other = Answer.Picks(mapOf("q0" to Pick(setOf("o1")), "q1" to Pick(setOf("o1"))))

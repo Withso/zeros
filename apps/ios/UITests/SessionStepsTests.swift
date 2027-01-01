@@ -60,7 +60,7 @@ final class SessionStepsTests: SessionCase {
     }
 
     @MainActor func testAChangeUnfoldsInItsPlaceAndFoldsAgain() {
-        let app = launch("change-33")
+        let app = launch("change-33", realNoticeTiming: true)
         let close = open(line(app, "Edited 2 files"), in: app)
         pullUp(app, by: close)
         let edit = step(app, "Edited ActivityLead.swift")
@@ -72,12 +72,7 @@ final class SessionStepsTests: SessionCase {
         XCTAssertEqual(edit.value as? String, "Open")
         XCTAssertTrue(step(app, "Edited PuzzleGlyph.swift").exists, "The other steps went away")
         shoot(app, "session-33-change", settled: close)
-        XCTAssertEqual(copy.label, "Copy Change")
-        // The tick can expire while tap waits for the app to idle.
-        expectation(for: NSPredicate(format: "label == %@", "Copied"), evaluatedWith: copy)
-        DispatchQueue.main.async { copy.tap() }
-        waitForExpectations(timeout: 5)
-        XCTAssertTrue(copy.wait(for: \.label, toEqual: "Copy Change", timeout: 5), "The tick stayed")
+        checkCopy(copy, label: "Copy Change")
         edit.tap()
         XCTAssertTrue(copy.waitForNonExistence(timeout: 5), "The change stayed open")
     }
