@@ -6,6 +6,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
@@ -209,6 +210,17 @@ class WholeScreenTest : AboveFlow() {
         waitUntilGone(hasText("Compare both phones", substring = true))
     }
 
+    // The test clock doesn't drive the background thread that builds the chat page.
+    private fun assertStopsStay(
+        vararg labels: String,
+        duration: Long = 7_000,
+    ) {
+        val lines = labels.map { compose.onNodeWithText(it) }
+        app.waitUntil { lines.all { it.isDisplayed() } }
+        compose.mainClock.advanceTimeBy(duration)
+        lines.forEach { it.assertIsDisplayed() }
+    }
+
     @Test
     fun theStatusNamesWhoStoppedTheAgent() {
         open()
@@ -216,8 +228,7 @@ class WholeScreenTest : AboveFlow() {
         app.closeKeyboard()
         app.waitUntil { chat.state == LiveState.Working }
         compose.runOnIdle { app.cloud.prompts.stop(chat, by = SampleAccount.COLLEAGUE) }
-        compose.mainClock.advanceTimeBy(7_000)
-        compose.onNodeWithText("Stopped by Maya").assertIsDisplayed()
+        assertStopsStay("Stopped by Maya")
         save("session-104-teammate")
         send("Keep going")
         app.closeKeyboard()
@@ -264,31 +275,29 @@ class WholeScreenTest : AboveFlow() {
             post(it)
         }
         press("Stop the agent")
-        compose.mainClock.advanceTimeBy(10_000)
+        assertStopsStay("Stopped by Maya", duration = 10_000)
         val request = app.cloud.requests.single { it.route == route }
         assertEquals(true, request.hasFeature("prompt-stop-target-v1"))
         assertEquals(prompts.single().id, request.body.text("expectedUserMessageId"))
-        compose.onNodeWithText("Stopped by Maya").assertIsDisplayed()
         compose.onNodeWithText("Stopped by you").assertDoesNotExist()
     }
 
     @Test
     fun theEarlierStopStillHasANameAfterReopening() {
         open()
-        for (who in listOf(SampleAccount.COLLEAGUE, SampleAccount.ID)) {
+        val stops = listOf(SampleAccount.COLLEAGUE to "Stopped by Maya", SampleAccount.ID to "Stopped by you")
+        for ((who, line) in stops) {
             send("Check again")
             app.closeKeyboard()
             app.waitUntil { chat.state == LiveState.Working }
             compose.runOnIdle { app.cloud.prompts.stop(chat, by = who) }
-            compose.mainClock.advanceTimeBy(7_000)
+            assertStopsStay(line)
         }
         compose.onNodeWithText("Stopped by Maya").assertIsDisplayed()
         app.resetPhone()
         waitFor(hasText(workspace.name))
         open()
-        compose.mainClock.advanceTimeBy(10_000)
-        compose.onNodeWithText("Stopped by you").assertIsDisplayed()
-        compose.onNodeWithText("Stopped by Maya").assertIsDisplayed()
+        assertStopsStay("Stopped by you", "Stopped by Maya", duration = 10_000)
     }
 
     @Test
@@ -299,8 +308,7 @@ class WholeScreenTest : AboveFlow() {
         app.closeKeyboard()
         app.waitUntil { chat.state == LiveState.Working }
         compose.runOnIdle { app.cloud.prompts.stop(chat, by = SampleAccount.COLLEAGUE) }
-        compose.mainClock.advanceTimeBy(7_000)
-        compose.onNodeWithText("Stopped by Former member").assertIsDisplayed()
+        assertStopsStay("Stopped by Former member")
     }
 
     @Test

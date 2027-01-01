@@ -2,6 +2,7 @@ package build.zeros.android.session.above
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithText
@@ -82,6 +83,7 @@ class OwnSenderTest : AboveFlow() {
             send("From this phone")
             app.closeKeyboard()
             app.waitUntil { requested.isCompleted }
+            waitFor(hasText("From this phone") and !hasSetTextAction())
             compose.mainClock.advanceTimeBy(1000)
             compose.onNodeWithText("From this phone").assertIsDisplayed()
             compose.onNodeWithText("Unknown sender").assertDoesNotExist()

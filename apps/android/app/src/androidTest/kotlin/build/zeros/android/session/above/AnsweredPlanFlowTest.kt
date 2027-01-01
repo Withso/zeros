@@ -84,6 +84,7 @@ class AnsweredPlanFlowTest : AboveFlow() {
     }
 
     private fun checkDecision(outcome: String) {
+        waitFor(hasText(outcome))
         assertEquals(1, prompts.size)
         compose.onNodeWithText("Approve").assertDoesNotExist()
         compose.onNodeWithText("Reject").assertDoesNotExist()
