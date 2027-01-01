@@ -126,9 +126,32 @@ class AnsweredPlanFlowTest : AboveFlow() {
         press("Approve with note")
         waitFor(hasText("Plan approved"))
         waitUntilGone(hasText("Plan ready for review"))
-        compose.onNodeWithText(words, substring = true).assertDoesNotExist()
+        waitUntilGone(hasText(words, substring = true))
         compose.onNodeWithText("Plan approved").performClick()
         waitFor(hasText(words, substring = true))
+    }
+
+    @Test
+    fun theDecisionInHistoryFoldsThePlanEvenBeforeTheLiveRequestCloses() {
+        open()
+        app.waitUntil { app.cloud.isConnected(workspace) }
+        val frame =
+            WireJson
+                .parseToJsonElement(
+                    """{"type":"AGENT_PERMISSION_REQUEST","permissionId":"review","request":{
+                    "sessionId":"session","executionId":"execution-${chat.id}",
+                    "toolCall":{"toolCallId":"step","title":"ExitPlanMode","kind":"switch_mode",
+                    "status":"pending","rawInput":{"plan":"Compare both phones"}},
+                    "options":[{"optionId":"allow_once","name":"Allow once","kind":"allow_once"},
+                    {"optionId":"reject_once","name":"Deny","kind":"reject_once"}]}}""",
+                ).jsonObject
+        compose.runOnIdle { app.cloud.ask(chat, frame) }
+        pending("Compare both phones")
+        val yes = WireJson.parseToJsonElement("""{"outcome":"selected","optionId":"allow_once"}""").jsonObject
+        val decision = checkNotNull(SampleMessages.settled(frame.getValue("request").jsonObject, yes))
+        compose.runOnIdle { app.cloud.say(chat, decision) }
+        waitFor(hasText("Plan approved"))
+        compose.onNodeWithText("Compare both phones", substring = true).assertDoesNotExist()
     }
 
     @Test
@@ -175,7 +198,7 @@ class AnsweredPlanFlowTest : AboveFlow() {
         )
         press("New activity")
         waitFor(hasText("Plan rejected"))
-        compose.onNodeWithText("Check row 100", substring = true).assertDoesNotExist()
+        waitUntilGone(hasText("Check row 100", substring = true))
         press("Plan rejected")
         waitFor(hasText("Check row 1", substring = true))
     }

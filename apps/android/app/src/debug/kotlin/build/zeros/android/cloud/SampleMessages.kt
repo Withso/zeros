@@ -229,7 +229,8 @@ internal object SampleMessages {
             call?.text("title") == "ExitPlanMode" -> {
                 val isApproved = outcome.text("optionId").orEmpty().startsWith("allow")
                 val status = if (isApproved) "completed" else "failed"
-                tool("ask-${call.text("toolCallId")}", "switch_mode", "ExitPlanMode", status) {
+                val callId = call.requiredString("toolCallId")
+                tool("tool-$callId", "switch_mode", "ExitPlanMode", status, callId) {
                     put("rawInput", call.getValue("rawInput"))
                     putJsonObject("rawOutput") { put("message", if (isApproved) "Approved" else "Denied") }
                 }
@@ -319,12 +320,13 @@ internal object SampleMessages {
         toolKind: String,
         title: String,
         status: String = "completed",
+        callId: String = "call-$id",
         fields: JsonObjectBuilder.() -> Unit,
     ) = SampleMessage(id, "tool") { createdAt ->
         buildJsonObject {
             put("id", id)
             put("kind", "tool")
-            put("toolCallId", "call-$id")
+            put("toolCallId", callId)
             put("toolKind", toolKind)
             put("title", title)
             put("status", status)
