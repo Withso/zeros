@@ -88,7 +88,8 @@ class ChatsAppTest {
         chat: SampleChat = workspace.chats.first(),
     ) {
         tap(workspace.name)
-        waitForChat(chat.title)
+        val place = if (chat.title == workspace.name) "zeros" else "zeros · ${chat.title}"
+        app.waitUntil { compose.onNode(hasText(workspace.name) and hasText(place)).isDisplayed() }
         app.waitUntil { compose.onNodeWithContentDescription("More").isDisplayed() }
     }
 

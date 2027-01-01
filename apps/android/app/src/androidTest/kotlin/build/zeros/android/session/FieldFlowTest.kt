@@ -67,7 +67,7 @@ class FieldFlowTest {
 
     private fun open(workspace: SampleWorkspace = this.workspace) {
         compose.onNodeWithText(workspace.name).performClick()
-        waitFor(hasText(workspace.repository.substringAfter('/') + " · ", substring = true))
+        waitFor(hasText(workspace.name) and hasText(workspace.repository.substringAfter('/'), substring = true))
     }
 
     private fun write(words: String) {

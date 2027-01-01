@@ -852,7 +852,8 @@ private fun title(
 ): SessionTitle {
     if (workspace == null) return SessionTitle("", "")
     val isAsleep = workspace.state.known == WorkspaceState.Stopped && workspace.archivedAt == null
-    val session = if (isAsleep) stringResource(R.string.session_asleep) else sessions.current?.title
+    val chat = sessions.current?.title?.takeUnless { it == workspace.displayName }
+    val session = if (isAsleep) stringResource(R.string.session_asleep) else chat
     return SessionTitle(
         name = workspace.displayName,
         place = listOfNotNull(workspace.repositoryName, session).joinToString(" · "),

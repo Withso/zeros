@@ -621,7 +621,7 @@ class PullsAppTest {
     fun whoMayOnlyLookSeesOnlyWhatTheWorkspaceTells() {
         val workspace = app.cloud.viewOnly
         github.open(workspace, SamplePull(398, workspace, "Shorter words for the first start"))
-        open(workspace)
+        open(workspace, place = "zeros")
         openPage(row = "#398 · Open")
         text("Shorter words for the first start").assertIsDisplayed()
         text("Only people who can edit this workspace see its checks and reviews").assertIsDisplayed()

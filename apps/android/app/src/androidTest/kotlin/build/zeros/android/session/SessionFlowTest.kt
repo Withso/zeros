@@ -195,7 +195,7 @@ class SessionFlowTest {
         app.waitUntil { reads(asleep.chats.first()) > 0 }
         assertFalse(app.cloud.isConnected(asleep))
         app.cloud.wake(asleep)
-        app.waitUntil { title(asleep, asleep.chats.first().title).isDisplayed() && app.cloud.isConnected(asleep) }
+        app.waitUntil { title(asleep, session = null).isDisplayed() && app.cloud.isConnected(asleep) }
     }
 
     @Test
@@ -227,7 +227,7 @@ class SessionFlowTest {
     @Test
     fun theWorkspaceOfAColleagueIsOnlyRead() {
         val other = app.cloud.viewOnly
-        open(other)
+        open(other, session = null)
         app.waitUntil { reads(other.chats.first()) > 0 }
         compose.mainClock.advanceTimeBy(A_WHILE)
         assertEquals(emptyList<SampleRequest>(), app.cloud.requests.filter { it.path.endsWith("/connect") })

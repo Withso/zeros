@@ -527,13 +527,13 @@ class ChangesAppTest {
         waitForLine("[The old menu](old-menu.md)")
         compose.pressBack()
         compose.pressBack()
-        waitForSession("0colors · Docs cleanup")
+        waitForSession("0colors")
     }
 
     @Test
     fun aWorkspaceThatFailedIsStartedFromItsChanges() {
         app.cloud.fail(asleep)
-        open(asleep)
+        open(asleep, place = "0colors")
         openChanges(row = "Changes")
         waitFor(compose.activity.getString(SessionR.string.workspace_details_failed_execution_first_boot_failed))
         save("failed")
@@ -575,13 +575,13 @@ class ChangesAppTest {
 
     @Test
     fun whoOnlyWatchesIsNotOfferedTheChanges() {
-        open(app.cloud.viewOnly)
+        open(app.cloud.viewOnly, place = "zeros")
         button("More").performClick()
         waitFor("Workspace details")
         line("Changes").assertDoesNotExist()
         save("view-only")
         compose.pressBack()
-        waitForSession("zeros · Onboarding copy")
+        waitForSession("zeros")
     }
 
     // A file of the chat.
@@ -1060,7 +1060,7 @@ class ChangesAppTest {
                 .first(),
             SampleChanges.redesign,
         )
-        open(app.cloud.viewOnly)
+        open(app.cloud.viewOnly, place = "zeros")
         waitFor("Edited 5 files")
         tap("Edited 5 files")
         waitFor(LEAD)
@@ -1068,7 +1068,7 @@ class ChangesAppTest {
         text("Whole branch").assertDoesNotExist()
         save("view-only-turn")
         compose.pressBack()
-        waitForSession("zeros · Onboarding copy")
+        waitForSession("zeros")
     }
 
     private companion object {

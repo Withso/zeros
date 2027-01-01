@@ -19,6 +19,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.isFocused
+import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -108,7 +109,19 @@ class SampleActivityTest {
         compose.onNodeWithText("Loader on both phones", substring = true).assertDoesNotExist()
         compose.onAllNodes(hasText(words)).assertCountEquals(1)
         compose.onNode(hasText(words) and !hasSetTextAction()).assertIsDisplayed()
+
+        val title = "Shorten the empty state on Home"
+        compose.onNodeWithText(title).performClick()
+        waitFor(hasText(title) and isSelected())
+        compose.pressBack()
+        compose.onNode(hasText(title) and hasText("zeros")).assertIsDisplayed()
         Screenshots.save(compose.pictureWithDialogs(), "sample-agent-working")
+
+        compose.onNodeWithContentDescription("More").performClick()
+        compose.onNodeWithText("Rename").performClick()
+        compose.onNodeWithContentDescription("Name").performTextReplacement("Home copy")
+        compose.onNodeWithText("Save").performClick()
+        waitFor(hasText(title) and hasText("zeros · Home copy"))
     }
 
     @Test

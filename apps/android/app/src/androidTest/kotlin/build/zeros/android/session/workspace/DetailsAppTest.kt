@@ -227,7 +227,7 @@ class DetailsAppTest {
         waitWithout(MENU_ROW)
         compose.pressBack()
 
-        enter(app.cloud.viewOnly)
+        enter(app.cloud.viewOnly, place = "zeros")
         waitFor("View only")
         openMenu()
         text("Connected tools").assertIsDisplayed()
@@ -1301,7 +1301,7 @@ class DetailsAppTest {
     fun whatIsWorstIsSaidFirst() {
         val other = app.cloud.viewOnly
         val chat = other.chats.first()
-        open(other)
+        open(other, place = "zeros")
         waitFor("View only")
         app.cloud.isOnline = false
         waitFor("Offline")
@@ -1325,7 +1325,7 @@ class DetailsAppTest {
     fun theWorkspaceOfAColleagueIsOnlyLookedAt() {
         val other = app.cloud.viewOnly
         setup.begin(other)
-        open(other)
+        open(other, place = "zeros")
         waitFor("View only")
         text("Setup").assertHasNoClickAction()
         save("view-only")
@@ -1334,7 +1334,7 @@ class DetailsAppTest {
         text("Archive").assertDoesNotExist()
         text("Setting up").assertHasNoClickAction()
         compose.pressBack()
-        waitForSession("zeros · Onboarding copy")
+        waitForSession("zeros")
 
         // It has no answer to give, because nobody may ask its computer.
         assertEquals(0, count("/connect"))
