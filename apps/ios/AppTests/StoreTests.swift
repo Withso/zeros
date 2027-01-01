@@ -1073,18 +1073,17 @@ struct StoreTests {
         #expect(draft.pending == nil && draft.text == "Tidy the notes")
         #expect(draft.failure == .refused("github_authorization_changed") && draft.canCreate)
 
-        // A try that failed in front of you waits there; leaving then hands back what it held, ahead of what you
-        // wrote under it since. Another base branch is another create, which the fixture refuses once too.
+        // A different base and new words cannot replace the saved attempt or be sent with its key.
         draft.branch = "drafts"
-        draft.pendingShown = true
-        #expect(draft.send(in: scope) && draft.failure == nil)
-        #expect(await draft.attempt?.value == nil)
-        #expect(draft.pending?.failure == .refused("github_authorization_changed") && draft.failure == nil)
         draft.text = "Also the README"
-        draft.pendingShown = false
-        draft.leftPending()
-        #expect(draft.pending == nil && draft.text == "Tidy the notes\n\nAlso the README")
-        #expect(draft.failure == .refused("github_authorization_changed"))
+        #expect(!draft.send(in: scope))
+        #expect(draft.interrupted?.repository == notes.repository && draft.interrupted?.baseBranch == nil)
+        #expect(draft.pending == nil && draft.text == "Also the README")
+        #expect(draft.send(in: scope, checking: true))
+        #expect(draft.pending?.messages.map(\.text) == ["Tidy the notes"])
+        let chat = try #require(await draft.attempt?.value)
+        #expect(chat.workspace.workspaceID == "99999999-aaaa-4999-8999-000000000001")
+        #expect(draft.branch == "drafts" && draft.text == "Also the README")
     }
 
     /// What the composer under the waiting session holds goes where that composer goes: into the session that takes

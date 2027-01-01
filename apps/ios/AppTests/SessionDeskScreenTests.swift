@@ -29,11 +29,10 @@ import ZerosCore
         await screen.close()
     }
 
-    /// Composer 86: the question above the queue.
-    @Test(.timeLimit(.minutes(1))) func theQueueStandsUnderAQuestion() async throws {
+    @Test(.timeLimit(.minutes(1))) func aQuestionHidesButKeepsTheQueue() async throws {
         let screen = try await SessionTestPhone("composer-86")
-        try await sessionWait { screen.cards == [.ask, .queue] }
-        #expect(screen.plan.items.map(\.form) == [.full, .line])
+        try await sessionWait { screen.cards == [.ask] && screen.model.desk.queue != nil }
+        #expect(screen.plan.items.map(\.form) == [.full])
         await screen.close()
     }
 

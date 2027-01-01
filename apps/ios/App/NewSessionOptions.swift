@@ -3,6 +3,8 @@ import UIKit
 import ZerosCore
 
 struct NewSessionOptions: View {
+    let projects: NewSessionProjects
+    let store: WorkspaceStore
     let project: String?
     let branch: String
     let suffix: String?
@@ -12,17 +14,23 @@ struct NewSessionOptions: View {
     let choose: (ComposerAgentMenu.Choice) -> Void
 
     var body: some View {
-        if let project {
-            word(project.repositoryName + (suffix.map { " · " + $0 } ?? ""))
-                .foregroundStyle(ZerosColor.secondary)
-                .accessibilityHidden(true)
-                .overlay {
-                    NewSessionMenu(project: project, branch: branch, models: models,
-                                   pickProject: pickProject, pickBranch: pickBranch, choose: choose)
-                }
-        } else {
+        if projects.rows?.isEmpty == true {
+            word(String(localized: "No project")).foregroundStyle(ZerosColor.secondary)
+        } else if project == nil && (projects.legacy != nil || projects.failed) {
             Button(action: pickProject) { word(String(localized: "Choose project")).foregroundStyle(ZerosColor.ink) }
                 .accessibilityLabel("Choose project").accessibilityIdentifier("repository-chip")
+        } else {
+            // Keep the same button when a cold menu gains its first choices.
+            let name = project.map { projects.legacy == nil ? $0 : $0.repositoryName }
+            let label = name.map { $0 + (suffix.map { " · " + $0 } ?? "") }
+            word(label ?? String(localized: "Choose project"))
+                .foregroundStyle(project == nil ? ZerosColor.ink : ZerosColor.secondary)
+                .accessibilityHidden(true)
+                .overlay {
+                    NewSessionMenu(projects: projects, recent: projects.cold ? nil : projects.recent(in: store),
+                                   project: project, branch: branch, models: models,
+                                   pickProject: pickProject, pickBranch: pickBranch, choose: choose)
+                }
         }
     }
 
@@ -37,12 +45,17 @@ struct NewSessionOptions: View {
 }
 
 private struct NewSessionMenu: UIViewRepresentable {
-    let project: String
+    @Environment(RepositoryIcons.self) private var icons: RepositoryIcons?
+    let projects: NewSessionProjects
+    let recent: [CloudProject]?
+    let project: String?
     let branch: String
     let models: ComposerAgentMenu?
     let pickProject: () -> Void
     let pickBranch: () -> Void
     let choose: (ComposerAgentMenu.Choice) -> Void
+
+    func makeCoordinator() -> NewSessionProjectImages { NewSessionProjectImages() }
 
     func makeUIView(context: Context) -> StayingMenuButton {
         let button = StayingMenuButton()
@@ -58,8 +71,19 @@ private struct NewSessionMenu: UIViewRepresentable {
 
     func updateUIView(_ button: StayingMenuButton, context: Context) {
         let projectTitle = String(localized: "Project"), start = String(localized: "Start from")
+        let menu = NewSessionProjectsMenu(projects: projects, recent: recent, all: pickProject,
+                                          images: context.coordinator, icons: icons, scale: context.environment.displayScale)
+        guard let project else {
+            button.accessibilityIdentifier = "repository-chip"
+            button.accessibilityLabel = String(localized: "Choose project")
+            button.show(menu.make(title: projectTitle, root: true))
+            return
+        }
+        button.accessibilityIdentifier = "session-options"
+        let picker: UIMenuElement = projects.legacy == nil ? menu.make(title: projectTitle, root: false)
+            : UIAction(title: projectTitle, subtitle: project.repositoryName, image: UIImage(named: "lucide-folder")) { _ in pickProject() }
         var rows: [UIMenuElement] = [
-            UIAction(title: projectTitle, subtitle: project.repositoryName, image: UIImage(named: "lucide-folder")) { _ in pickProject() },
+            picker,
             UIAction(title: start, subtitle: branch, image: UIImage(named: "lucide-git-branch")) { _ in pickBranch() },
         ]
         var spoken = [String(localized: "Session options"), projectTitle, project, start, branch]

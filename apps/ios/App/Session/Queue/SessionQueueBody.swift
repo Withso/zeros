@@ -259,12 +259,13 @@ struct SessionQueueButton: View {
 
 /// The loader for waiting, running since it came up.
 struct SessionQueueLoader: View {
+    @Environment(\.sessionLoaderMoves) private var moves
     @ScaledMetric private var side: CGFloat
     @State private var since = Date()
 
     init(side: CGFloat) { _side = ScaledMetric(wrappedValue: side, relativeTo: .subheadline) }
 
-    var body: some View { RunStream(phase: 0, since: since, side: side) }
+    var body: some View { RunStream(phase: 0, since: moves ? since : nil, side: side) }
 }
 
 /// One line about something that needs no answer, always as high, with the time it has taken so far.

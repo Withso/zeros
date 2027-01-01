@@ -49,10 +49,11 @@ struct SessionThinLine: View {
 /// The loader where messages come in: above for earlier ones, at the end for the news.
 struct SessionChatLoader: View {
     let label: LocalizedStringKey
+    @Environment(\.sessionLoaderMoves) private var moves
     @State private var since = Date()
 
     var body: some View {
-        RunStream(phase: 0, since: since, side: 16)
+        RunStream(phase: 0, since: moves ? since : nil, side: 16)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(label)
     }

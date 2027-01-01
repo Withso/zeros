@@ -25,7 +25,8 @@ struct SessionStopDisc: View {
 
     @ViewBuilder private func mark(_ stopping: Bool) -> some View {
         if stopping {
-            SessionQueueLoader(side: 15)
+            // The live line carries the motion until the worker confirms Stop.
+            RunStream(phase: 0, since: nil, side: 15)
         } else {
             RoundedRectangle(cornerRadius: 2.5).fill(ZerosColor.ink).frame(width: 11, height: 11)
         }
@@ -54,10 +55,12 @@ struct SessionStopCard: View {
             let layout = typeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
             layout {
-                Text(verbatim: message).boardFont(16, weight: .medium, relativeTo: .callout)
-                    .foregroundStyle(ZerosColor.deletionText)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                SessionFailureLabel {
+                    Text(verbatim: message).boardFont(16, weight: .medium, relativeTo: .callout)
+                        .foregroundStyle(ZerosColor.deletionText)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 SessionQueueButton(title: String(localized: "Check"), busy: checking, id: "check-stop", action: check)
             }
         }
