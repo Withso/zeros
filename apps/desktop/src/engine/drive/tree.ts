@@ -72,13 +72,15 @@ export async function foldersIn(place: Place, folder: string) {
   if (await own(place))
     for (const path of await childFolders(place.root, folder)) map.set(pathKey(path), { path, files: 0 });
   const start = Array.from(prefix).length + 1;
+  const [from, to] = bounds(prefix);
+  // The shipped engine uses Bun's SQLite, which cannot mix positional and named values.
   const rows = openZerosDb()
     .prepare(
       `SELECT path,count(*) files FROM drive_files INDEXED BY drive_live_path
- WHERE drive_id=? AND deleted_at IS NULL AND path_key>=? AND path_key<? AND instr(substr(path_key,@start),'/')>0
+ WHERE drive_id=@drive AND deleted_at IS NULL AND path_key>=@from AND path_key<@to AND instr(substr(path_key,@start),'/')>0
  GROUP BY substr(path_key,@start,instr(substr(path_key,@start),'/')-1)`,
     )
-    .all(place.drive, ...bounds(prefix), { start }) as DriveFolder[];
+    .all({ drive: place.drive, from, to, start }) as DriveFolder[];
   const depth = folder ? folder.split("/").length + 1 : 1;
   for (const row of rows) {
     const path = row.path.split("/").slice(0, depth).join("/");
