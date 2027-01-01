@@ -67,6 +67,7 @@ import { FileEditorOptions, type FileEditorControls } from "./code-editor/file-e
 import { setFileEditorPreferences, useFileEditorPreferences } from "./code-editor/editor-preferences";
 import { parseContextAttachmentPath } from "@zeros/protocol/attachment-policy";
 import { encodingName } from "@zeros/protocol/text-encoding";
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/renderer/shared/ui/primitives/context-menu";
 import { FileItemMenuItems } from "../file-item-menu";
 import { READ_ONLY_ENCODING } from "../read-only-encoding";
@@ -351,7 +352,9 @@ export function FileViewer({
   const [mediaActionsContainer, setMediaActionsContainer] = useState<HTMLSpanElement | null>(null);
   const htmlSlots = useHtmlPreviewSlots();
   const editorPreferences = useFileEditorPreferences();
-  const editorDiffView = fileEditor && (diffViewIntent || editorPreferences.diffView);
+  // Another computer sends only the changed lines, never the whole old file that Diff view needs.
+  const wholeDiffs = !isRemoteDestinationValue(cwd);
+  const editorDiffView = fileEditor && wholeDiffs && (diffViewIntent || editorPreferences.diffView);
   function changeDiffView(diffView: boolean) {
     setFileEditorPreferences({ diffView });
     onDiffViewChange?.();
@@ -442,7 +445,7 @@ export function FileViewer({
   const sourceSnapshot = useWorkspaceFileReadSnapshot(isSvg ? sourceQuery : readQuery);
   const readSnapshot = svgCode ? sourceSnapshot : imageSnapshot;
   // A file that isn't UTF-8 has no readable Git diff to show in Diff view.
-  const diffViewOffered = !readSnapshot.data?.encoding || readSnapshot.data.encoding === "utf-8";
+  const diffViewOffered = wholeDiffs && (!readSnapshot.data?.encoding || readSnapshot.data.encoding === "utf-8");
   const review = useCodeReview({
     cwd,
     workspaceId,

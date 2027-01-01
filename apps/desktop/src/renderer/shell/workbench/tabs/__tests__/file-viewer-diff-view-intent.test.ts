@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceFileDiffQuery } from "../../../workspace-file-data-cache";
 import { FileViewer } from "../file-viewer";
-import { getFileEditorPreferences } from "../code-editor/editor-preferences";
+import { getFileEditorPreferences, setFileEditorPreferences } from "../code-editor/editor-preferences";
 import { getDiffStyle, setDiffStyle } from "../diff-style-store";
 
 const ready = { loading: false, refreshing: false, error: null, updatedAt: 1 };
@@ -35,6 +35,7 @@ vi.mock("../code-editor/source-editor", () => ({
 let root: Root | undefined;
 afterEach(() => {
   setDiffStyle("unified");
+  setFileEditorPreferences({ diffView: false });
   reviewOptions.length = 0;
   if (root) flushSync(() => root!.unmount());
   root = undefined;
@@ -50,6 +51,9 @@ function editableDiff(cwd: string, diffView: boolean, onDiffViewChange?: () => v
   const value = document.querySelector("[data-testid='source']")!.getAttribute("data-diff");
   return value ? JSON.parse(value) as WorkspaceFileDiffQuery : null;
 }
+
+const diffViewSwitch = () => [...document.querySelectorAll<HTMLButtonElement>("[role='switch']")]
+  .find((item) => document.querySelector(`label[for='${item.id}']`)?.textContent?.startsWith("Diff view"))!;
 
 describe("a File tab's own Diff view request", () => {
   it.each([
@@ -68,12 +72,36 @@ describe("a File tab's own Diff view request", () => {
     await act(async () => {
       document.querySelector<HTMLButtonElement>("[aria-label='File options']")!.click();
     });
-    const toggle = [...document.querySelectorAll<HTMLButtonElement>("[role='switch']")]
-      .find((item) => document.querySelector(`label[for='${item.id}']`)?.textContent?.startsWith("Diff view"))!;
+    const toggle = diffViewSwitch();
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     await act(async () => toggle.click());
     expect(cleared).toHaveBeenCalledTimes(1);
     expect(getFileEditorPreferences().diffView).toBe(false);
+  });
+});
+
+// Another computer sends only the changed lines, never the whole old file that Diff view needs.
+describe("a file on another computer", () => {
+  const cwd = "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+
+  it.each([
+    ["its Changes card asks for Diff view", true, false],
+    ["Diff view is on for every file", false, true],
+  ])("opens as source when %s", (_reason, asked, preferred) => {
+    setFileEditorPreferences({ diffView: preferred });
+    expect(editableDiff(cwd, asked)).toBeNull();
+    expect(document.querySelector("[aria-label='Diff layout']")).toBeNull();
+    expect(reviewOptions.at(-1)?.comments).toBe(false);
+    expect(getFileEditorPreferences().diffView).toBe(preferred);
+  });
+
+  it("greys out the Diff view switch", async () => {
+    editableDiff(cwd, true);
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>("[aria-label='File options']")!.click();
+    });
+    expect(diffViewSwitch().disabled).toBe(true);
+    expect(diffViewSwitch().getAttribute("aria-checked")).toBe("false");
   });
 });
 

@@ -39,11 +39,11 @@ const comparisons = [
   ["needs the whole file", header + "--- a/a.ts\n+++ b/a.ts\n@@ -5 +5 @@\n-old\n+new\n"],
 ] as const;
 
+// Another computer has no Diff view: file-viewer-diff-view-intent.test.ts.
 describe.each([
   ["Personal Local", "/personal/project"],
   ["organization Local", "/organization/project"],
   ["Cloud", "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"],
-  ["another computer", "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"],
 ])("Turn off Diff view on %s", (_, cwd) => {
   it.each([
     ...comparisons.map(([message, data]) => ({ message, data, tab: true, preference: false })),
