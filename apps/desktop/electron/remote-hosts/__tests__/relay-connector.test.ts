@@ -470,6 +470,29 @@ it.each(["before its last word", "after its line"])("ends a revoked device's pas
   expect([connector["links"].size, connector["waitingBytes"], connector["admitted"], server.connected]).toEqual([0, 0, 0, true]);
 });
 
+it("sends a removed device's last word also while that device still writes", async () => {
+  const { connector, client, peer, reply, close, release, server } = await heldReply("session");
+  const socket = [...connector["links"].values()][0]!.socket as net.Socket;
+  // The connector hasn't read the close yet, as its device writes on into the closed line.
+  socket.pause();
+  peer.send(close);
+  peer.close();
+  for (let sent = socket.bytesWritten, n = 0; n < 2; n++, sent = socket.bytesWritten) {
+    client.binary(reply);
+    await expect.poll(() => socket.bytesWritten).toBeGreaterThan(sent);
+    await sleep(50);
+  }
+  socket.resume();
+  const revoked = server.revoke(peer.info.passId);
+  await expect.poll(() => [...connector["links"].values()][0]?.final).toBe("ending");
+  release();
+  await revoked;
+  expect(Buffer.from(await client.receive() as ArrayBuffer)).toEqual(reply);
+  expect(Buffer.from(await client.receive() as ArrayBuffer)).toEqual(close);
+  expect(await client.json()).toEqual({ kind: "relay-notice", code: "ended" });
+  expect([connector["links"].size, connector["waitingBytes"], server.connected]).toEqual([0, 0, true]);
+});
+
 it("sends what ends a line before another device's waiting records", async () => {
   const { connector, client, peer, reply, close, server, release, peers, packets } = await heldReply("session");
   release();
