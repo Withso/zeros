@@ -416,24 +416,28 @@ class PeopleFlowTest : AboveFlow() {
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun loadingOlderMessagesDoesNotRetryASenderLookup() {
+        shared()
         val history = "POST /v1/cloud-v2/workspaces/{id}/history"
         val original = app.cloud.routes.getValue(history)
         val release = CompletableDeferred<Unit>()
-        var lookups = 0
+        val lookups = mutableListOf<Long>()
         compose.runOnIdle {
             app.cloud.routes[history] = {
                 if (it.body.text("op") == "messages.senders") {
-                    lookups++
+                    lookups += compose.mainClock.currentTime
                     release.await()
                     throw SampleRefusal(503, "offline")
                 }
                 original(it)
             }
+            app.cloud.say(chat, person("Who wrote this?"))
         }
-        open()
-        app.waitUntil { lookups == 1 }
+        app.waitUntil { lookups.isNotEmpty() }
         menu("Your messages")
+        // A known row means the sheet has read the chat and is following sender receipts.
+        waitFor(hasText("Just the rows"))
         compose.onNodeWithText("Your messages").assertIsDisplayed()
+        val failedAt = compose.mainClock.currentTime
         compose.runOnUiThread {
             // Let the next automatic page load run after the failure arrives but before the sheet redraws.
             Snapshot.withMutableSnapshot {
@@ -441,11 +445,14 @@ class PeopleFlowTest : AboveFlow() {
                 compose.mainClock.scheduler.advanceTimeBy(1_000)
             }
         }
-        waitFor(hasText("Couldn’t load your messages"))
-        compose.runOnIdle { assertEquals(1, lookups) }
+        waitFor(hasText("Couldn’t load earlier ones"))
+        compose.runOnIdle { assertEquals(1, lookups.size) }
         press("Try again")
-        app.waitUntil { lookups >= 2 }
-        compose.runOnIdle { assertEquals(2, lookups) }
+        app.waitUntil { lookups.size >= 2 }
+        compose.runOnIdle {
+            assertEquals(2, lookups.size)
+            assertTrue(lookups.last() - failedAt < 30_000)
+        }
     }
 
     @Test
