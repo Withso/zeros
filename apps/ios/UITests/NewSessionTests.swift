@@ -991,6 +991,10 @@ extension NewSessionTests {
         XCTAssertTrue(app.buttons["session-title"].waitForExistence(timeout: 20))
         expectSent("One", in: app)
         XCTAssertFalse(app.descendants(matching: .any)["Paste"].firstMatch.exists)
+        let composer = app.buttons["composer-field"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        shoot(app, "after-offline-delivered", settled: composer)
+        XCTAssertFalse(app.descendants(matching: .any)["Paste"].firstMatch.exists)
         app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
         for number in 1...2 {
             let row = app.buttons["workspace-99999999-aaaa-4999-8999-00000000000\(number)"]
@@ -1302,7 +1306,7 @@ extension NewSessionTests {
         XCTAssertTrue(app.buttons["pending-card"].wait(for: \.label, toEqual: "Read this file, Preparing the Cloud Computer…", timeout: 10))
         app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
         app.terminate()
-        app.launchArguments = ["-fixture-account", "-fixture-resume-failed"]
+        app.launchArguments = ["-fixture-account", "-fixture-resume-failed", "-fixture-new-attachments"]
         app.launchForTest()
         XCTAssertTrue(app.buttons["New Workspace"].waitForExistence(timeout: 10))
         let starts = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'starting-'"))
@@ -1312,7 +1316,22 @@ extension NewSessionTests {
         XCTAssertEqual(field.value as? String, "Read this file")
         XCTAssertTrue(app.buttons["remove-attachment"].exists)
         XCTAssertTrue(app.buttons["create-workspace"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
-        shoot(app, "after-failure-returned")
+        let send = app.buttons["create-workspace"]
+        let tile = app.descendants(matching: .any)["attachment"].firstMatch
+        XCTAssertEqual(tile.value as? String, "Photo")
+        XCTAssertTrue(send.isHittable)
+        shoot(app, "after-failure-returned", settled: send)
+        send.tap()
+        XCTAssertTrue(app.buttons["session-title"].waitForExistence(timeout: 15))
+        expectSent("Read this file", in: app)
+        let photos = app.buttons.matching(identifier: "session-photo")
+        XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(photos.count, 1)
+        shoot(app, "after-failure-sent", settled: photos.firstMatch)
+        app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["workspace-99999999-aaaa-4999-8999-000000000002"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["workspace-99999999-aaaa-4999-8999-000000000001"].exists)
+        XCTAssertEqual(starts.count, 0)
     }
 
     @MainActor func testFailureInChatKeepsItsOwnCard() {

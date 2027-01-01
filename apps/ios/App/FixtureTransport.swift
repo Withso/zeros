@@ -311,7 +311,9 @@ actor FixtureTransport: ShellTransport {
         // same key finds it next time.
         let refuse = request.repository == "example/notes"
         var row = try rows(owner).first(where: { $0["id"] as? String == Self.writableID }) ?? [:]
-        let id = String(format: "99999999-aaaa-4999-8999-%012d", created.count + 1)
+        // The failed workspace still owns its ID after the fixture server restarts.
+        let first = Self.slow.contains("-fixture-resume-failed") ? 2 : 1
+        let id = String(format: "99999999-aaaa-4999-8999-%012d", created.count + first)
         row["id"] = id
         row["name"] = "New workspace"
         row["repository"] = request.repository
@@ -496,6 +498,8 @@ actor FixtureTransport: ShellTransport {
             row["repository"] = "example/project"
             row["boatSandboxId"] = nil
             if Self.slow.contains("-fixture-resume-failed") {
+                row["createdAt"] = "2026-03-01T00:00:00.000Z"
+                row["activeAt"] = row["createdAt"]
                 row["state"] = "failed"
                 row["sourcePending"] = nil
                 row["errorCode"] = "cloud_computer_preparation_failed"
@@ -1061,8 +1065,9 @@ actor FixtureTransport: ShellTransport {
         let upgrade = WebSocketBridge.request(url: url, protocols: [CloudBridge.explicitWake])
         // A kept pull draft uploads its tiles through the session composer before any prompt is sent.
         let pullWorkspace = created.contains { $0["id"] as? String == key.workspaceID && $0["sourceExisting"] as? Bool == true }
+        let keepFiles = newChatFiles || (Self.slow.contains("-fixture-resume-failed") && startCheckouts[key.workspaceID] != nil)
         return FixtureBridge(answered: answeredAsks, uploads: uploads, pullWorkspace: pullWorkspace,
-                             newChatFiles: newChatFiles, shareUploads: shareUploads && startCheckouts[key.workspaceID] != nil,
+                             newChatFiles: keepFiles, shareUploads: shareUploads && startCheckouts[key.workspaceID] != nil,
                              upgrade: upgrade) { [weak self] frame in
             await self?.startReply(frame, in: key)
         }
@@ -1187,8 +1192,9 @@ actor FixtureTransport: ShellTransport {
                   prompt.bubble?.retryText == context + "Show the examples",
                   prompt.bubble?.displayText == "Show the examples" else { return .refused("invalid_request") }
         }
-        if newChatFiles, UUID(uuidString: key.chatID) != nil, !sent.contains(where: { $0.chatId == key.chatID }) {
-            guard key.workspace.workspaceID == Self.writableID,
+        let retriedPhoto = Self.slow.contains("-fixture-resume-failed") && startCheckouts[key.workspace.workspaceID] != nil
+        if newChatFiles || retriedPhoto, UUID(uuidString: key.chatID) != nil, !sent.contains(where: { $0.chatId == key.chatID }) {
+            guard retriedPhoto || key.workspace.workspaceID == Self.writableID,
                   let fields = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
                   fields["expectedStopCount"] as? String == (stopCount ?? "0.0.0"),
                   let files = prompt.bubble?.attachments, !files.isEmpty else { return .refused("attachment_missing") }
@@ -1244,7 +1250,7 @@ actor FixtureTransport: ShellTransport {
         }
         if Self.waitsForWake { return .accepted(receipt) }
         let text = prompt.bubble?.displayText ?? PromptAttachment.recover(prompt).text
-        let files = newChatFiles ? prompt.bubble?.attachments : nil
+        let files = newChatFiles || retriedPhoto ? prompt.bubble?.attachments : nil
         if !text.isEmpty || files?.isEmpty == false {
             let message = WrittenMessage(text: text, retryText: prompt.bubble?.retryText, attachments: files)
             written.append((key.workspace.workspaceID, key.chatID, prompt.userMessageId, message, prompt.startedAt))

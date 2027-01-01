@@ -84,6 +84,8 @@ struct WorkspaceStartTests {
         let online = try await launch(replies)
         online.chats.connectivity(online: false)
         let starts = online.newWorkspace.starts
+        let visible = try #require(starts.first { $0.id == a.id })
+        visible.presented = true
         online.chats.connectivity(online: true)
         online.resumeStarts()
         online.resumeStarts()
@@ -92,6 +94,7 @@ struct WorkspaceStartTests {
             let chat = try #require(start.opened)
             #expect(chat.chatID == start.progress.chatID)
             let store = try #require(online.chats.store(for: chat))
+            #expect(store.openingAfterSend == (start === visible))
             let draft = try await cache.attachments.draft(chat)
             #expect(draft?.text.string == start.composedText)
             await store.sender.posting?.value
@@ -116,11 +119,13 @@ struct WorkspaceStartTests {
         home.text = "still unsent"
         let another = try #require(home.begin(in: scope, sending: false))
         #expect(home.text.isEmpty && empty.messages.isEmpty && another.messages.isEmpty)
+        empty.presented = true
         for item in [empty, another] {
             await item.flight?.value
             let chat = try #require(item.opened)
             #expect(try await cache.sendQueue(chat).isEmpty)
             #expect(scope.chats.store(for: chat)?.composer.text == item.words)
+            #expect(scope.chats.store(for: chat)?.openingAfterSend == false)
         }
         #expect(await replies.posts.isEmpty)
     }
@@ -1845,21 +1850,49 @@ extension WorkspaceStartTests {
 
     @Test func failedComputerWaitWithoutPendingSourceRetiresOnlyThatRow() async throws {
         await server.scenario("baseFailed")
-        let scope = try await launch()
+        let replies = CreationReplies(server)
+        let scope = try await launch(replies)
         scope.newWorkspace.text = "Keep"
+        let image = photo
+        scope.newWorkspace.restore([image])
         let item = try #require(scope.newWorkspace.begin(in: scope, sending: true))
+        let original = try #require(item.messages.first)
         await item.flight?.value
         let chat = try #require(item.destination)
         #expect(item.returned && scope.newWorkspace.text == "Keep")
         #expect(scope.newWorkspace.abandoned == [chat.workspace.workspaceID])
         await scope.newWorkspace.settled()
         scope.invalidate()
-        let cold = try await launch()
+        let cold = try await launch(replies)
         #expect(cold.newWorkspace.abandoned == [chat.workspace.workspaceID])
+        await cold.workspaces.openWorkspace(chat.workspace)
+        #expect(cold.workspaces.agentSource != chat.workspace)
         await cold.workspaces.openHome(refresh: true)
         let rows = cold.workspaces.groups(now: Date(), starts: cold.newWorkspace.starts).flatMap(\.rows)
         #expect(!rows.isEmpty && !rows.contains { $0.id == chat.workspace.workspaceID })
         #expect(await server.sentAttachments.isEmpty)
+        let valid = cold.key.workspace(FixtureTransport.writableID)
+        await cold.workspaces.openWorkspace(valid)
+        #expect(cold.workspaces.agentSource == valid)
+        await cold.workspaces.loadAgentOptions(valid)
+        #expect(cold.workspaces.agentOptions(valid)?.value != nil)
+        #expect(cold.newWorkspace.attachments.first?.ready == image && cold.newWorkspace.canCreate)
+
+        await server.scenario("baseReady")
+        let gate = AsyncStream<Void>.makeStream()
+        gate.continuation.finish()
+        await replies.holdUploads(until: gate.stream)
+        let next = try #require(cold.newWorkspace.begin(in: cold, sending: true))
+        #expect(next.id != item.id && next.request == item.request && next.messages == [original])
+        await next.flight?.value
+        let replacement = try #require(next.opened)
+        #expect(replacement.workspace != chat.workspace)
+        let store = try #require(cold.chats.store(for: replacement))
+        await complete(store.sender)
+        #expect(await replies.creates.map { $0.1 } == [item.id, next.id])
+        let posted = try await replies.posts.map { try JSONDecoder().decode(CloudPromptRequest.self, from: $0) }
+        #expect(posted.map(\.userMessageId) == [original.id])
+        #expect(await server.sentAttachments == [[image.name]])
     }
 
     @Test(arguments: ["recoverable", "loseRecovery", "lateRecovery"])
