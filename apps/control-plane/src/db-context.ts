@@ -35,11 +35,6 @@ export function iosPushRegistrationContext(context: string, owner: string, desti
 }
 
 const ownership = new WeakSet<object>();
-export function readCloudTeamOwnership(value: string | undefined): boolean {
-  const flag = value?.trim();
-  if (flag && flag !== "0" && flag !== "1") throw new Error("Invalid environment: ZEROS_CLOUD_TEAM_OWNERSHIP must be 0 or 1");
-  return flag === "1";
-}
 export function configureCloudTeamOwnership(pool: object, enabled: boolean) {
   if (enabled) ownership.add(pool); else ownership.delete(pool);
 }
@@ -51,7 +46,7 @@ function ownershipDatabaseContext(context: string, enabled: boolean): string {
 }
 
 const personal = new WeakSet<object>();
-/** CLOUD_V2_PERSONAL_CLOUD_ENABLED: offer Cloud in Personal organizations.
+/** Offer Cloud in Personal organizations.
  * Effective access also requires a qualifying plan or the owner's Pro. Off unless a process configures it at boot. */
 export function configureCloudPersonal(pool: object, enabled: boolean) {
   if (enabled) personal.add(pool); else personal.delete(pool);

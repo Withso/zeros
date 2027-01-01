@@ -1,4 +1,5 @@
-import { operatorDatabaseContext, configureCloudTeamOwnership, readCloudTeamOwnership } from "./db-context.js";
+import { operatorDatabaseContext } from "./db-context.js";
+import { configureOperatorPool } from "./operator-pool.js";
 import {parseDatabaseTarget} from "./database-target.js";
 import {createMigrationPool} from "./db.js";
 // Guarded database-owner utility for granting and revoking product-wide staff
@@ -551,7 +552,7 @@ async function runCli(): Promise<void> {
     reason: process.env.CONTROL_PLANE_STAFF_REASON,
   });
   const pool = createMigrationPool(databaseUrl, {maxConnections: 1});
-  configureCloudTeamOwnership(pool, readCloudTeamOwnership(process.env.ZEROS_CLOUD_TEAM_OWNERSHIP));
+  configureOperatorPool(pool);
   try {
     const result = await manageStaffRole(pool, request);
     console.log(
