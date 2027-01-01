@@ -1,9 +1,10 @@
+import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
 import { DurableObject } from "cloudflare:workers";
 import { checkContent, checkPath, pathKey, Refusal } from "@zeros/protocol/drive/names";
 import type { Entry, Writer } from "@zeros/protocol/drive/decide";
 import { isSaveId, type Operation } from "@zeros/protocol/drive/rules";
 import { MoveLimit, Storage, limits, content, type Sweep, type Start } from "./storage";
-import { canLabelPerson, maxTicket, removal, spaceChange, verify, verifyUpgrade, type Ticket } from "./ticket";
+import { canLabelPerson, desktopTicket, maxTicket, removal, spaceChange, verify, verifyUpgrade, type Ticket } from "./ticket";
 
 import { deletePage, empty } from "./emptying";
 import { Cleaning } from "./cleaning";
@@ -87,6 +88,7 @@ function number(value: unknown) {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw Error("invalid");
   return value;
 }
+const agents = Object.values(AGENT_PROVIDERS);
 const minute = 60000;
 // The local 1,000-agent run stays below this at normal speed. At ten
 // times that rate the senders need to combine work to bound fan-out.
@@ -513,8 +515,7 @@ export class Room extends DurableObject<Env> {
     const writer: Writer = {
       who: canLabelPerson(s) && input.person === true ? "person" : "agent",
       person: s.account ?? null,
-      author:
-        input.author === "Claude" || input.author === "Codex" || input.author === "Cursor" ? input.author : undefined,
+      author: agents.find((agent) => agent.name === input.author && (agent.cloud || desktopTicket(s)))?.name,
       machineId: s.machine,
       chatId: optional(input.chatId),
       workspaceId: optional(input.workspaceId),

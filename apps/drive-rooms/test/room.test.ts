@@ -689,3 +689,21 @@ it("expires old rename hints in bounded nightly passes but keeps refreshed paths
   expect((await again.next("answers")).answers[0].newest.path).toBe("c/0");
   again.close();
 });
+
+it("recognizes desktop agent names from the provider list only on a desktop grant", async () => {
+  const d = "local-agents";
+  const desktop = await connect(h, d, "desktop-local", { account: crypto.randomUUID() });
+  desktop.send("save", {
+    entries: ["OpenCode", "Antigravity", "untrusted"].map((author, i) => ({ ...entry("note" + i, "text"), author })),
+  });
+  expect((await desktop.next("answers")).answers.map((a) => a.newest.author)).toEqual([
+    "OpenCode",
+    "Antigravity",
+    null,
+  ]);
+  desktop.close();
+  const cloud = await connect(h, d, "cloud", { person: true });
+  cloud.send("save", { entries: [{ ...entry("note", "text"), author: "OpenCode" }] });
+  expect((await cloud.next("answers")).answers[0].newest.author).toBeNull();
+  cloud.close();
+});

@@ -12,9 +12,16 @@ interface Statement {
   all(...values: Value[]): unknown[];
   run(...values: Value[]): void;
 }
-const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
-  DatabaseSync: new (path: string) => { exec(sql: string): void; prepare(sql: string): Statement; close(): void };
-};
+// The desktop development bundle is CommonJS. Load SQLite only when
+// the host actually opens a machine journal.
+function sqlite() {
+  return createRequire(typeof __filename === "string" ? __filename : import.meta.url)("node:sqlite") as {
+    DatabaseSync: new (
+      path: string,
+      options?: { readOnly: boolean },
+    ) => { exec(sql: string): void; prepare(sql: string): Statement; close(): void };
+  };
+}
 export const inline = 65536;
 export type Head = Entry & { packed?: boolean; text?: string; base64?: string };
 export type Copy = { path: string; id: string; file: string; hash: string; size: number; original: Uint8Array | null };
@@ -39,6 +46,32 @@ export function verify(head: Head, data: Buffer) {
     throw Error("Invalid Drive content");
 }
 
+// Read only the totals of sleeping Drives. Never open a new journal for them.
+export function journalUsage(directory: string, drive: string) {
+  try {
+    const held = openBoundedDirectorySync(directory);
+    try {
+      const path = join(held.path, createHash("sha256").update(drive).digest("hex") + ".sqlite");
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      if (!stat?.isFile() || stat.nlink !== 1) return;
+      const db = new (sqlite().DatabaseSync)(path, { readOnly: true });
+      try {
+        return db
+          .prepare(
+            "SELECT EXISTS(SELECT 1 FROM saves) AS pending, coalesce(sum(size),0) AS bytes FROM copies WHERE place='finder'",
+          )
+          .get() as { pending: number; bytes: number };
+      } finally {
+        db.close();
+      }
+    } finally {
+      held.close();
+    }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+  }
+}
+
 // One private database per room. A head is an obligation to reconcile, never
 // proof that a particular directory has received the file.
 export class Journal {
@@ -55,7 +88,7 @@ export class Journal {
       const path = join(held.path, createHash("sha256").update(drive).digest("hex") + ".sqlite");
       const info = lstatSync(path, { throwIfNoEntry: false });
       if (info && (!info.isFile() || info.nlink !== 1)) throw Error("Invalid Drive state");
-      this.db = new DatabaseSync(path);
+      this.db = new (sqlite().DatabaseSync)(path);
     } finally {
       held.close();
     }
@@ -75,9 +108,26 @@ export class Journal {
         BEGIN DELETE FROM routes WHERE uuid=old.uuid; END;
       CREATE TABLE IF NOT EXISTS stamps(place TEXT,k TEXT,id TEXT,stamp TEXT,PRIMARY KEY(place,k)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS detached(uuid TEXT PRIMARY KEY) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS evicted(place TEXT,k TEXT,id TEXT,PRIMARY KEY(place,k)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS originals(hash TEXT PRIMARY KEY,data BLOB NOT NULL) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS by_content ON copies(hash);
+      CREATE TRIGGER IF NOT EXISTS forget_original AFTER DELETE ON copies
+        BEGIN DELETE FROM originals WHERE hash=old.hash AND NOT EXISTS(SELECT 1 FROM copies WHERE hash=old.hash); END;
+      CREATE TRIGGER IF NOT EXISTS replace_original AFTER UPDATE OF hash ON copies WHEN old.hash<>new.hash
+        BEGIN DELETE FROM originals WHERE hash=old.hash AND NOT EXISTS(SELECT 1 FROM copies WHERE hash=old.hash); END;
       CREATE INDEX IF NOT EXISTS matching ON copies(k,id);
       CREATE INDEX IF NOT EXISTS pending ON saves(place,k,n);
     `);
+    // Older journals kept a base on each copy. Leave their column readable
+    // and move the bytes atomically, including after a downgrade.
+    if ((this.sql("PRAGMA user_version").get() as { user_version: number }).user_version < 1) {
+      this.transaction(() =>
+        this.db.exec(`
+        INSERT OR IGNORE INTO originals SELECT hash,original FROM copies WHERE original IS NOT NULL;
+        UPDATE copies SET original=NULL WHERE original IS NOT NULL;
+        PRAGMA user_version=1;`),
+      );
+    }
   }
   close() {
     this.db.close();
@@ -90,8 +140,11 @@ export class Journal {
     }
     return stmt;
   }
+  private writing = false;
   transaction<T>(fn: () => T) {
+    if (this.writing) return fn();
     this.db.exec("BEGIN IMMEDIATE");
+    this.writing = true;
     try {
       const result = fn();
       this.db.exec("COMMIT");
@@ -99,6 +152,8 @@ export class Journal {
     } catch (e) {
       this.db.exec("ROLLBACK");
       throw e;
+    } finally {
+      this.writing = false;
     }
   }
   cursor() {
@@ -172,11 +227,25 @@ export class Journal {
       this.sql("SELECT json_remove(value,'$.text','$.base64') value FROM heads").all() as { value: string }[]
     ).map((r) => JSON.parse(r.value) as Entry);
   }
+  newestKeys() {
+    return (this.sql("SELECT k FROM heads ORDER BY change DESC").all() as { k: string }[]).map((row) => row.k);
+  }
+  sizes(place: string) {
+    return this.sql("SELECT k,size FROM copies WHERE place=?").all(place) as { k: string; size: number }[];
+  }
+  evict(place: string, k: string, id: string) {
+    this.sql("INSERT OR REPLACE INTO evicted VALUES(?,?,?)").run(place, k, id);
+  }
+  evicted(place: string, k: string, id: string) {
+    return !!this.sql("SELECT 1 FROM evicted WHERE place=? AND k=? AND id=?").get(place, k, id);
+  }
   copies(place: string) {
     return (this.sql("SELECT count(*) n FROM copies WHERE place=?").get(place) as { n: number }).n;
   }
   copy(place: string, key: string) {
-    return this.sql("SELECT * FROM copies WHERE place=? AND k=?").get(place, key) as Copy | undefined;
+    return this.sql(
+      "SELECT c.path,c.id,c.file,c.hash,c.size,coalesce(c.original,o.data) original FROM copies c LEFT JOIN originals o USING(hash) WHERE c.place=? AND c.k=?",
+    ).get(place, key) as Copy | undefined;
   }
   stage(place: string, key: string, stat: Stats, head: Head) {
     this.sql("INSERT OR REPLACE INTO installing VALUES(?,?,?,?,?,?,?)").run(
@@ -222,10 +291,9 @@ export class Journal {
     }
   }
   cached(key: string, id: string) {
-    const row = this.sql("SELECT original FROM copies WHERE k=? AND id=? AND original IS NOT NULL LIMIT 1").get(
-      key,
-      id,
-    ) as { original: Uint8Array } | undefined;
+    const row = this.sql(
+      "SELECT coalesce(c.original,o.data) original FROM copies c LEFT JOIN originals o USING(hash) WHERE c.k=? AND c.id=? AND coalesce(c.original,o.data) IS NOT NULL LIMIT 1",
+    ).get(key, id) as { original: Uint8Array } | undefined;
     if (row) return Buffer.from(row.original);
   }
   remember(
@@ -238,17 +306,16 @@ export class Journal {
     size: number,
     original: Uint8Array | null,
   ) {
-    this.sql("INSERT OR REPLACE INTO copies VALUES(?,?,?,?,?,?,?,?)").run(
-      place,
-      key,
-      path,
-      id,
-      file,
-      hash,
-      size,
-      original,
-    );
-    this.sql("DELETE FROM installing WHERE place=? AND k=?").run(place, key);
+    this.transaction(() => {
+      if (original) this.sql("INSERT OR IGNORE INTO originals VALUES(?,?)").run(hash, original);
+      this.sql(
+        `INSERT INTO copies VALUES(?,?,?,?,?,?,?,NULL)
+      ON CONFLICT(place,k) DO UPDATE SET path=excluded.path,id=excluded.id,file=excluded.file,
+      hash=excluded.hash,size=excluded.size,original=NULL`,
+      ).run(place, key, path, id, file, hash, size);
+      this.sql("DELETE FROM evicted WHERE place=? AND k=?").run(place, key);
+      this.sql("DELETE FROM installing WHERE place=? AND k=?").run(place, key);
+    });
   }
   forget(place: string, k: string) {
     this.sql("DELETE FROM stamps WHERE place=? AND k=?").run(place, k);
@@ -256,6 +323,7 @@ export class Journal {
   }
   lost(place: string) {
     this.transaction(() => {
+      this.sql("DELETE FROM evicted WHERE place=?").run(place);
       this.sql("DELETE FROM installing WHERE place=?").run(place);
       this.sql("DELETE FROM stamps WHERE place=?").run(place);
       this.sql("DELETE FROM sent WHERE uuid IN (SELECT uuid FROM saves WHERE place=? AND hash IS NULL)").run(place);
