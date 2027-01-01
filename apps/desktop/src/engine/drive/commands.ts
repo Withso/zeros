@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { lstat } from "node:fs/promises";
 import { basename, join, isAbsolute, sep } from "node:path";
 import { isUtf8 } from "node:buffer";
 import { LocalOrchestrationError, type LocalCommand } from "@zeros/protocol/local-orchestration";
 import { readSource, digest } from "./blobs";
-import { absent, publish, relativeDrive, type Place } from "./folder-io";
+import { localStat, publish, relativeDrive, type Place } from "./folder-io";
 import { maxTextBytes } from "@zeros/protocol/drive/merge";
 import { lengthWarning } from "./instructions";
 import { checkPath, DriveError, explanation, pathKey, Refusal } from "@zeros/protocol/drive/names";
@@ -53,27 +52,6 @@ function location(call: Call, raw: string, source = false, folder = false) {
   const path = checkPath(file);
   if (path.split("/").length > 17) throw new DriveError("Choose a file within 16 folders.");
   return { path, inside, root };
-}
-async function localStat(root: string, path: string) {
-  let parent = root;
-  const parts = path.split("/");
-  try {
-    for (const part of parts.slice(0, -1)) {
-      parent = join(parent, part);
-      if (!(await lstat(parent)).isDirectory()) throw new DriveError("Choose a folder without links.");
-      if (
-        await lstat(join(parent, ".git")).catch((error) => {
-          if (!absent(error)) throw error;
-        })
-      )
-        throw new DriveError("This folder belongs to another repository.");
-    }
-    const stat = await lstat(join(root, path));
-    if (!stat.isFile() || stat.nlink !== 1) throw new DriveError("Choose a regular file without links.");
-    return stat;
-  } catch (error) {
-    if (!absent(error)) throw error;
-  }
 }
 async function text(store: DriveStore, row: Entry, preview = false) {
   if (row.bytes > maxTextBytes) return;

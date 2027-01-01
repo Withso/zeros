@@ -202,14 +202,107 @@ struct NewSessionTypingControls: View {
     }
 }
 
+/// Hold the actual attachment.write acknowledgement and inspect the live UIKit editor.
+@MainActor @Observable final class StartUploadProbe {
+    nonisolated static let enabled = ProcessInfo.processInfo.arguments.contains("-fixture-start-upload")
+        && ProcessInfo.processInfo.arguments.contains("-fixture-account")
+    static let shared = enabled ? StartUploadProbe() : nil
+    @ObservationIgnored weak var input: ComposerTextInput?
+    private var waiting: CheckedContinuation<Void, Never>?
+    private(set) var state = "idle"
+    private(set) var measurement = ""
+    private var readings = 0
+
+    func hold() async {
+        guard state == "idle" else { return }
+        await withCheckedContinuation { waiting = $0; state = "held" }
+    }
+
+    func release() {
+        state = "released"
+        waiting?.resume()
+        waiting = nil
+    }
+
+    func measure(_ scope: OrganizationStores) async {
+        guard let input, input.isFirstResponder, let range = input.selectedTextRange else {
+            measurement = "missing"
+            return
+        }
+        let selection = input.selectedRange
+        let caret = input.caretRect(for: range.end)
+        let visible = input.bounds.intersects(caret)
+        readings += 1
+        let start = input.offset(from: input.beginningOfDocument, to: range.start)
+        let end = input.offset(from: input.beginningOfDocument, to: range.end)
+        measurement = "\(readings) \(selection.location) \(selection.length) \(start) \(end) \(visible)"
+        await read(scope)
+    }
+
+    private(set) var saved = ""
+    func read(_ scope: OrganizationStores) async {
+        guard let drafts = try? await scope.cache.attachments.drafts(of: scope.key.account),
+              drafts.count == 1, let (key, draft) = drafts.first,
+              key.workspace == scope.key.workspace("99999999-aaaa-4999-8999-000000000001") else { return }
+        saved = key.chatID + " " + draft.text.string
+    }
+}
+
+struct StartUploadControls: View {
+    let probe: StartUploadProbe
+    let scope: OrganizationStores
+
+    var body: some View {
+        HStack {
+            Button(action: probe.release) { target }.accessibilityLabel(Text(verbatim: probe.state))
+                .accessibilityIdentifier("start-upload")
+            Button { Task { await probe.measure(scope) } } label: { target }
+                .accessibilityLabel(Text(verbatim: probe.measurement))
+                .accessibilityValue(Text(verbatim: probe.saved))
+                .accessibilityIdentifier("start-selection")
+        }
+        .buttonStyle(.plain)
+        .task { await probe.read(scope) }
+    }
+    private var target: some View { Color.clear.frame(width: 44, height: 44).contentShape(.rect) }
+}
+
 actor CreationReplies: ShellTransport {
     let server: FixtureTransport
     private(set) var posts: [Data] = []
     private(set) var creates: [(CloudWorkspaceCreateRequest, String)] = []
+    private(set) var intents: [CloudCreateIntent] = []
+    private var denial: (any Error, afterCommit: Bool)?
+    func denyOnce(_ refusal: any Error, afterCommit: Bool) { denial = (refusal, afterCommit) }
+    private var preflight: (@MainActor @Sendable () async -> Void)?
+    func beforeCreate(_ action: @escaping @MainActor @Sendable () async -> Void) { preflight = action }
+
+    func createWorkspace(_ owner: OrganizationKey, intent: CloudCreateIntent,
+                         beforePost: @Sendable () throws -> Void = {}) async throws -> CloudWorkspaceCreateReply {
+        guard let request = intent.request, let key = intent.key else { throw ShellError.mismatchedOwner }
+        if let action = preflight {
+            preflight = nil
+            await action()
+            try Task.checkCancellation()
+        }
+        try beforePost()
+        intents.append(intent)
+        let denied = denial
+        denial = nil
+        if let denied, !denied.afterCommit { throw denied.0 }
+        let reply = try await createWorkspace(owner, request, key: key)
+        if let denied { throw denied.0 }
+        return reply
+    }
+
+    private var postGate: AsyncStream<Void>?
+    func holdPost(until gate: AsyncStream<Void>) { postGate = gate }
     private var uploadGate: AsyncStream<Void>?
     func holdUploads(until gate: AsyncStream<Void>) { uploadGate = gate }
     func openBridge(_ key: ChatCacheKey.Workspace) async throws -> any BridgeSocket {
-        guard let uploadGate else { return try await server.openBridge(key) }
+        // Use the protocol witness. A direct async call on the concrete actor
+        // selects the throwing default instead of its synchronous bridge.
+        guard let uploadGate else { return try await (server as any ShellTransport).openBridge(key) }
         for await _ in uploadGate {}
         return SessionSampleBridge(SessionSample(uploads: FixtureAttachments()))
     }
@@ -255,6 +348,9 @@ actor CreationReplies: ShellTransport {
     func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult> {
         try await server.since(key, revision: revision)
     }
+    func stopWorkspace(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
+        try await server.stopWorkspace(key)
+    }
     func detail(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse { try await server.detail(key) }
     func repositories(_ owner: OrganizationKey) async throws -> RepositoryListing { try await server.repositories(owner) }
     func identity(for account: ChatCacheKey.Account) async throws -> CloudMeResponse {
@@ -271,8 +367,12 @@ actor CreationReplies: ShellTransport {
         try await server.prompts(key, query: query)
     }
     func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome {
-        posts.append(body)
         let outcome = await server.send(key, body: body)
+        posts.append(body)
+        if let gate = postGate {
+            postGate = nil
+            for await _ in gate {}
+        }
         if let probe { await probe.observe(outcome) }
         return outcome
     }

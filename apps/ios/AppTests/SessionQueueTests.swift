@@ -48,6 +48,18 @@ import ZerosCore
         #expect(asleep.line == "Waiting for the workspace" && asleep.loads)
     }
 
+    @Test func onlyTheOpeningPromptKeepsTheWaitingCardThroughAdmission() throws {
+        for queue in [try queue("first"), try queue("first", "next")] {
+            let face = try #require(SendQueueFace(queue, .init()))
+            let waiting = SessionQueueWords(face, why: nil, isFull: false, openingID: "first")
+            #expect(waiting.isReason && waiting.loads && waiting.line == "Waiting for the workspace")
+            let rows = SessionQueuedMessage.waiting(in: queue, .init())
+            #expect(SessionWaitingPreview(rows.map(\.words)).lines == queue.entries.map(\.text))
+            let other = SessionQueueWords(face, why: nil, isFull: false, openingID: "other")
+            #expect(!other.isReason && !other.loads && other.line == "Sends when the agent is done")
+        }
+    }
+
     @Test func aPauseHasResume() throws {
         var stopped = try queue("a", "b")
         stopped.stopSeen()

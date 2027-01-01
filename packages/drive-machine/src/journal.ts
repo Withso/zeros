@@ -1,0 +1,335 @@
+import { createHash, randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+import { fstatSync, lstatSync, type Stats } from "node:fs";
+import { checkPath, pathKey } from "@zeros/protocol/drive/names";
+import type { Entry } from "@zeros/protocol/drive/decide";
+import { openBoundedDirectorySync } from "./directory";
+
+type Value = string | number | Uint8Array | null;
+interface Statement {
+  get(...values: Value[]): unknown;
+  all(...values: Value[]): unknown[];
+  run(...values: Value[]): void;
+}
+const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
+  DatabaseSync: new (path: string) => { exec(sql: string): void; prepare(sql: string): Statement; close(): void };
+};
+export const inline = 65536;
+export type Head = Entry & { packed?: boolean; text?: string; base64?: string };
+export type Copy = { path: string; id: string; file: string; hash: string; size: number; original: Uint8Array | null };
+export type Save = {
+  n: number;
+  place: string;
+  k: string;
+  path: string;
+  uuid: string;
+  hash: string | null;
+  size: number;
+  base: string | null;
+  file: string | null;
+};
+export function payload(head: Head) {
+  if (head.text !== undefined) return Buffer.from(head.text);
+  if (head.base64 !== undefined) return Buffer.from(head.base64, "base64");
+}
+export function verify(head: Head, data: Buffer) {
+  if (head.bytes !== data.length || createHash("sha256").update(data).digest("hex") !== head.sha256)
+    throw Error("Invalid Drive content");
+}
+
+// One private database per room. A head is an obligation to reconcile, never
+// proof that a particular directory has received the file.
+export class Journal {
+  private readonly db;
+  private readonly statements = new Map<string, Statement>();
+  constructor(
+    directory: string,
+    drive: string,
+    private places = 1,
+  ) {
+    const held = openBoundedDirectorySync(directory, true, 0o700);
+    try {
+      if (fstatSync(held.fd).mode & 0o077) throw Error("Drive state needs a private directory");
+      const path = join(held.path, createHash("sha256").update(drive).digest("hex") + ".sqlite");
+      const info = lstatSync(path, { throwIfNoEntry: false });
+      if (info && (!info.isFile() || info.nlink !== 1)) throw Error("Invalid Drive state");
+      this.db = new DatabaseSync(path);
+    } finally {
+      held.close();
+    }
+    this.db.exec(`
+      PRAGMA auto_vacuum=FULL;
+      PRAGMA journal_mode=WAL;
+      PRAGMA synchronous=FULL;
+      CREATE TABLE IF NOT EXISTS cursor(sign TEXT,counter INTEGER);
+      CREATE TABLE IF NOT EXISTS heads(k TEXT PRIMARY KEY, change INTEGER, value TEXT) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS copies(place TEXT,k TEXT,path TEXT,id TEXT,file TEXT,hash TEXT,size INTEGER,original BLOB,PRIMARY KEY(place,k)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS saves(n INTEGER PRIMARY KEY,place TEXT,k TEXT,path TEXT,uuid TEXT,hash TEXT,size INTEGER,base TEXT,file TEXT,data BLOB);
+      CREATE TABLE IF NOT EXISTS installing(place TEXT,k TEXT,device INTEGER,inode INTEGER,id TEXT,file TEXT,hash TEXT,PRIMARY KEY(place,k)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS sent(uuid TEXT PRIMARY KEY) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS stamps(place TEXT,k TEXT,id TEXT,stamp TEXT,PRIMARY KEY(place,k)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS detached(uuid TEXT PRIMARY KEY) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS matching ON copies(k,id);
+      CREATE INDEX IF NOT EXISTS pending ON saves(place,k,n);
+    `);
+  }
+  close() {
+    this.db.close();
+  }
+  private sql(s: string) {
+    let stmt = this.statements.get(s);
+    if (!stmt) {
+      stmt = this.db.prepare(s);
+      this.statements.set(s, stmt);
+    }
+    return stmt;
+  }
+  transaction<T>(fn: () => T) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = fn();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+  cursor() {
+    return this.sql("SELECT * FROM cursor").get() as { sign: string; counter: number } | undefined;
+  }
+  reset(rollback?: number) {
+    // A crash during comparison must restart the walk, not trust a partial list.
+    this.transaction(() => {
+      // Only locally present heads beyond the rollback boundary need to
+      // be offered again. Older omissions still mean remote deletion.
+      if (rollback !== undefined)
+        this.sql(
+          `DELETE FROM copies WHERE EXISTS (
+        SELECT 1 FROM heads h WHERE h.k=copies.k AND h.change>? AND json_extract(h.value,'$.id')=copies.id)`,
+        ).run(rollback);
+      this.db.exec("DELETE FROM cursor; DELETE FROM heads;");
+    });
+  }
+  receive(files: Head[], cursor?: { sign: string; counter: number }) {
+    this.transaction(() => {
+      for (const f of files) {
+        const key = pathKey(checkPath(f.path));
+        const bytes = payload(f);
+        if (bytes) verify(f, bytes);
+        if (f.deleted_at !== null) {
+          this.sql("DELETE FROM heads WHERE k=? AND change<=? AND json_extract(value,'$.file_id')=?").run(
+            key,
+            f.change,
+            f.file_id,
+          );
+        } else
+          this.sql(
+            "INSERT INTO heads VALUES(?,?,?) ON CONFLICT(k) DO UPDATE SET change=excluded.change,value=excluded.value WHERE excluded.change>=heads.change",
+          ).run(key, f.change, JSON.stringify(f));
+      }
+      if (cursor) {
+        this.sql("DELETE FROM cursor").run();
+        this.sql("INSERT INTO cursor VALUES(?,?)").run(cursor.sign, cursor.counter);
+      }
+    });
+  }
+  head(key: string) {
+    const row = this.sql("SELECT value FROM heads WHERE k=?").get(key) as { value: string } | undefined;
+    return row && (JSON.parse(row.value) as Head);
+  }
+  keys(place: string, prefix = "") {
+    // A subtree prefix ends in slash. Its next byte bounds both index scans.
+    const rows = prefix
+      ? this.sql(
+          "SELECT k FROM heads WHERE k>=? AND k<? UNION SELECT k FROM copies WHERE place=? AND k>=? AND k<?",
+        ).all(prefix, prefix.slice(0, -1) + "0", place, prefix, prefix.slice(0, -1) + "0")
+      : this.sql("SELECT k FROM heads UNION SELECT k FROM copies WHERE place=?").all(place);
+    return (rows as { k: string }[]).map((r) => r.k);
+  }
+  list() {
+    return (
+      this.sql("SELECT json_remove(value,'$.text','$.base64') value FROM heads").all() as { value: string }[]
+    ).map((r) => JSON.parse(r.value) as Entry);
+  }
+  copies(place: string) {
+    return (this.sql("SELECT count(*) n FROM copies WHERE place=?").get(place) as { n: number }).n;
+  }
+  copy(place: string, key: string) {
+    return this.sql("SELECT * FROM copies WHERE place=? AND k=?").get(place, key) as Copy | undefined;
+  }
+  stage(place: string, key: string, stat: Stats, head: Head) {
+    this.sql("INSERT OR REPLACE INTO installing VALUES(?,?,?,?,?,?,?)").run(
+      place,
+      key,
+      stat.dev,
+      stat.ino,
+      head.id,
+      head.file_id,
+      head.sha256,
+    );
+  }
+  // A process may die after publishing but before recording the copy.
+  // Neither an intent by itself nor a matching name proves delivery.
+  recover(place: string, key: string, path: string, stat: Stats, hash: string, data: Buffer) {
+    const intent = this.sql(
+      "SELECT id,file FROM installing WHERE place=? AND k=? AND device=? AND inode=? AND hash=?",
+    ).get(place, key, stat.dev, stat.ino, hash) as { id: string; file: string } | undefined;
+    if (intent) {
+      this.remember(place, key, path, intent.id, intent.file, hash, data.length, data.length <= inline ? data : null);
+      return this.copy(place, key);
+    }
+  }
+  stable(place: string, key: string, id: string, stat: Stats) {
+    return !!this.sql("SELECT 1 FROM stamps WHERE place=? AND k=? AND id=? AND stamp=?").get(
+      place,
+      key,
+      id,
+      stamp(stat),
+    );
+  }
+  confirmed(place: string, key: string, head: Head, stat: Stats) {
+    if (Date.now() - Math.max(stat.mtimeMs, stat.ctimeMs) >= 2000)
+      this.sql("INSERT OR REPLACE INTO stamps VALUES(?,?,?,?)").run(place, key, head.id, stamp(stat));
+    if (
+      (head.text !== undefined || head.base64 !== undefined) &&
+      (this.sql("SELECT count(*) n FROM copies WHERE k=? AND id=?").get(key, head.id) as { n: number }).n >= this.places
+    ) {
+      this.sql("UPDATE heads SET value=json_remove(value,'$.text','$.base64') WHERE k=? AND change=?").run(
+        key,
+        head.change,
+      );
+    }
+  }
+  cached(key: string, id: string) {
+    const row = this.sql("SELECT original FROM copies WHERE k=? AND id=? AND original IS NOT NULL LIMIT 1").get(
+      key,
+      id,
+    ) as { original: Uint8Array } | undefined;
+    if (row) return Buffer.from(row.original);
+  }
+  remember(
+    place: string,
+    key: string,
+    path: string,
+    id: string,
+    file: string,
+    hash: string,
+    size: number,
+    original: Uint8Array | null,
+  ) {
+    this.sql("INSERT OR REPLACE INTO copies VALUES(?,?,?,?,?,?,?,?)").run(
+      place,
+      key,
+      path,
+      id,
+      file,
+      hash,
+      size,
+      original,
+    );
+    this.sql("DELETE FROM installing WHERE place=? AND k=?").run(place, key);
+  }
+  forget(place: string, k: string) {
+    this.sql("DELETE FROM stamps WHERE place=? AND k=?").run(place, k);
+    this.sql("DELETE FROM copies WHERE place=? AND k=?").run(place, k);
+  }
+  lost(place: string) {
+    this.transaction(() => {
+      this.sql("DELETE FROM installing WHERE place=?").run(place);
+      this.sql("DELETE FROM stamps WHERE place=?").run(place);
+      this.sql("DELETE FROM sent WHERE uuid IN (SELECT uuid FROM saves WHERE place=? AND hash IS NULL)").run(place);
+      this.sql("DELETE FROM copies WHERE place=?").run(place);
+      this.sql("DELETE FROM saves WHERE place=? AND hash IS NULL").run(place);
+      // Receipts for saves from the previous root must never create
+      // evidence of publication in the replacement directory.
+      this.sql("INSERT OR IGNORE INTO detached SELECT uuid FROM saves WHERE place=?").run(place);
+    });
+  }
+  latest(place: string, k: string) {
+    return this.sql("SELECT hash FROM saves WHERE place=? AND k=? ORDER BY n DESC LIMIT 1").get(place, k) as
+      | { hash: string | null }
+      | undefined;
+  }
+  // Persist the send boundary before handing a frame to the socket. Even
+  // a crash before the reply must leave the same UUID bound to the same bytes.
+  sending(saves: Save[]) {
+    this.transaction(() => {
+      for (const s of saves) this.sql("INSERT OR IGNORE INTO sent VALUES(?)").run(s.uuid);
+    });
+  }
+  // A definite refusal leaves the base untouched. An edit made while
+  // awaiting that answer can already be waiting behind this save.
+  refused(s: Save) {
+    return this.transaction(() => {
+      this.sql("DELETE FROM sent WHERE uuid=?").run(s.uuid);
+      if (!this.sql("SELECT 1 FROM saves WHERE place=? AND k=? AND n>?").get(s.place, s.k, s.n)) return false;
+      this.sql("DELETE FROM detached WHERE uuid=?").run(s.uuid);
+      this.sql("DELETE FROM saves WHERE n=? AND uuid=?").run(s.n, s.uuid);
+      return true;
+    });
+  }
+  cancelNew(place: string, key: string) {
+    this.sql(
+      "DELETE FROM saves WHERE place=? AND k=? AND base IS NULL AND uuid NOT IN sent AND uuid NOT IN detached",
+    ).run(place, key);
+  }
+  enqueue(place: string, path: string, copy: Copy | undefined, data: Buffer | null, hash: string | null) {
+    this.transaction(() => {
+      this.sql(
+        "DELETE FROM detached WHERE uuid IN (SELECT uuid FROM saves WHERE place=? AND k=? AND uuid NOT IN sent)",
+      ).run(place, pathKey(path));
+      this.sql("DELETE FROM saves WHERE place=? AND k=? AND uuid NOT IN sent").run(place, pathKey(path));
+      this.sql("INSERT INTO saves(place,k,path,uuid,hash,size,base,file,data) VALUES(?,?,?,?,?,?,?,?,?)").run(
+        place,
+        pathKey(path),
+        path,
+        randomUUID(),
+        hash,
+        data?.length ?? 0,
+        copy?.id ?? null,
+        copy?.file ?? null,
+        data,
+      );
+    });
+  }
+  get pending() {
+    return (this.sql("SELECT count(*) n FROM saves").get() as { n: number }).n;
+  }
+  batch() {
+    // Only the first edit has a known base. Its receipt supplies the
+    // base of the next edit, even when the room merged the first one.
+    return this.sql(
+      `SELECT n,place,k,path,uuid,hash,size,base,file FROM saves s
+      WHERE NOT EXISTS (SELECT 1 FROM saves p WHERE p.place=s.place AND p.k=s.k AND p.n<s.n) ORDER BY n`,
+    ).all() as Save[];
+  }
+  bytes(save: Save) {
+    const row = this.sql("SELECT data FROM saves WHERE uuid=? AND n=?").get(save.uuid, save.n) as { data: Uint8Array };
+    return Buffer.from(row.data);
+  }
+  finish(s: Save, id: string | null) {
+    this.transaction(() => {
+      const { place, k } = s;
+      if (!this.sql("SELECT 1 FROM saves WHERE n=? AND uuid=?").get(s.n, s.uuid)) return;
+      const detached = this.sql("SELECT 1 FROM detached WHERE uuid=?").get(s.uuid);
+      if (detached) this.sql("DELETE FROM detached WHERE uuid=?").run(s.uuid);
+      const original = s.hash && s.size <= inline ? this.bytes(s) : null;
+      this.sql("DELETE FROM sent WHERE uuid=?").run(s.uuid);
+      this.sql("DELETE FROM saves WHERE n=?").run(s.n);
+      if (id && s.hash) {
+        const file = id.split(":")[0];
+        if (!detached) this.remember(place, k, s.path, id, file, s.hash, s.size, original);
+        this.sql("UPDATE saves SET base=?,file=? WHERE place=? AND k=?").run(id, file, place, k);
+      } else {
+        this.forget(place, k);
+        this.sql("UPDATE saves SET base=NULL,file=NULL WHERE place=? AND k=?").run(place, k);
+      }
+    });
+    if (!this.pending) this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  }
+}
+function stamp(s: Stats) {
+  return [s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs].join(":");
+}

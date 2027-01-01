@@ -7,6 +7,7 @@ import ZerosCore
 nonisolated struct ShareSuggestions: ShareSuggesting {
     /// You sent a message to this chat.
     static func sent(to chat: SharedChat) {
+        guard chat.safeToShare else { return }
         let intent = INSendMessageIntent(
             recipients: nil, outgoingMessageType: .outgoingMessageText, content: nil,
             speakableGroupName: INSpeakableString(spokenPhrase: chat.title), conversationIdentifier: chat.id,

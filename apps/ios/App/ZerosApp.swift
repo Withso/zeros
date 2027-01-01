@@ -9,6 +9,7 @@ struct ZerosApp: App {
         case gallery
         #endif
     }
+    @UIApplicationDelegateAdaptor(ShortcutDelegate.self) private var delegate
     private let surface: Surface
 
     init() {
@@ -19,7 +20,9 @@ struct ZerosApp: App {
             return
         }
         #endif
-        surface = .account(.configured())
+        let dependencies = AppDependencies.configured()
+        ShortcutDelegate.session = dependencies.session
+        surface = .account(dependencies)
     }
 
     var body: some Scene {
@@ -40,7 +43,6 @@ private struct SessionRoot: View {
     private enum Start { case playing, leaving, over }
 
     let session: SessionStore
-    @State private var link: WorkspaceLink?
     @State private var start = StartScreen.plays ? Start.playing : .over
     /// The popup that asks for the update. It has no way past it, so it comes back after its button.
     @State private var askingForUpdate = false
@@ -76,7 +78,15 @@ private struct SessionRoot: View {
             askingForUpdate = true
         }
         .background { updatePopup }
-        .onOpenURL { link = WorkspaceLink(url: $0, scheme: Bundle.main.bundleIdentifier) }
+        .onOpenURL { url in
+            if let destination = AppDestination(url, bundle: Bundle.main.bundleIdentifier) {
+                session.entries.receive(destination, in: session)
+            }
+        }
+        .onChange(of: SessionShortcut.menu(in: session), initial: true) { _, items in
+            UIApplication.shared.shortcutItems = items.map(\.item)
+        }
+        .onChange(of: place, initial: true) { session.entries.prepare(in: session) }
         .task(id: session.native?.phase) { if session.native != nil { await session.open() } }
         .onChange(of: scenePhase, initial: true) { _, _ in updateEvents() }
         .onChange(of: session.native?.phase) { _, _ in updateEvents() }
@@ -87,15 +97,7 @@ private struct SessionRoot: View {
                 Task { await session.verified(checked) }
             }
         }
-        .task(id: link) {
-            await session.open()
-            guard !Task.isCancelled, let link else { return }
-            guard session.organizations.contains(where: { $0.id == link.organizationID }) else {
-                self.link = nil
-                return
-            }
-            session.select(link.organizationID)
-        }
+        .task { if session.native == nil { await session.open() } }
     }
 
     @Environment(\.openURL) private var openURL
@@ -122,7 +124,7 @@ private struct SessionRoot: View {
         switch place {
         case .home, .outdated:
             if let scope = session.scope {
-                WorkspaceShell(session: session, link: $link, scope: scope)
+                WorkspaceShell(session: session, scope: scope)
                     .environment(scope.icons)
                     // Made again when this version stops working: the popup stands over Home, and over nothing else.
                     .id([scope.generation.uuidString, String(place == .outdated)])

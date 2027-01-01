@@ -82,7 +82,7 @@ public class ShareTargets(
         return ShortcutInfo
             .Builder(context, target.chat)
             .setShortLabel(target.name.ifBlank { context.applicationInfo.loadLabel(context.packageManager) })
-            .setIcon(Icon.createWithResource(context, if (create) R.drawable.ic_composer_plus else icon))
+            .setIcon(Icon.createWithResource(context, if (create) R.drawable.ic_composer_new_session else icon))
             .apply { if (!create) setCategories(setOf(CATEGORY)) }
             .setIntent(open ?: Intent(Intent.ACTION_MAIN))
             .setLongLived(!create)

@@ -36,6 +36,24 @@ final class SessionTroubleCardTests: SessionAsksCase {
         XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "message-text").count, 2)
     }
 
+    @MainActor func testExpiredTurnKeepsHistoryAndOffersOneContextTile() {
+        let app = open("expired")
+        let title = words(app, "This chat can’t go on")
+        XCTAssertTrue(title.waitForExistence(timeout: 8))
+        XCTAssertEqual(title.label, "This chat can’t go on")
+        XCTAssertEqual(app.buttons.matching(identifier: "trouble-act").count, 1)
+        XCTAssertEqual(app.buttons["trouble-act"].label, "New chat")
+        XCTAssertFalse(app.buttons["session-pull-request"].exists || app.buttons["queue-card"].exists)
+        shoot(app, "chat-expired")
+        press(app.buttons["trouble-act"])
+        XCTAssertTrue(app.textViews["workspace-draft"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons.matching(identifier: "new-chat-context-remove").count, 1)
+        shoot(app, "chat-expired-context")
+        press(app.buttons["close-new-chat"])
+        XCTAssertTrue(bubble("Check the notebook", app).waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["trouble-act"].exists)
+    }
+
     @MainActor func testContinueThenWaitsForTheResetAndSurvivesBackgrounding() {
         let app = open("limit")
         XCTAssertTrue(words(app, "Usage limit reached").waitForExistence(timeout: 5))

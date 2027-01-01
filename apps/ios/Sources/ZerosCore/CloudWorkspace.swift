@@ -144,6 +144,7 @@ public struct CloudWorkspaceDocument: Codable, Sendable {
     public let computerBuildId: String?
     public let errorCode: String?
     public let activeAt: String?
+    public let personStoppedAt: String?
     public let archivedAt: String?
     public let createdAt: String
     public let updatedAt: String

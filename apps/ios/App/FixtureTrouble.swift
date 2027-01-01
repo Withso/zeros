@@ -4,7 +4,7 @@ import ZerosCore
 
 /// Planning session as another device left it. This phone has no local send for the opening.
 nonisolated enum FixtureTrouble: String, CaseIterable {
-    case limit, creator, mine, refused, mineRefused, signedOutCursor, plan, weekly, compact, failedCompact, superseded, shared, slept, silent, stopped, tool, reconnecting
+    case expired, limit, creator, mine, refused, mineRefused, signedOutCursor, plan, weekly, compact, failedCompact, superseded, shared, slept, silent, stopped, tool, reconnecting
 
     static let chosen = allCases.first { ProcessInfo.processInfo.arguments.contains("-fixture-trouble-" + $0.rawValue) }
     static let creatorID = "11111111-aaaa-4111-8111-111111111111"
@@ -82,14 +82,14 @@ nonisolated enum FixtureTrouble: String, CaseIterable {
         } else {
             fields["severity"] = "error"
             fields["message"] = "The agent could not complete this request."
-            let reason = self == .limit ? "rate-limited" : "auth-required"
+            let reason = self == .expired ? "session-expired" : self == .limit ? "rate-limited" : "auth-required"
             fields["turnFailure"] = ["turnId": "request", "kind": agent == "cursor" ? "protocol-error" : reason]
             if agent == "cursor" {
                 fields["code"] = "context_length_exceeded"
             } else {
                 var cloud = ["source": "provider", "provider": agent, "reason": reason]
                 if self == .limit { fields["limitResetsAt"] = Self.reset }
-                else { cloud["loginRequiredFrom"] = self == .mine ? "self" : "creator" }
+                else if self != .expired { cloud["loginRequiredFrom"] = self == .mine ? "self" : "creator" }
                 fields["cloud"] = cloud
             }
         }

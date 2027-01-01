@@ -136,6 +136,9 @@ final class ComposerTextInput: UITextView {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         guard window != nil else { return }
+        #if DEBUG
+        if accessibilityIdentifier == "composer-text" { StartUploadProbe.shared?.input = self }
+        #endif
         // Before, there was no keyboard to open and no screen to take half of.
         show(field)
         invalidateIntrinsicContentSize()

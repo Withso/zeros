@@ -1019,15 +1019,25 @@ struct StoreTests {
         #expect(draft.send(in: scope, agentName: "Claude Code"))
         #expect(draft.creating && !draft.canCreate && draft.text.isEmpty)
         #expect(draft.pending?.agentName == "Claude Code" && draft.pending?.messages.map(\.text) == ["Tidy the notes"])
+        let one = try #require(draft.pending)
+        let since = try #require(one.since)
+        #expect(SessionWaitingPreview(one.waitingWords).lines == ["Tidy the notes"])
+        #expect(one.waitingReason(at: since.addingTimeInterval(89)) == "Creating the workspace…")
+        #expect(one.waitingReason(at: since.addingTimeInterval(90)) == "It takes longer than usual…")
         // What you write meanwhile joins the card, after it.
         draft.text = "Then the README"
         draft.queue(in: scope)
         #expect(draft.pending?.messages.map(\.text) == ["Tidy the notes", "Then the README"] && draft.text.isEmpty)
 
+        let two = try #require(draft.pending)
+        #expect(SessionWaitingPreview(two.waitingWords).lines == ["Tidy the notes", "Then the README"])
+        #expect(two.waitingReason(at: since) == "Creating the workspace…")
+
         // The fixture refuses the notes workspace's first answer: the screen keeps both messages, with Retry.
         #expect(await draft.attempt?.value == nil)
         #expect(draft.pending?.failure == .refused("github_authorization_changed") && !draft.creating)
         #expect(draft.pending?.messages.count == 2 && draft.failure == nil && draft.text.isEmpty)
+        #expect(draft.pending?.waitingReason(at: since) == "Not sent")
         // Edit puts a message back in the composer; once the card holds none, its failure goes with it.
         let waiting = try #require(draft.pending?.messages)
         draft.edit(waiting[0].id)
@@ -1038,12 +1048,14 @@ struct StoreTests {
         // Sending again tries the same create: it finds the workspace the refused answer made, not a second.
         draft.queue(in: scope)
         #expect(draft.creating && draft.text.isEmpty)
+        let retried = try #require(draft.pending?.messages.first?.id)
         let chat = try #require(await draft.attempt?.value)
         #expect(chat.workspace.workspaceID == "99999999-aaaa-4999-8999-000000000001")
         #expect(draft.opened == chat && draft.pending?.made == true && !draft.creating)
         let store = try #require(scope.chats.store(for: chat))
         let queued = (store.sender.queue.delivered.map { [$0.text] } ?? []) + store.sender.queue.entries.map(\.text)
         #expect(queued == ["Tidy the notes"])
+        #expect(store.startNotice?.firstID == retried)
         // Its screen turns into the session, then lets it go: nothing comes back to the New workspace composer.
         draft.leftPending()
         #expect(draft.pending == nil && draft.failure == nil && draft.text.isEmpty && draft.canQueue == false)

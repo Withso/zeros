@@ -44,6 +44,7 @@ import ZerosCore
     private var loading = false
     private var loaded = false
     private var editedText = false
+    private var mergePersonalEdits = false
     private var copied = Set<String>()
     private var latest: NewSessionSnapshot?
     private(set) var failed = false
@@ -51,6 +52,11 @@ import ZerosCore
     init(disk: NewSessionStorage, writes: NewSessionWrites) {
         self.disk = disk
         self.writes = writes
+    }
+
+    // Dismissing the page cancels the link, but edits made before this read still belong to its owner.
+    func preserveWordsOnRestore() {
+        if !loaded { mergePersonalEdits = true }
     }
 
     func load(_ draft: WorkspaceDraft) {
@@ -85,7 +91,7 @@ import ZerosCore
             }
             if let latest {
                 self.latest = latest.merging(saved, typed: editedText,
-                                             preserveWords: failed || !edits.isEmpty || unsaved != nil)
+                                             preserveWords: mergePersonalEdits || failed || !edits.isEmpty || unsaved != nil)
             } else if let saved, saved.needsCleanup || unsaved != nil || !edits.isEmpty {
                 latest = saved
             }
@@ -112,6 +118,10 @@ import ZerosCore
         writes.stream.enqueue { @MainActor in await self.write(draft) }
     }
 
+    func recordStop(_ snapshot: NewSessionSnapshot) throws {
+        try disk.recordStop(snapshot, copied: copied)
+    }
+
     private func rememberEdit(_ draft: NewSessionSnapshot) {
         writes.rememberEdit(.init(source: source, snapshot: draft, editedText: editedText), for: disk.owner)
     }
@@ -120,14 +130,26 @@ import ZerosCore
         guard let next = latest else { return }
         latest = nil
         do {
-            copied = try await disk.save(next, copied: copied)
+            // A Stop during this write can depend only on files that survive its prune.
+            let previous = copied
+            copied.formIntersection(next.fileIDs)
+            copied = try await disk.save(next, copied: previous)
+            // The tap and this generation check run on the main actor. An older
+            // completion cannot remove the next Stop, even for a second start.
+            if let id = next.stopID, id == draft.stopID {
+                do { try disk.retireStop(); draft.stopID = nil } catch {}
+            }
+            for item in draft.starts where item.stopWriteFailed &&
+                next.starts.contains(where: { $0.receipt == item.id && $0.progress?.end == .stopping }) {
+                item.stopWriteFailed = false
+            }
             writes.remember(nil, for: disk.owner)
             failed = false
         } catch {
             writes.remember(next, for: disk.owner)
             failed = true
         }
-        draft.storageProblem = failed
+        draft.storageProblem = failed || draft.starts.contains { $0.stopWriteFailed }
     }
 
     func settled() async { await writes.stream.settled() }
@@ -139,6 +161,14 @@ private extension NewSessionSnapshot {
         var current = self
         current.completedReceipt = saved.completedReceipt
         current.attempt = saved.attempt
+        current.starts = saved.starts
+        current.stopID = saved.stopID
+        current.abandoned = saved.abandoned
+        if !typed || !saved.waiting.isEmpty {
+            current.returnedFailure = saved.returnedFailure
+            current.returnedDraft = saved.returnedDraft
+        }
+        current.sharedReceipts = saved.sharedReceipts
         current.needsCleanup = saved.needsCleanup
         if current.waiting.isEmpty { current.waiting = saved.waiting }
         if !typed { current.text = saved.text }

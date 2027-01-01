@@ -21,6 +21,8 @@ targets:
         excludes: [UITests, Info.plist, "*.entitlements"]
       - App/Session/Composer/ComposerDrop.swift
       - App/Session/Composer/ComposerShare.swift
+      - App/Session/SessionMetrics.swift
+      - App/Session/Composer/ComposerAgentMenu.swift
       - App/Session/Composer/ComposerShareSheet.swift
       - App/Session/Composer/ComposerSurface.swift
       - App/Session/Composer/ShareSuggestions.swift

@@ -12,19 +12,20 @@ nonisolated struct SessionQueueWords: Equatable {
     let isBad: Bool
     let button: String?
 
-    static func blocks(_ face: SendQueueFace, isFull: Bool) -> Bool {
-        face.wait != .agent || (isFull && face.count >= ChatSendQueue.limit)
+    static func blocks(_ face: SendQueueFace, isFull: Bool, openingID: String? = nil) -> Bool {
+        face.wait != .agent || (isFull && face.count >= ChatSendQueue.limit) || (openingID != nil && openingID == face.first)
     }
 
     /// `why`: the words for a refusal. `isFull`: no further message may wait.
-    init(_ face: SendQueueFace, why: String?, isFull: Bool) {
+    init(_ face: SendQueueFace, why: String?, isFull: Bool, openingID: String? = nil) {
         title = sessionCounted("^[\(face.count) queued message](inflect: true)")
         // What needs you comes first. A wait that ends by itself gives way: only you can make room. While the first of
         // the twenty is on its way the card holds fewer, and then there is room in a moment.
         let full = isFull && face.count >= ChatSendQueue.limit && face.action == nil && !face.isBad
-        line = full ? String(localized: "Send or delete one before you add more.") : Self.reason(face.wait, why: why)
-        isReason = Self.blocks(face, isFull: isFull)
-        loads = face.loads && !full
+        let opening = face.wait == .agent && openingID != nil && openingID == face.first
+        line = full ? String(localized: "Send or delete one before you add more.") : Self.reason(opening ? .workspace : face.wait, why: why)
+        isReason = Self.blocks(face, isFull: isFull, openingID: openingID)
+        loads = (face.loads || opening) && !full
         isBad = face.isBad
         button = face.wait == .refused(ChatSendQueue.missingModel) ? String(localized: "Choose a model") : face.action.map(Self.button)
     }

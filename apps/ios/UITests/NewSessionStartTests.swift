@@ -207,9 +207,10 @@ final class NewSessionStartTests: SessionCase {
         shoot(app, "start-project-pull-sent")
     }
 
-    @MainActor private func preparePull(_ scenario: String) -> XCUIApplication {
+    @MainActor private func preparePull(_ scenario: String, offline: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-fixture-account", "-fixture-new-attachments"]
+        if offline { app.launchArguments.append("-fixture-opening-reconnect") }
         app.launchEnvironment["OPENING_CACHE"] = UUID().uuidString
         app.launchEnvironment["PROJECTS_EXAMPLE"] = scenario
         let field = open(app)
@@ -242,7 +243,13 @@ final class NewSessionStartTests: SessionCase {
         }
         XCTAssertFalse(app.staticTexts["Docs"].exists)
         XCTAssertFalse(app.staticTexts["example/project"].exists)
-        XCTAssertFalse(app.buttons["create-workspace"].isEnabled)
+        let create = app.buttons["create-workspace"]
+        if app.descendants(matching: .any)["pending-title"].firstMatch.exists {
+            XCTAssertFalse(create.exists)
+        } else {
+            XCTAssertTrue(create.exists)
+            XCTAssertFalse(create.isEnabled)
+        }
         shoot(app, shot, settled: button)
         return button
     }
@@ -265,6 +272,36 @@ final class NewSessionStartTests: SessionCase {
         XCTAssertTrue(app.buttons["create-workspace"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
     }
 
+    @MainActor func testWaitingPullClosesBeforeFirstPostOnRelaunch() {
+        let app = preparePull("first", offline: true)
+        tap(app.buttons["create-workspace"])
+        let card = app.buttons["pending-card"]
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertTrue(card.label.contains("Waiting for connection"))
+        tap(app.navigationBars.firstMatch.buttons.element(boundBy: 0))
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'starting-'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        let id = row.identifier
+        app.terminate()
+        app.launchArguments = ["-fixture-account", "-fixture-new-attachments"]
+        app.launchEnvironment["PROJECTS_EXAMPLE"] = "closedPull"
+        app.launchForTest()
+        tap(app.buttons[id])
+        let pick = recovery(app, "#214 isn’t open any more.", "Pick another", shot: "after-pull-closed")
+        XCTAssertTrue(app.staticTexts["Keep this review"].exists)
+        checkPhoto(app)
+        pick.tap()
+        _ = searchField(app)
+        tap(app.buttons["Branches"])
+        tap(app.buttons["branch-main"])
+        XCTAssertFalse(app.buttons["session-title"].exists)
+        tap(app.buttons["retry-create"])
+        XCTAssertTrue(app.buttons["session-title"].waitForExistence(timeout: 15))
+        let sent = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == 'message-text' AND label == 'You said: Keep this review'")).firstMatch
+        XCTAssertTrue(sent.waitForExistence(timeout: 15))
+    }
+
     @MainActor func testUnconfirmedPullOffersOnlyCheckAgain() {
         let app = preparePull("unconfirmedPull")
         tap(app.buttons["create-workspace"])
@@ -280,8 +317,9 @@ final class NewSessionStartTests: SessionCase {
         let line = "#214 was closed after the workspace was made."
         _ = recovery(app, line, "Open session", shot: "start-pull-kept")
         checkPhoto(app)
-        tap(app.buttons["close-new-session"])
-        tap(app.buttons["New Workspace"])
+        tap(app.navigationBars.firstMatch.buttons.element(boundBy: 0))
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'starting-'")).firstMatch
+        tap(row)
         let session = app.buttons["open-unsent"]
         XCTAssertTrue(session.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts[line].exists)

@@ -29,6 +29,7 @@ public enum CloudReadRoute: String, Sendable {
     case archive = "/v1/cloud-v2/workspaces/:id/archive"
     case repositoryPrompts = "/v1/cloud-v2/organizations/:org/repository-behavior"
     case members = "/v1/organizations/:org/members"
+    case stopWorkspace = "/v1/cloud-v2/workspaces/:id/stop"
     case start = "/v1/cloud-v2/workspaces/:id/start"
     case recover = "/v1/cloud-v2/workspaces/:id/recover"
     case dismissLostWork = "/v1/cloud-v2/workspaces/:id/lost-work/dismiss"
@@ -56,7 +57,7 @@ public final class RequestDiagnostics: @unchecked Sendable {
         case .me, .list, .repositoryIcons: "Home"
         case .detail, .sessions, .github, .editChat, .archive, .repositoryPrompts, .members: "Workspace"
         case .since, .range, .prompts, .senders, .sentMessages, .chatTools: "Chat"
-        case .send, .stop, .agentOptions, .connect, .start, .recover, .dismissLostWork, .tools, .toolSignIn,
+        case .send, .stop, .agentOptions, .connect, .start, .stopWorkspace, .recover, .dismissLostWork, .tools, .toolSignIn,
              .pullRequests: "Send"
         case .repositories, .branches, .create, .projects, .warmProject, .agentConnections: "New workspace"
         case .events: "Account events"

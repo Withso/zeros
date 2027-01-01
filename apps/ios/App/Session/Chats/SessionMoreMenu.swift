@@ -19,7 +19,7 @@ struct SessionMoreMenu: View {
 
     @ViewBuilder private var often: some View {
         if model.canStartChat {
-            item("New chat", "lucide-plus") { model.newChat() }.disabled(model.isBlank)
+            item("New chat", "lucide-plus") { model.composeChat() }
         }
         item("Your messages", "lucide-list-todo") { model.showOwnMessages() }
         item("Changes", "lucide-square-pen") { model.showChanges() }

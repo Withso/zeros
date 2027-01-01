@@ -58,4 +58,34 @@ struct CloudWorkspaceCreateTests {
         restored.finish()
         #expect(try JSONDecoder().decode(CloudCreateIntent.self, from: JSONEncoder().encode(restored)).key == nil)
     }
+
+    @Test func createJournalPinsTheWholeRequestBody() throws {
+        let request = CloudWorkspaceCreateRequest(organizationId: org, projectId: org, repositories: [
+            .init(repository: "example/b", baseBranch: "next"), .init(repository: "example/a", baseBranch: "dev")
+        ])
+        var intent = CloudCreateIntent()
+        _ = intent.key(for: request) { "original" }
+        let saved = try JSONEncoder().encode(intent)
+        let record = try #require(try JSONSerialization.jsonObject(with: saved) as? [String: Any])
+        let bytes = try #require((record["body"] as? String).flatMap { Data(base64Encoded: $0) })
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let expected = try encoder.encode(request)
+        #expect(bytes == expected)
+        let body = try #require(try JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        #expect(body["repository"] == nil && body["sourceBranch"] == nil)
+        #expect((body["repositories"] as? [[String: String]])?.map { $0["repository"] } == ["example/b", "example/a"])
+    }
+
+    @Test func createReplyRetainsOnlyTheServerCountForTheChat() throws {
+        let data = Data("""
+        {"workspace":{"id":"w","organizationId":"o","name":"example","repository":"example/app","branch":"demo",
+        "baseBranch":"main","state":"creating","createdAt":"now","updatedAt":"now","placement":"cloud","version":2,
+        "capabilities":{"design":false,"browser":false,"simulators":false,"terminal":true,"files":true,"git":true,"agents":[]}},
+        "unreadableSubmoduleCount":2,"submoduleNotice":"Skipped other entries."}
+        """.utf8)
+        let reply = try JSONDecoder().decode(CloudWorkspaceCreateReply.self, from: data)
+        let roundTrip = try JSONSerialization.jsonObject(with: JSONEncoder().encode(reply)) as? [String: Any]
+        #expect(roundTrip?["unreadableSubmoduleCount"] as? Int == 2)
+    }
 }

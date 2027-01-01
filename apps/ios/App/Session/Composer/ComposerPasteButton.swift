@@ -71,16 +71,22 @@ extension ComposerPasteOffer {
 
 extension View {
     /// Tells the offer when this chat opens, when you leave it, and when you come back.
-    func offersPaste(_ offer: ComposerPasteOffer) -> some View { modifier(PasteOffering(offer: offer)) }
+    func offersPaste(_ offer: ComposerPasteOffer, in chat: ChatStore? = nil) -> some View {
+        modifier(PasteOffering(offer: offer, chat: chat))
+    }
 }
 
 private struct PasteOffering: ViewModifier {
     let offer: ComposerPasteOffer
+    let chat: ChatStore?
     @Environment(\.scenePhase) private var scenePhase
 
     func body(content: Content) -> some View {
         content
-            .onAppear { offer.look() }
+            .onAppear {
+                offer.look(afterSend: chat?.openingAfterSend == true)
+                chat?.openingAfterSend = false
+            }
             .onDisappear { offer.checkForReplacement() }
             .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in
                 if scenePhase == .active, offer.isShown { offer.checkForReplacement() }

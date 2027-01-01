@@ -51,9 +51,9 @@ export default defineConfig([
     // electron config. (Under bun the require would work, but node/electron paths
     // must not hit ERR_REQUIRE_ESM.)
     //
-    // The @zeros workspace libraries export RAW .ts sources. An external
-    // require only works on runtimes with TS type stripping. Force-bundle them
-    // so the engine runs on every supported Node runtime.
+    // Workspace packages export TypeScript with extensionless imports.
+    // Even Node with type stripping cannot resolve those imports from
+    // a CommonJS require. Bundle the full scope, including subpaths.
     noExternal: [
       "@decimalturn/toml-patch",
       "parse5",
@@ -64,7 +64,7 @@ export default defineConfig([
       // control plane's zod 3, the engine's zod 4) instead of the root zod.
       "jose",
       "zod",
-      /^@zeros\/(?:design-core|design-web|design-runtime|protocol)/,
+      /^@zeros\//,
     ],
     define: {
       __VERSION__: JSON.stringify(VERSION),

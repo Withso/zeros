@@ -225,7 +225,7 @@ class OpenedFramesTest {
 
     @Test
     fun selectedWords() {
-        with(ChatSamples) { chat(*FINISHED.dropLast(1).toTypedArray()) }
+        with(ChatSamples) { chat(*FINISHED.toTypedArray()) }
         val words = compose.onNodeWithText("It is already in the app.", substring = true)
         words.performTouchInput { longClick() }
         text("Select text").performClick()

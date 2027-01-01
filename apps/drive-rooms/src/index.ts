@@ -3,7 +3,7 @@ import { checkContent, checkPath, pathKey, Refusal } from "@zeros/protocol/drive
 import type { Entry, Writer } from "@zeros/protocol/drive/decide";
 import type { Operation } from "@zeros/protocol/drive/rules";
 import { Storage, limits, content, type Sweep, type Start } from "./storage";
-import { maxTicket, removal, spaceChange, verify, type Ticket } from "./ticket";
+import { maxTicket, removal, spaceChange, verify, verifyUpgrade, type Ticket } from "./ticket";
 
 import { deletePage, empty } from "./emptying";
 import { Cleaning } from "./cleaning";
@@ -23,12 +23,13 @@ const maxFrame = 1000000;
 const deny = () => new Response(null, { status: 403 });
 function authorize(request: Request, env: Env) {
   const drive = new URL(request.url).pathname.slice(1);
-  const ticket = verify(
+  const ticket = verifyUpgrade(
     env.TICKET_KEY,
     request.headers.get("Authorization")?.replace(/^Bearer /, "") ?? null,
     drive,
     Date.now(),
   );
+  if (ticket === "expired") return new Response(null, { status: 401 });
   if (ticket && request.headers.get("Upgrade")?.toLowerCase() === "websocket") return { drive, ticket };
 }
 export default {
@@ -56,6 +57,7 @@ export default {
     }
     if (!request.headers.has("Upgrade")) return transfer(request, env);
     const grant = authorize(request, env);
+    if (grant instanceof Response) return grant;
     if (!grant) return deny();
     return env.ROOMS.getByName(grant.drive).fetch(request);
   },
@@ -93,7 +95,25 @@ type Fields = Record<string, unknown>;
 function optional(value: unknown) {
   return value == null ? undefined : str(value);
 }
-function body(text: unknown) {
+function inlineBody(data: Uint8Array) {
+  try {
+    return { text: new TextDecoder("utf-8", { ignoreBOM: true, fatal: true }).decode(data) };
+  } catch {
+    let binary = "";
+    for (let i = 0; i < data.length; i += 8192) binary += String.fromCharCode(...data.subarray(i, i + 8192));
+    return { base64: btoa(binary) };
+  }
+}
+
+function body({ text, base64 }: Fields) {
+  if (base64 !== undefined && text === undefined) {
+    if (typeof base64 !== "string" || base64.length > 4 * Math.ceil(inline / 3)) throw Error("invalid");
+    try {
+      return Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+    } catch {
+      throw Error("invalid");
+    }
+  }
   if (typeof text !== "string") throw Error("invalid");
   return encoder.encode(text);
 }
@@ -273,6 +293,7 @@ export class Room extends DurableObject<Env> {
   }
   async fetch(request: Request) {
     const auth = authorize(request, this.env);
+    if (auth instanceof Response) return auth;
     if (!auth || !this.env.ROOMS.idFromName(auth.drive).equals(this.ctx.id)) return deny();
     const { ticket, drive } = auth;
     if (this.revoked(ticket)) return deny();
@@ -420,11 +441,9 @@ export class Room extends DurableObject<Env> {
     const files = [];
     let size = 1000;
     for (const row of rows) {
-      const text =
-        !row.packed && row.deleted_at === null && row.bytes <= inline
-          ? new TextDecoder("utf-8", { ignoreBOM: true }).decode(this.store.read(row.id))
-          : undefined;
-      const file = { ...row, text };
+      const payload =
+        !row.packed && row.deleted_at === null && row.bytes <= inline ? inlineBody(this.store.read(row.id)) : undefined;
+      const file = { ...row, ...payload };
       size += encoder.encode(JSON.stringify(file)).length + 1;
       if (size > maxFrame) break;
       files.push(file);
@@ -484,7 +503,7 @@ export class Room extends DurableObject<Env> {
     if (operation === "save" || operation === "add") {
       const path = checkPath(str(input.path, 1024));
       if (s.organization && !s.person && pathKey(path) === "agents.md") return refused("rights");
-      const upload = operation === "save" && input.text === undefined && !!this.env.FILES;
+      const upload = operation === "save" && input.text === undefined && input.base64 === undefined && !!this.env.FILES;
       let info;
       if (upload) {
         const size = number(input.bytes),
@@ -492,7 +511,7 @@ export class Room extends DurableObject<Env> {
         if (size <= inline || !/^[0-9a-f]{64}$/.test(sha256)) return refused("invalid");
         info = { sha256, bytes: size };
       } else {
-        bytes = body(input.text);
+        bytes = body(input);
         if (bytes.length > inline) return refused("large");
         info = content(bytes);
         if (info.sha256 !== input.sha256) return refused("hash");
@@ -511,7 +530,7 @@ export class Room extends DurableObject<Env> {
         if (id && !this.store.version(id) && !this.store.save(saveId)) {
           if (start === undefined) return { result: "need", id, saveId };
           if (start) {
-            const original = body(start.text);
+            const original = body(start);
             if (original.length > inline) return refused("base");
             if (upload) checkContent(original);
             const digest = content(original);
@@ -646,8 +665,7 @@ export class Room extends DurableObject<Env> {
         if (!version) return send(ws, "error", { code: "gone" });
         if (version.bytes > inline) return send(ws, "read", { version });
         try {
-          const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(this.store.read(version.id));
-          return send(ws, "read", { version, text });
+          return send(ws, "read", { version, ...inlineBody(this.store.read(version.id)) });
         } catch (e) {
           if (e instanceof NeedObject && e.packed) return send(ws, "read", { version, packed: true });
           return send(ws, "error", { code: "unavailable" });

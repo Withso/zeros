@@ -49,6 +49,60 @@ import Testing
         #expect(!offer.isShown)
     }
 
+    @Test func workspaceSendClearsAnOldOfferEvenBeforeChatAppears() async {
+        let offer = offer()
+        await offer.look().value
+        clipboard.copy(picture: true)
+        await offer.look().value
+        #expect(offer.isShown)
+        clipboard.copy(picture: true)
+        offer.sentFromWorkspace()
+        #expect(!offer.isShown)
+        await offer.look().value
+        #expect(!offer.isShown)
+        clipboard.copy(picture: true)
+        await offer.look().value
+        #expect(offer.isShown)
+    }
+
+    @Test func theNewChatAppearingAfterSendIsStillTheSameVisit() async {
+        let offer = offer()
+        await offer.look().value
+        clipboard.copy(picture: true)
+        await offer.look().value
+        #expect(offer.isShown)
+        offer.sentFromWorkspace()
+        // Finish both the send check and the presenting field's departure.
+        await offer.checkForReplacement().value
+        #expect(!offer.isShown)
+        // The count can advance in the foreground without leaving to copy another picture.
+        clipboard.copies += 1
+        await offer.look(afterSend: true).value
+        #expect(!offer.isShown)
+        await offer.checkForReplacement().value
+        clipboard.copy(picture: true)
+        await offer.look().value
+        #expect(offer.isShown)
+    }
+
+    @Test func aSlowNewChatAppearanceCannotConsumeTheNextVisitsPicture() async {
+        let offer = offer()
+        await offer.look().value
+        offer.sentFromWorkspace()
+        await offer.checkForReplacement().value
+        let (gate, open) = AsyncStream.makeStream(of: Void.self)
+        clipboard.wait = Task { for await _ in gate {} }
+        let appearance = offer.look(afterSend: true)
+        let departure = offer.checkForReplacement()
+        clipboard.copy(picture: true)
+        let returned = offer.look()
+        open.finish()
+        await appearance.value
+        await departure.value
+        await returned.value
+        #expect(offer.isShown)
+    }
+
     @Test func wordsAreNotOffered() async {
         let offer = offer()
         await offer.look().value
@@ -146,5 +200,39 @@ import Testing
         #expect(!offer.isShown)
         await offer.look().value
         #expect(!offer.isShown)
+    }
+
+    @Test func aLookupStartedBeforeSendCannotReopenThePictureInTheNewChat() async {
+        let offer = offer()
+        await offer.look().value
+        clipboard.copy(picture: true)
+        let (gate, open) = AsyncStream.makeStream(of: Void.self)
+        clipboard.wait = Task { for await _ in gate {} }
+        let previous = offer.look()
+        offer.sentFromWorkspace()
+        let destination = offer.look()
+        open.finish()
+        await previous.value
+        await destination.value
+        #expect(!offer.isShown)
+        clipboard.copy(picture: true)
+        await offer.look().value
+        #expect(offer.isShown)
+    }
+
+    @Test func relaunchAfterSendOnlyOffersANewerPicture() async {
+        let source = offer()
+        await source.look().value
+        clipboard.copy(picture: true)
+        await source.look().value
+        #expect(source.isShown)
+        source.sentFromWorkspace()
+        await source.look().value
+        let reopened = offer()
+        await reopened.look().value
+        #expect(!reopened.isShown)
+        clipboard.copy(picture: true)
+        await reopened.look().value
+        #expect(reopened.isShown)
     }
 }

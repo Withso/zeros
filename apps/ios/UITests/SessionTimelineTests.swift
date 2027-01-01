@@ -542,6 +542,12 @@ final class SessionTimelineTests: SessionCase {
         let app = answerMenu()
         app.buttons["Side chat from here"].tap()
         XCTAssertTrue(element(app, "answer").waitForNonExistence(timeout: 5), "The first chat is still there")
+        let field = app.textViews["workspace-draft"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, "")
+        XCTAssertTrue(app.buttons["new-chat-context-remove"].exists)
+        app.buttons["close-new-chat"].tap()
+        XCTAssertTrue(element(app, "answer").waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["More"].firstMatch.waitForExistence(timeout: 5))
     }
 

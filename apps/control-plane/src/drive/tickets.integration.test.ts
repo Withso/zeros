@@ -7,7 +7,7 @@ import { beforeAll, afterAll, beforeEach, it, expect, describe } from "vitest";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { DriveTickets, DriveRequest, rights, type Resource } from "./tickets.js";
 import { driveSettings } from "./settings.js";
-import { withUserTx } from "../db.js";
+import { withSystemTx, withUserTx } from "../db.js";
 
 const me = randomUUID(),
   other = randomUUID(),
@@ -422,6 +422,26 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Drive tickets", () => {
         ask(),
       ),
     ).toThrow();
+  });
+  it("ends only Cloud access when an organization switches Cloud off", async () => {
+    const w = await workspace();
+    await issuer.cloud(w, ask());
+    await issuer.desktop(mac(), ask());
+    const set = (change: string) =>
+      withSystemTx(pool, (tx) => tx.query("UPDATE organizations SET " + change + " WHERE id=$1", [org]));
+    await set("name='renamed'");
+    await set("cloud_workspaces_allowed=true");
+    expect(await pending()).toBe(0);
+    await set("cloud_workspaces_allowed=false");
+    const { rows } = await pool.query("SELECT workspace_id FROM drive_grants WHERE due_at<=clock_timestamp()");
+    expect(rows).toEqual([{ workspace_id: w.id }]);
+    expect((await pool.query("SELECT machine FROM drive_grants WHERE due_at IS NULL")).rows).toEqual([
+      { machine: expect.stringMatching(/^desktop-/) },
+    ]);
+    await expect(issuer.cloud(w, ask())).rejects.toMatchObject({ status: 403 });
+    await set("cloud_workspaces_allowed=true");
+    await issuer.cloud(w, ask());
+    expect((await pool.query("SELECT 1 FROM drive_grants WHERE due_at IS NULL")).rowCount).toBe(2);
   });
   it("retains project and private Drives in the bin for 30 days and queues every machine", async () => {
     await issuer.desktop(mac(), ask(project, "both"));

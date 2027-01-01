@@ -23,6 +23,51 @@ const workflow = load(
 };
 const { simulator, upload } = workflow.jobs;
 
+it("runs New session and New chat together and skips each named suite in rest", () => {
+  const { jobs } = load(readFileSync(simulator.uses, "utf8")) as {
+    jobs: {
+      simulator: {
+        strategy: { matrix: { part: string } };
+        env: Record<string, string>;
+        steps: Step[];
+      };
+    };
+  };
+  const { strategy, env, steps } = jobs.simulator;
+  const full = strategy.matrix.part.match(/\|\| '([^']+)'/)?.[1];
+  const parts: string[] = JSON.parse(full ?? "[]");
+  expect(parts).toContain("new-session");
+  expect(parts).toContain("rest");
+
+  // Run just the workflow's test selection, before it boots a simulator.
+  const script = steps.find(({ run }) => run?.includes('case "$PART"'))?.run;
+  const selection = script?.match(/tests=\(\)[\s\S]*?\besac\b/)?.[0];
+  if (!selection) throw new Error("Missing simulator test selection");
+  const flags = (part: string) => {
+    const command = `${selection}\nprintf '%s\\n' "\${tests[@]}"`;
+    const result = spawnSync("bash", ["-eu", "-c", command], {
+      encoding: "utf8",
+      env: { ...env, PART: part },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    return result.stdout.trim().split("\n");
+  };
+  const sessions = [
+    "NewSessionTests",
+    "NewSessionProjectsTests",
+    "NewSessionStartTests",
+    "NewSessionEntryTests",
+    "NewChatTests",
+  ];
+  expect(flags("new-session")).toEqual(
+    sessions.map((suite) => `-only-testing:ZerosUITests/${suite}`),
+  );
+  const named = parts.filter((part) => part !== "rest").flatMap(flags);
+  expect(new Set(named).size).toBe(named.length);
+  const skipped = named.map((flag) => flag.replace("-only-testing:", "-skip-testing:"));
+  expect(flags("rest").sort()).toEqual(skipped.sort());
+});
+
 it("requires a fresh main dispatch, the unsigned simulator lane and environment approval", () => {
   expect(Object.keys(workflow.on)).toEqual(["workflow_dispatch"]);
   expect(simulator.if).toContain("github.ref == 'refs/heads/main'");

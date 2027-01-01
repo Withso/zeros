@@ -30,6 +30,7 @@ it("requires a signed ticket at both boundaries, including renewals", async () =
     expect((await empty.upgrade("a", ticket("a"))).status).toBe(403);
     expect((await h.upgrade("a", ticket("b"))).status).toBe(403);
     expect((await h.upgrade("a", "bad")).status).toBe(403);
+    expect((await h.upgrade("a", ticket("a", "late", { expires: Date.now() - 60000 }))).status).toBe(401);
   } finally {
     await empty.close();
   }
