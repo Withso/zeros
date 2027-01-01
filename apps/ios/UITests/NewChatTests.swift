@@ -363,7 +363,8 @@ final class NewChatTests: SessionUploadCase {
         XCTAssertTrue(eventually { (self.title(app).value as? String)?.hasSuffix("Working") == true })
         shoot(app, "chat-sent")
         press(title(app))
-        let selected = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Look at the bottom bar'")).firstMatch
+        let selected = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH 'chat-' AND label BEGINSWITH 'Look at the bottom bar'")).firstMatch
         let previous = app.buttons["chat-chat-1"]
         XCTAssertTrue(eventually { selected.exists && previous.exists && selected.isHittable && previous.isHittable })
         XCTAssertTrue(previous.label.hasPrefix("Planning session"))

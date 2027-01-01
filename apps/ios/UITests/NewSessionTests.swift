@@ -870,6 +870,16 @@ extension NewSessionTests {
         shoot(app, "after-photo-restored")
     }
 
+    @MainActor private func checkFirstMessageNotice(_ app: XCUIApplication) {
+        let notice = app.staticTexts.matching(identifier: "skipped-submodules")
+        XCTAssertTrue(notice.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(notice.count, 1)
+        XCTAssertEqual(notice.firstMatch.label, "Skipped 2 submodules it can’t read")
+        let first = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == 'message-text' AND label == 'You said: Read this project'")).firstMatch
+        XCTAssertGreaterThanOrEqual(notice.firstMatch.frame.minY, first.frame.maxY)
+    }
+
     @MainActor func testEmptyStartReopenedBeforeFirstSendKeepsNotice() {
         let app = home(["-fixture-create-notice"])
         begin(app, words: "", hold: true)
@@ -889,7 +899,8 @@ extension NewSessionTests {
         let lines = app.staticTexts.matching(identifier: "skipped-submodules")
         XCTAssertTrue(lines.firstMatch.waitForExistence(timeout: 5))
         XCTAssertEqual(lines.count, 1)
-        shoot(app, "after-reopened-notice")
+        checkFirstMessageNotice(app)
+        shoot(app, "after-reopened-notice", settled: lines.firstMatch)
     }
 
     @MainActor func testEmptyAndDraftOnlyStartsDoNotQueue() {
@@ -1041,7 +1052,20 @@ extension NewSessionTests {
                 XCTAssertEqual(lines.firstMatch.label, "Skipped 2 submodules it can’t read")
                 XCTAssertFalse(app.staticTexts["legacy notice"].exists)
                 XCTAssertFalse(card.exists)
-                shoot(app, "after-skipped-submodules")
+                checkFirstMessageNotice(app)
+                shoot(app, "after-skipped-submodules", settled: lines.firstMatch)
+                if app.buttons["composer-field"].exists { app.buttons["composer-field"].tap() }
+                let field = app.textViews["composer-text"]
+                XCTAssertTrue(field.waitForExistence(timeout: 5))
+                field.tap()
+                field.typeText("Check the build")
+                app.buttons["composer-send"].tap()
+                expectSent("Check the build", in: app)
+                checkFirstMessageNotice(app)
+                let second = app.descendants(matching: .any).matching(NSPredicate(
+                    format: "identifier == 'message-text' AND label == 'You said: Check the build'")).firstMatch
+                XCTAssertLessThanOrEqual(lines.firstMatch.frame.maxY, second.frame.minY)
+                shoot(app, "after-notice-follow-up", settled: second)
             case "-fixture-create-preparing":
                 XCTAssertTrue(card.wait(for: \.label, toEqual: "Read this project, Preparing the Cloud Computer…", timeout: 10))
                 shoot(app, "after-preparing")

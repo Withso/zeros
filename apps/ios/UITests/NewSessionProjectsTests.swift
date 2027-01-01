@@ -258,8 +258,9 @@ final class NewSessionProjectsTests: SessionCase {
         let retry = app.buttons["retry-create"]
         let card = app.buttons["pending-card"]
         XCTAssertTrue(retry.waitForExistence(timeout: 5))
-        XCTAssertTrue(card.label.contains("Not sure if it was made"))
-        XCTAssertTrue(card.label.contains("Keep these words"))
+        XCTAssertEqual(card.label, "Keep these words, Not sure if it was made")
+        XCTAssertEqual(retry.label, "Check again")
+        shoot(app, "projects-uncertain-first", settled: retry)
         XCTAssertFalse(app.buttons["create-workspace"].exists)
         app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
         let field = write(app, words: "")
@@ -277,11 +278,13 @@ final class NewSessionProjectsTests: SessionCase {
         let title = app.descendants(matching: .any)["pending-title"].firstMatch
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         XCTAssertTrue(title.label.contains("Mobile"))
-        shoot(app, "projects-check-original")
+        XCTAssertEqual(card.label, "Keep these words, Not sure if it was made")
+        shoot(app, "projects-check-original", settled: retry)
         retry.tap()
         XCTAssertTrue(retry.wait(for: \.isEnabled, toEqual: true, timeout: 5))
-        XCTAssertTrue(card.label.contains("Not sure if it was made"))
-        XCTAssertTrue(card.label.contains("Keep these words"))
+        XCTAssertEqual(card.label, "Keep these words, Not sure if it was made")
+        XCTAssertEqual(retry.label, "Check again")
+        shoot(app, "projects-uncertain-replay", settled: retry)
         retry.tap()
         XCTAssertTrue(app.buttons["session-title"].waitForExistence(timeout: 15))
         let sent = app.descendants(matching: .any).matching(NSPredicate(
