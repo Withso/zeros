@@ -18,7 +18,7 @@ import { withSystemStatement, withSystemTx, type Tx } from "../db.js";
 import { sql, SqlFragment } from "../sql-fragment.js";
 import { anyRow } from "./sweep-probe.js";
 import { HttpError } from "../authz.js";
-import { deleteBoatMachine, CLOUD_V2_LEASE_SECONDS, workspaceMachine, type CloudV2Compute } from "./boat.js";
+import { deleteBoatMachine, CLOUD_V2_LEASE_SECONDS, workspaceMachine, type BoatInspection, type CloudV2Compute } from "./boat.js";
 import { diskSettled, stopKeepingWrites, type BoatStop } from "./boat-disk.js";
 import { BoatCreateRejectedError, BoatForkRefusedError, BoatSnapshotExpiredError } from "./boat-client.js";
 import { CloudProviderError } from "./provider-error.js";
@@ -62,6 +62,9 @@ export const READY_COPY_RETRY_LIMIT = 5;
 export type ReadyCopyRetry = { failures: number; nextAt: Date | null; allowed: boolean };
 const HEARTBEAT_MS = 60_000;
 const ARCHIVE_READS = 24, ARCHIVE_WAIT_MS = 5_000;
+/** How much longer one build's save may wait, over all its waits, while Boat still works on the machine's disk. The
+ * job's heartbeat goes on meanwhile, and the machine's lease (24 hours from its start) is far longer. */
+const SAVE_PATIENCE_MS = 15 * 60_000;
 const READY_ATTEMPTS = 36, READY_WAIT_MS = 5_000;
 
 /** What a submodule's visibility read keeps: GitHub's repository id, name and whether it is private. */
@@ -794,6 +797,19 @@ export function readyCopyCheckoutsCommand(dirs: readonly string[], sync = true):
   }), "echo zeros-checkouts-read"];
 }
 
+/** What a build leaves on the disk beside its checkouts, in the home (packages, a browser) and where system packages go:
+ * every file and link with its size, as one hash. With `mark`, a random mark is written after everything else: a disk
+ * that has it again has what was written before it. No answer that counts when a place could not be read in full. */
+export function readyCopyDiskLines(mark?: string, home = "/home/user", places: readonly string[] = [home, "/usr", "/opt", "/srv"]): string[] {
+  const file = `${home}/.local/share/zeros/build-saved`, q = shellQuote(file);
+  return [
+    `zeros_files=$(sudo -n timeout -k 5 120 find ${places.map(shellQuote).join(" ")} -xdev -path ${q} -prune -o '(' -type f -o -type l ')' -printf '%y %s %p %l\\n' 2>/dev/null | LC_ALL=C sort | sha256sum | cut -c1-64; [ "\${PIPESTATUS[0]}" -eq 0 ]) || zeros_files=unread`,
+    ...(mark ? [`mkdir -p ${shellQuote(file.slice(0, file.lastIndexOf("/")))} && printf '%s\\n' ${shellQuote(mark)} > ${q}; sync`] : []),
+    `echo "zeros-disk $(cat ${q} 2>/dev/null) $zeros_files"`,
+  ];
+}
+const diskLine = (stdout: string): string | null => /^zeros-disk [0-9a-f-]{36} [0-9a-f]{64}$/m.exec(stdout)?.[0] ?? null;
+
 /** Whether a checkouts read shows every one present at its recorded commit (any commit when none was recorded). */
 export function checkoutsMatch(stdout: string, result: readonly Pick<ReadyCopyRepositoryResult, "commit">[]): boolean {
   const lines = stdout.split("\n");
@@ -908,7 +924,7 @@ export type ReadyCopyBuilderDeps = {
     Promise<{ repositoryId: string; token: string } | null>;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
-  logger?: Pick<Console, "warn">;
+  logger?: Pick<Console, "warn"> & Partial<Pick<Console, "info">>;
 };
 
 /** Each repository's folder in a project's copy: the layout a workspace
@@ -1206,35 +1222,100 @@ export class CloudV2ReadyCopyBuilder {
       // Fails closed: a copy that was not searched in full never becomes ready.
       if (searched.exitCode !== 0 || searched.timedOut || !found.complete) throw failure("ready_copy_secret_search_incomplete");
     }
-    // Never promoted on trust (boat-disk.ts): the machine hydrated with no snapshot attempt in progress, every checkout
-    // read back at its recorded commit, then a stop whose own attempt completed with none reported failed during it.
     at.step = "stop";
-    const wait = { sleep: (ms: number) => this.sleep(ms) };
-    if (await diskSettled(compute, machineId, wait) !== "settled") throw failure("ready_copy_archive_incomplete");
-    if (!await this.checkoutsHeld(machineId, result)) throw failure("ready_copy_checkout_missing");
-    let stopped: BoatStop;
-    try { stopped = await stopKeepingWrites(compute, machineId, { ...wait, archiveReads: ARCHIVE_READS, archiveIntervalMs: ARCHIVE_WAIT_MS }); }
-    catch (error) { if ((error as { code?: unknown } | null)?.code === "provider_stop_incomplete") throw failure("ready_copy_stop_incomplete"); throw error; }
-    if (stopped.holds !== true) {
-      this.deps.logger?.warn(`[cloud-v2] ready copy archive incomplete (${stopped.failed ? "failed_attempt" : stopped.holds === null ? "unknown" : "no_completed_attempt"})`);
-      throw failure("ready_copy_archive_incomplete");
-    }
-    const saved = { repositories: result, stoppedAt: stopped.stoppedAt ?? this.now(),
-      archive: { attemptAt: stopped.attemptAt?.toISOString() ?? null, status: stopped.status } };
+    const saved = { repositories: result, ...await this.save(machineId, job, result) };
     // A verification fork consumes a separate start.
     if (this.deps.verifyArchiveByFork) {
-      if (compute.freeStarts && !await copies.foreground(job.id, this.now()) && !await compute.freeStarts.allow())
-        return copies.deferVerification(job.id, saved);
+      if (!await this.mayStart(job)) return copies.deferVerification(job.id, saved);
       if (!await this.archiveHoldsByFork(machineId, job, result)) throw failure("ready_copy_archive_incomplete");
     }
     if (!await copies.promote(job.id, saved)) throw failure("ready_copy_superseded");
   }
 
-  /** Whether every checkout of `result` is on the machine at its recorded commit (any commit when none was recorded). */
-  private async checkoutsHeld(machineId: string, result: readonly ReadyCopyRepositoryResult[]): Promise<boolean> {
-    if (result.some(entry => !entry.checkoutFolder)) return false;
-    const read = await this.deps.compute.exec(machineId, asZeros(readyCopyCheckoutsCommand(result.map(entry => homePath(entry.checkoutFolder!)))), 120);
-    return read.exitCode === 0 && !read.timedOut && checkoutsMatch(read.stdout, result);
+  /** Whether this build may start a machine once more: one somebody waits on as it is, another only when a start is free. */
+  private async mayStart(job: CloudV2ReadyCopy): Promise<boolean> {
+    const { compute, copies } = this.deps;
+    return !compute.freeStarts || await copies.foreground(job.id, this.now()) || await compute.freeStarts.allow();
+  }
+
+  /** Stops the machine with everything the build wrote in its archive, or fails. Never on trust (boat-disk.ts): the
+   * machine hydrated with no snapshot attempt in progress, every checkout read back at its recorded commit, then a stop
+   * whose own attempt completed with none reported failed during it. A stop that does not show that is not the end of a
+   * long build: the same machine is started once more, and only when it has every file it had before that stop is it
+   * stopped again and judged the same way. */
+  private async save(machineId: string, job: CloudV2ReadyCopy, result: readonly ReadyCopyRepositoryResult[]):
+    Promise<{ stoppedAt: Date; archive: { attemptAt: string | null; status: string | null } }> {
+    const { compute, logger } = this.deps, patience = { leftMs: SAVE_PATIENCE_MS };
+    let since = this.now(), last: BoatInspection | null = null, attempts = new Set<number>();
+    const wait = { sleep: (ms: number) => this.sleep(ms), patience, seen: (read: BoatInspection) => {
+      last = read;
+      if (read.snapshotAttemptAt) attempts.add(read.snapshotAttemptAt.getTime());
+    } };
+    /** One line for every way this goes, with what Boat said last and how long that part took. Never a name. */
+    const tell = (branch: string, error?: unknown) => {
+      const line = `[cloud-v2] ready copy save ${branch} copy=${job.id.slice(0, 8)} waited=${Math.round((this.now().getTime() - since.getTime()) / 1000)}s ` +
+        `hydrated=${last?.hydrated ?? "unknown"} status=${last?.snapshotStatus ?? "unknown"} attempts=${attempts.size}${error ? ` code=${code(error, "failed")}` : ""}`;
+      if (branch === "settled" || branch === "saved") (logger?.info ?? logger?.warn)?.call(logger, line); else logger?.warn(line);
+      since = this.now(); attempts = new Set();
+    };
+    const failed = (branch: string, error?: unknown, reason = "ready_copy_archive_incomplete") => { tell(branch, error); return failure(reason); };
+    const settle = async () => {
+      const settled = await diskSettled({ inspect: id => this.inspect(id) }, machineId, wait);
+      if (settled !== "settled") throw failed(`settle_${settled}`);
+      tell(settled);
+    };
+    const stop = async (): Promise<BoatStop | null> => {
+      let stopping = false, stopped: BoatStop;
+      try {
+        // From the stop on no read is repeated: one that got lost may have been the one that reports a failed attempt.
+        stopped = await stopKeepingWrites({ inspect: id => stopping ? compute.inspect(id) : this.inspect(id), stop: id => { stopping = true; return compute.stop(id); } },
+          machineId, { ...wait, archiveReads: ARCHIVE_READS, archiveIntervalMs: ARCHIVE_WAIT_MS });
+      } catch (error) {
+        if ((error as { code?: unknown } | null)?.code === "provider_stop_incomplete") throw failed("stop_incomplete", undefined, "ready_copy_stop_incomplete");
+        if (!stopping || lostOrRefused(error)) throw error;
+        tell("stop_unread", error);
+        return null;
+      }
+      tell(stopped.holds ? "saved" : stopped.failed ? "failed_attempt" : stopped.holds === null ? "unknown" : "no_completed_attempt");
+      return stopped.holds ? stopped : null;
+    };
+    await settle();
+    const before = await this.checkoutsRead(machineId, result, readyCopyDiskLines(randomUUID()));
+    if (before === null) throw failed("checkout_missing", undefined, "ready_copy_checkout_missing");
+    let stopped = await stop();
+    if (!stopped) {
+      const disk = diskLine(before);
+      if (!disk) throw failed("files_unread");
+      if (!await this.mayStart(job)) throw failed("no_free_start");
+      try { await compute.resume(machineId); await this.ready(machineId); }
+      catch (error) { throw failed("restart_failed", error); }
+      tell("restarted");
+      await settle();
+      const after = await this.checkoutsRead(machineId, result, readyCopyDiskLines());
+      if (after === null || diskLine(after) !== disk) throw failed("files_differ");
+      stopped = await stop();
+      if (!stopped) throw failure("ready_copy_archive_incomplete");
+    }
+    return { stoppedAt: stopped.stoppedAt ?? this.now(), archive: { attemptAt: stopped.attemptAt?.toISOString() ?? null, status: stopped.status } };
+  }
+
+  /** A read during a wait of minutes: one that Boat could not answer now is asked again. */
+  private async inspect(machineId: string): Promise<BoatInspection> {
+    for (let attempt = 1; ; attempt++) {
+      try { return await this.deps.compute.inspect(machineId); }
+      catch (error) {
+        if (!(error instanceof CloudProviderError) || !error.retryable || attempt >= 4) throw error;
+        await this.sleep(READY_WAIT_MS);
+      }
+    }
+  }
+
+  /** What the machine printed when every checkout of `result` is on it at its recorded commit (any commit when none was
+   * recorded), else null. `more`: further lines read in the same command. */
+  private async checkoutsRead(machineId: string, result: readonly ReadyCopyRepositoryResult[], more: string[] = []): Promise<string | null> {
+    if (result.some(entry => !entry.checkoutFolder)) return null;
+    const read = await this.deps.compute.exec(machineId, asZeros([...readyCopyCheckoutsCommand(result.map(entry => homePath(entry.checkoutFolder!))), ...more]), more.length ? 300 : 120);
+    return read.exitCode === 0 && !read.timedOut && checkoutsMatch(read.stdout, result) ? read.stdout : null;
   }
 
   /** The archive read back through a fork of it, settled, then deleted. */
@@ -1244,7 +1325,7 @@ export class CloudV2ReadyCopyBuilder {
     try {
       await this.ready(sandboxId);
       await diskSettled(compute, sandboxId, { sleep: ms => this.sleep(ms) });
-      return await this.checkoutsHeld(sandboxId, result);
+      return await this.checkoutsRead(sandboxId, result) !== null;
     } finally { await deleteBoatMachine(compute, sandboxId, { kind: "ready-copy-test", organizationId: job.organizationId }).catch(() => undefined); }
   }
 

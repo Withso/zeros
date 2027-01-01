@@ -377,7 +377,12 @@ export class FakeBoat implements CloudV2Compute {
     // Which checkouts a machine holds (ready-copies.ts readyCopyCheckoutsCommand): each one's HEAD, or missing.
     if (command.includes("zeros-checkouts-read")) {
       const dirs = [...plain.matchAll(/zeros-checkout-at '([^']+)'/g)].map(match => match[1]!);
-      return { exitCode: 0, stdout: `${folder}${bases}${fetches}${dirs.map((dir, index) => `zeros-checkout ${index} ${machine.files.get(`${dir}/.git/HEAD`) ?? "missing"}`).join("\n")}\nzeros-checkouts-read\n`, timedOut: false };
+      // A build's disk (readyCopyDiskLines): its mark written last, then every other file of the home and of system packages with its size.
+      const marked = "/home/user/.local/share/zeros/build-saved", mark = /printf '%s\\n' '([0-9a-f-]{36})' > /.exec(plain)?.[1];
+      if (mark) machine.files.set(marked, mark);
+      const disk = plain.includes('echo "zeros-disk ') ? `zeros-disk ${machine.files.get(marked) ?? ""} ${createHash("sha256").update([...machine.files]
+        .filter(([path]) => /^\/(?:home\/user|usr|opt|srv)\//.test(path) && path !== marked).map(([path, content]) => `${content.length} ${path}`).sort().join("\n")).digest("hex")}\n` : "";
+      return { exitCode: 0, stdout: `${folder}${bases}${fetches}${dirs.map((dir, index) => `zeros-checkout ${index} ${machine.files.get(`${dir}/.git/HEAD`) ?? "missing"}`).join("\n")}\nzeros-checkouts-read\n${disk}`, timedOut: false };
     }
     if (folder) return { exitCode: 0, stdout: folder, timedOut: false };
     if (command.includes("rev-parse HEAD")) {
