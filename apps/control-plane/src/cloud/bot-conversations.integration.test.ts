@@ -554,10 +554,15 @@ database("private Bot conversations", () => {
     expect(build).toHaveBeenCalledTimes(1);
     expect((await retry()).status).toBe(409);
     const { worker } = await bootParent(id);
-    const { prompts } = await (await worker("prompts/pull", { waitMs: 0 })).json();
-    expect(prompts).toMatchObject([{ payload: { agentId: "claude", userMessageId: receipt.id } }]);
-    expect(JSON.parse(prompts[0].payload.prompt[0].text).message.match(/Wake up/g)).toHaveLength(1);
+    const turn = await beginNext(worker);
+    expect(turn.payload).toMatchObject({ agentId: "claude", userMessageId: receipt.id });
+    expect(JSON.parse(turn.payload.prompt[0].text).message.match(/Wake up/g)).toHaveLength(1);
     expect((await history()).queue).toEqual(waiting);
+    expect((await turn.answer()).status).toBe(200);
+    expect((await turn.finish("completed")).status).toBe(200);
+    expect((await history()).queue).toEqual(waiting.slice(1));
+    await completeStop(id);
+    expect((await beginNext((await bootParent(id)).worker)).payload).toMatchObject({ agentId: "cursor", userMessageId: waiting[0].id });
   });
 
   it("locks two windows in order, saves their choices and replays the original receipt", async () => {
@@ -673,20 +678,27 @@ database("private Bot conversations", () => {
       .toMatchObject([{ payload: { userMessageId: next.id } }]);
   });
 
-  it.each(["wake", "setup"])("retries a failed %s with a replacement choice and holds the queue", async failure => {
-    const failed = failure === "wake" ? await failedWake() : await firstStartFailure();
-    const { id, receipt, revision } = failed;
-    const waiting = (await history()).queue;
-    await models([other.model]);
-    expect((await retryWake(receipt.id, revision)).status).toBe(422);
+  it.each(["wake", "setup"].flatMap(failure => [true, false].map(offered => ({ failure, offered }))))(
+    "retries a failed $failure with a replacement choice, then sends what waits with its own (offered $offered)", async ({ failure, offered }) => {
+    const { receipt, revision } = failure === "wake" ? await failedWake() : await firstStartFailure();
+    const [next, ...later] = (await history()).queue;
+    await models(offered ? undefined : [other.model]);
+    if (!offered) expect((await retryWake(receipt.id, revision)).status).toBe(422);
     const retry = () => f.call(root() + "/recover", "POST", { retryMessageId: receipt.id, expectedRevision: revision, choice: other });
     expect((await retry()).status).toBe(200);
     expect((await retry()).status).toBe(409);
-    const target = failure === "wake" ? id : (await parent()).find(row => row.id !== id).id;
-    const { worker } = await bootParent(target);
-    const { prompts } = await (await worker("prompts/pull", { waitMs: 0 })).json();
-    expect(prompts).toMatchObject([{ payload: { userMessageId: receipt.id, agentId: "cursor", model: other.model, effort: "high" } }]);
-    expect((await history()).queue).toEqual(waiting);
+    const { worker } = await bootParent(await currentMachine());
+    const turn = await beginNext(worker);
+    expect(turn.payload).toMatchObject({ userMessageId: receipt.id, agentId: "cursor", model: other.model, effort: "high" });
+    expect((await turn.answer()).status).toBe(200);
+    expect((await history()).queue).toEqual([next, ...later]);
+    expect((await turn.finish("completed")).status).toBe(200);
+    if (!offered) {
+      expect((await history()).queue).toEqual([{ ...next, blockedReason: "model_unavailable" }, ...later]);
+      return;
+    }
+    expect((await beginNext(worker)).payload).toMatchObject({ userMessageId: next.id, model: normal.model });
+    expect((await history()).queue).toEqual(later);
   });
 
   it("rolls back a legacy server retiring a queued choice without delivering it", async () => {
@@ -983,6 +995,8 @@ database("private Bot conversations", () => {
 
   const retryWake = (retryMessageId: string, expectedRevision: number, user = f.creator) =>
     f.call(root() + "/recover", "POST", { expectedRevision, retryMessageId }, user);
+  const armed = async () => (await pool.query("SELECT advance_after FROM cloud_v2_bots WHERE id=$1", [root().split("/").at(-1)])).rows[0].advance_after;
+  const currentMachine = async () => (await parent()).find(row => row.state !== "deleting").id;
   async function failWake(id: string, fence = true, code = "worker_boot_timeout") {
     await pool.query(`UPDATE cloud_v2_workspaces SET state='failed',error_code=$2,boat_sandbox_id='private-test-machine',
       access_epoch=access_epoch+$3 WHERE id=$1 AND state='starting'`, [id, code, fence ? 1 : 0]);
@@ -1007,7 +1021,7 @@ database("private Bot conversations", () => {
     return { id, request, receipt, waiting, revision: (await profile()).revision };
   }
 
-  it.each([true, false])("retries a failed wake once on the same machine through the answer (fenced %s)", async fence => {
+  it.each([true, false])("retries a failed wake once on the same machine, then sends what waits in order (fenced %s)", async fence => {
     const { id, request, receipt, waiting, revision } = await failedWake(fence);
     expect((await history()).recovery).toBe("restart");
     const retry = () => retryWake(receipt.id, revision);
@@ -1026,25 +1040,84 @@ database("private Bot conversations", () => {
     expect((await worker("prompts/ack", delivery)).status).toBe(200);
     expect(await (await worker("prompts/begin", { ...delivery, dispatchId })).json()).toMatchObject({ dispatch: true });
     expect((await worker("bot-reply", { ...delivery, chatId: payload.chatId, text: "Awake" })).status).toBe(200);
-    expect((await worker("prompts/outcome", { userMessageId: receipt.id, dispatchId, state: "completed" })).status).toBe(200);
-    expect((await retry()).status).toBe(409);
     expect(await pull()).toEqual([]);
-    expect(await history()).toMatchObject({ queue: waiting, recovery: null, failureReason: null, messages: [
+    expect((await history()).queue).toEqual(waiting);
+    for (let i = 0; i < 2; i++)
+      expect((await worker("prompts/outcome", { userMessageId: receipt.id, dispatchId, state: "completed" })).status).toBe(200);
+    expect((await retry()).status).toBe(409);
+    const first = await beginNext(worker);
+    expect(first.payload.userMessageId).toBe(waiting[0].id);
+    expect(await history()).toMatchObject({ queue: [waiting[1]], recovery: null, failureReason: null, messages: [
       { text }, { text: "Verified" }, { id: receipt.id, text: "Wake up", status: "answered" }, { text: "Awake" },
+      { id: waiting[0].id, text: "First", status: "working" },
     ] });
+    await first.answer();
+    await first.finish("completed");
+    expect((await beginNext(worker)).payload.userMessageId).toBe(waiting[1].id);
+    expect((await history()).queue).toEqual([]);
   });
 
   it("keeps the same failed wake after a rollback or a second failed start", async () => {
-    const { id, receipt, revision, waiting } = await failedWake();
-    const before = await history();
+    const { id, receipt, revision, waiting: [first, second] } = await failedWake();
+    // Saving an edit after the failure holds the queue until the next explicit action.
+    expect((await queue(first, "edit", { text: "Changed" })).status).toBe(200);
+    const before = await history(), waiting = before.queue;
+    expect(waiting).toMatchObject([{ id: first.id, text: "Changed" }, second]);
     vi.spyOn(f.cp.store.prompts, "enqueue").mockRejectedValueOnce(new HttpError(503, "unavailable", "Unavailable"));
     expect((await retryWake(receipt.id, revision)).status).toBe(503);
     expect(await history()).toEqual(before);
+    expect(await armed()).toBeNull();
     expect((await retryWake(receipt.id, revision)).status).toBe(200);
+    expect(await armed()).toBe(receipt.id);
     await failWake(id);
     expect(await history()).toMatchObject({ messages: before.messages, queue: waiting, recovery: "restart", failureReason: "wake_failed" });
     expect((await retryWake(receipt.id, revision)).status).toBe(409);
     expect((await retryWake(receipt.id, (await profile()).revision)).status).toBe(200);
+    const { worker } = await bootParent(id), turn = await beginNext(worker);
+    expect(turn.payload.userMessageId).toBe(receipt.id);
+    await turn.answer();
+    await turn.finish("completed");
+    const { payload } = await beginNext(worker);
+    expect(payload.userMessageId).toBe(first.id);
+    expect(JSON.parse(payload.prompt[0].text).message).toBe("Changed");
+    expect((await history()).queue).toEqual([second]);
+  });
+
+  it.each(["wake", "setup"].flatMap(failure => ["failure", "stop", "pause", "edit", "lost access"].map(cause => ({ failure, cause }))))(
+    "leaves what waits to the owner when a retried $failure ends with $cause", async ({ failure, cause }) => {
+    const { receipt, revision } = failure === "wake" ? await failedWake() : await firstStartFailure();
+    if (cause === "edit") expect((await queue((await history()).queue[0], "edit", { editing: true })).status).toBe(200);
+    let waiting = (await history()).queue;
+    expect((await retryWake(receipt.id, revision)).status).toBe(200);
+    expect(await armed()).toBe(receipt.id);
+    const { worker } = await bootParent(await currentMachine()), turn = await beginNext(worker);
+    expect(turn.payload.userMessageId).toBe(receipt.id);
+    if (cause === "stop" || cause === "pause") expect((await control(cause)).status).toBe(200);
+    if (cause !== "failure") expect((await turn.answer()).status).toBe(cause === "stop" ? 409 : 200);
+    if (cause === "lost access")
+      vi.spyOn(f.cp.routes.bots!, "authorize").mockRejectedValueOnce(new HttpError(403, "access_denied", "Access denied"));
+    expect((await turn.finish(cause === "failure" ? "failed" : cause === "stop" ? "cancelled" : "completed")).status).toBe(200);
+    expect((await history()).queue).toEqual(waiting);
+    if (cause === "pause") expect((await control("resume")).status).toBe(200);
+    if (cause === "edit") {
+      expect((await queue(waiting[0], "edit", { editing: false })).status).toBe(200);
+      waiting = (await history()).queue;
+    }
+    expect((await (await worker("prompts/pull", { waitMs: 0 })).json()).prompts).toEqual([]);
+    expect((await queue(waiting[0], "send")).status).toBe(200);
+    expect((await beginNext(worker)).payload.userMessageId).toBe(waiting[0].id);
+    expect((await history()).queue).toEqual(waiting.slice(1));
+  });
+
+  it("leaves nothing to stop after a retried wake when no message waits", async () => {
+    const { id, receipt, revision, waiting } = await failedWake();
+    for (const item of waiting) expect((await queue(item, "remove")).status).toBe(200);
+    expect((await retryWake(receipt.id, revision)).status).toBe(200);
+    expect(await armed()).toBeNull();
+    const { worker } = await bootParent(id), turn = await beginNext(worker);
+    await turn.answer();
+    await turn.finish("completed");
+    expect((await control("stop")).status).toBe(409);
   });
 
   it("rejects an older failed wake even with the current Bot revision", async () => {
@@ -1112,7 +1185,7 @@ database("private Bot conversations", () => {
     expect(await history()).toMatchObject({ messages: [{ id: receipt.id, text }], queue: [queued] });
   });
 
-  it.each([true, false])("retries the first start once through the answer and holds the queue (fenced %s)", async fence => {
+  it.each([true, false])("retries the first start once through the answer, then sends what waits (fenced %s)", async fence => {
     const { id, receipt, queued, revision } = await firstStartFailure(fence);
     const page = await history();
     expect(page).toMatchObject({ recovery: "replace", failureReason: "start_failed", hasRun: false,
@@ -1137,11 +1210,13 @@ database("private Bot conversations", () => {
     expect((await worker("prompts/ack", delivery)).status).toBe(200);
     expect(await (await worker("prompts/begin", { ...delivery, dispatchId })).json()).toMatchObject({ dispatch: true });
     expect((await worker("bot-reply", { ...delivery, chatId: payload.chatId, text: "Ready" })).status).toBe(200);
+    expect(await pull()).toEqual([]);
+    expect((await history()).queue).toEqual([queued]);
     expect((await worker("prompts/outcome", { userMessageId: receipt.id, dispatchId, state: "completed" })).status).toBe(200);
     expect((await retry()).status).toBe(409);
-    expect(await pull()).toEqual([]);
-    expect(await history()).toMatchObject({ messages: [{ id: receipt.id, text, status: "answered" }, { text: "Ready" }],
-      queue: [queued], failureReason: null });
+    expect((await beginNext(worker)).payload.userMessageId).toBe(queued.id);
+    expect(await history()).toMatchObject({ messages: [{ id: receipt.id, text, status: "answered" }, { text: "Ready" },
+      { id: queued.id, text: "Wait for me", status: "working" }], queue: [], failureReason: null });
   });
 
   it("rolls a project-free first start retry back and can retry another failed setup with the same message", async () => {
@@ -1164,6 +1239,8 @@ database("private Bot conversations", () => {
     expect((await retryWake(receipt.id, revision)).status).toBe(409);
     expect((await retryWake(receipt.id, (await profile()).revision)).status).toBe(200);
     expect((await (await send()).json()).receipt).toEqual(receipt);
+    expect(await armed()).toBe(receipt.id);
+    expect((await history()).queue).toEqual([queued]);
   });
 
   it("retains the Stop check on its own message when another message arrives before acknowledgement", async () => {
@@ -1418,6 +1495,7 @@ database("private Bot conversations", () => {
 
   it("accepts the visible ID for wake recovery after an answer retry", async () => {
     const { id, delivery, finish } = await running();
+    const { queued } = await (await send("Next", randomUUID())).json();
     await finish("failed");
     await f.cp.store.stopIdle(id, new Date(Date.now() + 60_000));
     await f.cp.store.transition(id, ["stopping"], "stopped", { revoke: true });
@@ -1426,10 +1504,12 @@ database("private Bot conversations", () => {
     expect(await history()).toMatchObject({ messages: [{ id: delivery.userMessageId, failureReason: "wake_failed" }],
       recovery: "restart", retryMessageId: null });
     expect((await retryWake(delivery.userMessageId, (await profile()).revision)).ok).toBe(true);
-    const next = await beginNext((await bootParent(id)).worker);
+    const { worker } = await bootParent(id), next = await beginNext(worker);
     expect(next.payload.userMessageId).toBe(receipt.id);
     await next.answer();
-    expect(await history()).toMatchObject({ messages: [{ id: delivery.userMessageId, status: "answered" }, { text: "Done" }] });
+    expect(await history()).toMatchObject({ messages: [{ id: delivery.userMessageId, status: "answered" }, { text: "Done" }], queue: [queued] });
+    await next.finish("completed");
+    expect((await beginNext(worker)).payload.userMessageId).toBe(queued.id);
   });
 
   it("hands over a linked question once during and after its retry", async () => {

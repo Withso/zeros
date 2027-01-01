@@ -39,9 +39,12 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Personal Cloud Bots", () => {
   const send = (path: string) => post(path + "/messages", { text: "Hello" });
   const profile = async (path: string) => (await (await f.call(path)).json()).bot;
   const history = async (path: string) => (await f.call(path + "/messages")).json();
-  const machine = async () => (await pool.query("SELECT id,state FROM cloud_v2_workspaces WHERE bot_parent IS NOT NULL")).rows[0];
+  const machine = async () => (await pool.query("SELECT id,state FROM cloud_v2_workspaces WHERE bot_parent IS NOT NULL AND state<>'deleting'")).rows[0];
   async function running(path: string) {
     expect((await send(path)).status).toBe(202);
+    return begin();
+  }
+  async function begin() {
     const { id } = await machine();
     const boot = randomUUID(), token = await f.cp.store.rotateWorkerToken(id);
     const features = f.features + ",bot-parent-v1,agent-interactions-v1,bot-projects-v1";
@@ -299,10 +302,16 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Personal Cloud Bots", () => {
       await tx.query("UPDATE cloud_v2_bots SET name='Changed' WHERE id=$1", [path.split("/").at(-1)]);
     })).rejects.toMatchObject({ code: "42501" });
   });
-  it("only sends a waiting message once the owner explicitly sends after renewal", async () => {
+  it.each(["first send", "retried start"])("only sends a waiting message once the owner explicitly sends after renewal (%s)", async start => {
     const path = await make();
-    const { id, answer, finish } = await running(path);
+    const { receipt } = await (await send(path)).json();
     const { queued } = await (await post(path + "/messages", { text: "Continue" })).json();
+    if (start === "retried start") {
+      await pool.query(`UPDATE cloud_v2_workspaces SET state='failed',error_code='worker_boot_timeout',access_epoch=access_epoch+1
+        WHERE id=$1 AND state='creating'`, [(await machine()).id]);
+      expect((await post(path + "/recover", { expectedRevision: (await profile(path)).revision, retryMessageId: receipt.id })).status).toBe(200);
+    }
+    const { id, answer, finish } = await begin();
     expect((await answer()).status).toBe(200);
     await expire();
     expect((await finish()).status).toBe(200);
