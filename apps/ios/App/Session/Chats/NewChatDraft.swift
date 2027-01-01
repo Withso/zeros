@@ -60,6 +60,15 @@ private nonisolated struct NewChatFile: Codable, Sendable {
     }
 }
 
+private extension AgentChoice {
+    /// Speed belongs to the conversation that selected it, including an unsent draft.
+    var forNextChat: Self {
+        var next = self
+        next.speed = nil
+        return next
+    }
+}
+
 @MainActor @Observable
 final class NewChatDraft: AttachmentComposer {
     let workspace: ChatCacheKey.Workspace
@@ -131,7 +140,7 @@ final class NewChatDraft: AttachmentComposer {
                 let pick = try await cache.savedRead("newChat.choice.v1", in: scope, of: owner)
                 let restored = try await Self.restore(files?.value)
                 guard valid else { return }
-                let previous = try pick.map { try JSONDecoder().decode(AgentChoice.self, from: $0.value) }
+                let previous = try pick.map { try JSONDecoder().decode(AgentChoice.self, from: $0.value).forNextChat }
                 if workspaceChoice == nil { workspaceChoice = previous }
                 if let saved {
                     let record = try JSONDecoder().decode(NewChatRecord.self, from: saved.value)
@@ -160,12 +169,12 @@ final class NewChatDraft: AttachmentComposer {
     /// A choice in a different conversation only seeds the next empty field.
     func rememberWorkspaceChoice(_ pick: AgentChoice) {
         guard valid, !sending else { return }
-        workspaceChoice = pick
+        workspaceChoice = pick.forNextChat
         if !loaded {
             dirty = true
             Task { await load() }
         } else {
-            if !hasDraft, editor == nil { choice = pick }
+            if !hasDraft, editor == nil { choice = workspaceChoice }
             changed()
         }
     }
@@ -178,8 +187,8 @@ final class NewChatDraft: AttachmentComposer {
 
     func remember(_ pick: AgentChoice) {
         guard valid, !sending else { return }
-        choice = pick
         rememberWorkspaceChoice(pick)
+        choice = pick
     }
 
     func invalidate() {
@@ -269,7 +278,7 @@ final class NewChatDraft: AttachmentComposer {
               let key = model.workspaces.startSession(in: workspace, fresh: true, reserved: generation),
               let target = model.scope.chats.store(for: key) else { return nil }
         choice = pick
-        workspaceChoice = pick
+        workspaceChoice = pick.forNextChat
         do {
             let files = try await stage(in: key)
             var upload = WaitingUpload(target: .message, text: text, items: files, agent: options.agent,

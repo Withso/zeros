@@ -201,10 +201,20 @@ import ZerosCore
         try await sessionWait { screen.cards == [.ask] }
         guard case .plan(let plan) = model.desk.front else { Issue.record("No plan"); return }
         let start = try #require(model.desk.newChat)
+        guard case .live = plan.source else { Issue.record("Expected a live approval"); return }
+        #expect(screen.opened.isEmpty)
         start(plan)
         try await sessionWait { screen.opened.count == 1 }
         let next = try #require(screen.opened.first.flatMap { model.scope.chats.store(for: $0) })
         #expect(next.key != model.key && !next.sender.queue.isEmpty)
+        let transfer = try #require(await NewChatPlan.read(next.key, cache: model.scope.cache))
+        #expect(transfer.sourceChatID == model.key.chatID && transfer.markdown == plan.plan.markdown)
+        await next.sender.posting?.value
+        #expect(next.sender.queue.delivered?.id == transfer.id)
+        #expect(screen.opened == [next.key])
+        // Only a written plan is marked handed off. A live approval still needs an answer.
+        #expect(transfer.planID == nil)
+        #expect(model.desk.front == .plan(plan))
         #expect(screen.cards == [.ask], "The plan still waits here")
         await screen.close()
     }
@@ -276,6 +286,7 @@ import ZerosCore
         var select: (ChatCacheKey) -> Void = { _ in }
         model = SessionModel(store: store, scope: scope, select: { select($0) })
         select = { [weak self] in self?.opened.append($0) }
+        await store.shown()
         await store.open()
         await scope.workspaces.loadAgentOptions(workspace)
         await store.sender.load()
@@ -289,6 +300,7 @@ import ZerosCore
     }
 
     func close() async {
+        model.store.isVisible = false
         listening?.cancel()
         await listening?.value
     }

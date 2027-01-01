@@ -64,7 +64,9 @@ struct SessionScreen: View {
             // Not a safeAreaBar: on iOS 26.5 the field in one never learns that it has the keyboard.
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 // A chat that can't be shown has nothing to write to.
-                if !SessionTimelineState.current(model).isQuiet { bottom }
+                if !SessionTimelineState.current(model).isQuiet {
+                    bottom.accessibilityHidden(model.showsNewChat)
+                }
             }
             .readsBottomInset(into: $safeBottom)
             .ignoresSafeArea(model.field.isAbovePanel ? .keyboard : [], edges: .bottom)
@@ -74,12 +76,14 @@ struct SessionScreen: View {
             .navigationTitle(SessionTitleMenu.title(model))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .principal) { SessionTitleMenu(model: model) }
-                ToolbarItem(placement: .topBarTrailing) { SessionMoreMenu(model: model) }
+                ToolbarItem(placement: .principal) {
+                    SessionTitleMenu(model: model).accessibilityHidden(model.showsNewChat)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    SessionMoreMenu(model: model).accessibilityHidden(model.showsNewChat)
+                }
             }
             .sessionWorkspace(model)
-            // A full-screen presentation can leave the presenting scroll view in the accessibility tree.
-            .accessibilityHidden(model.showsNewChat)
             .sheet(item: $model.sheet, onDismiss: model.leftSheet) { $0.content().sessionOver(model, inSheet: true) }
             .fullScreenCover(isPresented: $model.showsNewChat) { NewChatPage(model: model) }
             .sessionOver(model, inSheet: false)

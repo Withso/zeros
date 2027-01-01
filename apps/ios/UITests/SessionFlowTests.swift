@@ -960,13 +960,32 @@ final class SessionFlowTests: SessionLaunchCase {
     /// The server makes a chat with its first message.
     @MainActor func testANewChatStartsWithItsFirstMessage() throws {
         let app = try open("Planning session")
-        press(title(app))
-        press(app.buttons["New chat"])
-        XCTAssertTrue(app.staticTexts["new-chat-title"].waitForExistence(timeout: 5))
-        XCTAssertFalse(title(app).exists)
+        let more = app.buttons["More"].firstMatch
+        @MainActor func openNewChat() {
+            press(title(app))
+            press(app.buttons["New chat"])
+            XCTAssertTrue(app.staticTexts["new-chat-title"].waitForExistence(timeout: 5))
+            for control in [title(app), more] {
+                XCTAssertTrue(eventually { !control.exists || !control.isHittable })
+            }
+        }
+
+        @MainActor func checkMore() {
+            press(more)
+            let item = app.buttons["In-between messages"].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 5))
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.85)).tap()
+            XCTAssertTrue(item.waitForNonExistence(timeout: 5))
+        }
+
+        openNewChat()
+        press(app.buttons["close-new-chat"])
+        checkMore()
+        openNewChat()
         type("Start the parity run", into: app.textViews["workspace-draft"])
         press(app.buttons["create-workspace"])
         XCTAssertTrue(message(app, "Start the parity run").waitForExistence(timeout: 10))
+        checkMore()
         press(title(app))
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Planning session'")).firstMatch
             .waitForExistence(timeout: 5), "The other chats are gone")
