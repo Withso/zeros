@@ -345,6 +345,17 @@ jobs:
           BUILD_CLOUD_ENABLED: ${{ steps.capability.outputs.cloud_enabled }}
         run: pnpm exec tsx scripts/release/alpha-build-cli.ts --record
 
+      - name: Save source maps
+        # The app ships without them. They turn a stack trace from its log back
+        # into source lines: scripts/readable-stack.mjs.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zeros-alpha-source-maps-${{ needs.metadata.outputs.version }}
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 90
+          path: dist-electron/*.map
+
       - name: Save signed Alpha artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
