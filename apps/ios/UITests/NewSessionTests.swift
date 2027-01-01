@@ -136,6 +136,31 @@ final class NewSessionTests: SessionCase {
         XCTAssertTrue(message.waitForExistence(timeout: 15))
     }
 
+    @MainActor func testSessionEffortStaysOpenAndReopensWithLatestChoice() {
+        let app = home()
+        _ = open(app)
+        chooseProject(app)
+        let options = app.buttons["session-options"]
+        options.tap()
+        row(app, "Model").tap()
+        row(app, "Effort").tap()
+        let high = row(app, "High"), low = row(app, "Low")
+        high.tap()
+        XCTAssertTrue(high.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        low.tap()
+        XCTAssertTrue(low.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertFalse(high.isSelected)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.28)).tap()
+        XCTAssertTrue(low.waitForNonExistence(timeout: 5))
+        options.tap()
+        let model = row(app, "Model")
+        XCTAssertTrue(model.label.contains("Low"))
+        model.tap()
+        row(app, "Effort").tap()
+        XCTAssertTrue(row(app, "Low").isSelected)
+        XCTAssertFalse(row(app, "High").isSelected)
+    }
+
     @MainActor func testProjectAndModelBeforeSending() {
         let app = home()
         let entry = open(app)
@@ -278,13 +303,22 @@ final class NewSessionTests: SessionCase {
     }
 
     @MainActor func testLongMessageExpandsAndCollapses() {
-        let app = home()
+        let app = home(["-fixture-new-paste", "-fixture-new-typing"])
         let entry = open(app)
         chooseProject(app)
         entry.tap()
         entry.typeText("replace this")
         XCTAssertEqual(entry.value as? String, "replace this")
-        app.typeKey("a", modifierFlags: .command)
+        // Tap at the end caret to open the field's native edit menu.
+        entry.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        let selectAll = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Select All'")).firstMatch
+        XCTAssertTrue(selectAll.waitForExistence(timeout: 5))
+        selectAll.tap()
+        let selected = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == 'new-session-paste-status' AND label BEGINSWITH 'focused 0 12 '")).firstMatch
+        guard selected.waitForExistence(timeout: 5), entry.value as? String == "replace this" else {
+            return XCTFail("Expected the entire original text to be selected")
+        }
         let words = Array(repeating: "read the file and check every line", count: 10).joined(separator: " ")
         entry.typeText(words)
         XCTAssertEqual(entry.value as? String, words)
