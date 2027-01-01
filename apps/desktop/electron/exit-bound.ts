@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import type { App, Session } from "electron";
+import { holdQuitFor } from "./quit-barrier";
 
 /** A closed app normally ends within two seconds. */
 export const EXIT_BOUND_MS = 5_000;
@@ -22,18 +24,56 @@ export function boundExit(logPath: string, boundMs = EXIT_BOUND_MS): void {
   watch.unref();
 }
 
-/** Starts that limit once nothing can keep the app open any more. */
-export function installExitBound(app: App, logPath: string, bound = boundExit): void {
+/** What an ended process could lose is written within this time. Chromium doesn't say when local storage is. */
+const SAVE_MS = 200;
+const SAVE_LIMIT_MS = 2_000;
+
+const REOPEN = `
+while [ "$(ps -o ppid= -p $$ | tr -d ' ')" = "$1" ]; do sleep 0.1; done
+for try in 1 2 3 4 5; do "$2" "$3" && exit 0; sleep 0.5; done
+`;
+
+/** Opens the app once this process is gone. */
+function reopenAfterExit(bundle: string, open: string): void {
+  spawn("/bin/sh", ["-c", REOPEN, "zeros-reopen", String(process.pid), open, bundle],
+    { cwd: "/", detached: true, env: { PATH: "/usr/bin:/bin" }, stdio: "ignore" }).on("error", () => { /* It stays closed. */ }).unref();
+}
+
+/** Lets a quit app go at once. macOS gives a click on its icon to the old process as long as that exists, and after the last
+ *  window it can't answer any more. So everything is saved while our code still runs, and such a click opens the app again. */
+export function installExitBound(app: App, logPath: string, options: {
+  /** The installer closes and opens the app itself. */
+  updating: () => boolean;
+  /** The app to open again, or null where nothing can be opened. */
+  bundle: string | null;
+  open?: string;
+  bound?: (logPath: string) => void;
+  end?: () => void;
+}): void {
   const sessions = new Set<Session>();
+  let quitting = false, wanted = false, saved = false;
   app.on("session-created", created => sessions.add(created));
+  holdQuitFor(async () => { quitting = true; }, () => { quitting = wanted = false; });
+  app.on("activate", () => { wanted ||= quitting; });
+  const save = () => [...sessions].map(async session => {
+    session.flushStorageData();
+    await session.cookies.flushStore();
+  });
+  app.on("will-quit", event => {
+    if (saved || process.platform === "win32" || options.updating()) return;
+    event.preventDefault();
+    void Promise.race([Promise.allSettled([...save(), delay(SAVE_MS)]), delay(SAVE_LIMIT_MS)]).then(() => {
+      saved = true;
+      app.quit();
+    });
+  });
   app.once("quit", () => {
-    // Chromium saves these as it shuts down, which an ended process doesn't reach.
-    for (const session of sessions) {
-      try {
-        session.flushStorageData();
-        session.cookies.flushStore().catch(() => {});
-      } catch { /* A session that is gone has nothing left to save. */ }
+    if (!saved) {
+      void Promise.allSettled(save());
+      (options.bound ?? boundExit)(logPath);
+      return;
     }
-    bound(logPath);
+    if (wanted && options.bundle) reopenAfterExit(options.bundle, options.open ?? "/usr/bin/open");
+    (options.end ?? (() => process.kill(process.pid, "SIGKILL")))();
   });
 }

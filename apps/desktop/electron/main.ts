@@ -139,7 +139,8 @@ import { setupDeepLink } from "./deep-link";
 import { installSystemCertificates } from "./system-certificates";
 import { holdSingleInstanceLock } from "./single-instance-lock";
 import { chooseRendererProfile } from "./renderer-profile-location";
-import { setUpdateAgentsWorking, setupUpdater } from "./updater";
+import { getUpdaterStatus, setUpdateAgentsWorking, setupUpdater } from "./updater";
+import { appBundleForExecutable } from "./relaunch-guard";
 import {
   pushAgentControlAvailabilityToEngine,
   pushProviderCredentialsToEngine,
@@ -168,6 +169,7 @@ import {
 import { askForRemoteDownloads, remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsLocked, remoteHostsReachable, remoteHostsSleeping, remoteQuestionsHeard, showRemoteNotices, sweepRemotePages, tidyMessageFiles } from "./ipc/commands/remote-hosts";
 import { namePagesByPort } from "./remote-hosts/page-warnings";
 import { cloudCacheStoredRevision } from "./ipc/commands/cloud-chat-cache";
+import { installFirstPress } from "./first-press";
 import { lockVisualZoom } from "./visual-zoom-lock";
 import { readPersistedAppZoom } from "./app-zoom";
 import { guardWindowKeys } from "./window-keys";
@@ -856,7 +858,11 @@ function setupLogFile(): string {
   return logPath;
 }
 
-installExitBound(app, setupLogFile());
+installExitBound(app, setupLogFile(), {
+  updating: () => { const status = getUpdaterStatus(); return "installing" in status && status.installing === true; },
+  bundle: app.isPackaged && process.platform === "darwin" ? appBundleForExecutable(process.execPath) : null,
+});
+if (process.platform === "darwin") installFirstPress(app, getMainWindow, press => emitEvent("first-press", press));
 installSystemCertificates();
 for (const line of rendererProfileDiagnostics.splice(0)) console.warn(`[Zeros] ${line}`);
 
@@ -917,6 +923,8 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
     // feeds the app identity or the keychain (see WINDOW_TITLE above).
     title: WINDOW_TITLE,
     titleBarStyle: "hiddenInset",
+    // The click that brings Zeros to the front arrives here too. first-press.ts leaves it to the update notice alone.
+    acceptFirstMouse: true,
     // Traffic-light vertical position is shared by EVERY surface that can own
     // the window's left edge: the app sidebar's title band and, while
     // Settings replaces the sidebar, the Settings nav's title band. Both are a
@@ -2227,6 +2235,8 @@ app.on("before-quit", (event) => {
     });
     return;
   }
+  // The quit comes by once more after everything is saved (exit-bound.ts).
+  if (engineStopped) return;
   engineStopped = true;
   shutdownSidecar();
   const capture = designCaptureService;

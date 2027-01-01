@@ -148,6 +148,7 @@ export function ToastCard({
 
   return (
     <div
+      data-toast-id={id}
       data-above-composer={aboveComposer || undefined}
       className={cn(
         "border-border2 text-fg1 relative flex w-90 items-start gap-2.5 border p-3 shadow-[var(--shadow-dropdown)]",

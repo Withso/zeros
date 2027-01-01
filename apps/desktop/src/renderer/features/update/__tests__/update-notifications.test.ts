@@ -82,7 +82,8 @@ vi.mock("../../../platform/updater", () => ({
 vi.mock("../../../platform/runtime", () => ({
   isElectron: () => true,
   nativeInvoke: fixture.invoke,
-  nativeListen: async (_event: string, listener: () => void) => {
+  nativeListen: async (event: string, listener: () => void) => {
+    if (event !== "menu-check-for-updates") return () => {};
     fixture.menuCheck = listener;
     return () => {
       fixture.menuCheck = undefined;
@@ -115,6 +116,7 @@ vi.mock("../local-setup-activity", async (original) => {
 vi.mock("../../../shared/ui/primitives/elements", () => ({
   showUpdateToast: fixture.showToast,
   dismissUpdateToast: fixture.dismissToast,
+  pressUpdateToast: vi.fn(),
   toast: {
     info: fixture.info,
     warning: fixture.warning,

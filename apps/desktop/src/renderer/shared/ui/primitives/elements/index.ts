@@ -46,6 +46,7 @@ export {
 export {
   showUpdateToast,
   dismissUpdateToast,
+  pressUpdateToast,
   UPDATE_TOAST_ID,
   type UpdateToastProps,
 } from "./update-toast";

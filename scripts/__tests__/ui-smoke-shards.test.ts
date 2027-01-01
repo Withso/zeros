@@ -76,6 +76,7 @@ const originalOrder = [
   "sidebar-add-workspaces",
   "bots",
   "chat-titles",
+  "update-notice",
   "composer-editor",
   "design-mode",
   "attachment-persistence",

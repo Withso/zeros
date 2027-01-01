@@ -113,3 +113,12 @@ export function dismissUpdateToast(): void {
   publishUpdateOverlay(false);
   sonnerToast.dismiss(UPDATE_TOAST_ID);
 }
+
+type Point = { x: number; y: number };
+
+/** Works the notice's button under a press the page itself never got: the click that brought Zeros to the front. */
+export function pressUpdateToast({ down, up }: { down: Point; up: Point }): void {
+  const at = ({ x, y }: Point) => document.elementFromPoint(x, y)?.closest<HTMLElement>(`[data-toast-id="${UPDATE_TOAST_ID}"] button`);
+  const button = at(down);
+  if (button && button === at(up)) button.click();
+}

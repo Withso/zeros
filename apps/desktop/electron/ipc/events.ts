@@ -17,6 +17,7 @@
 //   menu-app-command   { command } (Settings…, View panel toggles; renderer shell/menu-app-commands.ts)
 //   menu-help          { item: "shortcuts" | "feedback" } (Help menu)
 //   deep-link          string
+//   first-press        { down, up } (the click that brought the window to the front, which only the update notice acts on)
 //   local-navigation   string (validated Local chat/workspace, cloud workspace or Create link; navigation only)
 //   app-zoom-changed   number (window zoom factor from View or Settings)
 //   shortcut-pressed   { key, code, control, alt, shift, meta } (a press the window never sees: ⌘R, and any reload key while a shortcut row waits)

@@ -43,19 +43,33 @@ describe.skipIf(process.platform === "win32")("a closed app that still waits for
   });
 });
 
-it("starts the limit only once the app quits, after asking every session to save", () => {
-  const app = new EventEmitter(), order: string[] = [];
-  installExitBound(app as unknown as App, "/logs/main.log", logPath => { order.push(`limit ${logPath}`); });
-  const session = (name: string, gone = false) => ({
-    flushStorageData: () => { if (gone) throw new Error("gone"); order.push(`${name} storage`); },
-    cookies: { flushStore: async () => { order.push(`${name} cookies`); } },
+describe("the end of a quit app", () => {
+  const start = (updating = false) => {
+    const app = Object.assign(new EventEmitter(), { quit: () => { app.emit("will-quit", { preventDefault: () => order.push("held") }); } });
+    const order: string[] = [];
+    installExitBound(app as unknown as App, "/logs/main.log", {
+      updating: () => updating, bundle: null, bound: logPath => { order.push(`limit ${logPath}`); }, end: () => { order.push("end"); },
+    });
+    for (const name of ["window", "gone", "browser"]) app.emit("session-created", {
+      flushStorageData: () => { if (name === "gone") throw new Error("gone"); order.push(`${name} storage`); },
+      cookies: { flushStore: async () => { order.push(`${name} cookies`); } },
+    });
+    return { app, order };
+  };
+  const SAVED = ["window storage", "window cookies", "browser storage", "browser cookies"];
+
+  it.skipIf(process.platform === "win32")("saves every session while it is still held, then goes at once", async () => {
+    const { app, order } = start(), again = vi.spyOn(app, "quit");
+    app.quit();
+    await vi.waitFor(() => expect(again).toHaveBeenCalledTimes(2));
+    app.emit("quit");
+    expect(order).toEqual(["held", ...SAVED, "end"]);
   });
-  app.emit("session-created", session("window"));
-  app.emit("session-created", session("closed", true));
-  app.emit("session-created", session("browser"));
-  app.emit("before-quit");
-  app.emit("will-quit");
-  expect(order).toEqual([]);
-  app.emit("quit");
-  expect(order).toEqual(["window storage", "window cookies", "browser storage", "browser cookies", "limit /logs/main.log"]);
+
+  it("leaves an update to its installer and only limits the wait", () => {
+    const { app, order } = start(true);
+    app.quit();
+    app.emit("quit");
+    expect(order).toEqual([...SAVED, "limit /logs/main.log"]);
+  });
 });
