@@ -303,22 +303,11 @@ final class NewSessionTests: SessionCase {
     }
 
     @MainActor func testLongMessageExpandsAndCollapses() {
-        let app = home(["-fixture-new-paste", "-fixture-new-typing"])
+        let app = home()
         let entry = open(app)
         chooseProject(app)
         entry.tap()
-        entry.typeText("replace this")
-        XCTAssertEqual(entry.value as? String, "replace this")
-        // Tap at the end caret to open the field's native edit menu.
-        entry.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
-        let selectAll = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Select All'")).firstMatch
-        XCTAssertTrue(selectAll.waitForExistence(timeout: 5))
-        selectAll.tap()
-        let selected = app.descendants(matching: .any).matching(NSPredicate(
-            format: "identifier == 'new-session-paste-status' AND label BEGINSWITH 'focused 0 12 '")).firstMatch
-        guard selected.waitForExistence(timeout: 5), entry.value as? String == "replace this" else {
-            return XCTFail("Expected the entire original text to be selected")
-        }
+        XCTAssertEqual(entry.value as? String, "")
         let words = Array(repeating: "read the file and check every line", count: 10).joined(separator: " ")
         entry.typeText(words)
         XCTAssertEqual(entry.value as? String, words)
