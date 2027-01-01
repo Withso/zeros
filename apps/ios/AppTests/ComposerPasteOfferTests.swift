@@ -85,6 +85,38 @@ import Testing
         #expect(offer.isShown)
     }
 
+    @Test(arguments: [true, false])
+    func secondVisitOnlyOffersAPictureCopiedBeforeTheWaitingCard(_ copiedWhileAway: Bool) async {
+        let first = offer()
+        first.sentFromWorkspace()
+        await first.checkForReplacement().value
+
+        if copiedWhileAway { clipboard.copy(picture: true) }
+        let restored = offer()
+        await restored.enteringWaitingSession()?.value
+        if !copiedWhileAway { clipboard.copies += 1 }
+        await restored.look(afterSend: true).value
+        #expect(!restored.isShown)
+        await restored.checkForReplacement().value
+        await restored.look().value
+        #expect(restored.isShown == copiedWhileAway)
+        restored.close()
+        await restored.look().value
+        #expect(!restored.isShown)
+    }
+
+    @Test func anotherSendWhileWaitingClosesTheNewOffer() async {
+        let first = offer()
+        await first.look().value
+        clipboard.copy(picture: true)
+        let restored = offer()
+        await restored.enteringWaitingSession()?.value
+        restored.sentFromWorkspace()
+        await restored.look(afterSend: true).value
+        await restored.look().value
+        #expect(!restored.isShown)
+    }
+
     @Test func aSlowNewChatAppearanceCannotConsumeTheNextVisitsPicture() async {
         let offer = offer()
         await offer.look().value

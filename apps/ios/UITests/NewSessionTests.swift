@@ -955,6 +955,35 @@ extension NewSessionTests {
         expectSent("Wait for my check", in: app)
     }
 
+    @MainActor func testNewPictureBeforeReconnectingIsOfferedOnSecondVisit() {
+        let app = home(["-fixture-opening-reconnect"])
+        begin(app, words: "One")
+        let card = app.buttons["pending-card"]
+        XCTAssertTrue(card.wait(for: \.label, toEqual: "One, Waiting for connection", timeout: 5))
+        app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
+        let start = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'starting-'")).firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        app.terminate()
+        // Put a new picture on the clipboard before reopening the waiting session.
+        app.launchArguments.append("-fixture-new-paste")
+        app.launchForTest()
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        start.tap()
+        XCTAssertTrue(card.wait(for: \.label, toEqual: "One, Waiting for connection", timeout: 5))
+        app.buttons["opening-event"].tap()
+        expectSent("One", in: app)
+        let paste = app.descendants(matching: .any)["Paste"].firstMatch
+        XCTAssertTrue(app.buttons["composer-field"].waitForExistence(timeout: 5))
+        XCTAssertFalse(paste.exists)
+        app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
+        let row = app.buttons["workspace-99999999-aaaa-4999-8999-000000000001"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        expectSent("One", in: app)
+        XCTAssertTrue(paste.waitForExistence(timeout: 10))
+        XCTAssertTrue(paste.isHittable)
+    }
+
     @MainActor func testOfflineStartsAndOrderedFollowUpsSurviveRelaunch() {
         let app = home(["-fixture-opening-reconnect", "-fixture-new-paste"])
         begin(app, words: "One")

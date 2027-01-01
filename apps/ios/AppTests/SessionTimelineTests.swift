@@ -51,7 +51,10 @@ struct SessionTimelineTests {
         await scope.workspaces.openWorkspace(workspace)
         let key = try #require(scope.workspaces.startSession(in: workspace, fresh: true))
         let store = try #require(scope.chats.store(for: key))
-        try await store.sender.send("Check the examples", options: SendOptions(agent: .codex, model: "gpt-5.5"))
+        let notice = StartNotice(chatID: key.chatID, unreadable: 2)
+        try await store.saveStart(notice)
+        let options = SendOptions(agent: .codex, model: "gpt-5.5")
+        try await store.sender.send("Check the examples", options: options)
         await store.sender.posting?.value
         await store.summaryLookup?.value
 
@@ -59,6 +62,7 @@ struct SessionTimelineTests {
         let id = try #require(store.sender.queue.delivered?.id)
         #expect(model.isListed && store.transcript.value == nil)
         #expect(SessionOutgoing.messages(model).map(\.id) == [id])
+        #expect(model.startNoticeLine(for: id) == notice.line)
         #expect(SessionTimelineState.current(model) == .chat)
 
         await WorkspaceReads().open(.chat(key), in: scope, live: false)
@@ -68,6 +72,15 @@ struct SessionTimelineTests {
         #expect(SessionTimelineState.current(model) == .chat)
         #expect(model.chat.page?.items.map(\.id) == [id])
         #expect(SessionOutgoing.messages(model).isEmpty)
+        #expect(model.startNoticeLine(for: id) == notice.line)
+
+        await store.sender.receiptsChanged()
+        try await store.sender.send("Check the build", options: options)
+        await store.sender.posting?.value
+        let later = try #require(store.sender.queue.delivered?.id)
+        #expect(later != id)
+        #expect(model.startNoticeLine(for: later) == nil)
+        #expect(model.startNoticeLine(for: id) == notice.line)
     }
 
     @Test func aDeletedChatIsGoneWithItsCopy() {
