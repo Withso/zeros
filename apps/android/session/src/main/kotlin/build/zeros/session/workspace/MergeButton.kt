@@ -256,7 +256,8 @@ internal class MergeQuestion private constructor(
                             val choice = listOf(asks.title, asks.method.name, asks.isNamed)
                             val commits = listOf(number, head, baseBranch, base)
                             val saved = choice + commits + listOf(connection, contextRevision, headBranch, repositoryId)
-                            if (saved.filterIsInstance<String>().sumOf { it.length } <= MAX_SAVED_CHARS) saved else emptyList()
+                            val characters = saved.sumOf { (it as? String)?.length ?: 0 }
+                            if (characters <= MAX_SAVED_CHARS) saved else emptyList()
                         }
                     }
                 },
