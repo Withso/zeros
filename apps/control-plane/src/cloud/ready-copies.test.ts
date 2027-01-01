@@ -1,9 +1,10 @@
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { READY_COPY_SECRET_PATHS, READY_COPY_SECRET_SEARCH_COMMAND, readyCopyDiskLines, readyCopySecretLocation } from "./ready-copies.js";
+import { REPOSITORY_SETUP_MAX_BYTES } from "@zeros/protocol/cloud-v2-relay";
+import { READY_COPY_SECRET_PATHS, READY_COPY_SECRET_SEARCH_COMMAND, readyCopyDiskLines, readyCopySecretLocation, readyCopySetupScriptCommand } from "./ready-copies.js";
 
 const value = "npm_fixture_secret_d1a0";
 
@@ -65,5 +66,54 @@ describe("the disk a build's second start must find again", () => {
 
   it("proves nothing when a place could not be read", () => {
     expect(read(mark, false)).not.toMatch(/^zeros-disk [0-9a-f-]{36} [0-9a-f]{64} [0-9a-f]{64}$/m);
+  });
+});
+
+describe("a repository's setup script file in a build", () => {
+  let root = "", checkout = "";
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", ...args], { cwd: checkout, encoding: "utf8" }).trim();
+  const commit = (path: string, content: string | Buffer) => {
+    mkdirSync(join(checkout, path, ".."), { recursive: true }); writeFileSync(join(checkout, path), content);
+    git("add", "-A"); git("commit", "-qm", "Change"); return git("rev-parse", "HEAD");
+  };
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "ready-copy-script-")); checkout = join(root, "it's an app"); mkdirSync(checkout); mkdirSync(join(root, "tmp")); mkdirSync(join(root, "home"));
+    git("init", "-q");
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+  /** The command as the machine's shell runs it, its standard input as execLong gives it. */
+  const run = (path: string, at: string, secrets?: Record<string, string>) => {
+    const input = secrets && Object.entries(secrets).map(([name, secret]) => `${name}=${Buffer.from(secret).toString("base64")}\n`).join("");
+    const { status, stdout } = spawnSync("bash", ["-c", readyCopySetupScriptCommand(checkout, path, at, !!secrets)],
+      { encoding: "utf8", input: input ?? "", env: { PATH: process.env.PATH, HOME: join(root, "home"), TMPDIR: join(root, "tmp") } });
+    return { status, stdout };
+  };
+
+  it("runs the committed file in the checkout, as a workspace does, with the build's secrets and no input", () => {
+    const path = "scripts/set up's.sh";
+    const at = commit(path, 'echo "$PWD|$0|$TOKEN|$(cat)|$(compgen -v zeros)$(compgen -A function zeros)"\nexit 7\n');
+    writeFileSync(join(checkout, path), "echo changed\n");
+    expect(run(path, at, { TOKEN: "two words" })).toEqual({ status: 7, stdout: `${checkout}|${checkout}/${path}|two words||\n` });
+    expect(run(path, at)).toMatchObject({ status: 7, stdout: `${checkout}|${checkout}/${path}|||\n` });
+    expect(readdirSync(join(root, "tmp"))).toEqual([]);
+  });
+
+  it("takes a file as large as a workspace takes, and no larger", () => {
+    const sized = (bytes: number) => commit("setup.sh", `echo ran\n${"#".repeat(bytes - 9)}`);
+    expect(run("setup.sh", sized(REPOSITORY_SETUP_MAX_BYTES))).toEqual({ status: 0, stdout: "ran\n" });
+    expect(run("setup.sh", sized(REPOSITORY_SETUP_MAX_BYTES + 1))).toMatchObject({ status: 1 });
+  });
+
+  it.each<[string, () => string]>([
+    ["is missing", () => commit("other.sh", "echo ran\n")],
+    ["is a link", () => { symlinkSync("real.sh", join(checkout, "setup.sh")); return commit("real.sh", "echo ran\n"); }],
+    ["is a folder", () => commit("setup.sh/real.sh", "echo ran\n")],
+    ["is empty", () => commit("setup.sh", "")],
+    ["has a zero byte", () => commit("setup.sh", "echo ran\n\0")],
+    ["is no UTF-8", () => commit("setup.sh", Buffer.from([...Buffer.from("echo ran\n"), 0xff]))],
+  ])("runs nothing and says so when the file %s", (_name, make) => {
+    const at = make();
+    expect(run("setup.sh", at, { TOKEN: "synthetic" })).toEqual({ status: 1, stdout: "The setup script setup.sh is not a text file of at most 64 KB in the repository.\n" });
+    expect(readdirSync(join(root, "tmp"))).toEqual([]);
   });
 });

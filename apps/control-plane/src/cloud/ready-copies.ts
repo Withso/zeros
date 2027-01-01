@@ -33,6 +33,7 @@ import { cloudV2BoatSnapshotName, cloudV2SandboxName, type CloudV2ResourceOwner 
 import type { CloudSourceTarget } from "./source-authority.js";
 import type { ReadyCopySecrets } from "./ready-copy-secrets.js";
 import type { CloudProjectLevel } from "./projects.js";
+import { REPOSITORY_SETUP_MAX_BYTES } from "./repository-setup-contract.js";
 
 const DAY_MS = 24 * 60 * 60_000;
 /** A ready copy is rebuilt after this, so Boat never deletes its stopped disk (14 days after its stop). */
@@ -148,7 +149,8 @@ export type ReadyCopyBase = { buildId: string; snapshot: string;
 export type ReadyCopyProject = {
   id: string; organizationId: string; name: string; level: CloudProjectLevel; ownerUserId: string | null; createdBy: string | null;
   buildable: boolean;
-  repositories: { repository: string; repositoryId: string; connectionId: string | null; defaultBranch: string | null; setup: string | null; fetchSubmodules: boolean }[];
+  repositories: { repository: string; repositoryId: string; connectionId: string | null; defaultBranch: string | null; setup: string | null;
+    setupScript: string | null; fetchSubmodules: boolean }[];
 };
 
 /** A failed build's machine with everything its setup left, its checkouts and what its disk must read (readyCopyDiskLines). */
@@ -278,11 +280,12 @@ export class CloudV2ReadyCopies {
          FROM cloud_projects p JOIN organizations o ON o.id=p.org_id AND ${ORGANIZATION_AVAILABLE} WHERE p.id=$1`, [projectId])).rows[0];
       if (!row) return null;
       const repositories = (await tx.query<{ repository: string; repository_id: string; connection: string | null; default_branch: string | null; setup: string | null;
-        fetch_submodules: boolean }>(
-        "SELECT repository, repository_id, connection, default_branch, setup, fetch_submodules FROM cloud_project_repositories WHERE project_id=$1 ORDER BY position", [projectId])).rows;
+        setup_script: string | null; fetch_submodules: boolean }>(
+        "SELECT repository, repository_id, connection, default_branch, setup, setup_script, fetch_submodules FROM cloud_project_repositories WHERE project_id=$1 ORDER BY position", [projectId])).rows;
       return { id: row.id, organizationId: row.org_id, name: row.name, level: row.level, ownerUserId: row.owner_user_id, createdBy: row.created_by,
         buildable: row.buildable, repositories: repositories.map(entry => ({ repository: entry.repository, repositoryId: entry.repository_id,
-          connectionId: entry.connection, defaultBranch: entry.default_branch, setup: entry.setup, fetchSubmodules: entry.fetch_submodules })) };
+          connectionId: entry.connection, defaultBranch: entry.default_branch, setup: entry.setup, setupScript: entry.setup_script,
+          fetchSubmodules: entry.fetch_submodules })) };
     });
   }
 
@@ -690,8 +693,9 @@ export class CloudV2ReadyCopies {
     const secrets = (await this.tx(tx => tx.query<{ updated_at: Date }>(
       "SELECT updated_at FROM cloud_v2_ready_copy_secrets WHERE org_id=$1 AND project_id=$2", [organizationId, projectId]))).rows[0];
     return createHash("sha256").update(JSON.stringify(["project", base.buildId, project.level, project.ownerUserId,
-      // Fetching submodules joins only when on, so every existing copy's inputs stay as they were.
-      project.repositories.map(entry => [entry.repositoryId, entry.defaultBranch, entry.setup, ...(entry.fetchSubmodules ? [true] : [])]),
+      // Fetching submodules and a script the build runs join only when set, so every other copy's inputs stay as they were.
+      project.repositories.map(entry => [entry.repositoryId, entry.defaultBranch, entry.setup, ...(entry.fetchSubmodules ? [true] : []),
+        ...(!entry.setup && entry.setupScript ? [entry.setupScript] : [])]),
       secrets?.updated_at.toISOString() ?? null])).digest("hex");
   }
 
@@ -854,15 +858,32 @@ export function redactSecrets(output: string, values: readonly string[]): string
  * input at all. Values never reach argv, the environment of anything but
  * this one command, or a file the command did not write itself. */
 export function readyCopySetupCommand(dir: string, setup: string, withSecrets: boolean): string {
+  return `${asZeros([`cd ${shellQuote(dir)}`, ...(withSecrets ? SETUP_SECRET_LINES : []), setup])} 2>&1`;
+}
+const SETUP_SECRET_LINES = [
+  'while IFS= read -r zeros_secret; do [ -n "$zeros_secret" ] || continue; export "${zeros_secret%%=*}=$(printf %s "${zeros_secret#*=}" | base64 -d)"; done',
+  "unset zeros_secret",
+  "exec </dev/null",
+];
+/** The same for a setup script file, admitted and run as a workspace's machine does it (the worker's repository-setup.ts):
+ * the file of the cloned commit, whatever an earlier setup made of it, at most 64 KB of text and no link. */
+export function readyCopySetupScriptCommand(dir: string, path: string, commit: string, withSecrets: boolean): string {
+  const file = shellQuote(`${commit}:${path}`);
   return `${asZeros([
     `cd ${shellQuote(dir)}`,
-    ...(withSecrets ? [
-      'while IFS= read -r zeros_secret; do [ -n "$zeros_secret" ] || continue; export "${zeros_secret%%=*}=$(printf %s "${zeros_secret#*=}" | base64 -d)"; done',
-      "unset zeros_secret",
-      "exec </dev/null",
-    ] : []),
-    setup,
-  ])} 2>&1`;
+    "zeros_script=$(mktemp) || exit 1",
+    "if ! (",
+    "  export GIT_NO_LAZY_FETCH=1",
+    '  read_git() { git --no-replace-objects --literal-pathspecs -c core.fsmonitor=false "$@" 2>/dev/null; }',
+    `  case "$(read_git ls-tree ${commit} -- ${shellQuote(path)})" in "100644 blob "*|"100755 blob "*) ;; *) exit 1 ;; esac`,
+    `  size=$(read_git cat-file -s ${file}) && [ "$size" -ge 1 ] && [ "$size" -le ${REPOSITORY_SETUP_MAX_BYTES} ] &&`,
+    `    read_git cat-file blob ${file} >"$zeros_script" && iconv -f UTF-8 -t UTF-8 "$zeros_script" >/dev/null 2>&1 &&`,
+    `    [ "$(tr -d '\\000' <"$zeros_script" | wc -c)" -eq "$size" ]`,
+    `); then rm -f "$zeros_script"; printf '%s\\n' ${shellQuote(`The setup script ${path} is not a text file of at most 64 KB in the repository.`)}; exit 1; fi`,
+    'exec 3<"$zeros_script"; rm -f "$zeros_script"; unset zeros_script',
+    ...(withSecrets ? SETUP_SECRET_LINES : []),
+    "source /dev/fd/3",
+  ])} ${shellQuote(`${dir}/${path}`)} 2>&1`;
 }
 /** Before stop: nothing of a build's input stays on the disk workspaces fork. */
 /** The ignored-file baseline reads at most the files a backup would (checkpoint.ts bounds them); nobody waits on a build. */
@@ -1272,21 +1293,24 @@ export class CloudV2ReadyCopyBuilder {
         at.step = "submodules"; at.repository = entry.repository;
         result[index]!.submodules = await this.fetchSubmodules(machineId, job, project, { ...entry, commit: result[index]!.commit! }, homePath(layout[index]!), tokens[index]!);
       }
-    // Then each repository's setup in its own folder, in position order, with the project's build secrets.
+    // Then each repository's setup (its command, else its script file) in its own folder, in position order, with the project's build secrets.
     let values: string[] = [];
     // A copy of an unmarked build holds what that one installed, so it has no mark either.
     let realDisk = !job.builtFromBase?.startsWith("copy:") || (await copies.get(job.builtFromBase.slice("copy:".length)))?.realDisk === true;
-    if (project.repositories.some((entry, index) => entry.setup && result[index]!.commit)) {
+    if (project.repositories.some((entry, index) => (entry.setup || entry.setupScript) && result[index]!.commit)) {
       at.step = "setup";
       realDisk = await homeOnRealDisk(compute, machineId, `copy=${job.id.slice(0, 8)}`, this.deps.logger) && realDisk;
       const secrets = await this.deps.secrets?.(job.organizationId, job.projectId) ?? {};
       const names = Object.keys(secrets);
       const input = names.length ? names.map(name => `${name}=${Buffer.from(secrets[name]!, "utf8").toString("base64")}`).join("\n") + "\n" : undefined;
       for (const [index, entry] of project.repositories.entries()) {
-        if (!entry.setup || !result[index]!.commit) continue;
+        const commit = result[index]!.commit, dir = homePath(layout[index]!);
+        if (!commit) continue;
+        const command = entry.setup ? readyCopySetupCommand(dir, entry.setup, input !== undefined)
+          : entry.setupScript ? readyCopySetupScriptCommand(dir, entry.setupScript, commit, input !== undefined) : null;
+        if (!command) continue;
         at.repository = entry.repository;
-        const dir = homePath(layout[index]!);
-        const setup = await compute.execLong(machineId, readyCopySetupCommand(dir, entry.setup, input !== undefined), 3600, input);
+        const setup = await compute.execLong(machineId, command, 3600, input);
         // Only a failed setup keeps its output: the last part, every build secret redacted.
         if (setup.exitCode !== 0 || setup.timedOut)
           throw Object.assign(failure("ready_copy_setup_failed"), { output: redactSecrets(setup.stdout, Object.values(secrets)) });

@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+export const REPOSITORY_SETUP_MAX_BYTES = 64 * 1024;
 const PRIVATE_SEGMENTS = new Set([".git", ".zeros", ".context", ".context-graph", ".appdata", ".conductor", ".claude", ".codex", ".cursor", ".ssh"]);
 
 export function isRepositorySetupPath(value: string): boolean {

@@ -1718,6 +1718,48 @@ d("cloud v2 ready copies", () => {
     expect(await row(1, both)).toMatchObject({ state: "ready" });
   });
 
+  it("runs a repository's setup script file where it has no command, and builds again only for a project with such a file", async () => {
+    const repositories = [{ repository: "withso/api", setup: "make api" }, { repository: "withso/web", setup: null }];
+    const plain = await project(repositories, { name: "plain" }), script = await project(repositories, { name: "script" }), both = await project(repositories, { name: "both" });
+    await liveBase();
+    await pool.query("DELETE FROM cloud_v2_ready_copies WHERE project_id=$1", [zeros]);
+    for (let count = 0; count < 3; count++) await copyBuilder().tick();
+    // What these projects were built from before a build knew of script files.
+    const before = (setups: (string | null)[]) => createHash("sha256").update(JSON.stringify(["project", liveBuild, "organization", null,
+      repositories.map((entry, index) => [repositoryId(entry.repository), null, setups[index]]), null])).digest("hex");
+    const liveBuild = (await copies.base(org))!.buildId;
+    for (const id of [plain, script, both]) expect(await row(1, id)).toMatchObject({ state: "ready", inputs: before(["make api", null]) });
+    await pool.query("UPDATE cloud_project_repositories SET setup_script='scripts/web.sh' WHERE project_id=$1 AND position=1", [script]);
+    await pool.query("UPDATE cloud_project_repositories SET setup_script='scripts/api.sh' WHERE project_id=$1 AND position=0", [both]);
+    for (const id of [plain, both]) {
+      await copyBuilder().reconcile(org, id, "setup_changed");
+      expect(await copies.inputs(org, id)).toBe(before(["make api", null]));
+      expect(await copies.list(org, id)).toHaveLength(1);
+    }
+    boat.script = (_machine, command) => command.includes("scripts/web.sh") ? { exitCode: 2, stdout: "web failed", timedOut: false } : undefined;
+    await copyBuilder().reconcile(org, script, "setup_changed");
+    await copyBuilder().tick();
+    expect(await row(2, script)).toMatchObject({ state: "failed", failureReason: "ready_copy_setup_failed", failureRepository: "withso/web", failureStep: "setup", setupOutput: "web failed" });
+    boat.script = null;
+    await copyBuilder().buildNow(org, script, admin);
+    await copyBuilder().tick();
+    const copy = await row(3, script), own = boat.commands.filter(command => command.machineId === copy.machineId).map(command => command.command);
+    expect(copy).toMatchObject({ state: "ready" });
+    const at = (needle: string) => own.findIndex(command => command.includes(needle));
+    expect(at("make api")).toBeGreaterThan(-1);
+    expect(at("make api")).toBeLessThan(at("scripts/web.sh"));
+    expect(own[at("scripts/web.sh")]).toContain("/home/user/script/web");
+    expect(own[at("scripts/web.sh")]).toContain("c".repeat(40));
+    // With both, the command is what a build runs, as the project page says.
+    await pool.query("UPDATE cloud_v2_ready_copies SET created_at=created_at - interval '1 hour' WHERE trigger='manual'");
+    await copyBuilder().buildNow(org, both, admin);
+    await copyBuilder().tick();
+    const second = await row(2, both), theirs = boat.commands.filter(command => command.machineId === second.machineId).map(command => command.command);
+    expect(second).toMatchObject({ state: "ready" });
+    expect(theirs.some(command => command.includes("make api"))).toBe(true);
+    expect(theirs.some(command => command.includes("scripts/api.sh"))).toBe(false);
+  });
+
   it("backs a failing copy off from 1 hour doubling to a day, stops after the limit, and starts over when something changes", async () => {
     await liveBase();
     boat.script = (_machine, command) => command.includes("pnpm install") ? { exitCode: 1, stdout: "", timedOut: false } : undefined;
