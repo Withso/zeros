@@ -64,12 +64,9 @@ internal fun AskedAttachments(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 for (picture in sent) {
-                    SentPicture(
-                        picture,
-                        pictures,
-                        isAlone,
-                        modifier.opensMenu(onMenu),
-                    ) { onOpen(picture) }
+                    ChatAction {
+                        SentPicture(picture, pictures, isAlone, modifier.opensMenu(onMenu)) { onOpen(picture) }
+                    }
                 }
             }
         }
@@ -90,7 +87,9 @@ internal fun AskedAttachments(
                     horizontalArrangement = Arrangement.spacedBy(gap, Alignment.End),
                     verticalArrangement = Arrangement.spacedBy(gap),
                 ) {
-                    for (file in files) SentFile(file, modifier.width(width).opensMenu(onMenu)) { onOpen(file) }
+                    for (file in files) {
+                        ChatAction { SentFile(file, modifier.width(width).opensMenu(onMenu)) { onOpen(file) } }
+                    }
                 }
             }
         }

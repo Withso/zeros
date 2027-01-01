@@ -196,6 +196,7 @@ class ConnectionFlowTest : AboveFlow() {
         app.waitUntil { chat.state == LiveState.Working }
         send("Waiting")
         app.closeKeyboard()
+        press("1 queued")
         press("More for this message")
         press("Edit")
         waitFor(hasText("Editing queued message"))

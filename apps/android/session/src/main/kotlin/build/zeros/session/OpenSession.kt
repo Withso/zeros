@@ -11,7 +11,6 @@ import build.zeros.core.WorkspaceState
 import build.zeros.core.above.ChatDesk
 import build.zeros.core.above.DeskEvent
 import build.zeros.core.above.DeskState
-import build.zeros.core.asks.Delivery
 import build.zeros.core.asks.Plan
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.composer.AgentChoice
@@ -129,7 +128,7 @@ internal class OpenSession(
     var cards: SessionCards? = null
 
     /** What the person has half done in the cards above the field. */
-    val above: AboveState = AboveState(desk::written) { giveBack(Draft(Words(it))) }
+    val above: AboveState = AboveState(desk::written, desk::picks, desk::remember)
 
     private val stop: Flow<StopLook?> =
         combine(desk.state, home.workspace(workspaceId)) { desk, workspace ->
@@ -145,18 +144,22 @@ internal class OpenSession(
             compacting,
             stop,
             desk.state.flatMapLatest { desk ->
-                above
-                    .asksForWords(
-                        desk.asks.waiting
-                            .firstOrNull()
-                            ?.takeIf { it.mayAnswer },
-                    ).map {
-                        it to
-                            desk.send.isFull
-                    }
+                val front =
+                    desk.asks.waiting
+                        .firstOrNull()
+                        ?.takeIf { it.mayAnswer }
+                above.asksForWords(front).map { takesWords ->
+                    val hint =
+                        when {
+                            !takesWords -> null
+                            front?.ask is Plan -> ComposerHint.Plan
+                            else -> ComposerHint.Answer
+                        }
+                    hint to desk.send.isFull
+                }
             },
-        ) { state, commands, compact, stop, (asksForWords, isFull) ->
-            news(state.room(chat.chatId), commands, compact, stop, asksForWords, isFull)
+        ) { state, commands, compact, stop, (hint, isFull) ->
+            news(state.room(chat.chatId), commands, compact, stop, hint, isFull)
         }.stateIn(
             scope,
             SharingStarted.WhileSubscribed(),
@@ -165,7 +168,7 @@ internal class OpenSession(
                 emptyList(),
                 compacting.value,
                 stop(desk.state.value, isMaking = false),
-                asksForWords = false,
+                hint = null,
                 isFull = desk.state.value.send.isFull,
             ),
         )
@@ -175,13 +178,13 @@ internal class OpenSession(
         commands: List<SlashCommand>,
         compact: CompactLook,
         stop: StopLook?,
-        asksForWords: Boolean,
+        hint: ComposerHint?,
         isFull: Boolean,
     ) = SessionNews(
         title = room?.title.orEmpty(),
         hint =
             when {
-                asksForWords -> ComposerHint.Answer
+                hint != null -> hint
                 room?.isNew == true -> ComposerHint.NewChat
                 else -> ComposerHint.FollowUp
             },
@@ -197,7 +200,7 @@ internal class OpenSession(
         commands = commands,
         compact = compact.takeIf { room?.agentId != null && !room.isNew },
         // An answer doesn't wait with the messages.
-        isFull = isFull && !asksForWords,
+        isFull = isFull && hint == null,
     )
 
     private fun stop(
@@ -233,13 +236,14 @@ internal class OpenSession(
                 .speedSoFar(room?.recordedSpeed, room?.recordedAt)
         }
 
-    override val asked: String? get() = above.seen
+    override val asked: String? get() = above.seen?.ask?.id
 
     override fun delivery(
         choice: AgentChoice?,
         asked: String?,
         unavailable: Boolean,
     ): suspend (Draft, String?) -> Boolean {
+        val expected = above.answerAtTap(asked)
         val stopNumber = desk.sender.state.value.stopNumber
         val reopen =
             rooms.state.value
@@ -251,14 +255,13 @@ internal class OpenSession(
             val accepted =
                 unlessLeft(false) {
                     val content = message.message(checkoutPath())
-                    val front =
-                        desk.state.value.asks.waiting
-                            .firstOrNull()
-                            ?.takeIf { it.mayAnswer && it.ask.id == asked && it.delivery !is Delivery.Answering }
                     val answer = content.answer
-                    if (front != null && answer != null &&
-                        above.take(answer, front) { desk.answer(front.ask.id, it) }
-                    ) {
+                    if (expected != null && answer != null) {
+                        val front =
+                            desk.state.value.asks.waiting
+                                .firstOrNull() ?: return@unlessLeft false
+                        val taken = expected.take(answer, front) { desk.answer(front.ask.id, it, front) }
+                        if (!taken) return@unlessLeft false
                         answered = true
                         composers.letGo(message)
                         return@unlessLeft true
@@ -357,6 +360,7 @@ internal class OpenSession(
                 reopen = reopen,
             )
         if (result is SendResult.Saved || result == SendResult.Empty) {
+            if (result is SendResult.Saved && replaces == null) above.sent = result.id
             above.isNotSaved = false
             return true
         }
@@ -401,7 +405,7 @@ internal class OpenSession(
     }
 
     /** The person goes to another organization, and no card shows any more that an answer didn't arrive. */
-    fun end(): Unit = desk.unconfirmed.forEach { giveBack(Draft(Words(it))) }
+    fun end(): Unit = desk.takeUnconfirmed().forEach { giveBack(Draft(Words(it))) }
 
     /** What couldn't go stands in the field again, before what was written since. */
     fun giveBack(message: Draft) {

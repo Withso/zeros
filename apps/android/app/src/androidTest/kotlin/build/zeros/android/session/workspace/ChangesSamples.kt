@@ -1,19 +1,12 @@
 package build.zeros.android.session.workspace
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -23,7 +16,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -49,7 +41,6 @@ import build.zeros.core.link.LinkState
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosIconButton
 import build.zeros.design.ZerosType
-import build.zeros.session.R
 import build.zeros.session.workspace.ChangesActions
 import build.zeros.session.workspace.ChangesPages
 import build.zeros.session.workspace.ChangesPlace
@@ -107,54 +98,6 @@ internal object ChangesSamples {
                     lines(105, "  }"),
             columns = 46,
         )
-
-    /** Stand-ins for the messages of a turn, with [content] at its end. */
-    @Composable
-    fun Turn(
-        modifier: Modifier = Modifier,
-        content: @Composable () -> Unit,
-    ) {
-        Column(modifier, Arrangement.spacedBy(14.dp)) {
-            Text(
-                "use run stream for the working rows, and match the desktop easing",
-                Modifier
-                    .padding(start = 48.dp)
-                    .background(ZerosColors.bg2, RoundedCornerShape(18.dp))
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
-                ZerosColors.fg1,
-                style = ZerosType.body,
-            )
-            Row(Modifier.height(32.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
-                Text("Edited 5 files, ran 4 commands", color = ZerosColors.fg2, style = ZerosType.text)
-                Icon(painterResource(R.drawable.ic_workspace_unfold), null, Modifier.size(15.dp), ZerosColors.fg3)
-            }
-            Text(
-                "Done. Working rows now use the run stream, with the easing of the desktop.",
-                color = ZerosColors.fg1,
-                style = ZerosType.body,
-            )
-            Column(Modifier.padding(start = 4.dp), Arrangement.spacedBy(4.dp)) {
-                for (point in listOf(
-                    "All 51 tests pass",
-                    "The design gallery is up to date",
-                    "The snapshots are made again",
-                )) {
-                    Row {
-                        Text("•", Modifier.width(18.dp), ZerosColors.fg1, style = ZerosType.body)
-                        Text(point, color = ZerosColors.fg1, style = ZerosType.body)
-                    }
-                }
-            }
-            content()
-            Row(Modifier.offset((-13).dp, (-8).dp)) {
-                for (icon in listOf(R.drawable.ic_workspace_copy, R.drawable.ic_workspace_share)) {
-                    Box(Modifier.size(44.dp, 48.dp), Alignment.Center) {
-                        Icon(painterResource(icon), null, Modifier.size(17.dp), ZerosColors.fg3)
-                    }
-                }
-            }
-        }
-    }
 
     /** A stand-in for the page that the chat has for a file, with [content] below its bar. */
     @Composable

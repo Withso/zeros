@@ -44,8 +44,8 @@ class AnsweredCardTest {
     @Test
     fun questionsAndAnswers() {
         show(Outcome.Yes, LOADER, MOTION)
-        compose.onNode(hasText("Which loader should a working row show?") and hasText("Run stream")).assertIsDisplayed()
-        compose.onNode(hasText("What about people who turned off motion?") and hasText("The mark rests")).assertExists()
+        compose.onNode(!hasText(LOADER.question) and hasText("Run stream")).assertIsDisplayed()
+        compose.onNode(!hasText(MOTION.question) and hasText("The mark rests")).assertExists()
         stage.buttons().assertCountEquals(0)
         stage.screenshot("session-067-cards")
     }
@@ -54,10 +54,8 @@ class AnsweredCardTest {
     fun whatIsNotShown() {
         val key = Questions.Item("Key for the upload", null, isSecret = true)
         show(Outcome.Yes, key, Questions.Item("Due date", null, false), Questions.Item("Title", "", false))
-        compose.onNode(hasText("Key for the upload") and hasText("Value sent")).assertIsDisplayed()
-        for (field in listOf("Due date", "Title")) {
-            compose.onNode(hasText(field) and hasText("No answer")).assertIsDisplayed()
-        }
+        compose.onNode(!hasText("Key for the upload") and hasText("Answered")).assertIsDisplayed()
+        compose.onAllNodes(hasText("No answer")).assertCountEquals(2)
         stage.screenshot("session-067-secret")
     }
 
@@ -72,7 +70,10 @@ class AnsweredCardTest {
             )
         for ((outcome, word) in words) {
             show(outcome, LOADER.copy(answer = null), MOTION.copy(answer = null))
-            compose.onNode(hasText(LOADER.question) and hasText(MOTION.question) and hasText(word)).assertIsDisplayed()
+            compose
+                .onNode(
+                    !hasText(LOADER.question) and !hasText(MOTION.question) and hasText(word),
+                ).assertIsDisplayed()
         }
         stage.screenshot("session-067-stopped")
         show(Outcome.Dismissed)
@@ -89,6 +90,8 @@ class AnsweredCardTest {
         compose.onNodeWithText(words).assertIsDisplayed()
         compose.onNodeWithText("The mark rests").assertIsDisplayed()
         stage.screenshot("session-067-large")
+        show(Outcome.Yes, LOADER.copy(answer = HUGE_WORD))
+        compose.assertHugeWordIsBroken()
     }
 
     private companion object {

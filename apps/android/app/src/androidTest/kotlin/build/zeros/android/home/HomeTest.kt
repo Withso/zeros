@@ -377,7 +377,7 @@ class HomeTest {
         press(VIEW)
         tap("Sort")
         compose.onNodeWithText("Last updated").assertIsSelected()
-        compose.onNodeWithText("Reset").assertIsNotEnabled()
+        gone("Reset")
         tap("Name")
         compose.onNodeWithText("Name").assertIsSelected()
         tap("Z to A")

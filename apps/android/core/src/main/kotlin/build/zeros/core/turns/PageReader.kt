@@ -63,13 +63,13 @@ internal class PageReader {
         )
     }
 
-    /** What changed after the answer stands below its end. */
+    /** The last group of steps opens the files of this turn. */
     private fun Feed.withEnd(
         turn: Turn,
         isOver: Boolean,
         stopped: Stopped?,
     ): List<ChatItem> {
-        val hasChanges = isOver && turn.hasChanges
+        val hasChanges = isOver && turn.hasChanges && turn.summary?.status != "running"
         val ends = mutableListOf<ChatItem>()
         if (answer.isNotEmpty() || hasChanges) {
             val last = items.lastOrNull { it is Said && it.isAnswer }?.id ?: turn.id
@@ -79,7 +79,20 @@ internal class PageReader {
         if (ends.isEmpty()) return items
         // "Chat finished" began the turn.
         val place = items.indexOfLast { it !is Turning || it.what == Turning.Change.ChatFinished } + 1
-        return items.take(place) + ends + items.drop(place)
+        val result = (items.take(place) + ends + items.drop(place)).toMutableList()
+        val id = turn.id
+        if (hasChanges && id != null) {
+            // The same group may be open while older history brings its first steps.
+            val key = "files-$id"
+            val last = items.indexOfLast { it is Group }
+            if (last >= 0) {
+                result[last] = (items[last] as Group).copy(id = key, changedTurn = id)
+            } else {
+                val before = items.indexOfFirst { it is Said && it.isAnswer }.takeIf { it >= 0 } ?: place
+                result.add(before, Group(key, emptyList(), emptyList(), changedTurn = id))
+            }
+        }
+        return result
     }
 
     private fun Turn.stoppedBy(state: LiveState): Stopped? =

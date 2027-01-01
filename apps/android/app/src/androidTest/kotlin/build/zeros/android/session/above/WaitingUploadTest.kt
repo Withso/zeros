@@ -32,6 +32,7 @@ import build.zeros.core.composer.add
 import build.zeros.core.home.AccountPlace
 import build.zeros.core.live.LiveState
 import build.zeros.core.send.needsDelivery
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -703,11 +704,100 @@ class WaitingUploadTest : AboveFlow() {
         checkDraft(chat.id)
     }
 
-    private fun checkDraft(id: String) {
+    @Test
+    fun aReplacementCannotTurnAnUploadingAnswerIntoAMessage() {
+        open()
+        play("question")
+        waitFor(hasText("Send answer"))
+        compose.mainClock.advanceTimeBy(600)
+        val finish = upload()
+        compose.runOnIdle { app.cloud.answerElsewhere(chat) }
+        waitUntilGone(hasText("Send answer"))
+        play("plan")
+        waitFor(hasText("Reject"))
+        compose.mainClock.advanceTimeBy(600)
+        finish()
+        checkDraft(chat.id)
+        assertTrue(
+            home
+                .desk(workspace.id, chat.id)
+                .sender.state.value.rows
+                .isEmpty(),
+        )
+        assertTrue(texts.isEmpty())
+        assertTrue(app.cloud.frames.none { it.text("type") == "AGENT_PERMISSION_RESPONSE" })
+    }
+
+    @Test
+    fun anAnswerBehindAnOlderSaveReturnsWithItsFileAndLaterWords() = heldFile(ended = true)
+
+    @Test
+    fun anAnswerBehindAnOlderSaveReachesTheQuestionUnderTheMenu() = heldFile(ended = false)
+
+    private fun heldFile(ended: Boolean) {
+        open()
+        play("question")
+        waitFor(hasText("Send answer"))
+        compose.mainClock.advanceTimeBy(600)
+        val desk = home.desk(workspace.id, chat.id)
+        val address = home.chats.open(workspace.id, chat.id).address
+        val saving = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        compose.runOnIdle {
+            app.drafts.submit(address, app.drafts[address]) {
+                saving.complete(Unit)
+                release.await()
+                false
+            }
+        }
+        app.waitUntil { saving.isCompleted }
+        val finish = upload()
+        finish()
+        field.assertTextContains("")
+        write("Later")
+        app.closeKeyboard()
+        press("More")
+        waitFor(hasText("Close chat"))
+        if (ended) {
+            compose.runOnIdle { app.cloud.answerElsewhere(chat) }
+            app.waitUntil {
+                desk.state.value.asks.waiting
+                    .isEmpty()
+            }
+        }
+        compose.runOnIdle { release.complete(Unit) }
+        tick()
+        val answers = app.cloud.frames.filter { it.text("type") == "AGENT_QUESTION_RESPONSE" }
+        assertTrue(
+            texts.isEmpty() &&
+                desk.sender.state.value.rows
+                    .isEmpty(),
+        )
+        if (!ended) {
+            val answer = answers.single().toString()
+            assertTrue("Read this" in answer && "notes.md" in answer)
+            assertEquals("Later", app.drafts[address].words.text)
+            assertTrue(app.drafts[address].tiles.isEmpty())
+            return
+        }
+        assertTrue(answers.isEmpty())
+        val words = "Read this\nLater"
+        checkDraft(chat.id, words)
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        waitFor(hasText(words) and hasSetTextAction())
+        checkDraft(chat.id, words)
+    }
+
+    private fun checkDraft(
+        id: String,
+        words: String = "Read this",
+    ) {
         val entry =
             app.drafts.all.value.entries
                 .single { it.key.chatId == id }
-        assertEquals("Read this", entry.value.words.text)
+        assertEquals(words, entry.value.words.text)
         val tile = entry.value.tiles.single()
         assertEquals("notes.md", (tile.content as TileContent.File).name)
         assertTrue(tile.state is TileState.Ready)
@@ -719,7 +809,7 @@ class WaitingUploadTest : AboveFlow() {
         send("First")
         app.waitUntil { chat.state == LiveState.Working }
         send("Queued")
-        waitFor(hasText("Queued") and !hasSetTextAction())
+        waitFor(hasText("1 queued"))
         val finish = upload(quote = true, retry = true)
         press("Stop the agent")
         app.waitUntil { chat.state == LiveState.Idle }
@@ -742,8 +832,9 @@ class WaitingUploadTest : AboveFlow() {
         send("First")
         app.waitUntil { chat.state == LiveState.Working }
         send("Queued")
-        waitFor(hasText("Queued") and !hasSetTextAction())
+        waitFor(hasText("1 queued"))
         val finish = upload()
+        press("1 queued")
         press("More for this message")
         press("Send now")
         app.waitUntil { prompts.size == 2 }

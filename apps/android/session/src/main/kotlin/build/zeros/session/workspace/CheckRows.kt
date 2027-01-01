@@ -282,7 +282,7 @@ private fun Check(
         Column(Modifier.weight(1f)) {
             Text(check.name.withShortWords(), style = ZerosType.body)
             if (check.isOptional && check.outcome == CheckOutcome.Failed) {
-                Text(stringResource(R.string.status_optional), color = ZerosColors.fg3, style = ZerosType.small)
+                Text(stringResource(R.string.session_optional), color = ZerosColors.fg3, style = ZerosType.small)
             }
         }
         val timeLabel =

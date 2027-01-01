@@ -31,11 +31,11 @@ import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import build.zeros.core.Workspace
+import build.zeros.core.changes.ChangedFile
 import build.zeros.core.changes.Checkout
 import build.zeros.core.changes.TurnChanges
 import build.zeros.core.changes.TurnChangesReader
 import build.zeros.core.changes.checkoutFor
-import build.zeros.core.changes.turnPullRequest
 import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.composer.TileContent
@@ -49,7 +49,6 @@ import build.zeros.core.pulls.AgentJob
 import build.zeros.core.pulls.JobOutcome
 import build.zeros.core.pulls.PullRequestDetails
 import build.zeros.core.pulls.PullRequestFix
-import build.zeros.core.pulls.PullRequestPageState
 import build.zeros.core.pulls.pullRequestPlace
 import build.zeros.core.rooms.DetailsLinks
 import build.zeros.core.rooms.Room
@@ -58,7 +57,6 @@ import build.zeros.core.rooms.SessionNotice
 import build.zeros.core.rooms.SessionNotices
 import build.zeros.core.rooms.SessionRights
 import build.zeros.core.rooms.Setup
-import build.zeros.core.rooms.SetupRun
 import build.zeros.core.rooms.SetupState
 import build.zeros.core.rooms.WorkspaceRooms
 import build.zeros.core.transcripts.ReadTranscript
@@ -197,11 +195,11 @@ public class WorkspaceDesk internal constructor(
         )
     }
 
-    /** The cards above the message field that are about the workspace. Where one has less room than it needs, it waits. */
+    /** Workspace cards can scroll within their share of the room above the field. */
     @Composable
     public fun Cards(
         modifier: Modifier = Modifier,
-        isAsking: Boolean = false,
+        content: (@Composable () -> Unit)? = null,
     ) {
         val all = around ?: return
         // This weighted slot gets the room left after the title and field have been measured.
@@ -214,20 +212,17 @@ public class WorkspaceDesk internal constructor(
         val setup = setups.singleOrNull()
         if (setup == null) {
             val cards =
-                setups.map { key(it) { it.state.collectAsState().value } }.filter {
-                    it.needsCard &&
-                        (!isAsking || it.run?.state != SetupRun.State.Running)
-                }
+                setups.map { key(it) { it.state.collectAsState().value } }.filter { it.needsCard }
             RepositorySetups(
                 cards,
                 ::showSetup,
                 { name -> setups.find { it.repository == name }?.let(::trySetup) },
                 place,
+                content,
             )
             return
         }
         val state by setup.state.collectAsState()
-        if (isAsking && state.run?.state == SetupRun.State.Running) return
         SetupCard(
             state = state,
             onShow = { showSetup(setup.repository) },
@@ -235,38 +230,36 @@ public class WorkspaceDesk internal constructor(
             // Each card in this place leaves that much below itself.
             modifier = Modifier.padding(bottom = 6.dp),
             place = place,
+            content = content,
         )
     }
 
     // For the messages.
 
-    /** What the turn changed that the message [turnId] began. Nothing for one that changed nothing. */
     @Composable
-    public fun TurnEnd(
-        turnId: String,
-        /** Only the last one tells about the pull request, which belongs to the whole branch. */
-        isLast: Boolean,
-        modifier: Modifier = Modifier,
-    ) {
-        val chat = chat ?: return
+    internal fun changesOf(turnId: String): TurnChanges? {
+        val chat = chat ?: return null
         val transcript =
             chat.state
                 .collectAsState()
                 .value.transcript
         // It began before the first loaded message.
         val opening = transcript?.opening?.takeIf { it.id == turnId }?.payload
-        val payload = transcript?.messages?.find { it.id == turnId }?.payload ?: opening ?: return
+        val payload = transcript?.messages?.find { it.id == turnId }?.payload ?: opening ?: return null
         val chatId = chat.address.chatId
-        var changes by remember(turnId, payload) { mutableStateOf(turns.known(chatId, turnId, payload)) }
-        LaunchedEffect(turnId, payload) { changes = turns.read(chatId, turnId, payload) }
-        val turn = changes ?: return
-        TurnChangesBox(
-            files = turn.files,
-            pullRequest = if (isLast) workspace?.turnPullRequest(pull()) else null,
-            onChanges = { openChanges(turn) },
-            onPullRequest = ::openPullRequest,
-            modifier = modifier,
-        )
+        var changes by remember(chatId, turnId, payload) { mutableStateOf(turns.known(chatId, turnId, payload)) }
+        LaunchedEffect(chatId, turnId, payload) { changes = turns.read(chatId, turnId, payload) }
+        return changes
+    }
+
+    internal fun openTurnFile(
+        turn: TurnChanges,
+        file: ChangedFile,
+    ) {
+        val changes = around?.changes ?: return
+        if (chat?.address?.chatId != turn.chatId || !changes.state.value.opensFiles) return
+        openChanges(turn)
+        changes.openFile(file)
     }
 
     @Composable
@@ -302,16 +295,6 @@ public class WorkspaceDesk internal constructor(
                 }.map { Merge(it.number, it.mergedAt) }
         }
     }
-
-    @Composable
-    private fun pull(): PullRequestPageState? =
-        around
-            ?.pullRequest
-            ?.collectAsState()
-            ?.value
-            ?.state
-            ?.collectAsState()
-            ?.value
 
     /** For the page of a file while the workspace sleeps. */
     @Composable

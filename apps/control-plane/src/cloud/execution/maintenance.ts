@@ -20,9 +20,10 @@ type Revocation = { contextId: string; reason: CloudV2ContextReason; bootId: str
 /** The source answer's approved 10-minute window: the longest an R2 boot goes without re-admitting its people. */
 export const AUTHORITY_SOURCE_RECHECK_MS = 10 * 60_000;
 // Sources the sweep reads and the read before it asks about (nextDelayMs).
-/** A workspace whose Creator is no longer an active, seated member (team ownership). */
-const CREATOR_LOST = `FROM cloud_v2_workspaces w WHERE w.execution_mode='active'
-        AND w.creator_user_id IS NOT NULL AND w.state<>'deleted' AND NOT EXISTS(
+/** Creators with active workspaces (`w.ids`) who are no longer an active, seated member (team ownership). Grouped first,
+ * so the membership and Hold checks run once per Creator and organization, however many workspaces they have. */
+const LOST_CREATORS = `FROM (SELECT org_id, creator_user_id, array_agg(id) AS ids FROM cloud_v2_workspaces WHERE execution_mode='active'
+        AND creator_user_id IS NOT NULL AND state<>'deleted' GROUP BY org_id, creator_user_id) w WHERE NOT EXISTS(
           SELECT 1 FROM organization_members m JOIN users u ON u.id=m.user_id
           WHERE m.org_id=w.org_id AND m.user_id=w.creator_user_id AND u.auth_status='active' AND u.deleted_at IS NULL
             AND NOT ${memberOnHoldSql("m.org_id", "m.user_id")})`;
@@ -175,7 +176,7 @@ export class CloudExecutionMaintenance {
       SELECT workspace_id AS id FROM cloud_v2_execution_contexts WHERE state='active' AND expires_at<=clock_timestamp()
       UNION SELECT workspace_id FROM cloud_v2_execution_invalidations
       UNION SELECT workspace_id FROM cloud_v2_authority_rechecks WHERE at<=clock_timestamp()
-      ${cloudTeamOwnershipEnabled(this.contexts.pool) ? `UNION SELECT w.id ${CREATOR_LOST}` : ""}) pending ORDER BY id LIMIT 128`)).rows.map(row => row.id));
+      ${cloudTeamOwnershipEnabled(this.contexts.pool) ? `UNION SELECT unnest(w.ids) ${LOST_CREATORS}` : ""}) pending ORDER BY id LIMIT 128`)).rows.map(row => row.id));
   }
 
   async affected(scope: { userId?: string; organizationId?: string }, after?: string): Promise<string[]> {
@@ -217,7 +218,7 @@ export class CloudExecutionMaintenance {
    * lost creators; after one it asks only about deadlines, so work a sweep leaves in place waits for the next tick. */
   async nextDelayMs(beforeSweep = true): Promise<number | null> {
     const now = beforeSweep ? ` OR EXISTS(SELECT 1 ${EXPIRED_REASSIGNMENTS}) OR EXISTS(SELECT 1 ${STALE_CONTEXTS})
-          ${cloudTeamOwnershipEnabled(this.contexts.pool) ? `OR EXISTS(SELECT 1 ${CREATOR_LOST})` : ""}` : "";
+          ${cloudTeamOwnershipEnabled(this.contexts.pool) ? `OR EXISTS(SELECT 1 ${LOST_CREATORS})` : ""}` : "";
     return withSystemTx(this.contexts.pool, async tx => {
       const row = (await tx.query<{ delay: number | null }>(`SELECT CASE WHEN EXISTS(SELECT 1 FROM cloud_v2_execution_invalidations)${now} THEN 0
           ELSE extract(epoch FROM (least((SELECT min(expires_at) FROM cloud_v2_execution_contexts WHERE state='active'),

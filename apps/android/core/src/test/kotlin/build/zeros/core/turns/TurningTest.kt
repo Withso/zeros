@@ -1,5 +1,6 @@
 package build.zeros.core.turns
 
+import build.zeros.core.asks.ViewerAsk
 import build.zeros.core.turns.Entry.Call.Status
 import build.zeros.core.turns.Story.Companion.fields
 import kotlinx.serialization.json.JsonObject
@@ -64,7 +65,74 @@ class TurningTest {
     }
 
     @Test
-    fun `what the agent said to its plan can be copied, and is no part of the answer`() {
+    fun `a viewer can read a pending review without it becoming the latest answer`() {
+        val plan = ViewerAsk.Review("review", "Proposed changes")
+        for (isTool in listOf(true, false)) {
+            val story =
+                Story(LiveState(viewerPlan = plan)).apply {
+                    asks("first")
+                    says("Finished.")
+                    asks("next")
+                    if (isTool) calls("switch_mode", plan.id, status = Status.Running) else says(plan.text, plan.id)
+                }
+            val items = story.page().items
+            assertEquals(plan.text, items.filterIsInstance<Said>().last().text)
+            assertEquals(listOf("Finished."), items.filterIsInstance<TurnEnd>().map { it.answer })
+        }
+    }
+
+    @Test
+    fun `an interim plan during work keeps the previous answer last`() {
+        val story =
+            Story().apply {
+                asks("earlier")
+                says("Finished.")
+                asks("plan", summary = Story.summary("running", 3))
+                says("Proposed steps.")
+                decides("Look")
+            }
+        val items = story.page().items
+        assertEquals(listOf("Finished."), items.filterIsInstance<TurnEnd>().map { it.answer })
+        assertEquals("Proposed steps.", items.filterIsInstance<Said>().last().text)
+    }
+
+    @Test
+    fun `loading older steps keeps the group that already shows files`() {
+        val story =
+            Story().apply {
+                asks("change it", id = "turn", hasChanges = true)
+                reads("first.kt")
+                says("Done.")
+            }
+        val opening = story.entries.removeAt(0) as Entry.Person
+        val step = story.entries.removeAt(0)
+        story.opening = opening
+        story.isComplete = false
+        val group =
+            story
+                .page()
+                .items
+                .filterIsInstance<Group>()
+                .single()
+        assertEquals("turn", group.changedTurn)
+        assertEquals(emptyList(), group.steps)
+        story.entries.addAll(0, listOf(opening, step))
+        story.opening = null
+        story.isComplete = true
+        val full = story.page()
+        assertEquals(
+            group.id,
+            full.items
+                .filterIsInstance<Group>()
+                .single()
+                .id,
+        )
+        assertEquals(1, full.group(group.id)?.steps?.size)
+        assertEquals("turn", full.group(step.id)?.changedTurn)
+    }
+
+    @Test
+    fun `what the agent said to its plan has no buttons of its own`() {
         val story =
             Story().apply {
                 asks("plan it first")
@@ -73,15 +141,13 @@ class TurningTest {
                 says("All four steps are done.")
             }
         val ends = story.page().items.filterIsInstance<TurnEnd>()
-        assertEquals(listOf("The plan has four steps.", "All four steps are done."), ends.map { it.answer })
-        assertEquals(null, ends.first().details)
-        assertEquals(2, ends.map { it.id }.toSet().size)
+        assertEquals("All four steps are done.", ends.single().answer)
     }
 
     @Test
-    fun `a turn that ends with its plan has one end`() =
+    fun `a plan alone has no answer buttons`() =
         assertEquals(
-            listOf("> plan it", "Four steps.", "end", "plan Look: Yes"),
+            listOf("> plan it", "Four steps.", "plan Look: Yes"),
             line {
                 asks("plan it")
                 says("Four steps.")
@@ -110,6 +176,22 @@ class TurningTest {
     fun `nobody knows what a turn changes while it runs`() {
         val story = Story(LiveState(isWorking = true)).apply { asks("change it", summary = null, hasChanges = true) }
         assertEquals(emptyList(), story.page().items.filterIsInstance<TurnEnd>())
+    }
+
+    @Test
+    fun `a stopped or failed turn keeps its files without a final answer`() {
+        for (status in listOf("cancelled", "failed", "running")) {
+            val story =
+                Story(LiveState(isWorking = false)).apply {
+                    asks("edit", summary = Story.summary(status, 1), hasChanges = true)
+                }
+            val groups = story.page().items.filterIsInstance<Group>()
+            if (status == "running") {
+                assertEquals(emptyList(), groups)
+            } else {
+                assertEquals("ask-edit", groups.single().changedTurn)
+            }
+        }
     }
 
     @Test
@@ -175,7 +257,7 @@ class TurningTest {
     @Test
     fun `the end of a turn that such a line began stands below it`() =
         assertEquals(
-            listOf("-- ChatFinished", "end", "-- ToMode(mode=Plan)"),
+            listOf("-- ChatFinished", "[]", "end", "-- ToMode(mode=Plan)"),
             line {
                 hearsOfWork("cloud:one", hasChanges = true)
                 agentSwitches("plan")
@@ -204,7 +286,6 @@ class TurningTest {
                 "-- ToMode(mode=Plan)",
                 "[Explored 1]",
                 "The plan has four steps.",
-                "end",
                 "plan Look: Yes",
                 "-- ToMode(mode=FullAccess)",
                 "[Edited 1]",
@@ -255,6 +336,16 @@ class TurningTest {
     fun `room that couldn't be made is a failed step, or the card's business if the person asked for it`() {
         assertEquals(listOf("[Used 1] 1 failed"), line { compacts(Status.Failed) })
         assertEquals(emptyList(), line { compacts(Status.Failed, trigger = "manual") })
+    }
+
+    @Test
+    fun `a completed plan without a separate decision can still be opened`() {
+        val story =
+            Story().apply {
+                calls("switch_mode", "plan", fields("plan" to "1. Look"))
+                agentSwitches("full-access")
+            }
+        assertEquals("1. Look", story.page().plan("plan")?.text)
     }
 
     @Test

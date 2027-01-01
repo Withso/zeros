@@ -60,6 +60,7 @@ import build.zeros.android.swipeBack
 import build.zeros.android.useAppWindow
 import build.zeros.composer.ComposerHint
 import build.zeros.composer.StopLook
+import build.zeros.core.asks.Answered
 import build.zeros.core.asks.Approval
 import build.zeros.core.asks.Delivery
 import build.zeros.core.asks.WaitingAsk
@@ -70,6 +71,7 @@ import build.zeros.core.turns.Background
 import build.zeros.core.turns.BackgroundTask
 import build.zeros.core.turns.ChatItem
 import build.zeros.core.turns.ChatPage
+import build.zeros.core.turns.Decided
 import build.zeros.core.turns.Helper
 import build.zeros.core.turns.Helpers
 import build.zeros.core.turns.Now
@@ -283,7 +285,8 @@ class ChatFramesTest {
         compose.onNodeWithContentDescription("Go to the newest message").assertIsDisplayed()
         title = title.copy(mark = SessionMark.Working)
         state = messages(*items, working(Now.Thinking, 8, "group"))
-        save("012", "There are three places where a loader shows today:", "New activity")
+        save("012", "There are three places where a loader shows today:")
+        compose.onNodeWithContentDescription("New activity").assertIsDisplayed()
     }
 
     @Test
@@ -564,8 +567,8 @@ class ChatFramesTest {
                 turning(Turning.Change.ToMode(Turning.Mode.Plan)),
                 group(Activity.Explored to 6),
                 plan,
-                end(plan),
-                turning(Turning.Change.PlanApproved(Turning.Mode.FullAccess)),
+                Decided("decision", Answered.PlanReview(Answered.Outcome.Yes, null, plan.text)),
+                turning(Turning.Change.ToMode(Turning.Mode.FullAccess)),
                 group(Activity.Edited to 4, Activity.Ran to 3),
                 done,
                 end(done),
@@ -574,7 +577,7 @@ class ChatFramesTest {
                 note,
                 end(note),
             )
-        save("044", "Switched to Plan", "Plan approved · Full access", "Switched to Sonnet 5.6", note.text)
+        save("044", "Switched to Plan", "Plan approved", "Switched to Sonnet 5.6", note.text)
     }
 
     @Test

@@ -5,6 +5,7 @@ import android.view.ActionMode
 import android.view.Menu
 import android.view.Window
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
@@ -27,11 +28,13 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -47,6 +50,7 @@ import build.zeros.android.cloud.SampleScenes
 import build.zeros.android.cloud.text
 import build.zeros.android.session.above.AboveFlow
 import build.zeros.android.session.composer.OtherApp
+import build.zeros.android.session.workspace.pictureWithDialogs
 import build.zeros.core.Placement
 import build.zeros.core.WorkspaceAddress
 import build.zeros.core.auth.AccountKey
@@ -207,6 +211,17 @@ class AnswerFlowTest : AboveFlow() {
         assertEquals(quote, Base64.getDecoder().decode(file.text("blob")).decodeToString())
     }
 
+    private fun printed(words: String): Rect {
+        val line = compose.onNodeWithText(words, useUnmergedTree = true).assertIsDisplayed()
+        val layouts = mutableListOf<TextLayoutResult>()
+        line.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
+        val layout = layouts.single()
+        assertFalse(layout.hasVisualOverflow)
+        val bounds = line.fetchSemanticsNode().boundsInRoot
+        assertEquals(layout.size.height.toFloat(), bounds.height, 0f)
+        return bounds
+    }
+
     @Test
     fun twoQuotesKeepThePrintedWordsAndLineBreaks() {
         app.cloud.say(
@@ -225,6 +240,21 @@ class AnswerFlowTest : AboveFlow() {
         addToChat()
         app.closeKeyboard()
         assertEquals(top, first.getUnclippedBoundsInRoot().top)
+        val newest = compose.onNodeWithContentDescription("Go to the newest message").assertIsDisplayed()
+        val bold = printed("Bold words")
+        val more = printed("More words")
+        assertTrue(bold.bottom <= more.top)
+        assertTrue(more.bottom <= newest.fetchSemanticsNode().boundsInRoot.top)
+        Screenshots.save(compose.pictureWithDialogs(), "quote-reading-place")
+        newest.performClick()
+        compose.waitForIdle()
+        newest.assertDoesNotExist()
+        val second = printed("Second answer")
+        val last = printed("A later answer")
+        assertTrue(second.bottom <= last.top)
+        val tile = compose.onNodeWithText("Quote from this chat").assertIsDisplayed()
+        assertTrue(last.bottom <= tile.fetchSemanticsNode().boundsInRoot.top)
+        Screenshots.save(compose.pictureWithDialogs(), "quote-at-end")
         hold("Second answer")
         addToChat()
         send("Compare")

@@ -38,6 +38,7 @@ import androidx.compose.ui.test.assertTouchHeightIsEqualTo
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -425,7 +426,7 @@ class DetailsTest {
         showCard(DetailsSamples.setupState(SetupRun.State.Running, command = null))
         text("Setting up").assert(hasText("0:48"))
         setup = DetailsSamples.setupState(SetupRun.State.Failed, command = null)
-        text("The setup failed").assert(hasText("Exit 1"))
+        text("The setup failed").assert(hasStateDescription("Exit 1"))
     }
 
     @Test
@@ -462,7 +463,8 @@ class DetailsTest {
         assertSays(run.copy(reason = SetupRun.Reason.TimedOut), "The setup failed", "pnpm install, timed out")
         assertSays(run.copy(reason = SetupRun.Reason.ScriptRefused), "The setup failed", "Its script couldn’t be read")
         assertSays(run.copy(reason = SetupRun.Reason.SourceChanged), "The setup failed", "The checkout changed")
-        assertSays(run, "The setup failed", "pnpm install")
+        setup = setup.copy(run = run)
+        text("The setup failed").assert(hasStateDescription("pnpm install"))
         assertSays(run.copy(state = SetupRun.State.Interrupted), "The setup stopped", "pnpm install")
     }
 
@@ -481,7 +483,7 @@ class DetailsTest {
         val command = "pnpm install --frozen-lockfile &&\n  pnpm build --filter everything --and-more"
         showCard(DetailsSamples.setupState(SetupRun.State.Failed, command = command))
         val note = "pnpm install --frozen-lockfile && pnpm build --filter everything --and-more, exit 1"
-        text("The setup failed").assert(hasText(note))
+        text("The setup failed").assert(hasStateDescription(note))
         text("Show").assertIsDisplayed()
         stage.save("136-long")
         setup = DetailsSamples.setupState(SetupRun.State.Running, command = command)
@@ -522,7 +524,11 @@ class DetailsTest {
 
     @Test
     fun aHugeCommandInTheCardIsBroken() {
-        showCard(DetailsSamples.setupState(SetupRun.State.Failed, command = HUGE_WORD))
+        val failed = DetailsSamples.setupState(SetupRun.State.Failed, command = HUGE_WORD)
+        showCard(failed)
+        text("The setup failed").assert(hasStateDescription("$HUGE_WORD, exit 1"))
+        compose.assertNoWordIsHuge()
+        setup = readOnly(failed)
         compose.waitForIdle()
         compose.assertHugeWordIsBroken()
         setup = DetailsSamples.setupState(SetupRun.State.Running, command = HUGE_WORD)

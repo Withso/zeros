@@ -11,6 +11,8 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -99,6 +101,45 @@ class FormCardTest {
         compose.onNode(hasSetTextAction() and SemanticsMatcher.expectValue(SemanticsProperties.HintText, name))
 
     @Test
+    fun toolSecretsAnnounceTheRequirementWithoutTheValue() {
+        val text = Input.Text(null, false, true)
+        val first = Field("one", "First", null, true, text, isSecret = true)
+        val second = Field("two", "Second", null, false, text, isSecret = true)
+        show(ISSUE.copy(fields = listOf(first, second)))
+        compose.onAllNodes(hasText("Key or password"), useUnmergedTree = true).assertCountEquals(2)
+        stage.screenshot("card-private-fields")
+        for ((name, requirement) in listOf("First" to "Required", "Second" to "Optional")) {
+            val required = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, requirement)
+            field(name).assert(required).performTextReplacement("Private value")
+            field(name).assert(required)
+            val exposed =
+                SemanticsMatcher("exposes private input") { node ->
+                    node.config.any { "Private value" in it.value.toString() }
+                }
+            compose.onAllNodes(exposed, useUnmergedTree = true).assertCountEquals(0)
+        }
+    }
+
+    @Test
+    fun emptyToolValuesAnnounceTheirRequirement() {
+        val fields =
+            listOf(
+                Field("day", "Day", null, true, Input.Text(null, false, true, "date")),
+                Field("at", "Time", null, false, Input.Text(null, false, true, "time")),
+                Field("size", "Size", null, true, Input.Number(null)),
+                Field("team", "Team", null, false, Input.OneOf(TEAMS, null)),
+            )
+        show(ISSUE.copy(fields = fields))
+        val required = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Required")
+        val optional = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Optional")
+        compose.onNode(hasContentDescription("Day") and hasText("Required")).assert(required)
+        compose.onNode(hasContentDescription("Time") and hasText("Optional")).assert(optional)
+        field("Size").assert(required).performTextReplacement("2")
+        field("Size").assert(required)
+        compose.onNode(hasContentDescription("Team") and hasText("Optional")).assert(optional)
+    }
+
+    @Test
     fun datesAndLocalTimesFollowThePhonesLanguage() {
         val time = "09:15:00" + OffsetTime.now().offset.id
         val fields =
@@ -165,7 +206,7 @@ class FormCardTest {
         compose.onNodeWithText("Desktop").assertIsDisplayed()
         compose.onNodeWithText("Tell the team").performClick().assertIsOff()
         field("Title").performTextReplacement("Another title")
-        field("Due date, not needed").performTextReplacement("2026-12-31")
+        field("Due date").performTextReplacement("2026-12-31")
         send(
             "team" to Chosen(setOf("desktop")),
             "tell" to Yes(false),
@@ -190,13 +231,13 @@ class FormCardTest {
         val team = ISSUE.fields[0].copy(input = Input.OneOf(TEAMS, null))
         val title = ISSUE.fields[1].copy(input = Input.Text(null, takesEmpty = false, keepsBlanks = true))
         show(ISSUE.copy(message = "Fill in the issue", fields = listOf(team, title, points, labels)))
-        compose.onNodeWithText("Choose…").assertIsDisplayed()
+        compose.onNode(hasContentDescription("Team") and hasText("Required")).assertIsDisplayed()
         compose.onNodeWithText("This is needed").assertDoesNotExist()
         field("Points").performScrollTo().performTextReplacement("many")
         stage.press("Send")
         assertEquals(emptyList<Answer>(), answers)
         // The first one is in sight again.
-        compose.onNodeWithText("Choose…").assertIsDisplayed()
+        compose.onNode(hasContentDescription("Team") and hasText("Required")).assertIsDisplayed()
         stage.screenshot("session-050-missing")
         assertEquals(3, compose.onAllNodes(hasText("This is needed")).fetchSemanticsNodes().size)
         compose.onNodeWithText("Write a number, such as 12 or 3.5").performScrollTo().assertIsDisplayed()
@@ -210,7 +251,7 @@ class FormCardTest {
             .performScrollTo()
             .performClick()
             .assertIsOn()
-        compose.onNodeWithText("Choose…").performScrollTo().performClick()
+        compose.onNode(hasContentDescription("Team") and hasText("Required")).performScrollTo().performClick()
         compose.waitForIdle()
         stage.press("Phone apps")
         send(
@@ -258,19 +299,30 @@ class FormCardTest {
         send("sure" to Yes(false), "all" to Chosen(emptySet()), "team" to Chosen(setOf("phone")))
 
         show(ask)
+        val required = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Required")
+        val optional = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Optional")
+        compose.onNodeWithText("Make it public").assert(required).assertIsOff()
         compose
-            .onNodeWithText("Tell the team, not needed")
+            .onNodeWithText("Tell the team, optional")
             .performScrollTo()
+            .assert(optional)
             .performClick()
+            .assertIsOn()
+            .assert(optional)
             .performClick()
+            .assertIsOff()
+        compose.onNodeWithText("Bug").assert(required).assertIsOff()
+        compose.onNodeWithText("Areas, optional").performScrollTo().assertIsDisplayed()
         val area = compose.onNode(hasText("Desktop") and hasClickAction())
         area
             .performScrollTo()
+            .assert(optional)
             .performClick()
             .assertIsOn()
+            .assert(optional)
             .performClick()
             .assertIsOff()
-        compose.onNode(hasContentDescription("Team, not needed, Phone apps")).performScrollTo().performClick()
+        compose.onNode(hasContentDescription("Team, Phone apps")).performScrollTo().performClick()
         compose.waitForIdle()
         stage.press("Leave empty")
         // Clearing an optional list omits the field. The required list still sends an explicit empty array.
@@ -310,6 +362,17 @@ class FormCardTest {
         field("Title").performTextInput(HUGE_WORD)
         compose.assertHugeWordIsBroken()
         send("a" to Words(HUGE_WORD))
+    }
+
+    @Test
+    fun aChangedToolCannotInheritTheFormDraft() {
+        val drafts = AskDrafts()
+        val form = ISSUE.copy(fields = ISSUE.fields.map { it.copy(isSecret = it.id == "title") })
+        val first = drafts.of(form)
+        assertSame(first, drafts.of(form.copy(stopsAt = NOW)))
+        assertNotSame(first, drafts.of(form.copy(host = "elsewhere.example")))
+        assertNotSame(drafts.of(form), drafts.of(form.copy(message = "Describe another issue")))
+        assertNotSame(drafts.of(form), drafts.of(form.copy(server = "Reports")))
     }
 
     @Test

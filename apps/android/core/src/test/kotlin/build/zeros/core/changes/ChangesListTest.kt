@@ -96,7 +96,23 @@ class ChangesListTest {
         assertEquals("a/old.kt", files[0].oldPath)
         assertNull(files[2].additions, "a picture has no lines")
         assertEquals(ServerValue.Unknown("typechange"), files[3].change)
-        assertEquals(7 to 3, turn?.files?.let { it.additions to it.deletions })
+        assertEquals(7 to 3, files.sumOf { it.additions ?: 0 } to files.sumOf { it.deletions ?: 0 })
+        assertNull(turn?.files?.additions)
+        assertNull(turn?.files?.deletions)
+    }
+
+    @Test
+    fun `turns omit placeholder zeros while keeping a measured zero on either side`() {
+        val payload =
+            """{"turnSummary":{"status":"completed","files":[
+                {"path":"a","status":"added","additions":0,"deletions":0,"tooLarge":true},
+                {"path":"b","status":"added","additions":0,"deletions":0,"binary":true},
+                {"path":"c","status":"modified","additions":0,"deletions":0},
+                {"path":"d","status":"modified","additions":0,"deletions":2},
+                {"path":"e","status":"added","additions":4,"deletions":0}]}}"""
+        val files = requireNotNull(turnChanges("chat", "message", payload)).files.files
+        assertEquals(listOf(null, null, null, 0, 4), files.map { it.additions })
+        assertEquals(listOf(null, null, null, 2, 0), files.map { it.deletions })
     }
 
     @Test

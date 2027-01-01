@@ -21,26 +21,41 @@ import ZerosCore
         return scope
     }
 
+    private func menu(in scope: OrganizationStores, pick: @escaping () -> Void = {}) -> NewSessionMenu {
+        let projects = scope.newWorkspace.projects
+        return NewSessionMenu(projects: projects, recent: projects.cold ? nil : projects.recent(in: scope.workspaces),
+                              project: projects.selected?.name, branch: "main", models: nil,
+                              pickProject: pick, pickBranch: {}, choose: { _ in })
+    }
+
     @Test func projectMenuReplacesLoadingWithOriginalRepositoryArtwork() async throws {
         let app = AppDependencies(transport: server, credentials: { FixtureTransport.account }, cache: cache,
                                   now: Date.init, uuid: UUID.init)
         await app.session.open()
         let scope = try #require(app.session.scope)
         let projects = scope.newWorkspace.projects
-        let images = NewSessionProjectImages()
-        func menu() -> UIMenu {
-            NewSessionProjectsMenu(projects: projects, recent: projects.cold ? nil : projects.recent(in: scope.workspaces),
-                                   all: {}, images: images, icons: scope.icons, scale: 2)
-                .make(title: "Project", root: projects.selected == nil)
-        }
-        let loading = try #require(menu().children.first as? UIAction)
+        let button = StayingMenuButton()
+        let shown = menu(in: scope).makeCoordinator()
+        func update() { shown.update(menu(in: scope), on: button, icons: scope.icons, scale: 2) }
+        update()
+        #expect(button.menu == nil)
+        await shown.pending?.value
+        let loading = try #require(button.menu?.children.first as? UIAction)
         #expect(loading.title == "Loading…" && loading.attributes.contains(.disabled))
 
         await server.scenario("many")
         await projects.refresh(in: scope)
+        update()
+        await shown.pending?.value
+        #expect(button.menu?.identifier == UIMenu.Identifier("projects"))
+        #expect(button.menu?.children.last?.title == "All projects")
         let docs = try #require(projects.rows?.first)
         projects.choose(docs)
-        let choices = menu()
+        update()
+        await shown.pending?.value
+        #expect(button.menu?.identifier == UIMenu.Identifier("session"))
+        let choices = try #require(button.menu?.children.first as? UIMenu)
+        #expect(choices.identifier == UIMenu.Identifier("projects"))
         let recent = try #require(choices.children.first as? UIMenu)
         let current = try #require(recent.children.first as? UIAction)
         #expect(current.title == docs.name && current.state == .on)
@@ -49,10 +64,85 @@ import ZerosCore
         #expect(choices.children.last?.title == "All projects")
         await scope.icons.refresh(asked: true)
         guard case .picture = scope.icons.icon(of: "example/docs") else { throw ShellError.missingFixture }
-        let refreshed = try #require(menu().children.first as? UIMenu)
+        update()
+        await shown.pending?.value
+        let submenu = try #require(button.menu?.children.first as? UIMenu)
+        let refreshed = try #require(submenu.children.first as? UIMenu)
         let picture = try #require(refreshed.children.first?.image)
         #expect(picture.pngData() != image.pngData())
-        #expect(picture.pngData() == images.image(for: "example/docs", icons: scope.icons, scale: 2)?.pngData())
+        #expect(picture.pngData() == shown.images.image(for: "example/docs", icons: scope.icons, scale: 2)?.pngData())
+        update()
+        #expect(shown.pending == nil)
+    }
+
+    @Test func recentActionsFollowSelectionAccessAndOrganization() async throws {
+        await server.scenario("many")
+        let app = AppDependencies(transport: server, credentials: { FixtureTransport.account }, cache: cache,
+                                  now: Date.init, uuid: UUID.init)
+        await app.session.open()
+        let scope = try #require(app.session.scope)
+        let projects = scope.newWorkspace.projects
+        await projects.refresh(in: scope)
+        let docs = try #require(projects.rows?.first)
+        let mobile = try #require(projects.rows?.first { $0.name == "Mobile" })
+        projects.choose(docs)
+        projects.choose(mobile)
+        await projects.waitForAccess()
+        let button = StayingMenuButton()
+        let shown = menu(in: scope).makeCoordinator()
+        var picked = 0
+        shown.update(menu(in: scope), on: button)
+        await shown.pending?.value
+        let original = try #require(button.menu)
+        projects.refused(CloudRefusal(status: 403, code: "github_cloud_access_denied", repository: "example/mobile-api"), for: mobile)
+        shown.update(menu(in: scope) { picked = 1 }, on: button)
+        #expect(button.menu === original)
+        await shown.pending?.value
+        let choices = try #require(button.menu?.children.first as? UIMenu)
+        let recent = try #require(choices.children.first as? UIMenu)
+        let denied = try #require(recent.children.first as? UIAction)
+        #expect(denied.state == .on && denied.subtitle?.contains("mobile-api") == true)
+        let all = try #require(choices.children.last as? UIAction)
+        shown.update(menu(in: scope) { picked = 2 }, on: button)
+        #expect(shown.pending == nil)
+        button.sendAction(all)
+        #expect(picked == 2)
+        let alternative = try #require(recent.children.first { $0.title == docs.name } as? UIAction)
+        button.sendAction(alternative)
+        #expect(projects.selected == docs)
+        shown.update(menu(in: scope), on: button)
+        await shown.pending?.value
+        let updated = try #require(button.menu?.children.first as? UIMenu)
+        let rows = try #require(updated.children.first as? UIMenu)
+        let selected = try #require(rows.children.first as? UIAction)
+        #expect(selected.title == docs.name && selected.state == .on)
+
+        let second = try #require(app.session.organizations.first { $0.id != scope.key.organizationID })
+        app.session.select(second.id)
+        let other = try #require(app.session.scope)
+        // Both organizations have the same project IDs. Old actions must never target the new owner.
+        let next = other.newWorkspace.projects
+        await next.refresh(in: other)
+        let nextMobile = try #require(next.rows?.first { $0.id == mobile.id })
+        let nextDocs = try #require(next.rows?.first { $0.id == docs.id })
+        next.choose(nextMobile)
+        next.choose(nextDocs)
+        await next.waitForAccess()
+        next.refused(CloudRefusal(status: 403, code: "github_cloud_access_denied", repository: "example/mobile-api"), for: nextMobile)
+        shown.update(menu(in: other) { picked = 3 }, on: button)
+        button.sendAction(all)
+        await shown.pending?.value
+        button.sendAction(denied)
+        button.sendAction(all)
+        #expect(picked == 2 && next.selected == nextDocs)
+        let picker = try #require(button.menu?.children.first as? UIMenu)
+        let current = try #require(picker.children.last as? UIAction)
+        button.sendAction(current)
+        #expect(picked == 3)
+        NewSessionMenu.dismantleUIView(button, coordinator: shown)
+        picked = 0
+        button.sendAction(current)
+        #expect(picked == 0)
     }
 
     @Test func switchingProjectsPreservesWordsFilesAndEachBaseThroughOfflineRelaunch() async throws {
