@@ -9,18 +9,22 @@ struct ComposerListCard: View {
     let choose: (ComposerPicking.Row) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @ScaledMetric(relativeTo: .callout) private var line: CGFloat = 22
+    private var rowHeight: CGFloat { max(ComposerSize.touch, line.rounded(.up)) }
+
     var body: some View {
         VStack(spacing: 0) {
-            if picking.list == .commands { ComposerListTabs(chosen: picking.tab) { picking.tab = $0 } }
             if picking.asleep, let model {
                 ComposerAsleepLine(model: model)
+            } else if picking.skillsFailed && !picking.rows.isEmpty {
+                retryLine
             }
             if !picking.asleep || !picking.rows.isEmpty {
-                UpToHeight(limit: picking.list == .commands ? 150 : 200) { scroller }
+                UpToHeight(limit: rowHeight * (picking.list == .commands ? 3 : 4)) { scroller }
             }
         }
         .padding(.vertical, 6)
-        .composerCard()
+        .modifier(ComposerInlineGlass(corner: ComposerSize.cardCorner))
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: picking.rows.count)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("composer-list")
@@ -49,18 +53,22 @@ struct ComposerListCard: View {
         case .loading:
             ComposerListResting().accessibilityLabel(loading)
         case .rows(let rows):
+            let selected = picking.selected?.id
             ForEach(rows) { row in
-                ComposerListRow(row: row, isSelected: row.id == picking.selected?.id) { choose(row) }
+                ComposerListRow(row: row, isSelected: row.id == selected, inlineHeight: rowHeight) { choose(row) }
             }
         case .empty:
             listLine(nothing).padding(.horizontal, 16).frame(minHeight: 44)
-        case .failed:
-            HStack(spacing: 12) {
-                listLine(failure)
-                listButton("Try again") { picking.retry() }.accessibilityIdentifier("composer-list-retry")
-            }
-            .padding(.leading, 16).padding(.trailing, 7).frame(minHeight: 48)
+        case .failed: retryLine
         }
+    }
+
+    private var retryLine: some View {
+        HStack(spacing: 12) {
+            listLine(failure)
+            listButton("Try again") { picking.retry() }.accessibilityIdentifier("composer-list-retry")
+        }
+        .padding(.leading, 16).padding(.trailing, 7).frame(minHeight: 48)
     }
 
     // MARK: Words
@@ -83,25 +91,21 @@ struct ComposerListCard: View {
         }
     }
 
-    private var nothing: String {
-        guard picking.list == .commands else { return String(localized: "No matches") }
-        return picking.tab == .skills ? String(localized: "No skills match") : String(localized: "No commands match")
-    }
+    private var nothing: String { String(localized: "No matches") }
 
     private var failure: String {
         switch picking.list {
         case .files: String(localized: "Couldn’t load files")
-        case .commands: picking.tab == .skills ? String(localized: "Couldn’t load skills")
-                                               : String(localized: "Couldn’t load commands")
+        case .commands: String(localized: "Couldn’t load skills")
         case .pullRequests: String(localized: "Couldn’t load pull requests")
         }
     }
 }
 
-/// One row: what it is, its name, and a quiet second line or a word at its end.
 struct ComposerListRow: View {
     let row: ComposerPicking.Row
     let isSelected: Bool
+    var inlineHeight: CGFloat? = nil
     let choose: () -> Void
     @ScaledMetric(relativeTo: .callout) private var column = 20.0
 
@@ -109,27 +113,64 @@ struct ComposerListRow: View {
         Button(action: choose) {
             HStack(spacing: 12) {
                 icon.frame(width: column).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(verbatim: name).font(.callout).foregroundStyle(ZerosColor.ink)
-                    if let detail {
-                        Text(verbatim: detail).font(.footnote).foregroundStyle(ZerosColor.quiet)
+                if inlineHeight != nil {
+                    inlineLabel
+                } else {
+                    VStack(alignment: .leading, spacing: 0) {
+                        title
+                        if let detail {
+                            Text(verbatim: detail).font(.footnote).foregroundStyle(ZerosColor.quiet)
+                        }
                     }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if case .pullRequest(let pullRequest) = row {
-                    Text(LocalizedStringKey(pullRequest.state.word)).boardFont(14).foregroundStyle(ZerosColor.quiet)
-                        .fixedSize()
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             .lineLimit(1)
-            .padding(.horizontal, 14)
-            .frame(minHeight: detail == nil ? 44 : 50)
+            .padding(.horizontal, inlineHeight == nil ? 14 : 16)
+            .frame(minHeight: inlineHeight ?? (detail == nil ? ComposerSize.touch : 50))
             .background(ZerosColor.ink.opacity(isSelected ? 0.08 : 0))
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("composer-list-row")
+    }
+
+    private var title: some View {
+        Text(verbatim: name).font(.callout).foregroundStyle(ZerosColor.ink)
+    }
+
+    private var trailing: Text? {
+        if case .pullRequest(let pull) = row { return Text(LocalizedStringKey(pull.state.word)) }
+        return detail.map { Text(verbatim: $0) }
+    }
+
+    private var isPullRequest: Bool {
+        if case .pullRequest = row { true } else { false }
+    }
+
+    private var inlineLabel: some View {
+        let suffix = trailing
+        return HStack(spacing: 12) {
+            ViewThatFits(in: .horizontal) {
+                title.fixedSize()
+                ScrollView(.horizontal) { title.fixedSize() }
+                    .scrollIndicators(.hidden)
+            }
+            .frame(maxWidth: isPullRequest ? .infinity : nil, alignment: .leading)
+            .layoutPriority(1)
+            if let suffix {
+                let label = suffix.boardFont(14).foregroundStyle(ZerosColor.quiet)
+                if isPullRequest {
+                    label.fixedSize().layoutPriority(2)
+                } else {
+                    label.frame(minWidth: 48, maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(suffix.map { Text("\(Text(verbatim: name + ", "))\($0)") } ?? Text(verbatim: name))
     }
 
     private var name: String {
@@ -143,9 +184,10 @@ struct ComposerListRow: View {
     private var detail: String? {
         switch row {
         case .path(let path): path.folder
-        // The agents' own line for it is about the model's memory, and too long for a phone.
         case .command(let command) where command.kind == .command && command.name == "compact":
             String(localized: "Make room in a long chat")
+        case .command(let command) where command.kind == .command && command.name == "context":
+            String(localized: "What fills the model’s memory")
         case .command(let command): command.description.isEmpty ? nil : command.description
         case .pullRequest: nil
         }
@@ -204,40 +246,9 @@ private struct ComposerFileMark: View {
     }
 }
 
-/// All, Commands and Skills, above the rows of "/".
-private struct ComposerListTabs: View {
-    let chosen: SlashCommands.Tab
-    let choose: (SlashCommands.Tab) -> Void
-
-    var body: some View {
-        HStack(spacing: 4) {
-            ForEach(SlashCommands.Tab.allCases, id: \.self) { tab in
-                Button { choose(tab) } label: { label(tab) }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(tab == chosen ? .isSelected : [])
-                    .accessibilityIdentifier("composer-list-tab-\(tab.title)")
-            }
-        }
-        .padding(.horizontal, 10).padding(.top, 2).padding(.bottom, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func label(_ tab: SlashCommands.Tab) -> some View {
-        Text(LocalizedStringKey(tab.title)).boardFont(14, weight: tab == chosen ? .medium : .regular)
-            .foregroundStyle(tab == chosen ? ZerosColor.ink : ZerosColor.secondary)
-            .lineLimit(1).minimumScaleFactor(0.5)
-            .padding(.horizontal, 12).frame(minHeight: 30)
-            .background(ZerosColor.ink.opacity(tab == chosen ? 0.10 : 0), in: .capsule)
-            // The touch is wider than what you see, and the row counts what you see.
-            .padding(.horizontal, 2).padding(.vertical, 7)
-            .contentShape(.rect)
-            .padding(.horizontal, -2).padding(.vertical, -7)
-    }
-}
-
 /// Grey lines where the rows will be, with a light passing over them.
 private struct ComposerListResting: View {
-    private static let widths: [(name: CGFloat, detail: CGFloat)] = [(154, 192), (119, 149), (174, 217)]
+    private static let widths: [(name: CGFloat, detail: CGFloat)] = [(94, 128), (76, 108), (106, 120)]
 
     var body: some View {
         VStack(spacing: 0) {
@@ -245,13 +256,11 @@ private struct ComposerListResting: View {
                 let widths = Self.widths[index]
                 HStack(spacing: 12) {
                     RoundedRectangle(cornerRadius: 6).frame(width: 20, height: 20)
-                    VStack(alignment: .leading, spacing: 8) {
-                        RoundedRectangle(cornerRadius: 5).frame(width: widths.name, height: 10)
-                        RoundedRectangle(cornerRadius: 4).frame(width: widths.detail, height: 8).opacity(0.7)
-                    }
+                    RoundedRectangle(cornerRadius: 5).frame(maxWidth: widths.name).frame(height: 10)
                     Spacer(minLength: 0)
+                    RoundedRectangle(cornerRadius: 4).frame(maxWidth: widths.detail).frame(height: 8).opacity(0.7)
                 }
-                .padding(.horizontal, 14).frame(height: 50)
+                .padding(.horizontal, 16).frame(height: ComposerSize.touch)
             }
         }
         .modifier(Shimmer(base: ZerosColor.ink.opacity(0.5), still: ZerosColor.ink.opacity(0.5), seconds: 2,

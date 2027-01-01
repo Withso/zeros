@@ -143,3 +143,18 @@ struct ComposerRoundFace: View {
             .contentShape([.interaction, .accessibility], .circle)
     }
 }
+
+struct ComposerInlineGlass: ViewModifier {
+    let corner: CGFloat
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+
+    func body(content: Content) -> some View {
+        if opaque {
+            let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
+            content.clipShape(shape).background(ZerosColor.surface, in: shape)
+                .overlay { shape.strokeBorder(Color("border2"), lineWidth: 1).allowsHitTesting(false) }
+        } else {
+            content.composerCard(corner: corner)
+        }
+    }
+}

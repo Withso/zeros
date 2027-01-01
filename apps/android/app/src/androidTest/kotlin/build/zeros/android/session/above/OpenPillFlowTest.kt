@@ -122,7 +122,7 @@ class OpenPillFlowTest : AboveFlow() {
 
     @Test
     fun thePullRequestOfThisWorkspaceOpensHere() {
-        show("#412", "#412", "run-stream into main", "pull")
+        show("#412", "#412", "Workspace status", "pull")
     }
 
     @Test

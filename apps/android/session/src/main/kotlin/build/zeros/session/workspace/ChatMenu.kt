@@ -45,6 +45,7 @@ public class ChatMenuActions(
     public val onToggleInBetween: () -> Unit,
     public val onUnarchive: () -> Unit,
     public val onClose: () -> Unit,
+    public val onPullRequest: (() -> Unit)? = null,
 )
 
 /**
@@ -114,6 +115,7 @@ private fun Rows(
             value = changes?.takeIf { count -> count > 0 }?.toString(),
         )
     }
+    actions.onPullRequest?.let { Row(R.string.workspace_pull, R.drawable.ic_workspace_pull_request) { close(it) } }
     actions.onContext?.let { Row(R.string.workspace_chat_context, R.drawable.ic_workspace_gauge) { close(it) } }
     actions.onTools?.let { Row(R.string.workspace_chat_tools, R.drawable.ic_workspace_plug) { close(it) } }
 

@@ -30,15 +30,11 @@ struct ComposerVoiceLab: View {
     private func still(_ speech: ComposerSpeech, phase: VoiceInput.Phase = .listening, seconds: Double,
                        picture: Bool = false) -> some View {
         ComposerLabPage {
-            VStack(spacing: ComposerSize.cardGap) {
-                ComposerDictationCard(speech: speech, tiles: picture ? VoiceLabTile() : nil,
-                                      pill: { Text(verbatim: $0.label) })
-                    .padding(.horizontal, ComposerSize.openMargin)
-                ComposerDictationBar(phase: phase, levels: Self.levels, startedAt: .now.addingTimeInterval(-seconds),
-                                     cancel: {}, finish: {})
-                    .padding(.horizontal, ComposerSize.closedMargin)
-            }
-            .padding(.bottom, BottomGap.of(34))
+            let bar = ComposerDictationBar(phase: phase, levels: Self.levels, startedAt: .now.addingTimeInterval(-seconds),
+                                           cancel: {}, finish: {})
+            ComposerInlineDictation(speech: speech, tiles: picture ? VoiceLabTile() : nil, controls: bar)
+                .padding(.horizontal, 16)
+                .padding(.bottom, BottomGap.of(34))
         }
     }
 
@@ -64,20 +60,12 @@ private struct VoiceLabTalk: View {
     @State private var text = "match this layout, please"
     private let cursor = NSRange(location: 18, length: 0)
 
-    private var speech: ComposerSpeech {
-        ComposerSpeech(voice.settled, volatile: voice.volatile, in: ComposerText(text), at: cursor)
-    }
-
     var body: some View {
         ComposerLabPage {
             VStack(spacing: ComposerSize.cardGap) {
                 if voice.active {
-                    ComposerDictationCard(speech: speech, tiles: nil as EmptyView?,
-                                          pill: { Text(verbatim: $0.label) })
-                        .padding(.horizontal, ComposerSize.openMargin)
-                    ComposerDictationBar(phase: voice.phase, levels: voice.levels, startedAt: voice.startedAt,
-                                         cancel: voice.cancel, finish: finish)
-                        .padding(.horizontal, ComposerSize.closedMargin)
+                    ComposerInlineDictation(voice: voice, draft: text, selection: cursor, cancel: voice.cancel, finish: finish)
+                        .padding(.horizontal, 16)
                 } else {
                     if let problem = voice.problem {
                         ComposerDictationLine(problem: problem, again: speak)

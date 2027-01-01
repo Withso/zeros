@@ -135,7 +135,39 @@ public fun SessionScreen(
     val kept = rememberSaveableStateHolder()
     key(current) {
         kept.SaveableStateProvider(current) {
-            WorkspaceSession(home, current, connection, fields, host, back) { from, tile, chat ->
+            val sourceId = current
+            val visitDraft: (ChatAddress) -> Unit = visit@{ destination ->
+                val room =
+                    home.rooms
+                        .open(sourceId)
+                        .state.value.current ?: return@visit
+                val id = destination.workspace.workspaceId
+                if (current != sourceId || id in home.ended.value ||
+                    destination.workspace.organizationId != home.organizationId
+                ) {
+                    return@visit
+                }
+                val target = home.rooms.open(id)
+                if (target.address != destination.workspace ||
+                    target.state.value
+                        .room(destination.chatId)
+                        ?.isClosed != false
+                ) {
+                    return@visit
+                }
+                pending?.cancel()
+                pending = null
+                target.arriveAt(destination.chatId) {
+                    if (current == sourceId && id !in home.ended.value &&
+                        target.state.value.current
+                            ?.id == destination.chatId
+                    ) {
+                        visits = visits + (sourceId to room.bookmark())
+                        current = id
+                    }
+                }
+            }
+            WorkspaceSession(home, current, connection, fields, host, back, visitDraft) { from, tile, chat ->
                 pending?.cancel()
                 val source = current
                 val original = home.rooms.open(source)
@@ -188,6 +220,7 @@ private fun WorkspaceSession(
     fields: SessionFields,
     host: String,
     onBack: () -> Unit,
+    onDraft: (ChatAddress) -> Unit,
     onChat: (String, TileContent.Chat, OpenedChat) -> Unit,
 ) {
     val rooms = remember(home, workspaceId) { home.rooms.open(workspaceId) }
@@ -224,7 +257,7 @@ private fun WorkspaceSession(
             workspaceId,
             connection,
             links,
-            front.requests(home, fields, workspaceId),
+            front.requests(home, fields, workspaceId, onDraft),
             drafts,
         )
 
@@ -469,6 +502,7 @@ private class SessionInFront {
         home: OrganizationHome,
         fields: SessionFields,
         workspaceId: String,
+        onDraft: (ChatAddress) -> Unit,
     ): WorkspaceDeskRequests {
         val composer = composer
         // A saved field may already be full when the page opens after a restart.
@@ -477,7 +511,7 @@ private class SessionInFront {
             drafts.restored()
             value = true
         }
-        return remember(home, fields, workspaceId, composer, restored) {
+        return remember(home, fields, workspaceId, composer, restored, onDraft) {
             WorkspaceDeskRequests(
                 send =
                     if (home.sends) {
@@ -485,6 +519,7 @@ private class SessionInFront {
                     } else {
                         null
                     },
+                visitDraft = onDraft,
                 attach = if (restored) fields.composers::attach else null,
                 goTo = { chatId, messageId -> goal = chatId to messageId },
                 openContext = composer?.let { it::showContext },
