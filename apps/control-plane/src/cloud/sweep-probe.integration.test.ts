@@ -352,7 +352,7 @@ suite("cloud sweep probe", () => {
 
     it("reports a failed update beside an older build once only the clock passes its first wait, and not once it stopped", async () => {
       const now = Date.now();
-      const failed = (generation: number) => copy({ generation, state: "failed", machine_id: null, machine_deleted_at: new Date(), stopped_at: null, finished_at: new Date(now), inputs: "same" });
+      const failed = (generation: number) => copy({ generation, state: "failed", machine_id: null, machine_deleted_at: new Date(), stopped_at: null, finished_at: new Date(now), inputs: "a".repeat(64) });
       await copy({ generation: 1 });
       await failed(2);
       expect(await probe(new Date(now + 59 * 60_000))).toEqual(NONE);
