@@ -30,27 +30,8 @@ extension SessionModel {
     var changedFiles: Int? { isViewOnly ? nil : work.changes.counts?.total }
 
     func statusTotals(for pull: PullRequestWork) -> SessionChangeTotals {
-        guard let row, work.pulls.contains(where: { $0 === pull }),
-              (pull.repository != nil) == ((row.repositories?.count ?? 0) > 1),
-              let checkout = SavedChangeCounts.Comparison(row).checkout(of: pull.repository) else { return .unknown }
-        if let submission = pull.submission { return submission.totals }
-        if isViewOnly && pull.stage == .merged { return .unknown }
-
-        let remote: SessionChangeTotals
-        if !pull.missed, let request = pull.pull, let authority = pull.authority?.fields,
-           checkout.id == nil || authority["repositoryId"] == checkout.id.map(CloudJSONValue.string),
-           authority["repository"] == nil || authority["repository"] == .string(checkout.repository),
-           authority["branch"] == nil || authority["branch"] == checkout.branch.map(CloudJSONValue.string),
-           authority["baseBranch"] == nil || authority["baseBranch"] == .string(checkout.baseBranch) {
-            remote = SessionChangeTotals(files: request.changedFiles, added: request.additions, removed: request.deletions)
-        } else { remote = .unknown }
-
-        if let local = work.changes.totals(for: pull.repository) {
-            return local.preferringCheckout(over: remote)
-        }
-        guard remote == .unknown, isAsleep, !isViewOnly, let saved = work.changes.counts else { return remote }
-        let count = pull.repository.map { saved.files[$0, default: 0] } ?? saved.total
-        return SessionChangeTotals(files: count, added: nil, removed: nil)
+        guard let row else { return .unknown }
+        return work.statusTotals(for: pull, in: row, isViewOnly: isViewOnly)
     }
 
     func allows(_ step: SessionPullRequestFace.Step) -> Bool {
@@ -152,6 +133,34 @@ extension SessionModel {
     }
 }
 
+extension WorkspaceWork {
+    func statusTotals(for pull: PullRequestWork, in row: CloudWorkspaceDocument, isViewOnly: Bool) -> SessionChangeTotals {
+        guard pulls.contains(where: { $0 === pull }),
+              (pull.repository != nil) == ((row.repositories?.count ?? 0) > 1),
+              let checkout = SavedChangeCounts.Comparison(row).checkout(of: pull.repository) else { return .unknown }
+        if let authority = pull.authority?.fields {
+            guard authority["repositoryId"] == nil || checkout.id == nil || authority["repositoryId"] == checkout.id.map(CloudJSONValue.string),
+                  authority["repository"] == nil || authority["repository"] == .string(checkout.repository),
+                  authority["branch"] == nil || authority["branch"] == checkout.branch.map(CloudJSONValue.string),
+                  authority["baseBranch"] == nil || authority["baseBranch"] == .string(checkout.baseBranch) else { return .unknown }
+        }
+        if let submission = pull.submission { return submission.totals }
+        if isViewOnly && pull.stage == .merged { return .unknown }
+
+        let remote: SessionChangeTotals
+        if !pull.missed, let request = pull.pull, pull.authority != nil {
+            remote = SessionChangeTotals(files: request.changedFiles, added: request.additions, removed: request.deletions)
+        } else { remote = .unknown }
+
+        if let local = changes.totals(for: pull.repository) {
+            return local.preferringCheckout(over: remote)
+        }
+        guard remote == .unknown, row.state == .known(.stopped) || pull.stage == nil, !isViewOnly, let saved = changes.counts else { return remote }
+        let count = pull.repository.map { saved.files[$0, default: 0] } ?? saved.total
+        return SessionChangeTotals(files: count, added: nil, removed: nil)
+    }
+}
+
 extension View {
     /// Keeps the workspace's pull requests and its list of changed files up to date while the session is on screen. The
     /// screen carries it, because the line that shows them isn't there before something is known.
@@ -160,13 +169,14 @@ extension View {
 
 private struct SessionFollowsWork: ViewModifier {
     let model: SessionModel
-    /// How many turns ended since the session opened: each may have pushed, or opened a pull request.
-    @State private var turns = 0
+    @State private var lastTurn: ContinuousClock.Instant?
+    // Keep the file task paused until onChange records the end of the turn.
+    @State private var working = false
     @Environment(\.scenePhase) private var scenePhase
 
     private struct Follow: Equatable {
         let on: Bool
-        let turns: Int
+        let lastTurn: ContinuousClock.Instant?
         let recorded: [PullRequestWork.Record]
     }
 
@@ -179,14 +189,17 @@ private struct SessionFollowsWork: ViewModifier {
     private var files: Files? {
         guard let comparison = model.work.changes.comparison, !model.isViewOnly, scenePhase != .background else { return nil }
         if model.isAsleep { return Files(comparison: comparison, asleep: true) }
-        guard on, model.canWrite, !model.isWorking, model.row?.state == .known(.running) else { return nil }
+        guard on, model.canWrite, !working, !model.isWorking, model.row?.state == .known(.running) else { return nil }
         return Files(comparison: comparison, asleep: false)
     }
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: model.isWorking) { was, now in if was, !now { turns += 1 } }
-            .task(id: Follow(on: on, turns: turns, recorded: on ? model.work.pulls.map(\.recorded) : [])) {
+            .onChange(of: model.isWorking, initial: true) { was, now in
+                working = now
+                if was, !now { lastTurn = .now }
+            }
+            .task(id: Follow(on: on, lastTurn: lastTurn, recorded: on ? model.work.pulls.map(\.recorded) : [])) {
                 guard on else { return }
                 await withTaskGroup(of: Void.self) { group in
                     for pull in model.work.pulls { group.addTask { await pull.follow() } }
@@ -194,7 +207,7 @@ private struct SessionFollowsWork: ViewModifier {
             }
             .task(id: files) {
                 guard files != nil else { return }
-                await model.work.changes.load(again: true)
+                await model.work.changes.load(again: true, after: lastTurn)
             }
     }
 }

@@ -48,6 +48,7 @@ final class ChangesWork {
     @ObservationIgnored private var fresh: Set<String> = []
     /// Counts the lists that came, so that an open page knows of a new one.
     private(set) var round = 0
+    @ObservationIgnored private var startedAt: ContinuousClock.Instant?
     @ObservationIgnored private var cameAt: ContinuousClock.Instant?
     /// The last request found the workspace asleep.
     private(set) var asleep = false
@@ -69,7 +70,7 @@ final class ChangesWork {
         return result
     }
 
-    func load(again: Bool = false) async {
+    func load(again: Bool = false, after: ContinuousClock.Instant? = nil) async {
         guard let row = document() else { return }
         let key = SavedChangeCounts.Comparison(row)
         if let listed, key != listed {
@@ -90,6 +91,12 @@ final class ChangesWork {
             return
         }
         guard again || list.value == nil else { return }
+        // A comparison already in flight when a turn ended may not include its edits.
+        if let after, let startedAt, startedAt < after, list.loading {
+            await list.waitForLoad()
+            guard !Task.isCancelled, listed == key, comparison == key, document()?.state == .known(.running) else { return }
+        }
+        if !list.loading { startedAt = .now }
         await list.load { [self] in
             try await noticingSleep {
                 var files: [ChangedFile] = []
