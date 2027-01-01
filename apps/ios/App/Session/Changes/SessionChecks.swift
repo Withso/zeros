@@ -218,7 +218,7 @@ private struct CheckLogView: View {
 private struct CheckLogLines: View {
     let output: CheckOutput
     @State private var position: ScrollPosition
-    @State private var overflow: CGFloat = 0
+    @State private var widestLine: CGFloat = 0
 
     init(output: CheckOutput, failed: Bool) {
         self.output = output
@@ -233,15 +233,15 @@ private struct CheckLogLines: View {
                 Text(verbatim: output.longest)
                     .fixedSize().hidden()
                     .padding(.horizontal, 16)
-                    .frame(minWidth: max(viewport.size.width, overflow), minHeight: viewport.size.height)
-                    .overlay { GeometryReader { area in lines(width: area.size.width) } }
+                    .frame(minWidth: max(viewport.size.width, widestLine), minHeight: viewport.size.height)
+                    .overlay { lines }
             }
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         }
         .boardFont(12.5, design: .monospaced, relativeTo: .footnote)
     }
 
-    private func lines(width: CGFloat) -> some View {
+    private var lines: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 2) {
                 ForEach(output.lines.indices, id: \.self) { index in
@@ -250,10 +250,10 @@ private struct CheckLogLines: View {
                         .lineLimit(1).fixedSize()
                         .foregroundStyle(row.error ? ZerosColor.deletionText : ZerosColor.ink)
                         .padding(.horizontal, 16)
-                        // Tabs and fallback glyphs can make a shorter line wider. Only grow
-                        // for an overflowing fixed-size row, whose width is independent of ours.
+                        // A line with tabs can fit in landscape and overflow in portrait
+                        // without reporting a new width when the phone turns.
                         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { measured in
-                            if measured > width, measured > overflow { overflow = measured }
+                            if measured > widestLine { widestLine = measured }
                         }
                 }
             }
