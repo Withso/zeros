@@ -145,6 +145,11 @@ class WaitingUploadTest : AboveFlow() {
             app.cloud.isOnline = false
             app.share.take(share)
         }
+        // Offline, the shortcut can't confirm the chat. Choose it from the saved list.
+        val chooser = hasText("Add to a chat")
+        waitFor(chooser)
+        press(chat.title)
+        waitUntilGone(chooser)
         waitFor(hasText("notes.md"))
         if (withText) write("Read this")
     }
