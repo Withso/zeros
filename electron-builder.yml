@@ -43,6 +43,10 @@ files:
   - dist-electron/**/*
   - dist/**/*
   - package.json
+  # Nothing in the app reads a source map, and they were 212 MB of it. The release
+  # workflows keep the main process' own beside each build, for
+  # scripts/readable-stack.mjs.
+  - "!**/*.map"
   # EXCLUDE the Claude Code platform package from the asar. It is a single ~250 MiB
   # native executable (@anthropic-ai/claude-agent-sdk-<platform>-<arch>/claude),
   # and the auto-walk above would otherwise pull it INSIDE app.asar — where macOS
@@ -111,6 +115,7 @@ extraResources:
     filter:
       - "lib/**/*"
       - "prebuilds/darwin-arm64/**/*"
+      - "!**/*.map"
   # The Cursor SDK host script. The engine runs under bun (where @cursor/sdk's
   # agent-run http2 transport can't reach Cursor) and drives the SDK from this
   # Node subprocess instead. The sidecar hands the engine this path via
