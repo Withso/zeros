@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-const protocol = process.argv[2];
-const fixture = (file) => new URL("../core/src/test/resources/relay/" + file, import.meta.url);
+const protocol = join(process.argv[2], "packages", "protocol", "src");
+const fixture = (file) => new URL("core/src/test/resources/relay/" + file, new URL("..", import.meta.url));
 
 try {
   const noise = join(protocol, "crypto", "noise", "__tests__");

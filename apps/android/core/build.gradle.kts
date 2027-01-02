@@ -65,3 +65,10 @@ tasks.test {
     inputs.files(rules).withPropertyName("rules").withPathSensitivity(PathSensitivity.NONE)
     systemProperty("zeros.rules", rules.asPath)
 }
+
+tasks.register<JavaExec>("relayInterop") {
+    group = "verification"
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass = "build.zeros.core.relay.RelayInteropKt"
+    args(providers.gradleProperty("relayRoot").getOrElse(""), rootProject.file("tools/relay-host.mjs"))
+}

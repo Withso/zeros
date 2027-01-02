@@ -35,9 +35,7 @@ class NoiseNKTest {
                 assertTrue(second.contentEquals(messages[1].bytes("payload")))
                 val session = nk.split()
                 assertTrue(runCatching { nk.split() }.isFailure)
-                if ("handshake_hash" in
-                    vector
-                ) {
+                if ("handshake_hash" in vector) {
                     assertTrue(session.binding.contentEquals(vector.bytes("handshake_hash")))
                 }
                 for ((index, record) in messages.drop(2).withIndex()) {

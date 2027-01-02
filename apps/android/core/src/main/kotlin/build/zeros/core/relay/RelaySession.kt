@@ -2,6 +2,8 @@ package build.zeros.core.relay
 
 import java.nio.ByteBuffer
 
+internal fun monotonicMillis(): Long = System.nanoTime() / 1_000_000
+
 internal class RelayContext(
     val environment: String,
     roomId: ByteArray,
@@ -16,22 +18,29 @@ internal class RelayContext(
         )
     }
 
-    fun begin(responder: ByteArray): Handshake =
+    fun begin(
+        responder: ByteArray,
+        mono: () -> Long = ::monotonicMillis,
+    ): Handshake =
         checkedRelay {
             val prefix = "zeros.remote.relay.v4\u0000$environment\u0000".encodeToByteArray()
             val prologue = prefix + room + ByteBuffer.allocate(4).putInt(generation.toInt()).array()
-            Handshake(NoiseNK(responder, prologue))
+            Handshake(NoiseNK(responder, prologue), mono)
         }
 
     class Handshake(
         @Transient private val state: NoiseNK,
+        private val mono: () -> Long,
     ) {
+        private val started = mono()
+
         @Transient val message = state.write(ByteArray(0))
 
         @Synchronized
         fun finish(response: ByteArray): RelaySession =
             checkedRelay {
                 try {
+                    check(mono() - started in 0 until 10_000L)
                     check(response.size == 48 && state.read(response).isEmpty())
                     state.split()
                 } finally {
@@ -46,7 +55,7 @@ internal class RelaySession(
     @Transient private val send: ByteArray,
     @Transient private val receive: ByteArray,
     private val wall: () -> Long = System::currentTimeMillis,
-    private val mono: () -> Long = { System.nanoTime() / 1_000_000 },
+    private val mono: () -> Long = ::monotonicMillis,
 ) {
     @Transient private val digest = binding.copyOf()
     val binding: ByteArray get() = digest.copyOf()

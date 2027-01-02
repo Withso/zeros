@@ -3,7 +3,6 @@ package build.zeros.android
 import androidx.test.platform.app.InstrumentationRegistry
 import build.zeros.cloud.AndroidDeviceKeyStore
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.security.KeyStore
@@ -35,7 +34,7 @@ class DeviceKeyStoreTest {
             erase.invoke(store)
         }
         assertFalse(file.exists())
-        assertNull(load.invoke(store))
+        assertTrue(load.invoke(store) == null)
         assertFalse(KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.containsAlias("build.zeros.device"))
     }
 }

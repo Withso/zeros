@@ -56,7 +56,7 @@ class DeviceKeyStoreTest {
             val old = keys.saved
             val prior = phone.vault.record
             again.signOut(SignOutScope.Current)
-            assertNull(keys.saved)
+            assertTrue(keys.saved == null)
             phone.signIn(again)
             assertTrue(runCatching { restored.sign(message) }.isFailure)
             val next = checkNotNull(again.deviceSigner(phone.account))
@@ -67,7 +67,7 @@ class DeviceKeyStoreTest {
             phone.vault.write(prior)
             assertNull(again.deviceSigner(phone.account))
             again.startOver()
-            assertNull(keys.saved)
+            assertTrue(keys.saved == null)
         }
 
     @Test
@@ -94,7 +94,7 @@ class DeviceKeyStoreTest {
             val signer = checkNotNull(session.deviceSigner(phone.account))
             phone.server.endEverySession()
             assertTrue(runCatching { phone.list(session) }.isFailure)
-            assertNull(keys.saved)
+            assertTrue(keys.saved == null)
             assertTrue(runCatching { signer.publicKey() }.isFailure)
         }
 }
