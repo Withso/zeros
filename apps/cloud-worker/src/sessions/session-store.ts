@@ -365,7 +365,7 @@ function dismissParkedPlan(draft: SessionData, reason = INPUT_CANCELLED): Sessio
   return notification;
 }
 
-function advanceDeliveryEpoch(draft: SessionData, epoch: string): void {
+function advanceDeliveryEpoch(draft: SessionData, epoch: string, keepPlan = false): void {
   if (BigInt(epoch) <= BigInt(draft.deliveryEpoch ?? "0")) return;
   draft.deliveryEpoch = epoch;
   // A new delivery can prove a Stop before its notice arrives (or after a restart lost the ack).
@@ -374,7 +374,7 @@ function advanceDeliveryEpoch(draft: SessionData, epoch: string): void {
     entry.state = "cancelled";
     entry.cancelRequested = true;
   }
-  dismissParkedPlan(draft);
+  if (!keepPlan) dismissParkedPlan(draft);
 }
 
 function currentParkedPlan(draft: SessionData | undefined, id: string) {
@@ -1310,6 +1310,20 @@ export class SessionStore {
 
   hasParkedPlan(chatId: string): boolean {
     return !!this.sessions.get(chatId)?.parkedPlan;
+  }
+
+  /** Chats whose running turn waits for its plan to be reviewed. */
+  openPlanChats(): string[] {
+    return [...this.sessions.values()].filter(value => value.chat?.agentId === "claude" && value.pendingInteractions?.some(isResumablePlan))
+      .map(value => value.chatId);
+  }
+
+  /** A workspace Stop ends the turn, not the plan it waited on. It raises the number of a chat with a turn under way by
+   * one, which the next start would read as a Stop of the conversation. Any other number holds such a Stop. */
+  async keepPlanThroughWorkspaceStop(chatId: string, epoch: string): Promise<void> {
+    await this.update(chatId, draft => {
+      if (BigInt(epoch) === BigInt(draft.deliveryEpoch ?? "0") + 1n) advanceDeliveryEpoch(draft, epoch, true);
+    });
   }
 
   async dismissCreatorPlans(publish: (chatId: string, notification: SessionNotification) => Promise<void>): Promise<void> {

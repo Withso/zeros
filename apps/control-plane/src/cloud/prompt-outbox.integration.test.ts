@@ -1206,6 +1206,26 @@ suite("durable cloud prompt delivery", () => {
       .toEqual([{ state: "dispatching", cancel_requested: true, cancel_cause: "user" }, { state: "cancelled", cancel_requested: true, cancel_cause: "user" }]);
   });
 
+  // The worker keeps an open plan through a workspace Stop by this number (prompt-inbox.ts keepPlans).
+  it.each([[false, "1"], [true, "2"]])("gives a chat with a turn under way one number for a workspace Stop, readable while it stops (conversation Stop before it: %s)", async (stoppedBefore, epoch) => {
+    await pool.query("UPDATE cloud_v2_workspaces SET state='running',boat_sandbox_id='bx_fixture1234' WHERE id=$1", [workspace.id]);
+    expect((await submit()).status).toBe(201);
+    const item = (await pull()).prompts[0]!, ids = { userMessageId: item.receipt.userMessageId, deliveryId: item.deliveryId };
+    expect((await worker("ack", ids)).status).toBe(200);
+    expect((await worker("begin", { ...ids, dispatchId: randomUUID() })).status).toBe(200);
+    if (stoppedBefore) await stop();
+    await store.requestLifecycle(workspace.id, creator, "stop");
+    expect(await (await worker("stop", { chatId: "native-chat", throughEpoch: "0", expectedSequence: "0", checkOnly: true })).json())
+      .toMatchObject({ chatId: "native-chat", epoch });
+    // A Stop of the conversation while the machine sleeps is a number of its own.
+    await store.transition(workspace.id, ["stopping"], "stopped");
+    await stop(epoch);
+    await store.transition(workspace.id, ["stopped"], "starting");
+    token = await store.rotateWorkerToken(workspace.id); boot = randomUUID();
+    await store.acceptWorkerHello(token, boot);
+    expect((await pull()).stops).toEqual([{ chatId: "native-chat", epoch: String(Number(epoch) + 1) }]);
+  });
+
   // The system's archive of a departed member's workspace is no person's Stop: what it cancels names no cause.
   it("names no cause for the sends a system archive cancels", async () => {
     await pool.query("UPDATE cloud_v2_workspaces SET state='running',boat_sandbox_id='bx_fixture1234' WHERE id=$1", [workspace.id]);

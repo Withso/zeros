@@ -7,6 +7,8 @@ import { CloudV2BeginActiveReplySchema } from "@zeros/protocol/cloud-v2-relay";
 /** N−1 rollback: after an older control plane refuses the negotiated 60 s pull (400), pull 25 s for this long, then
  * offer 60 s again. Only the wait changes; prompt authority and the push-signals setting are untouched. */
 export const PUSH_POLL_FALLBACK_MS = 15 * 60_000;
+/** A workspace Stop waits at most this long to keep the plans that were open. */
+const KEEP_PLANS_MS = 3_000;
 import type { Agents, OutboxAssignment } from "./agents";
 import type { InboxEntry, SessionStore } from "./sessions/session-store";
 import type { PromptOperation, PromptRequest } from "./transport";
@@ -98,6 +100,19 @@ export class PromptInbox {
         this.lifetime.signal.addEventListener("abort", () => resolve(), { once: true });
       });
     }
+  }
+  /** The workspace Stop's last step for plans its closing turns set aside. It runs after `dispose`, so on its own clock.
+   * Without an answer the next start dismisses the plan. */
+  async keepPlans(chatIds: readonly string[]): Promise<void> {
+    const signal = AbortSignal.timeout(KEEP_PLANS_MS);
+    await Promise.all(chatIds.filter(chatId => this.store.hasParkedPlan(chatId)).map(async chatId => {
+      try {
+        // Any expected sequence does: a check only reads the number, also while the workspace is stopping.
+        const reply = cutReply.parse(await this.request("stop", { chatId, throughEpoch: this.store.deliveryEpoch(chatId),
+          expectedSequence: "0", checkOnly: true }, signal));
+        if (reply.chatId === chatId) await this.store.keepPlanThroughWorkspaceStop(chatId, reply.epoch);
+      } catch { /* The machine stops all the same. */ }
+    }));
   }
   async dispose(): Promise<void> {
     this.unsubscribe?.(); this.lifetime.abort(); this.polling?.abort();
