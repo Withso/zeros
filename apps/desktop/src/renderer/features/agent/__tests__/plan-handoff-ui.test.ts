@@ -94,6 +94,6 @@ describe("plan wiring", () => {
     const pills = source("chat-transcript-pills.tsx");
     expect(pills).toContain("onSelect={() => onAttachPlan(summary)}");
     expect(pills).toContain("<span>Attach plan</span>");
-    expect(source("agent-chat.tsx")).toContain("onAttachPlan={attachPlan}");
+    expect(source("agent-chat.tsx")).toContain("onAttachPlan: attachPlan,");
   });
 });

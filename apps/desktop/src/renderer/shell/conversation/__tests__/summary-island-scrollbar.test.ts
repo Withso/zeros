@@ -56,15 +56,16 @@ describe("the docked summary island and the chat's scrollbar", () => {
 
   it("runs the transcript to the pane edge and keeps its content, composer and fades clear", () => {
     const chat = read("features/agent/agent-chat.tsx");
+    const turns = read("features/agent/chat-turns.tsx");
     // The scroller's padding keeps the content clear of the island whether or
     // not it overflows; its scrollbar stays at the scroller's own edge, which
     // is the pane's. Unset, the inset leaves padding at 0.
-    expect(chat).toContain(
+    expect(turns).toContain(
       'overflow-x-hidden overflow-y-auto bg-transparent pr-(--chat-aside-inset)"',
     );
     expect(chat).toContain('<div className="relative shrink-0 pr-(--chat-aside-inset)">');
     // The top fade stops at the scrollbar, or at the island when it is docked.
-    expect(chat).toContain(
+    expect(turns).toContain(
       '"pointer-events-none absolute top-0 left-0 right-[max(var(--scrollbar-size),var(--chat-aside-inset,0px))] z-1 h-8 bg-gradient-to-b from-(--pane-bg) to-transparent"',
     );
     expect(read("features/agent/jump-pills.tsx")).toContain(
