@@ -13,6 +13,7 @@ export function lifetimeRequested(): boolean {
 
 export const changeLifetime = '{"type":"host.changeLifetime"}';
 export type LifetimeReply = (line: string) => void;
+export const draining = '{"type":"engine.lifetimeDraining"}\n';
 export const stopped = '{"type":"engine.lifetimeStopped"}\n';
 
 function busy(reply: LifetimeReply): never {

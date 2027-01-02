@@ -11,7 +11,7 @@
 //
 // ──────────────────────────────────────────────────────────
 
-import { changeLifetime, lifetimeRequested, prepareSidecarStop, stopped, vaultReceipts } from "./engine/local-lifetime";
+import { changeLifetime, draining, lifetimeRequested, prepareSidecarStop, stopped, vaultReceipts } from "./engine/local-lifetime";
 import * as path from "node:path";
 import { machineCommand, withLastPreview } from "./cli-last-preview";
 import { installedDevProfile } from "../shared/installed-dev-profile";
@@ -111,15 +111,16 @@ async function runServe(
     const { writeFileSync } = await import("node:fs");
     const reply = (line: string) => writeFileSync(3, line);
     const receipts = vaultReceipts(reply);
-    let draining = false;
+    let asked = false;
     const accept = (line: string) => {
-      if (draining) return receipts.accept(line);
+      if (asked) return receipts.accept(line);
       if (line !== changeLifetime || stopping) return;
-      draining = true;
+      asked = true;
       void prepareSidecarStop(engine, reply, () => {
         confirm = () => reply(stopped);
         void shutdown();
-      }, receipts.confirmed).catch(() => { draining = false; });
+        reply(draining);
+      }, receipts.confirmed).catch(() => { asked = false; });
     };
     // Subscribe only after the engine has installed its stdin reader, so
     // starting the stream cannot consume credentials ahead of that reader.

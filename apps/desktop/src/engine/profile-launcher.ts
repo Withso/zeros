@@ -12,7 +12,7 @@ import { discoverProfile, requireProfileRuntime } from "./profile-discovery";
 import { lazyMacAccess } from "./host/mac-access-loader";
 import type { LocalEnginePorts } from "./local-orchestration/engine-ports";
 import { connectProfile, listenForDesktop, type DesktopAccess, type ServiceEndpoint } from "./profile-service";
-import { changeLifetime, lifetimeRequested, prepareLifetimeStop, stopped, type LifetimeReply } from "./local-lifetime";
+import { changeLifetime, draining, lifetimeRequested, prepareLifetimeStop, stopped, type LifetimeReply } from "./local-lifetime";
 import { ServingPower } from "./serving-power";
 
 declare const __ZEROS_INSTALLED_DEV_ENGINE__: Record<string, string> | undefined;
@@ -86,7 +86,7 @@ async function serve(options: Launch) {
         if (!confirm) return runtime.prepareShutdown();
         await prepareLifetimeStop(() => attached === confirm && ZerosEngine.isIdleForHandoff(engine), runtime.prepareShutdown, confirm, () => {
           owner.verify();
-          confirm?.('{"type":"engine.lifetimeDraining"}\n');
+          confirm?.(draining);
           retiring = engine.stop();
         });
       },
@@ -167,9 +167,12 @@ async function desktop(options: Launch, access: DesktopAccess, recover?: string)
   let starting = false;
   while (performance.now() < deadline) {
     const owner = inspectProfileOwner(data);
-    // Recovery can only reattach the boot authenticated by the previous
-    // desktop. Neither ordinary launch nor upgrade retirement is permitted.
-    if (recover && owner?.bootId !== recover) throw new Error("Local owner changed");
+    // Recovery can only reattach or retire the boot authenticated by the
+    // previous desktop. Ordinary launch is not permitted.
+    if (recover && owner?.bootId !== recover) {
+      if (!owner && retired) return;
+      throw new Error("Local owner changed");
+    }
     starting = false;
     if (!owner) {
       if (starter && (starter.exitCode !== null || starter.signalCode !== null)) break;
@@ -185,7 +188,7 @@ async function desktop(options: Launch, access: DesktopAccess, recover?: string)
         let client: Awaited<ReturnType<typeof connectProfile>>;
         try { client = await connectProfile(endpoint, "attach", access); }
         catch (refused) {
-          if (starter || recover) throw refused;
+          if (starter) throw refused;
           working = !await retireEarlierOwner(endpoint, refused);
           if (!working) retired = owner.bootId;
           await wait(working ? 2000 : 75);
@@ -270,7 +273,8 @@ export async function runProfileCommand(action: string | undefined, options: Lau
   const data = zerosDataDir();
   const owner = inspectProfileOwner(data);
   if (!owner) { console.log("Engine stopped"); return; }
-  if (owner.mode !== "service") throw new Error("Another launcher owns this profile.");
+  if (owner.mode !== "service" || (action === "stop" && options.recoverBoot && owner.bootId !== options.recoverBoot))
+    throw new Error("Another launcher owns this profile.");
   const endpoint = await discoverProfile(options.root, owner.bootId, options.allowUserFile);
   try {
     const client = await connectProfile(endpoint, action);
