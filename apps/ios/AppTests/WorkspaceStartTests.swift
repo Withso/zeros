@@ -836,6 +836,31 @@ extension WorkspaceStartTests {
         #expect(posts.map(\.userMessageId) == [original.id] && posts.first?.chatId == item.progress.chatID)
     }
 
+    /// The server refuses these before it makes anything: the words go back to the draft with the reason, and nothing
+    /// asks again by itself.
+    @Test(arguments: [(403, "pro_required"), (403, "organization_member_on_hold"), (409, "cloud_unavailable"), (409, "project_unavailable")])
+    func aDefiniteRefusalReturnsTheDraft(_ status: Int, _ code: String) async throws {
+        let replies = CreationReplies(server)
+        await replies.denyOnce(CloudRefusal(status: status, code: code), afterCommit: false)
+        let scope = try await launch(replies)
+        scope.startCheckDelay = .zero
+        var checks = 0
+        scope.recheckMembership = { checks += 1 }
+        let draft = scope.newWorkspace
+        let source = try #require(draft.selections.first?.scope)
+        await scope.workspaces.starts.load(source, pulls: false)
+        draft.text = "Keep these words"
+        let item = try #require(draft.begin(in: scope, sending: true))
+        item.presented = status == 403
+        await item.flight?.value
+        await draft.settled()
+        #expect(item.returned && draft.starts.isEmpty && draft.text == "Keep these words")
+        #expect(draft.failure == .refused(code) && checks == (status == 403 ? 1 : 0))
+        #expect(scope.workspaces.starts[source]?.denied != true)
+        #expect(await replies.intents.count == 1)
+        #expect(await replies.posts.isEmpty)
+    }
+
     @Test func offlineCheckCannotHideManualReplay() async throws {
         await server.scenario("retryMissing")
         let scope = try await launch()
