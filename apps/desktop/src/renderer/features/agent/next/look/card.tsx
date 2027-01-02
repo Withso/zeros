@@ -6,13 +6,15 @@ import { Act, ActionButton, Sign, type Action, type SignOf } from "./act";
 import { Inner } from "./inner";
 
 /** The grey card in the chat: an agent's own words, a longer explanation, or two or three buttons. At most one button in accent. */
-export function Card({ agent, sign, icon, red, title, more, words, details, code, also, main, children }: SignOf & {
+export function Card({ agent, sign, icon, red, title, more, words, details, alsoOpen, code, also, main, children }: SignOf & {
   title: string;
   more?: ReactNode;
   /** Stands in the inner panel from the start. */
   words?: ReactNode;
   /** Stands there after a click on Details. */
   details?: ReactNode;
+  /** A grey one that stands there only while Details is open, such as "In a new chat". */
+  alsoOpen?: Action;
   /** They are a command or a program's raw message. */
   code?: boolean;
   also?: Action;
@@ -25,6 +27,7 @@ export function Card({ agent, sign, icon, red, title, more, words, details, code
   const buttons = (details || also || main || children) ? (
     <span className="-mr-1 ml-auto flex shrink-0 flex-wrap items-center justify-end gap-1">
       {details && <Act tone="grey" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Less" : "Details"}</Act>}
+      {details && open && alsoOpen && <ActionButton tone="grey" action={alsoOpen} />}
       {also && <ActionButton tone="grey" action={also} />}
       {children}
       {main && <ActionButton action={main} />}
@@ -62,7 +65,7 @@ export function Said({ agent, sign, icon, red, children, more, main, words }: Si
   const line = <>{children}{more && <span className="text-fg3"> {more}</span>}</>;
   return (
     <div data-said="" className="flex min-w-0 flex-col gap-1.5">
-      <div role="status" className="text-fg2 flex min-w-0 items-start gap-2 border border-transparent py-0.5 text-xs leading-4.5">
+      <div role="status" className="text-fg2 flex min-w-0 items-start gap-2 border-y border-transparent py-0.5 text-xs leading-4.5">
         <Sign agent={agent} sign={sign} icon={icon} red={red} />
         <span className="flex min-w-0 flex-wrap items-start gap-x-1">
           {words ? (

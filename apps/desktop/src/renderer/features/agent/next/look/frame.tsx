@@ -6,8 +6,8 @@ import { Act, ActionButton, POINT, Sign, type Action, type SignOf } from "./act"
 import { Inner } from "./inner";
 import { SoftScroll } from "./soft-scroll";
 
-/** From the edge of the box to its text: its edge and the room behind it. Everything in the frame starts there too. */
-const INSET = "border border-transparent px-3.5";
+/** From the edge of the box to its text: its edge and the room behind it. Everything in the frame starts there too. Left and right only. */
+const INSET = "border-x border-transparent px-3.5";
 
 /** Half as high as the chat, and no higher. The window's half until the chat is measured. */
 function useHalfOfChat(open: boolean) {
@@ -45,7 +45,7 @@ export const FrameRows = ({ children, ...props }: ComponentProps<"div">) => (
 );
 /** One of them: 28px high, as wide as the box. The first one follows the two corners of the frame. */
 export const FrameRow = ({ className, ...props }: ComponentProps<"div">) => (
-  <div data-frame-row="" className={cn("relative flex min-h-7 w-full min-w-0 items-start gap-2 rounded-lg py-1 text-xs leading-4.5 first:rounded-t-2xl", INSET, POINT, className)} {...props} />
+  <div data-frame-row="" className={cn("relative flex min-h-7 w-full min-w-0 items-start gap-2 rounded-lg border-y py-1 text-xs leading-4.5 first:rounded-t-2xl", INSET, POINT, className)} {...props} />
 );
 
 /** The buttons at the right end of a line that is 18px high. They reach over it, so the line stays as high as its text. */
@@ -65,17 +65,19 @@ export interface NoticeProps extends SignOf {
   onClose?: () => void;
   /** A click on Details shows it in the inner panel between the line and the box. */
   details?: ReactNode;
+  /** A grey one that stands there only while Details is open. */
+  alsoOpen?: Action;
   /** It is a program's raw message. */
   code?: boolean;
   /** In place of `main`, such as a menu. */
   children?: ReactNode;
 }
 /** One line above the box, 40px high. In a narrow chat the description goes below the title. */
-export function Notice({ agent, sign, icon, red, title, more, main, also, onClose, details, code, children }: NoticeProps) {
+export function Notice({ agent, sign, icon, red, title, more, main, also, onClose, details, alsoOpen, code, children }: NoticeProps) {
   const [open, setOpen] = useState(false);
   return (
     <div data-notice="" role="status" className="flex min-w-0 flex-col">
-      <div className={cn("flex min-h-10 min-w-0 items-start gap-2 py-2.5 text-xs leading-4.5", INSET)}>
+      <div className={cn("flex min-h-10 min-w-0 items-start gap-2 border-y py-2.5 text-xs leading-4.5", INSET)}>
         <Sign agent={agent} sign={sign} icon={icon} red={red} />
         <span className="flex min-w-0 flex-1 flex-wrap gap-x-2">
           <span className={red ? "text-red-text" : "text-fg1"}>{title}</span>
@@ -84,6 +86,7 @@ export function Notice({ agent, sign, icon, red, title, more, main, also, onClos
         {(main || also || onClose || details || children) && (
           <End>
             {details && <Act tone="grey" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Less" : "Details"}</Act>}
+            {details && open && alsoOpen && <ActionButton tone="grey" action={alsoOpen} />}
             {also && <ActionButton tone="grey" action={also} />}
             {children}
             {main && <ActionButton action={main} />}
@@ -123,7 +126,7 @@ export function Asks({ title, icon, more, count, close, tools, onFold, foot, chi
 } & Omit<ComponentProps<"section">, "title">) {
   return (
     <section data-asks="" {...props} className={cn("flex max-h-(--frame-half,50vh) w-full min-w-0 flex-col pb-1.5", props.className)}>
-      <div className={cn("flex min-h-10 shrink-0 items-start gap-2 pt-2.5 text-xs leading-4.5", more ? "pb-2" : "pb-2.5", INSET)}>
+      <div className={cn("flex min-h-10 shrink-0 items-start gap-2 border-t pt-2.5 text-xs leading-4.5", more ? "pb-2" : "border-b pb-2.5", INSET)}>
         {icon && <span aria-hidden="true" className="text-fg2 flex h-4.5 shrink-0 items-center">{icon}</span>}
         <div className="text-fg1 min-w-0 flex-1 font-medium wrap-anywhere">{title}{more && <div className="text-fg2 font-normal">{more}</div>}</div>
         {count && <span className="text-fg2 shrink-0">{count}</span>}
@@ -137,7 +140,7 @@ export function Asks({ title, icon, more, count, close, tools, onFold, foot, chi
       </div>
       <SoftScroll contentClassName="flex min-w-0 flex-col gap-1.5">{children}</SoftScroll>
       {/* Its words, not the grounds of its buttons, begin and end where the box's do. */}
-      {foot && <div className="flex min-w-0 shrink-0 items-center gap-1.5 border border-transparent px-2 pt-1.5">{foot}</div>}
+      {foot && <div className="flex min-w-0 shrink-0 items-center gap-1.5 border-x border-transparent px-2 pt-1.5">{foot}</div>}
     </section>
   );
 }

@@ -52,10 +52,12 @@ export function RoundRow({ buttons, end }: { buttons: RoundButton[]; end?: React
   useLayoutEffect(() => {
     const element = row.current;
     if (!element) return;
-    // New words are drawn in full first, so this is the room they need.
-    needed.current = [...element.children].reduce((sum, child) => sum + child.getBoundingClientRect().width, GAP * (element.children.length - 1));
+    needed.current = 0;
     const look = () => {
+      // Not laid out now: measured as soon as it is.
       if (element.clientWidth === 0) return;
+      // New words are drawn in full first, so this is the room they need.
+      needed.current ||= [...element.children].reduce((sum, child) => sum + child.getBoundingClientRect().width, GAP * (element.children.length - 1));
       const next = needed.current > element.clientWidth;
       setFit((now) => (now.words === words && now.tiny === next ? now : { words, tiny: next }));
     };

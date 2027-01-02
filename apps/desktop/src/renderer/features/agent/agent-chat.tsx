@@ -208,7 +208,6 @@ import {
   PlanModePill,
 } from "./composer-pills";
 import { McpChatToasts } from "./mcp-chat-toasts";
-import { NoChatHistory } from "./no-chat-history";
 import { sessionToolQuerySchema } from "@zeros/protocol/agent-extensions";
 import {
   sessionToolsResource,

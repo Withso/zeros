@@ -10,9 +10,9 @@ export const Inner = ({ children, code, className }: { children: ReactNode; code
   <Surface kind="canvas" data-look="inner" className={cn("text-fg1 min-w-0 rounded-lg px-2 py-1.5 text-xs leading-4.5 wrap-anywhere", code && "font-code whitespace-pre-wrap", className)}>{children}</Surface>
 );
 
-/** The same in the frame around the box: as wide as the box, and its text starts where the text of the box starts. */
-export const Thing = ({ className, ...props }: Parameters<typeof Inner>[0]) => (
-  <Inner className={cn("border border-transparent px-3.5 py-2", className)} {...props} />
+/** The same in the frame around the box: as wide as the box, and its text starts where the text of the box starts. A command is a little smaller there. */
+export const Thing = ({ className, code, ...props }: Parameters<typeof Inner>[0]) => (
+  <Inner code={code} className={cn("border-x border-transparent px-3.5 py-2", code && "text-3xxs leading-4", className)} {...props} />
 );
 
 /** A website: its sign and its address without https:// */
