@@ -13,6 +13,7 @@ const toasts = vi.hoisted(() => ({ error: vi.fn(), info: vi.fn() }));
 vi.mock("@/renderer/shared/ui/primitives/elements", async original => ({ ...await original<object>(), toast: toasts }));
 import { useSessionsStore } from "../../agent/sessions-store";
 import { RemoteApprovals, remotePermissionRequest, useAskedPlan, useRemoteAsk } from "../remote-approvals";
+import { clickLater } from "../../agent/__tests__/after-the-wait";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const HOST = randomUUID(), WORKSPACE = randomUUID(), CHAT = randomUUID(), OTHER_CHAT = randomUUID();
@@ -40,7 +41,7 @@ const Asks = ({ chatId, surfaceActive, agentId }: { chatId: string; surfaceActiv
 };
 const show = (chatId = id(), surfaceActive = true, agentId = "claude") => act(async () => root.render(createElement(TooltipProvider, null, createElement(Asks, { chatId, surfaceActive, agentId }))));
 const button = (text: string) => [...element.querySelectorAll("button")].find(item => item.textContent?.includes(text));
-const press = (text: string) => act(async () => { button(text)!.click(); });
+const press = (text: string) => act(async () => { clickLater(button(text)!); });
 
 beforeEach(async () => {
   bridge = new RemoteHostBridge({ active: () => true, commands: { answer, handout } as never });
@@ -186,14 +187,14 @@ it("shows several questions on one card with their choices, and answers each by 
   expect(element.textContent).not.toContain("Type something");
   await press("Types");
   await press("Smoke");
-  await act(async () => { element.querySelector<HTMLButtonElement>("[aria-label='Submit answer']")!.click(); });
+  await act(async () => { clickLater(element.querySelector<HTMLButtonElement>("[aria-label='Submit answer']")!); });
   expect(answer).toHaveBeenCalledExactlyOnceWith(HOST, { destination: { hostId: HOST, workspaceId: WORKSPACE }, requestId: asked.requestId, resolverEpoch: 1, turnId: asked.turnId, kind: "question" },
     { answers: [{ choices: [1] }, { choices: [0, 2] }] });
 });
 
 it("leaves a question with choices unanswered with an empty text, as one without", async () => {
   await event(JSON.parse(JSON.stringify(ask({ kind: "question", title: undefined, prompt: "?", questions: [{ prompt: "Which?", choices: [{ label: "A" }, { label: "B" }], several: false, other: true }] }))));
-  await act(async () => { element.querySelector<HTMLButtonElement>("[aria-label^='Dismiss']")!.click(); });
+  await act(async () => { clickLater(element.querySelector<HTMLButtonElement>("[aria-label^='Dismiss']")!); });
   expect(answer.mock.calls[0]![2]).toEqual({ text: "" });
 });
 

@@ -8,6 +8,7 @@ import type { QuestionRequest, QuestionResponse } from "../../../platform/bridge
 import { setSendKey } from "../../settings/send-key";
 import { mcpFieldAnswer, mcpFieldChoices, QuestionCard } from "../question-card";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
+import { clickLater } from "./after-the-wait";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 afterEach(() => { vi.useRealTimers(); setSendKey("enter"); document.body.innerHTML = ""; });
@@ -68,7 +69,7 @@ it("shows an MCP server's form as the frame does: message, source, labelled fiel
   expect([...host.querySelectorAll("[data-question-footer] button")].map((element) => element.textContent)).toEqual(["Decline", "Send"]);
   expect(button("Send")?.disabled).toBe(true);
   type(host.querySelector("[data-question-mcp-field] textarea")!, "Design system v2");
-  act(() => button("Send")!.click());
+  act(() => clickLater(button("Send")!));
   expect(responses).toHaveLength(1);
   expect(answerMcpElicitation({ serverName: "Figma", requestedSchema: { type: "object", properties: { file: { type: "string", title: "File" } }, required: ["file"] } }, responses[0]!).response)
     .toEqual({ action: "accept", content: { file: "Design system v2" }, _meta: null });
@@ -80,13 +81,13 @@ it("skips an empty optional field, and Decline and Escape decline and cancel", (
   const request = form(schema, ["file"]);
   const first = mount(request);
   type(first.host.querySelector("[data-question-mcp-field] textarea")!, "Roadmap");
-  act(() => first.button("Send")!.click());
+  act(() => clickLater(first.button("Send")!));
   expect(answerMcpElicitation({ requestedSchema: { type: "object", properties: schema, required: ["file"] } }, first.responses[0]!).response.content)
     .toEqual({ file: "Roadmap" });
   act(() => first.root.unmount());
 
   const second = mount(request);
-  act(() => second.button("Decline")!.click());
+  act(() => clickLater(second.button("Decline")!));
   expect(second.responses).toEqual([{ outcome: { outcome: "declined" } }]);
   act(() => second.root.unmount());
 

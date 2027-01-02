@@ -5,9 +5,10 @@ const effects = vi.hoisted(() => [] as Array<() => void>);
 vi.mock("react", async (importOriginal) => ({
   ...await importOriginal<typeof import("react")>(),
   useRef: (value: unknown) => ({ current: value }),
-  useState: (value: unknown) => [value, vi.fn()],
+  useState: (value: unknown) => [typeof value === "function" ? value() : value, vi.fn()],
   useCallback: (callback: unknown) => callback,
   useEffect: (effect: () => () => void) => effects.push(effect()),
+  useLayoutEffect: () => {},
 }));
 
 import { PlanReviewCard } from "../plan-review-card";

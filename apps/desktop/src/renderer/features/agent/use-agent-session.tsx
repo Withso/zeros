@@ -322,10 +322,10 @@ export interface AgentSessionControls {
   openBoundaryPort?(
     portId: string,
   ): Promise<{ url: string; admissionUrl: string; expiresAt: number }>;
-  /** Resolve a pending permission request. */
-  respondToPermission(response: RequestPermissionResponse, onAccepted?: () => void): void;
-  /** Answer the head pending question (queue front). */
-  respondToQuestion(response: QuestionResponse): void;
+  /** Resolve a pending permission request: the one named, if it still waits, else the first. */
+  respondToPermission(response: RequestPermissionResponse, onAccepted?: () => void, permissionId?: string): void;
+  /** Answer the head pending question (queue front), or nothing when that is no longer the one named. */
+  respondToQuestion(response: QuestionResponse, questionId?: string): void;
   /** Change the agent session mode (calls `session/set_mode`). */
   setMode?(modeId: string): Promise<void>;
   /** Change the model of the live session without rebuilding it

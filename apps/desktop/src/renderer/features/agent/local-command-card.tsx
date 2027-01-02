@@ -2,6 +2,7 @@ import { memo } from "react";
 import { MACHINE_SYSTEMS } from "../../../../shared/machine-text";
 import { LOCAL_COMMAND_ICONS, MACHINE_COMMAND_ICONS, WORKSPACE_COMMAND_ICONS } from "./renderers/workspace-tool-presentation";
 import { cn } from "../../shared/ui/cn";
+import { useCardArming } from "./card-arming";
 import { DOCK_CARD_CLS } from "./composer-shell";
 import { CommandText, PermRow } from "./permission-card";
 
@@ -41,6 +42,7 @@ export const LocalCommandApprovalCard = memo(function LocalCommandApprovalCard({
   deciding?: boolean;
   onDecide(decision: LocalCommandDecision): void;
 }) {
+  const arming = useCardArming(request.requestId);
   const timeout = formatCommandTimeout(request.timeoutMs) + (request.extendedTimeoutReason ? ` · ${request.extendedTimeoutReason}` : "");
   const rows = [
     { label: "Directory", value: request.cwd ?? (request.target ? "Project folder" : "Home folder") },
@@ -84,9 +86,9 @@ export const LocalCommandApprovalCard = memo(function LocalCommandApprovalCard({
         ))}
       </dl>
       <div className="-mx-2 -mb-1.5 flex flex-col gap-0.5">
-        <PermRow label="Deny" hint="" disabled={deciding} onClick={() => onDecide("deny")} />
-        <PermRow label="Yes" hint="" disabled={deciding} onClick={() => onDecide("yes")} />
-        {!request.target && <PermRow label="Yes always" hint="" disabled={deciding} onClick={() => onDecide("always")} />}
+        <PermRow label="Deny" hint="" disabled={deciding} onClick={arming.click(() => onDecide("deny"))} />
+        <PermRow label="Yes" hint="" disabled={deciding} onClick={arming.click(() => onDecide("yes"))} />
+        {!request.target && <PermRow label="Yes always" hint="" disabled={deciding} onClick={arming.click(() => onDecide("always"))} />}
       </div>
     </div>
   );

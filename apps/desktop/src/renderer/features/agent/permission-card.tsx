@@ -2,9 +2,9 @@ import { chatApprovalName } from "@zeros/protocol/agent-approvals";
 import { Kbd } from "../../shared/ui/primitives/kbd";
 import { cn } from "../../shared/ui/cn";
 import { AnswerClock, STOPS_AT_EXPIRY } from "./answer-clock";
-import { createCardArming } from "./card-arming";
+import { useCardArming } from "./card-arming";
 import { DOCK_CARD_CLS } from "./composer-shell";
-import { memo, useEffect, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type MouseEventHandler, type Ref } from "react";
 import { FilePen, FileText, Terminal, Wrench } from "lucide-react";
 
 import type {
@@ -23,6 +23,8 @@ import { McpChatLogo } from "./mcp-chat-logo";
 
 interface PermissionCardProps {
   request: RequestPermissionRequest;
+  /** Which request this is. The card stays when another one takes its place, and then waits again before it takes an answer. */
+  permissionId?: string;
   compactCommand?: boolean;
   onRespond: (response: RequestPermissionResponse) => void;
   /** Record a sticky chat policy when the user picks "don't ask again"
@@ -225,6 +227,7 @@ export function mcpArgumentLines(args: unknown): string[] {
 
 export const PermissionCard = memo(function PermissionCard({
   request,
+  permissionId,
   compactCommand = false,
   onRespond,
   onRecordPolicy,
@@ -292,12 +295,11 @@ export const PermissionCard = memo(function PermissionCard({
   //     gate — only body-level keys (or keys inside the card) answer it;
   //   • auto-repeats are ignored (holding Backspace in the composer at the
   //     moment the card lands would insta-deny);
-  //   • a short arming delay absorbs the keystroke already in flight when
-  //     the card mounts / a new request swaps in.
+  //   • a short arming delay absorbs the keystroke or click already in flight
+  //     when the card mounts / a new request swaps in.
   const rootRef = useRef<HTMLDivElement | null>(null);
   const rejectRef = useRef<HTMLButtonElement | null>(null);
-  const [arming] = useState(createCardArming);
-  useEffect(() => arming.arm(), [arming, request]);
+  const arming = useCardArming(permissionId ?? request);
   useEffect(() => {
     const root = rootRef.current;
     if (!requiresExplicitApproval || !root || !isInFocusedPane(root)) return;
@@ -428,7 +430,7 @@ export const PermissionCard = memo(function PermissionCard({
         <div className="border-border1 mt-3 flex items-center gap-1.5 border-t px-2.5 py-2">
           {reject ? (
             <Tooltip label="Deny" shortcut={requiresExplicitApproval ? "↵" : "⌫"}>
-              <Button ref={rejectRef} type="button" variant="ghost" onClick={() => respondWith(reject)}>
+              <Button ref={rejectRef} type="button" variant="ghost" onClick={arming.click(() => respondWith(reject))}>
                 {reject.name}
               </Button>
             </Tooltip>
@@ -436,14 +438,14 @@ export const PermissionCard = memo(function PermissionCard({
           <span className="flex-1" />
           {allowAlways ? (
             <Tooltip label="Always allow" shortcut={alwaysHint || undefined}>
-              <Button type="button" variant="secondary" onClick={() => respondWith(allowAlways)}>
+              <Button type="button" variant="secondary" onClick={arming.click(() => respondWith(allowAlways))}>
                 {allowAlways.name}
               </Button>
             </Tooltip>
           ) : null}
           {allowOnce ? (
             <Tooltip label="Allow once" shortcut={requiresExplicitApproval ? undefined : "↵"}>
-              <Button type="button" variant="primary" onClick={() => respondWith(allowOnce)}>
+              <Button type="button" variant="primary" onClick={arming.click(() => respondWith(allowOnce))}>
                 {approveOnce ? "Approve once" : allowOnce.name}
               </Button>
             </Tooltip>
@@ -532,7 +534,7 @@ export const PermissionCard = memo(function PermissionCard({
               key={option.optionId}
               label={option.name}
               hint={providerOptionHint(opts, option, index, alwaysHint)}
-              onClick={() => respondWith(option)}
+              onClick={arming.click(() => respondWith(option))}
             />
           ))
         ) : allowOnce ? (
@@ -540,7 +542,7 @@ export const PermissionCard = memo(function PermissionCard({
             label={ownAnswers ? allowOnce.name : approveOnce ? "Approve once" : "Yes"}
             hint={requiresExplicitApproval ? "" : "↵"}
             disabledReason={disabledReason}
-            onClick={() => respondWith(allowOnce)}
+            onClick={arming.click(() => respondWith(allowOnce))}
           />
         ) : null}
         {!useOptionNames && allowAlways && (
@@ -548,14 +550,14 @@ export const PermissionCard = memo(function PermissionCard({
             label={allowAlwaysLabel}
             hint={requiresExplicitApproval ? "" : alwaysHint}
             disabledReason={disabledReason}
-            onClick={() => respondWith(allowAlways)}
+            onClick={arming.click(() => respondWith(allowAlways))}
           />
         )}
         {!useOptionNames && allowProject && (
           <PermRow
             label={allowProject.name}
             hint="⇧⌘↵"
-            onClick={() => respondWith(allowProject)}
+            onClick={arming.click(() => respondWith(allowProject))}
           />
         )}
         {!useOptionNames && reject && (
@@ -565,7 +567,7 @@ export const PermissionCard = memo(function PermissionCard({
             buttonRef={rejectRef}
             explicitFocus={requiresExplicitApproval}
             disabledReason={disabledReason}
-            onClick={() => respondWith(reject)}
+            onClick={arming.click(() => respondWith(reject))}
           />
         )}
       </div>
@@ -656,7 +658,7 @@ export function PermRow({
 }: {
   label: string;
   hint: string;
-  onClick: () => void;
+  onClick: MouseEventHandler<HTMLButtonElement>;
   buttonRef?: Ref<HTMLButtonElement>;
   explicitFocus?: boolean;
   disabled?: boolean;
