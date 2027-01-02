@@ -129,4 +129,24 @@ struct ComposerTileFaceTests {
         #expect(ComposerTileRow.left(of: 0, widths: six, in: 370) == nil)
         #expect(ComposerTileRow.left(of: 1, widths: six, in: 370) == 6)
     }
+
+    @Test func aFileOfANewSessionLooksLikeOneInAChat() {
+        let notes = PromptAttachment(id: "a", name: "notes.txt", content: .text("A short note"))
+        func face(_ state: DraftAttachment.State, preview: Data? = nil) -> ComposerTileFace {
+            ComposerTileFace(DraftAttachment(id: "a", name: "notes.txt", state: state, preview: preview))
+        }
+        let ready = face(.ready(notes))
+        #expect(!ready.isPicture && ready.lead == .kind(ComposerFileKind(name: "notes.txt")) && ready.words == "12 bytes")
+        #expect(face(.preparing).isPicture && face(.ready(notes), preview: Data([1])).isPicture)
+        #expect(face(.tooLarge).status == .wrong("Too large") && face(.unsupported).status == .wrong("Not allowed"))
+        #expect(face(.wontFit(notes)).status == .wrong("Won’t be sent") && face(.failed).status == .wrong("Won’t be sent"))
+        // A page with a moving mark of its own gets no second one.
+        #expect(ComposerTileFace(DraftAttachment(id: "a", name: "a.jpg", state: .preparing), moves: false).status == .turn)
+    }
+
+    @Test func aNewChatShowsTheOneItGoesOnFrom() {
+        let whole = ComposerTileFace(chat: "Planning session", throughAnswer: false)
+        #expect(whole.words == "Chat" && whole.lead == .symbol("lucide-message-square") && whole.canRemove)
+        #expect(ComposerTileFace(chat: "Planning session", throughAnswer: true).words == "Up to this answer")
+    }
 }

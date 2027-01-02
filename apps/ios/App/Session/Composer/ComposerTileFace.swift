@@ -39,6 +39,8 @@ nonisolated struct ComposerTileFace: Equatable {
     let canRetry: Bool
     /// A tap says why it can't be sent.
     let explains: Bool
+    /// Without it there is no ×.
+    var canRemove = true
 
     /// `hasPicture`: one can be made of it, or that isn't known yet.
     init(_ item: ComposerItem, waitsFor: AttachmentUpdate.Wait? = nil, hasPicture: Bool, seconds: Double? = nil) {
@@ -122,6 +124,45 @@ nonisolated struct ComposerTileFace: Equatable {
     private static func clock(_ seconds: Double) -> String {
         Duration.seconds(seconds.rounded())
             .formatted(.time(pattern: seconds < 3599.5 ? .minuteSecond : .hourMinuteSecond))
+    }
+}
+
+nonisolated extension ComposerTileFace {
+    /// A photo or a text file of a session or a chat that isn't made yet. `moves`: nothing else moves on the page.
+    init(_ file: DraftAttachment, moves: Bool = true, canRemove: Bool = true) {
+        let status: Status = switch file.state {
+        case .preparing: moves ? .preparing : .turn
+        case .ready: .ready
+        case .tooLarge: .wrong(String(localized: "Too large"))
+        case .unsupported: .wrong(String(localized: "Not allowed"))
+        case .wontFit, .failed: .wrong(String(localized: "Won’t be sent"))
+        }
+        let hasPicture = file.preview != nil || file.state == .preparing
+        name = file.name
+        detail = file.prepared.map { ByteCountFormatter.string(fromByteCount: Int64($0.size), countStyle: .file) } ?? ""
+        length = nil
+        self.status = status
+        lead = hasPicture ? .picture : .kind(ComposerFileKind(name: file.name))
+        isPicture = hasPicture && !status.needsWords
+        isVideo = false
+        canOpen = false
+        canRetry = false
+        explains = false
+        self.canRemove = canRemove
+    }
+
+    /// The chat that a new one goes on from.
+    init(chat title: String, throughAnswer: Bool) {
+        name = title
+        detail = throughAnswer ? String(localized: "Up to this answer") : String(localized: "Chat")
+        length = nil
+        status = .ready
+        lead = .symbol("lucide-message-square")
+        isPicture = false
+        isVideo = false
+        canOpen = false
+        canRetry = false
+        explains = false
     }
 }
 

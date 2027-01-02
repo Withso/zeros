@@ -55,7 +55,7 @@ final class NewSessionTests: SessionCase {
         chooseProject(app)
         app.buttons["add-attachment"].tap()
         app.buttons["Photos"].tap()
-        let tile = app.descendants(matching: .any)["attachment"].firstMatch
+        let tile = app.descendants(matching: .any)["composer-tile"].firstMatch
         XCTAssertTrue(tile.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["create-workspace"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
         entry.tap()
@@ -89,7 +89,7 @@ final class NewSessionTests: SessionCase {
         let inserted = expectation(for: NSPredicate(format: "value == %@", "reply here."), evaluatedWith: entry)
         wait(for: [inserted], timeout: 5)
         XCTAssertEqual(try selection(), NSRange(location: 10, length: 0))
-        XCTAssertEqual(tile.value as? String, "Photo")
+        XCTAssertEqual(tile.value as? String ?? "", "", "The picture has something to say")
         return tile
     }
 
@@ -103,13 +103,13 @@ final class NewSessionTests: SessionCase {
         XCTAssertTrue(speech.waitForExistence(timeout: 5))
         XCTAssertTrue(speech.wait(for: \.label, toEqual: preview, timeout: 8))
         XCTAssertTrue(app.buttons["dictation-done"].isHittable && tile.exists)
-        XCTAssertEqual(tile.value as? String, "Photo")
+        XCTAssertEqual(tile.value as? String ?? "", "", "The picture has something to say")
         close(app)
         let saved = app.buttons.matching(NSPredicate(format: "label == %@ AND value == %@", "New Workspace", preview))
         XCTAssertTrue(saved.firstMatch.waitForExistence(timeout: 5))
         try checkEditor(app, open(app), preview)
         XCTAssertTrue(tile.exists)
-        XCTAssertEqual(tile.value as? String, "Photo")
+        XCTAssertEqual(tile.value as? String ?? "", "", "The picture has something to say")
         XCTAssertFalse(app.buttons["dictation-cancel"].exists)
     }
 
@@ -136,8 +136,8 @@ final class NewSessionTests: SessionCase {
             XCTAssertTrue(speech.waitForExistence(timeout: 5))
             XCTAssertTrue(speech.wait(for: \.label, toEqual: words, timeout: 8))
             XCTAssertFalse(app.descendants(matching: .any)["voice-transcript"].firstMatch.exists)
-            XCTAssertTrue(composer.descendants(matching: .any)["attachment"].firstMatch.exists)
-            XCTAssertEqual(tile.value as? String, "Photo")
+            XCTAssertTrue(composer.descendants(matching: .any)["composer-tile"].firstMatch.exists)
+            XCTAssertEqual(tile.value as? String ?? "", "", "The picture has something to say")
             XCTAssertTrue(composer.staticTexts["dictation-time"].exists)
             XCTAssertFalse(send.exists)
             for button in [cancel, done] {
@@ -162,7 +162,7 @@ final class NewSessionTests: SessionCase {
         XCTAssertTrue(entry.waitForExistence(timeout: 5))
         XCTAssertEqual(entry.value as? String, preview)
         XCTAssertTrue(send.isEnabled && tile.exists)
-        XCTAssertEqual(tile.value as? String, "Photo")
+        XCTAssertEqual(tile.value as? String ?? "", "", "The picture has something to say")
         entry.typeText(" today")
         let saved = "reply here yes, switch them, and make the timing match the desktop today."
         XCTAssertEqual(entry.value as? String, saved)
@@ -182,7 +182,7 @@ final class NewSessionTests: SessionCase {
         XCTAssertTrue(entry.waitForExistence(timeout: 5))
         try checkEditor(app, entry, saved)
         XCTAssertTrue(tile.exists)
-        XCTAssertEqual(tile.value as? String, "Photo")
+        XCTAssertEqual(tile.value as? String ?? "", "", "The picture has something to say")
         entry.typeText(" More")
         XCTAssertEqual(entry.value as? String, saved + " More")
     }
@@ -427,7 +427,7 @@ final class NewSessionTests: SessionCase {
         let paste = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Paste'")).firstMatch
         XCTAssertTrue(paste.waitForExistence(timeout: 5))
         paste.tap()
-        let remove = app.buttons["remove-attachment"]
+        let remove = app.buttons["composer-tile-remove"]
         XCTAssertTrue(remove.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["create-workspace"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
         field.tap()
@@ -486,10 +486,14 @@ final class NewSessionTests: SessionCase {
             app.buttons["add-attachment"].tap()
             app.buttons[item].tap()
         }
-        let remove = app.buttons.matching(identifier: "remove-attachment")
+        let remove = app.buttons.matching(identifier: "composer-tile-remove")
         XCTAssertTrue(remove.element(boundBy: 1).waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["create-workspace"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
         XCTAssertEqual(field.value as? String, "keep both files")
+        // The chat's own tiles: a file says what it is, and its × stands in the middle of its height.
+        let notes = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'composer-tile' AND label == 'notes'")).firstMatch
+        XCTAssertEqual(notes.value as? String, "TXT, 12 bytes")
+        XCTAssertEqual(app.buttons["Remove notes"].frame.midY, notes.frame.midY, accuracy: 1)
         shoot(app, "new-attachments")
         close(app)
         XCTAssertEqual(app.buttons["New Workspace"].value as? String, "keep both files")
@@ -601,12 +605,12 @@ extension NewSessionTests {
         XCTAssertTrue(gate.wait(for: \.label, toEqual: "saving", timeout: 5))
         let choices = options.label
         XCTAssertTrue(choices.contains("example/project") && choices.contains("release/2.0") && choices.contains("Opus 5.5"))
-        let tile = app.descendants(matching: .any)["attachment"].firstMatch
+        let tile = app.descendants(matching: .any)["composer-tile"].firstMatch
         if photo {
             app.buttons["add-attachment"].tap()
             app.buttons["Photos"].tap()
             XCTAssertTrue(gate.wait(for: \.label, toEqual: "importing", timeout: 5))
-            XCTAssertEqual(tile.value as? String, "Preparing")
+            XCTAssertEqual(tile.value as? String, "Being made ready")
         }
 
         let words = String(repeating: "read the whole file ", count: 9) + "review every change."
@@ -618,10 +622,10 @@ extension NewSessionTests {
         XCTAssertEqual(options.label, choices)
         if photo {
             XCTAssertEqual(gate.label, "importing")
-            XCTAssertEqual(tile.value as? String, "Preparing")
+            XCTAssertEqual(tile.value as? String, "Being made ready")
             gate.tap()
             XCTAssertTrue(app.buttons["create-workspace"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
-            XCTAssertEqual(tile.value as? String, "Photo")
+            XCTAssertEqual(tile.value as? String ?? "", "", "The picture has something to say")
             try checkEditor(app, entry, complete)
         }
         XCTAssertEqual(gate.label, "saving")
@@ -631,19 +635,19 @@ extension NewSessionTests {
             XCTAssertTrue(gate.wait(for: \.label, toEqual: phase, timeout: 5))
             try checkEditor(app, entry, complete)
             XCTAssertEqual(options.label, choices)
-            if photo { XCTAssertEqual(tile.value as? String, "Photo") }
+            if photo { XCTAssertEqual(tile.value as? String ?? "", "", "The picture has something to say") }
         }
         close(app)
         try checkEditor(app, open(app), complete)
         XCTAssertEqual(options.label, choices)
-        if photo { XCTAssertEqual(tile.value as? String, "Photo") }
+        if photo { XCTAssertEqual(tile.value as? String ?? "", "", "The picture has something to say") }
         close(app)
         app.terminate()
         app.launchForTest()
         let restored = open(app)
         XCTAssertTrue(options.wait(for: \.label, toEqual: choices, timeout: 5))
         try checkEditor(app, restored, complete)
-        if photo { XCTAssertEqual(tile.value as? String, "Photo") }
+        if photo { XCTAssertEqual(tile.value as? String ?? "", "", "The picture has something to say") }
     }
 
     /// Read the native selection without tapping the text view and moving the insertion point.
@@ -819,7 +823,7 @@ extension NewSessionTests {
         if photo {
             app.buttons["add-attachment"].tap()
             app.buttons["Photos"].tap()
-            XCTAssertTrue(app.buttons["remove-attachment"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["composer-tile-remove"].waitForExistence(timeout: 5))
         }
         if words.isEmpty && !photo { XCTAssertFalse(send.isEnabled) }
         else { XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: true, timeout: 5)) }
@@ -914,7 +918,7 @@ extension NewSessionTests {
             XCTAssertFalse(app.staticTexts["message-text"].exists)
             if !words.isEmpty {
                 XCTAssertEqual(app.textViews["pending-composer"].value as? String, words)
-                XCTAssertTrue(app.buttons["remove-attachment"].exists)
+                XCTAssertTrue(app.buttons["composer-tile-remove"].exists)
             }
             shoot(app, words.isEmpty ? "after-empty" : "after-draft-only")
             app.terminate()
@@ -1163,7 +1167,7 @@ extension NewSessionTests {
         field.typeText("reply")
         app.buttons["add-attachment"].tap()
         app.buttons["Photos"].tap()
-        let tile = app.descendants(matching: .any)["attachment"].firstMatch
+        let tile = app.descendants(matching: .any)["composer-tile"].firstMatch
         XCTAssertTrue(tile.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["send"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
         checkPendingActions(app, "voice", "send")
@@ -1173,7 +1177,7 @@ extension NewSessionTests {
             let speech = app.staticTexts["dictation-words"]
             XCTAssertTrue(speech.waitForExistence(timeout: 5))
             XCTAssertTrue(speech.wait(for: \.label, toEqual: preview, timeout: 8))
-            XCTAssertEqual(tile.value as? String, "Photo")
+            XCTAssertEqual(tile.value as? String ?? "", "", "The picture has something to say")
             XCTAssertFalse(app.buttons["send"].exists)
             if action == "dictation-done" { shoot(app, "after-dictation", settled: speech) }
             app.buttons[action].tap()
@@ -1193,14 +1197,14 @@ extension NewSessionTests {
         row.tap()
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         XCTAssertEqual(field.value as? String, kept)
-        XCTAssertEqual(tile.value as? String, "Photo")
+        XCTAssertEqual(tile.value as? String ?? "", "", "The picture has something to say")
         app.terminate()
         app.launchForTest()
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.tap()
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         XCTAssertEqual(field.value as? String, kept)
-        XCTAssertEqual(tile.value as? String, "Photo")
+        XCTAssertEqual(tile.value as? String ?? "", "", "The picture has something to say")
         XCTAssertEqual(card.label, "First, Waiting for connection")
         checkPendingActions(app, "voice", "send")
         shoot(app, "after-dictation-restored", settled: field)
@@ -1274,12 +1278,12 @@ extension NewSessionTests {
         checkPendingActions(app, "voice", "stop")
         app.buttons["add-attachment"].tap()
         app.buttons["Photos"].tap()
-        let tile = app.descendants(matching: .any)["attachment"].firstMatch
+        let tile = app.descendants(matching: .any)["composer-tile"].firstMatch
         XCTAssertTrue(tile.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["send"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
         checkPendingActions(app, "stop", "send")
         shoot(app, "after-photo-follow-up", settled: tile)
-        app.buttons["remove-attachment"].tap()
+        app.buttons["composer-tile-remove"].tap()
         XCTAssertTrue(tile.waitForNonExistence(timeout: 5))
         checkPendingActions(app, "voice", "stop")
         app.buttons["pending-composer"].tap()
@@ -1303,12 +1307,12 @@ extension NewSessionTests {
         app.buttons["voice"].tap()
         let speech = app.staticTexts["dictation-words"]
         XCTAssertTrue(speech.wait(for: \.label, toEqual: "Later yes, switch them, and make the timing match the desktop", timeout: 8))
-        XCTAssertEqual(tile.value as? String, "Photo")
+        XCTAssertEqual(tile.value as? String ?? "", "", "The picture has something to say")
         app.buttons["dictation-cancel"].tap()
         XCTAssertTrue(app.textViews["pending-composer"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.textViews["pending-composer"].value as? String, "Later")
         XCTAssertEqual(card.label, "First, Stopped, nothing was made")
-        app.buttons["remove-attachment"].tap()
+        app.buttons["composer-tile-remove"].tap()
         XCTAssertTrue(tile.waitForNonExistence(timeout: 5))
         app.buttons["Create again"].tap()
         expectSent("First", in: app)
@@ -1346,11 +1350,11 @@ extension NewSessionTests {
         let field = open(app)
         XCTAssertTrue(app.staticTexts["The workspace couldn’t be made."].waitForExistence(timeout: 10))
         XCTAssertEqual(field.value as? String, "Read this file")
-        XCTAssertTrue(app.buttons["remove-attachment"].exists)
+        XCTAssertTrue(app.buttons["composer-tile-remove"].exists)
         XCTAssertTrue(app.buttons["create-workspace"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
         let send = app.buttons["create-workspace"]
-        let tile = app.descendants(matching: .any)["attachment"].firstMatch
-        XCTAssertEqual(tile.value as? String, "Photo")
+        let tile = app.descendants(matching: .any)["composer-tile"].firstMatch
+        XCTAssertEqual(tile.value as? String ?? "", "", "The picture has something to say")
         XCTAssertTrue(send.isHittable)
         shoot(app, "after-failure-returned", settled: send)
         send.tap()
