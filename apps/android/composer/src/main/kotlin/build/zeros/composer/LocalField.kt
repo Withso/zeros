@@ -31,12 +31,13 @@ import kotlinx.coroutines.launch
 /** A field before a workspace exists. Copies and voice belong to the account, even after the page closes. */
 public class LocalField internal constructor(
     initial: Draft,
+    menu: ZerosMenuAnchor,
     private val intake: Intake,
     scope: CoroutineScope,
     ears: Ears,
     private val onChange: (Draft) -> Unit,
 ) : PageField {
-    override val state: ComposerState = ComposerState(initial.words, settingsAnchor())
+    override val state: ComposerState = ComposerState(initial.words, menu)
     public val modelAnchor: ZerosMenuAnchor get() = state.agentMenu
     private var saved by mutableStateOf(initial)
     public val current: Draft get() = saved.copy(words = state.words.words)

@@ -8,9 +8,11 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpRect
@@ -74,6 +76,27 @@ class NewSessionPlacesTest {
             val place = menu.getUnclippedBoundsInRoot()
             assertNear(52.dp, place.left)
             assertNear((send.top + send.bottom) / 2 - 59.dp, place.bottom)
+        }
+
+    /** The sliders have a place of their own for their menu. The model in the field of a chat keeps its own, too. */
+    @Test
+    fun theMenuOfTheModelStaysWhileTheWorkspaceIsMade() =
+        with(stage) {
+            start()
+            write()
+            begin()
+            field().performClick()
+            app.keyboard = 281.dp
+            val model = text("Opus 5.6")
+            app.waitUntil { model.isDisplayed() }
+            val button = model.getUnclippedBoundsInRoot()
+            model.performClick()
+            val menu = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.PaneTitle))
+            app.waitUntil { menu.isDisplayed() }
+            compose.waitForIdle()
+            val place = menu.getUnclippedBoundsInRoot()
+            assertNear(button.left - 4.dp, place.left)
+            assertNear(button.top - 36.5.dp, place.bottom)
         }
 
     @Test
