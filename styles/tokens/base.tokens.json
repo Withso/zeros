@@ -120,6 +120,57 @@
         }
       }
     },
+    "composer-bg": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [0.0, 0.0, 12.157]
+      },
+      "$description": "the new agent chat's message box and what is docked on it",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--composer-bg",
+          "role": "pane",
+          "section": "base-pane-bg",
+          "utility": "--color-composer-bg",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 136
+        }
+      }
+    },
+    "frame-bg": {
+      "$type": "color",
+      "$value": "{tokens.bg1-raised}",
+      "$description": "around that box, a grey card in the chat, the small card of a pill",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--frame-bg",
+          "role": "pane",
+          "section": "base-pane-bg",
+          "utility": "--color-frame-bg",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 137
+        }
+      }
+    },
+    "frame-bg-hover": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [0.0, 0.0, 14.902]
+      },
+      "$description": "hover on frame-bg rows and controls",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--frame-bg-hover",
+          "role": "pane",
+          "section": "base-pane-bg",
+          "utility": "--color-frame-bg-hover",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 138
+        }
+      }
+    },
     "bg2": {
       "$type": "color",
       "$value": {

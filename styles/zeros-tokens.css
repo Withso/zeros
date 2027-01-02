@@ -434,6 +434,9 @@
   --color-annotate-8-text: var(--annotate-8-text); /* #E4CC80 — words on an Annotate pill of pick colour 8: the pick colour lifted toward white so it reads on its own tint */
   --color-accent-button-bg: var(--accent-button-bg); /* #155ADF — the filled accent button (Annotate Send) and note number badges; deep enough to carry accent-fg words in both themes */
   --color-accent-button-hover: var(--accent-button-hover); /* #134FC3 — hover on accent-button-bg: one step deeper, so the words gain contrast */
+  --color-composer-bg: var(--composer-bg); /* #1F1F1F — the new agent chat's message box and what is docked on it */
+  --color-frame-bg: var(--frame-bg); /* #1A1A1A — around that box, a grey card in the chat, the small card of a pill */
+  --color-frame-bg-hover: var(--frame-bg-hover); /* #262626 — hover on frame-bg rows and controls */
   /* @generated tokens:utilities-green-solid:end */
 }
 
@@ -549,6 +552,9 @@
   --bg1-hover: hsl(0 0% 12%); /* #1F1F1F — hover on bg1 (tool calls, tabs) */
   --bg1-raised: hsl(0 0% 10.196%); /* #1A1A1A — one raised step between bg1 and bg2: composer, cards, settings groups, review threads, docked surfaces */
   --bg1-raised-hover: hsl(0 0% 14.118%); /* #242424 — hover on bg1-raised rows and controls */
+  --composer-bg: hsl(0 0% 12.157%); /* #1F1F1F — the new agent chat's message box and what is docked on it */
+  --frame-bg: var(--bg1-raised); /* #1A1A1A — around that box, a grey card in the chat, the small card of a pill */
+  --frame-bg-hover: hsl(0 0% 14.902%); /* #262626 — hover on frame-bg rows and controls */
   --bg2: hsl(0 0% 13%); /* #212121 — composer surface */
   --design-canvas-bg: hsl(0 0% 13%); /* #212121 — Design canvas backdrop when a workspace has no authored canvas colour; user content, so a theme tint never reaches it */
   --bg2-hover: hsl(0 0% 16.471%); /* #2A2A2A — hover on bg2; clears a visible step on bg2 and stays below selected-bg */
@@ -860,6 +866,9 @@
   --bg1-hover: hsl(30 15.385% 94.902%); /* #F4F2F0 — hover on bg1 (tool calls, tabs) */
   --bg1-raised: hsl(40 23.077% 97.451%); /* #FAF9F7 — one raised step between bg1 and bg2: composer, cards, settings groups, review threads, docked surfaces */
   --bg1-raised-hover: hsl(36 13.514% 92.745%); /* #EFEDEA — hover on bg1-raised rows and controls */
+  --composer-bg: var(--bg1-raised); /* #FAF9F7 — the new agent chat's message box and what is docked on it */
+  --frame-bg: var(--bg2); /* #F5F3F0 — around that box, a grey card in the chat, the small card of a pill */
+  --frame-bg-hover: var(--bg2-hover); /* #EBE8E5 — hover on frame-bg rows and controls */
   --bg2: hsl(36 20% 95.098%); /* #F5F3F0 — composer surface */
   --design-canvas-bg: hsl(36 20% 95.098%); /* #F5F3F0 — Design canvas backdrop when a workspace has no authored canvas colour; user content, so a theme tint never reaches it */
   --bg2-hover: hsl(30 13.043% 90.98%); /* #EBE8E5 — hover on bg2; clears a visible step on bg2 and stays below selected-bg */
