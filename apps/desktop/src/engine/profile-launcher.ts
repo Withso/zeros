@@ -167,9 +167,12 @@ async function desktop(options: Launch, access: DesktopAccess, recover?: string)
   let starting = false;
   while (performance.now() < deadline) {
     const owner = inspectProfileOwner(data);
-    // Recovery can only reattach the boot authenticated by the previous
-    // desktop. Neither ordinary launch nor upgrade retirement is permitted.
-    if (recover && owner?.bootId !== recover) throw new Error("Local owner changed");
+    // Recovery can only reattach or retire the boot authenticated by the
+    // previous desktop. Ordinary launch is not permitted.
+    if (recover && owner?.bootId !== recover) {
+      if (!owner && retired) return;
+      throw new Error("Local owner changed");
+    }
     starting = false;
     if (!owner) {
       if (starter && (starter.exitCode !== null || starter.signalCode !== null)) break;
@@ -185,7 +188,7 @@ async function desktop(options: Launch, access: DesktopAccess, recover?: string)
         let client: Awaited<ReturnType<typeof connectProfile>>;
         try { client = await connectProfile(endpoint, "attach", access); }
         catch (refused) {
-          if (starter || recover) throw refused;
+          if (starter) throw refused;
           working = !await retireEarlierOwner(endpoint, refused);
           if (!working) retired = owner.bootId;
           await wait(working ? 2000 : 75);

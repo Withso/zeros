@@ -1990,6 +1990,9 @@ async function doSpawnEngine(
       childExited: child.exitCode !== null || child.signalCode !== null,
     });
     if (waitDecision === "child-exited") {
+      // The earlier service refused this window and was ended instead. Its profile is free now.
+      if (recover && child.exitCode === 0)
+        return doSpawnEngine(projectRoot, prerequisite, rangeBasePort, requestedPort, portSpan);
       throw new Error(
         `engine child exited before binding ` +
           `(code=${child.exitCode ?? "none"}, signal=${child.signalCode ?? "none"})`,

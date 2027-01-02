@@ -71,6 +71,14 @@ describe.runIf(process.platform === "linux")("Local lifetime recovery", () => {
     }
     expect(desktop.launched.length).toBe(count + 1);
   };
+  /** Lets time pass without waiting for it, for as long as the check fails. */
+  const passUntil = async (check: () => boolean) => {
+    for (const end = performance.now() + 15_000; !check() && performance.now() < end;) {
+      await vi.advanceTimersByTimeAsync(500);
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    expect(check()).toBe(true);
+  };
   const ownEngine = () => vi.waitFor(() => {
     expect(desktop.kinds.at(-1)).toBe("serve");
     expect(sidecar.currentPort()).not.toBeNull();
@@ -136,14 +144,6 @@ describe.runIf(process.platform === "linux")("Local lifetime recovery", () => {
       promise.then(end, end);
       await vi.waitFor(() => expect(done).toBe(true), { timeout: 15_000 });
       return promise;
-    };
-    /** Lets time pass without waiting for it, for as long as the check fails. */
-    const passUntil = async (check: () => boolean) => {
-      for (const end = performance.now() + 15_000; !check() && performance.now() < end;) {
-        await vi.advanceTimersByTimeAsync(500);
-        await new Promise(resolve => setImmediate(resolve));
-      }
-      expect(check()).toBe(true);
     };
     const answersBusy = (engine = desktop.latest, more = 0) =>
       vi.waitFor(() => expect(engine.busy).toBeGreaterThan(more), { timeout: 15_000 });
@@ -480,6 +480,87 @@ describe.runIf(process.platform === "linux")("Local lifetime recovery", () => {
       await restart();
       expect(desktop.kinds).toEqual(["serve", "serve"]);
       expect(host.stop).not.toHaveBeenCalled();
+    }, 60_000);
+  });
+
+  describe("a service that did not confirm its end and runs an earlier version", () => {
+    const left = async (program = desktop.earlierCli) => {
+      desktop.reset(undefined);
+      await window();
+      const boot = await desktop.service(root, program);
+      desktop.store.commit({ independent: false, root, revoked: boot });
+      await window();
+      return boot;
+    };
+    const recover = async (boot: string) => {
+      const child = desktop.start(["engine", "recover", "--owner-boot", boot, "--root", root, "--port", desktop.port, "--local-lifetime"]);
+      return (await once(child, "exit"))[0] as number | null;
+    };
+
+    it("is ended when idle, and the window gets its own engine", async () => {
+      await left();
+      expect(await sidecar.spawnEngine(root)).toBe(sidecar.currentPort());
+      expect(desktop.kinds).toEqual(["engine recover", "serve"]);
+      expect(desktop.owner?.mode).toBe("sidecar");
+      expect(sidecar.profileOwnerStop()).toBeUndefined();
+      expect(desktop.store.read()).toEqual({ independent: false, root, revoked: undefined });
+    }, 60_000);
+
+    it("keeps its work, and ends once that is done", async () => {
+      const boot = await left();
+      desktop.work();
+      const started = sidecar.spawnEngine(root);
+      await vi.waitFor(() => expect(desktop.questions).toBeGreaterThan(1), { timeout: 15_000 });
+      expect(desktop.owner!.bootId).toBe(boot);
+      desktop.finish();
+      expect(await started).toBe(sidecar.currentPort());
+      expect(desktop.kinds).toEqual(["engine recover", "serve"]);
+      expect(desktop.owner?.mode).toBe("sidecar");
+    }, 60_000);
+
+    it("is asked by the next try when its work takes longer than one", async () => {
+      const boot = await left();
+      desktop.work();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      void sidecar.spawnEngine(root).catch(() => {});
+      await vi.waitFor(() => expect(desktop.questions).toBeGreaterThan(0), { timeout: 15_000 });
+      await passUntil(() => desktop.launched.length === 2);
+      const before = desktop.questions;
+      await vi.waitFor(() => expect(desktop.questions).toBeGreaterThan(before), { timeout: 15_000 });
+      expect(desktop.owner!.bootId).toBe(boot);
+      desktop.finish();
+      await ownEngine();
+      expect(desktop.kinds).toEqual(["engine recover", "engine recover", "serve"]);
+      expect(desktop.store.read()).toEqual({ independent: false, root, revoked: undefined });
+    }, 60_000);
+
+    it("is the only one that is ended, and nothing takes its place", async () => {
+      const boot = await left();
+      expect(await recover("00000000-0000-4000-8000-000000000000")).not.toBe(0);
+      expect(desktop.owner!.bootId).toBe(boot);
+      desktop.store.commit({ independent: false, root, revoked: "00000000-0000-4000-8000-000000000000" });
+      await window();
+      desktop.launched.length = 0;
+      await expect(sidecar.spawnEngine(root)).rejects.toThrow(/Another owner/);
+      expect(desktop.launched).toHaveLength(0);
+      expect(desktop.owner!.bootId).toBe(boot);
+      expect(await recover(boot)).toBe(0);
+      expect(desktop.owner).toBeNull();
+    }, 60_000);
+
+    it("stays when it wrote a newer database or a window uses it", async () => {
+      const boot = await left(desktop.newerCli);
+      expect(await recover(boot)).not.toBe(0);
+      expect(desktop.owner!.bootId).toBe(boot);
+      await desktop.clear(root);
+      desktop.reset(undefined);
+      desktop.store.commit({ independent: true, root });
+      await window();
+      const port = await sidecar.spawnEngine(root);
+      const used = desktop.owner!.bootId;
+      expect(await recover(used)).not.toBe(0);
+      expect(desktop.owner!.bootId).toBe(used);
+      expect(sidecar.currentPort()).toBe(port);
     }, 60_000);
   });
 

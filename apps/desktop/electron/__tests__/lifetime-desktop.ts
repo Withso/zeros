@@ -22,8 +22,10 @@ export interface Launched {
 export class LifetimeDesktop {
   readonly directory = fs.mkdtempSync("/tmp/zl-");
   readonly cli = join(this.directory, "cli.cjs");
+  /** The same program from a release before the last change of the attachment protocol, or after the next schema. */
   readonly earlierCli = join(this.directory, "earlier.cjs");
-  /** While it exists, an engine answers that it still works. */
+  readonly newerCli = join(this.directory, "newer.cjs");
+  /** While it exists, an engine answers that it still works, and notes here that it was asked. */
   readonly working = join(this.directory, "working");
   readonly hardware = randomUUID();
   readonly launched: Launched[] = [];
@@ -57,9 +59,19 @@ export class LifetimeDesktop {
         builder.onLoad({ filter: /local-lifetime\.ts$/ }, ({ path }) => edit(path, "process.platform", '"darwin"'));
         builder.onLoad({ filter: /zeros-engine\.ts$/ }, ({ path }) => edit(path, "static isIdleForHandoff(engine: ZerosEngine): boolean {",
           `static isIdleForHandoff(engine: ZerosEngine): boolean {
-            if (require("node:fs").existsSync(${JSON.stringify(this.working)})) return false;`));
+            if (require("node:fs").existsSync(${JSON.stringify(this.working)})) {
+              require("node:fs").appendFileSync(${JSON.stringify(this.working)}, ".");
+              return false;
+            }`));
       } }],
     });
+    const program = fs.readFileSync(this.cli, "utf8");
+    const release = (path: string, from: RegExp, to: (match: string, number: string) => string) => {
+      if (program.match(from)?.length !== 2) throw new Error("The engine program changed: " + from.source);
+      fs.writeFileSync(path, program.replace(from, to));
+    };
+    release(this.earlierCli, /PROFILE_PROTOCOL_VERSION = (\d+);/, (match, number) => match.replace(number, String(Number(number) - 1)));
+    release(this.newerCli, /protocol: PROFILE_PROTOCOL_VERSION,\s*schema: (latestSchemaVersion\(\))/, (match, schema) => match.replace(schema, schema + " + 1"));
   }
 
   env(): Record<string, string> {
@@ -77,6 +89,7 @@ export class LifetimeDesktop {
 
   work(): void { fs.writeFileSync(this.working, ""); }
   finish(): void { fs.rmSync(this.working); }
+  get questions(): number { return fs.statSync(this.working).size; }
 
   /** A new profile, and the environment of an unpackaged Local window on a Mac. */
   reset(control: string | undefined): void {
@@ -123,8 +136,8 @@ export class LifetimeDesktop {
   }
 
   /** A service that no window started. Resolves to its boot once it answers. */
-  async service(root: string): Promise<string> {
-    spawn(process.execPath, [this.cli, "engine", "start", "--root", root, "--port", this.port, "--port-start", this.port,
+  async service(root: string, program = this.cli): Promise<string> {
+    spawn(process.execPath, [program, "engine", "start", "--root", root, "--port", this.port, "--port-start", this.port,
       "--port-span", "10", "--local-lifetime", "--allow-user-file"], { env: this.env(), stdio: "ignore", detached: true }).unref();
     return vi.waitFor(async () => {
       const owner = this.owner;
