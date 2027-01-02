@@ -274,7 +274,7 @@ struct SessionLargeWords<Words: View>: View {
     var body: some View {
         ScrollView { words }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(maxHeight: room > 0 ? min(150, max(60, room - rest)) : 150).fixedSize(horizontal: false, vertical: true)
+            .frame(maxHeight: 150).fixedSize(horizontal: false, vertical: true)
     }
 }
 
