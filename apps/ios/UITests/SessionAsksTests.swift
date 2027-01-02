@@ -202,15 +202,15 @@ final class SessionAsksTests: SessionAsksCase {
 
     /// The next command stands where the last one stood, so a second tap would allow what nobody has read.
     @MainActor func testADoubleTapAllowsOneCommand() {
-        let app = launch("asks-62"), command = element(app, "ask-detail"), allow = app.buttons["ask-allow"]
-        XCTAssertTrue(command.waitForExistence(timeout: 10) && eventually { allow.isHittable })
+        let app = launch("asks-62"), allow = app.buttons["ask-allow"]
+        let first = words(app, "In zeros. It merges"), second = words(app, "In zeros")
+        XCTAssertTrue(first.waitForExistence(timeout: 10) && eventually { allow.isHittable })
         waitUntilStill(allow)
-        let first = command.label
         allow.doubleTap()
+        XCTAssertTrue(first.waitForNonExistence(timeout: 5), "The first command is still asked")
         sleep(1)
         shoot(app, "session-62-after-a-double-tap")
-        XCTAssertTrue(command.exists, "The second command was allowed too")
-        XCTAssertNotEqual(command.label, first)
+        XCTAssertTrue(second.exists && element(app, "ask-detail").exists, "The second command was allowed too")
         press(allow)
         goes(app, "ask-approval")
     }
