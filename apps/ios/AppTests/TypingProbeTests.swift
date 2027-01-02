@@ -1,6 +1,7 @@
 import SwiftUI
 import Testing
 import UIKit
+import ZerosCore
 @testable import Zeros
 
 /// A probe, never merged: does a locked message field keep the keyboard?
