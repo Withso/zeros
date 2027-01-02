@@ -104,6 +104,8 @@ export interface LocalCliPresentation {
   label: string;
   preview: string;
   targets: LocalCliTarget[];
+  /** What was written to a chat, for the new agent chat. */
+  message?: string;
 }
 
 function localMcp(tool: AgentToolMessage): boolean {
@@ -138,7 +140,7 @@ function recordInput(value: unknown): Record<string, unknown> {
 
 function invocation(
   tool: AgentToolMessage,
-): { args: string[]; preview: string; stdin?: boolean } | null {
+): { args: string[]; preview: string; stdin?: string } | null {
   if (localMcp(tool)) {
     const input = toolRecord(tool.rawInput);
     for (const value of [input, input.arguments, input.args, input.input]) {
@@ -166,11 +168,12 @@ function invocation(
     "zeros",
   );
   const plain = literalCommandWords({ command: literal.trim() });
-  const words = plain ?? literalStdinHeredoc(literal)?.words;
+  const heredoc = plain ? null : literalStdinHeredoc(literal);
+  const words = plain ?? heredoc?.words;
   return words &&
     /^(?:.*\/)?zeros$/.test(words[0] ?? "") &&
     words[1] === "local"
-    ? { args: words.slice(2), preview, stdin: !plain }
+    ? { args: words.slice(2), preview, ...(heredoc && { stdin: heredoc.body }) }
     : null;
 }
 
@@ -267,7 +270,7 @@ export function localCliPresentation(
   const parsed = parseArgs(call.args);
   if (!parsed) return null;
   const { command, operands, flags } = parsed;
-  if (call.stdin && (flags.get("message-file") !== "-" || !["chat.create", "workspace.create", "message.send"].includes(command)))
+  if (call.stdin !== undefined && (flags.get("message-file") !== "-" || !["chat.create", "workspace.create", "message.send"].includes(command)))
     return null;
   const targets: LocalCliTarget[] = [];
   const add = (
@@ -341,8 +344,10 @@ export function localCliPresentation(
     }
   }
   const running = tool.status === "pending" || tool.status === "in_progress";
+  const message = call.stdin ?? flags.get("message");
   return {
     command,
+    ...(message?.trim() && { message }),
     label:
       command === "help" ? "Local CLI help" : LABELS[command][running ? 1 : 0],
     preview: call.preview.replace(/\s+/g, " ").trim().slice(0, 300),

@@ -19,6 +19,8 @@ import { startElapsedDisplay } from "./elapsed-display";
 interface WorkingDurationProps {
   startedAt: number;
   className?: string;
+  /** Counts whole seconds instead of tenths. */
+  seconds?: boolean;
 }
 
 /** The agent's working timer (ActivityShimmer, the active turn's rail). It
@@ -29,21 +31,23 @@ interface WorkingDurationProps {
 export const WorkingDuration = memo(function WorkingDuration({
   startedAt,
   className,
+  seconds = false,
 }: WorkingDurationProps) {
+  const format = seconds ? formatElapsed : formatWorkingElapsed;
   const scope = useContext(ActivityScope);
   const elRef = useRef<HTMLSpanElement | null>(null);
-  const [text, setText] = useState(() => formatWorkingElapsed(Date.now() - startedAt));
+  const [text, setText] = useState(() => format(Date.now() - startedAt));
   useEffect(() => {
     const el = elRef.current;
     if (!el || scope === false) return;
-    if (scope === true) return startElapsedDisplay({ host: el, startedAt, precision: () => 100,
-      format: formatWorkingElapsed, changed: setText });
+    if (scope === true) return startElapsedDisplay({ host: el, startedAt, precision: () => seconds ? 1_000 : 100,
+      format, changed: setText });
     return startLoaderRun({
       host: el,
       // Same text, same state: React skips the render.
-      tick: () => setText(formatWorkingElapsed(Date.now() - startedAt)),
+      tick: () => setText(format(Date.now() - startedAt)),
     });
-  }, [startedAt, scope]);
+  }, [startedAt, scope, seconds, format]);
   return (
     <span ref={elRef} aria-live="off" className={cn("text-3xxs tabular-nums text-fg2", className)}>
       {text}

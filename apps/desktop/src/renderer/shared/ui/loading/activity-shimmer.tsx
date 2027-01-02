@@ -41,6 +41,8 @@ export interface ActivityShimmerProps {
   tucked?: boolean;
   /** What the loader announces, when the agent is not the one at work. */
   label?: string;
+  /** The loader has the size of a step's own sign and stands in its place. */
+  small?: boolean;
 }
 
 const TICKER_ITEM = "col-start-1 row-start-1 flex min-w-0 items-center gap-2";
@@ -217,6 +219,7 @@ export const ActivityShimmer = memo(function ActivityShimmer({
   resetKey,
   tucked = false,
   label = "Agent working",
+  small = false,
 }: ActivityShimmerProps) {
   const timer = <WorkingDuration startedAt={startedAt} />;
   const idle = gibberish ? (
@@ -232,16 +235,17 @@ export const ActivityShimmer = memo(function ActivityShimmer({
         // feed's 12px icon column, and a 6px gap puts the timer 20px in, the
         // column every row label starts on.
         "text-fg2 flex items-center gap-1.5 py-1.5 text-xs",
+        small && "min-h-7 gap-2",
         className,
       )}
       role="status"
       aria-live="polite"
     >
       <ZerosSpinner
-        size={16}
+        size={small ? 12 : 16}
         variant="glass"
         label={label}
-        className="-ml-0.5 shrink-0"
+        className={cn("shrink-0", !small && "-ml-0.5")}
       />
       {bare ? null : (
         <LoaderTicker itemKey={subject?.key ?? TIMER_KEY} resetKey={resetKey} tucked={tucked}>

@@ -28,6 +28,19 @@ const otherTitles: Record<string, Readonly<Record<string, string>>> = {
   "renderers/plan-body.ts": {
     "Creating plan": "Cursor's createPlan title.",
   },
+  "next/chat/steps/step-input.ts": {
+    "Searching for": "Zeros' displayed search prefix.",
+    find_by_name: "Antigravity's file-search title.",
+  },
+  "next/chat/steps/step-known.ts": {
+    TaskOutput: "Older Claude chats read a background task with it. The current SDK has no such tool.",
+    BashOutput: "Its older name in the same chats.",
+  },
+  "next/chat/steps/step-words.ts": {
+    "Chrome setup": "Zeros' displayed title for OfferChromeSetup.",
+    TaskOutput: "Older Claude chats read a background task with it. The current SDK has no such tool.",
+    BashOutput: "Its older name in the same chats.",
+  },
 };
 
 describe("installed Claude tool-name contract (renderer)", () => {

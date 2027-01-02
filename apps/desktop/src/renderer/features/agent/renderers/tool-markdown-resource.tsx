@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactElement } from "react";
 import { FileText } from "lucide-react";
 import type { ContentBlock, TextResourceContents } from "@zeros/protocol/agent-events";
 import { Button } from "@/renderer/shared/ui/primitives/button";
@@ -13,7 +13,7 @@ export function embeddedMarkdownResource(block: ContentBlock): TextResourceConte
       resource.mimeType.split(";", 1)[0].trim().toLowerCase() === "text/markdown") return resource;
 }
 
-export function ToolMarkdownResource({ label, text, active }: { label: string; text: string; active: boolean }) {
+export function ToolMarkdownResource({ label, text, active, trigger }: { label: string; text: string; active: boolean; /** Instead of its own button. */ trigger?: ReactElement }) {
   const [open, setOpen] = useState(false);
   const visible = open && active;
   useEffect(() => { if (!active) setOpen(false); }, [active]);
@@ -21,10 +21,10 @@ export function ToolMarkdownResource({ label, text, active }: { label: string; t
   return (
     <Dialog open={visible} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button type="button" variant="ghost" aria-label={`Preview ${label}`} disabled={!active}>
+        {trigger ?? <Button type="button" variant="ghost" aria-label={`Preview ${label}`} disabled={!active}>
           <FileText aria-hidden="true" />
           <span className="max-w-60 truncate">{label}</span>
-        </Button>
+        </Button>}
       </DialogTrigger>
       <DialogContent size="lg" aria-describedby={undefined} className="flex max-h-dvh flex-col overflow-hidden" data-zeros-root="">
         <DialogHeader><DialogTitle>{label}</DialogTitle></DialogHeader>

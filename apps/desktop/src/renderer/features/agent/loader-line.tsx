@@ -14,6 +14,8 @@ import { cn } from "@/renderer/shared/ui/cn";
 import type { LoaderLine } from "./working-group";
 import type { LiveAgentTextSource } from "./local-live-text";
 import type { AgentMessage } from "./use-agent-session";
+import { useNextChat } from "./next/next-chat";
+import { StepNow } from "./next/chat/steps/step-now";
 
 type LoaderLineLabelSubject = Extract<LoaderLine, { kind: "tool" | "thinking" | "status" }>;
 
@@ -39,11 +41,18 @@ export function useThoughtPreview(event: AgentMessage | undefined, streaming: bo
  * so the line never says "Error". A thought shows its name and, once its
  * opening line is known, that line as a static description (like its row);
  * an empty or redacted one shows the name alone. */
-export function LoaderLineLabel({ subject, chatId, source }: {
+export function LoaderLineLabel(props: LoaderLineLabelProps) {
+  // A notice has the same words on both sides.
+  return useNextChat() && props.subject.kind !== "status" ? <StepNow {...props} subject={props.subject} /> : <TodayLabel {...props} />;
+}
+
+export interface LoaderLineLabelProps {
   subject: LoaderLineLabelSubject;
   chatId: string | null;
   source?: LiveAgentTextSource;
-}) {
+}
+
+function TodayLabel({ subject, chatId, source }: LoaderLineLabelProps) {
   const links = useLocalLinks();
   const streaming = subject.kind === "thinking" && subject.streaming;
   const preview = useThoughtPreview(subject.kind === "thinking" ? subject.event : undefined, streaming, streaming ? source : undefined);

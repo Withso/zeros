@@ -296,7 +296,7 @@ export function readSafetyReview(tool: AgentToolMessage): SafetyReviewView | nul
   };
 }
 
-function SafetyReviewDetail({
+export function SafetyReviewDetail({
   review,
   ctx,
 }: {

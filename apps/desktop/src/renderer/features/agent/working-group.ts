@@ -87,13 +87,15 @@ export function streamingThoughtReady(event: AgentMessage): boolean {
   return metaForEvent(event, { streaming: true }).target !== undefined;
 }
 
-export function loaderLineSubject({ visible, tail, groupOpen, thoughtReady = streamingThoughtReady }: {
+export function loaderLineSubject({ visible, tail, groupOpen, thoughtReady = streamingThoughtReady, isGroup = isWorkingGroup }: {
   visible: boolean;
   tail: TurnSegment | undefined;
   groupOpen: boolean;
   /** Whether the run's still-streaming thought may show yet (a Local thought
    * streams without re-rendering the chat, so the caller reads it live). */
   thoughtReady?: (event: AgentMessage) => boolean;
+  /** Whether a run folds under a header. */
+  isGroup?: (events: AgentMessage[]) => boolean;
 }): LoaderLine {
   if (!visible) return { kind: "hidden" };
   // A creation card keeps its own row so its link stays clickable.
@@ -106,7 +108,7 @@ export function loaderLineSubject({ visible, tail, groupOpen, thoughtReady = str
   const rows = events.filter((event) => event.kind === "tool" ||
     (isThought(event) && (event !== latest || thoughtReady(event))));
   if (rows.length === 0 || !latest) return { kind: "timer" };
-  const group = isWorkingGroup(events);
+  const group = isGroup(events);
   if (group && groupOpen) return { kind: "bare" };
   // A collapsed group hides its rows, so the line also reports a transient
   // notice that arrived after the last work row. A headerless run already
@@ -144,10 +146,10 @@ export function settledLoaderLine(named: LoaderLine, { heldLong, pendingCall, re
 /** The loader line's lone call that just became a row in the feed (its run
  * closed without becoming a group): the row takes the line's place, so the
  * label stays put and the line re-enters below. Undefined otherwise. */
-export function handedOffCall(previousLone: string | undefined, lone: string | undefined, sequence: TurnSegment[]): string | undefined {
+export function handedOffCall(previousLone: string | undefined, lone: string | undefined, sequence: TurnSegment[], isGroup: (events: AgentMessage[]) => boolean = isWorkingGroup): string | undefined {
   if (!previousLone || previousLone === lone) return undefined;
   const run = sequence.find((segment) => segment.kind === "working" && segment.events.some((event) => event.id === previousLone));
-  return run && !isWorkingGroup(workingFeedEvents(run.events)) ? previousLone : undefined;
+  return run && !isGroup(workingFeedEvents(run.events)) ? previousLone : undefined;
 }
 
 /** Whether anything is drawn above the loader line: a lone call that lives

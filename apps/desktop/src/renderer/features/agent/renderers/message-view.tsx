@@ -18,6 +18,8 @@ import type { RendererContext, RendererRegistry } from "./types";
 import { defaultRegistry, resolveRenderer } from "./registry";
 import { UnknownMessage } from "./unknown-message";
 import { localCommandCall } from "./workspace-tool-presentation";
+import { useNextChat } from "../next/next-chat";
+import { nextRegistry } from "../next/chat/next-registry";
 
 interface MessageViewProps {
   message: AgentMessage;
@@ -55,8 +57,10 @@ class MessageRowBoundary extends Component<BoundaryProps, BoundaryState> {
 function MessageRow({
   message: suppliedMessage,
   ctx,
-  registry = defaultRegistry,
+  registry: given,
 }: MessageViewProps) {
+  const next = useNextChat();
+  const registry = given ?? (next ? nextRegistry() : defaultRegistry);
   const source = ctx.attachmentImagesActive !== false && ctx.isStreaming &&
     ((ctx.lastMessageId === suppliedMessage.id && suppliedMessage.kind === "text" &&
       (suppliedMessage.role === "agent" || suppliedMessage.role === "thought")) ||
@@ -77,6 +81,22 @@ function MessageRow({
   return <Component message={message} ctx={ctx} />;
 }
 
+/** What every row reads of its context. Images and native artwork belong to the
+ * visible conversation/host: retained tool rows must receive deactivation even
+ * if their events did not change, so hidden transcripts release decoded
+ * screenshots. */
+export const sameContext = (prev: RendererContext, next: RendererContext): boolean =>
+  prev.attachmentImagesActive === next.attachmentImagesActive &&
+  prev.openChild === next.openChild &&
+  prev.transcriptReadOnly === next.transcriptReadOnly &&
+  prev.offline === next.offline &&
+  prev.attachmentCwd === next.attachmentCwd &&
+  prev.runsCommands === next.runsCommands &&
+  prev.chatId === next.chatId &&
+  prev.liveTextSource === next.liveTextSource &&
+  prev.openSideChat === next.openSideChat &&
+  prev.implementPlanInNewChat === next.implementPlanInNewChat;
+
 export const MessageView = memo(
   function MessageView(props: MessageViewProps) {
     return <MessageRowBoundary message={props.message} ctx={props.ctx}>
@@ -87,22 +107,7 @@ export const MessageView = memo(
   (prev, next) => {
     if (prev.message !== next.message) return false;
     if (prev.registry !== next.registry) return false;
-    // Images and native artwork belong to the visible conversation/host.
-    // Retained tool rows must receive deactivation even if their events did
-    // not change, so hidden transcripts release decoded screenshots.
-    if (
-      prev.ctx.attachmentImagesActive !== next.ctx.attachmentImagesActive ||
-      prev.ctx.openChild !== next.ctx.openChild ||
-      prev.ctx.transcriptReadOnly !== next.ctx.transcriptReadOnly ||
-      prev.ctx.offline !== next.ctx.offline ||
-      prev.ctx.attachmentCwd !== next.ctx.attachmentCwd ||
-      prev.ctx.runsCommands !== next.ctx.runsCommands ||
-      prev.ctx.chatId !== next.ctx.chatId
-      || prev.ctx.liveTextSource !== next.ctx.liveTextSource
-      || prev.ctx.openSideChat !== next.ctx.openSideChat
-      || prev.ctx.implementPlanInNewChat !== next.ctx.implementPlanInNewChat
-    )
-      return false;
+    if (!sameContext(prev.ctx, next.ctx)) return false;
     if (prev.ctx.liveTextSource && prev.ctx.isStreaming !== next.ctx.isStreaming) return false;
     // Agent text shows its hover actions only once its turn stops streaming.
     if (prev.message.kind === "text" && prev.message.role === "agent" && prev.ctx.isStreaming !== next.ctx.isStreaming) return false;

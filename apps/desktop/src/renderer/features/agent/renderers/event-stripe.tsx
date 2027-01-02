@@ -54,6 +54,8 @@ import {
 } from "../../browser/browser-tool-activity";
 import { BrowserActivityCard } from "./browser-activity-card";
 import { foldMcpServerCalls, McpServerCalls } from "./mcp-server-calls";
+import { useNextChat } from "../next/next-chat";
+import { StepRun } from "../next/chat/steps/step-run";
 import {
   cachedBrowserFavicon,
   useConversationBrowserActivity,
@@ -62,7 +64,7 @@ import { Inline } from "@/renderer/shared/ui/layout/inline";
 import { ListRow } from "@/renderer/shared/ui/primitives/list-row";
 import { Tooltip } from "@/renderer/shared/ui/primitives";
 
-interface EventStripeProps {
+export interface EventStripeProps {
   events: AgentMessage[];
   ctx: RendererContext;
   /** True while the turn is actively streaming. */
@@ -79,6 +81,8 @@ interface EventStripeProps {
   tail?: boolean;
   /** A lone call shown on the loader line instead of as a row. */
   loaderEventId?: string;
+  /** The new chat: this run is one line, and it says that the agent works. */
+  now?: boolean;
 }
 
 // Brightness split inside the feed (styles/global/runtime-content.css,
@@ -87,7 +91,9 @@ interface EventStripeProps {
 // Top-level in-between messages folded into a group (`data-in-between`)
 // keep `fg1`, the same as when they sit outside the group.
 
-export const EventStripe = memo(function EventStripe({
+export const EventStripe = (props: EventStripeProps) => useNextChat() ? <StepRun {...props} /> : <TodayStripe {...props} />;
+
+const TodayStripe = memo(function EventStripe({
   events: source,
   ctx,
   live,

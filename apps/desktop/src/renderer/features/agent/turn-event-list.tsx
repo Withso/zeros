@@ -48,6 +48,8 @@ import { useShowInBetweenMessages } from "../settings/in-between-messages";
 import { useShowAllSteps } from "../settings/show-all-steps";
 import { tailIndicators } from "./tail-indicators";
 import { WorkflowActivity } from "./workflow-activity";
+import { useNextChat } from "./next/next-chat";
+import { isOwnLine, isStepGroup, shownEvents } from "./next/chat/steps/step-rows";
 import { CLOUD_COMPUTER_WAIT_LABEL } from "./cloud-prompt-presentation";
 import { useCloudComputerWait } from "./use-cloud-computer-wait";
 
@@ -128,7 +130,9 @@ export const TurnEventList = memo(function TurnEventList({
   // answers keep their output position even if bookkeeping arrives later.
   // In-between messages always sit outside the runs while live.
   const showInBetween = useShowInBetweenMessages();
-  const sequence = useTurnSequence(events, live, ctx.chatId, failureTurnId, usageEvents, live || showInBetween);
+  const next = useNextChat();
+  const seen = useMemo(() => next ? shownEvents(events, live) : events, [next, events, live]);
+  const sequence = useTurnSequence(seen, live, ctx.chatId, failureTurnId, usageEvents, live || showInBetween);
   const pendingCall = usePendingCall(live ? provisionalCallSince(events) : null);
   const tailId = liveTailId(events, sequence.at(-1)?.events.at(-1)?.id ?? null);
   const turnCtx = useMemo(() => ({ ...ctx, isStreaming: live, lastMessageId: tailId,
@@ -319,33 +323,36 @@ function TurnSequenceFeed({ sequence, ctx, live, tailLive, loaderVisible, workfl
   const streamingThought = live && tailEvent?.kind === "text" && tailEvent.role === "thought" ? tailEvent : undefined;
   const thoughtPreview = useThoughtPreview(streamingThought, true,
     streamingThought && ctx.attachmentImagesActive !== false ? ctx.liveTextSource : undefined);
-  const named = loaderLineSubject({ visible: loaderVisible, tail: last, groupOpen: tailOpen,
+  const next = useNextChat(), isGroup = next ? isStepGroup : isWorkingGroup;
+  const named = loaderLineSubject({ visible: loaderVisible, tail: last, groupOpen: tailOpen, isGroup,
     thoughtReady: (event) => event === streamingThought ? thoughtPreview !== undefined : streamingThoughtReady(event) });
   const reconnect = useReconnectPhase(named.kind === "status" && isTransientConnectionNotice(named.event) ? named.event.id : null);
   const subject = settledLoaderLine(named, { heldLong, pendingCall, reconnect });
   const install = useChatInstallLabel(shimmer && subject.kind === "timer" ? ctx.chatId : null);
   const waitingLabel = subject.kind === "timer" && shimmer?.waitingOnComputer ? CLOUD_COMPUTER_WAIT_LABEL : install;
+  // In the new chat several steps in one line keep that line while the agent works.
+  const ownLine = next && subject.kind === "tool" && !!last && isOwnLine(workingFeedEvents(last.events));
   // A lone work row (a call or a thought) lives on the loader line instead.
-  const loneCallId = (subject.kind === "tool" || subject.kind === "thinking") && last &&
-    !isWorkingGroup(workingFeedEvents(last.events))
+  const loneCallId = (subject.kind === "tool" || subject.kind === "thinking") && last && !ownLine &&
+    !isGroup(workingFeedEvents(last.events))
     ? subject.event.id
     : undefined;
   // The line's lone call just became a row at the line's place (its run
   // closed): the label stays put, and the line re-enters below.
   const previousLone = useRef(loneCallId);
   const handedOff = useRef<string | undefined>(undefined);
-  const handoff = handedOffCall(previousLone.current, loneCallId, shown);
+  const handoff = handedOffCall(previousLone.current, loneCallId, shown, isGroup);
   // This render's key; it is kept only once the render commits.
   const reenterKey = handoff ?? handedOff.current;
   useLayoutEffect(() => { if (handoff) handedOff.current = handoff; });
   // The lone call joined a new group: its header takes the line's row.
   const tucked = !!previousLone.current && !loneCallId && !handoff && last?.kind === "working" &&
-    isWorkingGroup(workingFeedEvents(last.events));
+    isGroup(workingFeedEvents(last.events));
   useLayoutEffect(() => { previousLone.current = loneCallId; });
   const keys = sequence.map((segment) => JSON.stringify([ctx.chatId, segment.kind, segment.key]));
   // Only rows actually drawn above count: a lone call on the line is not.
   const above = !!workflowRow || rowsAboveLoader(shown, loneCallId);
-  const lineShown = !!shimmer && subject.kind !== "hidden";
+  const lineShown = !!shimmer && subject.kind !== "hidden" && !ownLine;
   return (
     <RevealHeldContext.Provider value={reportHeld}>
       {sequence.map((segment, index) => {
@@ -354,7 +361,7 @@ function TurnSequenceFeed({ sequence, ctx, live, tailLive, loaderVisible, workfl
         return segment.kind === "working" ? (
           <EventStripe key={key} events={segment.events} ctx={ctx} live={live}
             browserTailClosed={!isLast} groupKey={segment.key}
-            tail={tailLive && isLast} loaderEventId={isLast ? loneCallId : undefined} />
+            tail={tailLive && isLast} loaderEventId={isLast ? loneCallId : undefined} now={ownLine && isLast} />
         ) : (
           <MessageView key={key} message={segment.events[0]} ctx={ctx} />
         );
@@ -365,13 +372,14 @@ function TurnSequenceFeed({ sequence, ctx, live, tailLive, loaderVisible, workfl
           counts monotonically for the whole turn. Under earlier rows it sits
           a little lower, so it reads as the turn's rail, not one more row. */}
       <LiveTailLine present={lineShown} active={ctx.attachmentImagesActive !== false} growth={sequence}
-        readerOwned={tailOpen && last?.kind === "working" && isWorkingGroup(workingFeedEvents(last.events))}
+        readerOwned={tailOpen && last?.kind === "working" && isGroup(workingFeedEvents(last.events))}
         reenterKey={reenterKey} className={above ? "mt-2" : undefined}>
         {shimmer && (
           <ActivityShimmer
             startedAt={shimmer.startedAt}
             gibberish={shimmer.gibberish}
             bare={subject.kind === "bare"}
+            small={next}
             resetKey={reenterKey}
             tucked={tucked}
             label={waitingLabel}

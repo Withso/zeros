@@ -438,7 +438,7 @@ export function resolveEditCounts(
 
 /** Exact +/− totals from a unified diff's hunk bodies. Skips headers (before
  *  the first `@@`) and "\ No newline" markers. */
-function patchSigilCounts(patch: string): { added: number; removed: number } {
+export function patchSigilCounts(patch: string): { added: number; removed: number } {
   let added = 0;
   let removed = 0;
   let inHunk = false;
