@@ -1,13 +1,19 @@
 package build.zeros.android
 
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.cloud.SampleChat
 import build.zeros.android.cloud.SampleMessages
@@ -93,7 +99,35 @@ class WorkspaceStartFramesTest {
             tap("Stop")
             see("Create again")
             screenshot("new-036", keyboard = false)
+            val end = text("Create again").getUnclippedBoundsInRoot().right
+            assertEquals(10f, (card().right - end).value, .6f)
         }
+
+    @Test
+    fun cancelledWithoutAMessage() =
+        with(stage) {
+            start()
+            write()
+            hold()
+            compose.runOnIdle { cloud.isOnline = false }
+            tap("Create without sending")
+            see("Waiting for connection")
+            screenshot("new-038-low", keyboard = false)
+            button("More").performClick()
+            tap("Stop")
+            see("Create again")
+            screenshot("new-036-low", keyboard = false)
+            assertEquals(48f, card().height.value, .6f)
+        }
+
+    /** What its edge surrounds. */
+    private fun CreationStage.card() =
+        compose
+            .onAllNodes(
+                SemanticsMatcher.expectValue(SemanticsProperties.IsTraversalGroup, true) and
+                    hasAnyDescendant(hasText("Create again")),
+            ).onLast()
+            .getUnclippedBoundsInRoot()
 
     @Test
     fun noReceipt() =

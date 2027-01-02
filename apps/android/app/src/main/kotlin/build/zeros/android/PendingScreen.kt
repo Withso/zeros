@@ -239,6 +239,8 @@ private fun StartingCard(
             CreatingPill(stringResource(R.string.creating_only), time)
         }
     } else {
+        // What stands above the last words. With neither, the card is as low as one line.
+        val hasMore = item.messages.size > 1 || item.messages.any { it.field.tiles.isNotEmpty() }
         WaitingCard(
             words =
                 item.messages
@@ -251,21 +253,26 @@ private fun StartingCard(
             running = item.active,
             isError = failed,
             button = button?.let { WaitingButton(stringResource(it), if (closed) editor::recover else editor::retry) },
-        ) {
-            item.messages.forEachIndexed { index, message ->
-                if (message.field.tiles.isNotEmpty()) WaitingTiles(message.field.tiles)
-                if (index == item.messages.lastIndex) return@forEachIndexed
-                val words = message.field.words.written
-                if (words.isNotEmpty()) {
-                    Text(
-                        words.take(300).withShortWords(),
-                        color = ZerosColors.fg1,
-                        style = ZerosType.body,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
+            content = if (hasMore) ({ WaitingMessages(item) }) else null,
+        )
+    }
+}
+
+/** The tiles of all messages, and the words of those before the last one. */
+@Composable
+private fun WaitingMessages(item: PendingCreate) {
+    item.messages.forEachIndexed { index, message ->
+        if (message.field.tiles.isNotEmpty()) WaitingTiles(message.field.tiles)
+        if (index == item.messages.lastIndex) return@forEachIndexed
+        val words = message.field.words.written
+        if (words.isNotEmpty()) {
+            Text(
+                words.take(300).withShortWords(),
+                color = ZerosColors.fg1,
+                style = ZerosType.body,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
