@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { describeAutomations, type AutomationTools } from "./automation-tools";
 import type { LocalErrorCode } from "./local-orchestration";
 import { parseRemoteScopedId } from "./remote-host";
 
@@ -158,6 +159,7 @@ export interface WorkspaceBackend {
   only?: ReadonlySet<WorkspaceOperation>;
   /** Set only while the person has another computer. */
   elsewhere?: ((action: ElsewhereAction, signal?: AbortSignal) => Promise<unknown>) | undefined;
+  automations?: AutomationTools | undefined;
   /** Hears of a fault that nobody foresaw, for a log. The agent is told only that the call didn't complete. */
   fault?(operation: string, error: unknown): void;
 }
@@ -204,7 +206,7 @@ function describe(host: WorkspaceBackend, filter?: string) {
         requestId: item.effect === "receipt", ...(filter ? {
           inputSchema: z.toJSONSchema(item.input, { io: "input" }), outputSchema: z.toJSONSchema(item.output),
         } : {}) };
-    }), ...describeElsewhere(host, filter)],
+    }), ...describeElsewhere(host, filter), ...describeAutomations(host, filter)],
   };
 }
 

@@ -392,6 +392,8 @@ export type CloudV2Config = {
   /** New workspaces fork the project's stopped copy, falling back to a direct clone when none is ready. */
   readyCopies?: boolean;
   botsEnabled?: boolean;
+  /** Automations in Cloud (automations/). Off: none of their routes exist and nothing is scheduled. */
+  automations?: boolean;
   /** Read checkouts back through a throwaway fork before promotion. */
   readyCopyVerifyFork?: boolean;
   /** Probe on stop, back up unpushed work on a fork and wake sleeping disks before expiry. */
@@ -502,6 +504,7 @@ export const cloudFeatures = {
   // The 14-day rule isn't finished. The clocks keep running without showing dates.
   // Restart them before enabling removal so nobody is archived without notice.
   ageRemoval: false,
+  automations: false, // Not finished.
   runtimeLiveUpdates: false, // Never replace the worker while an agent works.
   executionAuthCache: "off", // Only compared so far. Check rights live.
   providerStopRecovery: "observe", // Record the event without intervening.

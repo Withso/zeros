@@ -316,6 +316,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
               )}
               localFrom={prompt.localFrom}
               sender={sender}
+              automation={prompt.automation}
               pending={prompt.queued === true && prompt.queuedDelivery === "sending"}
               rewinds={rewinds}
               onEdit={editable ? onEdit : undefined}

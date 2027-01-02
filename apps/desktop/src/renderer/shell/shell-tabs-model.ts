@@ -248,6 +248,7 @@ function validDestination(value: unknown): ShellTabDestination | null {
     case "customize":
     case "drive":
     case "bots":
+    case "automations":
     case "settings":
       return { kind: record.kind };
     case "create":

@@ -160,6 +160,8 @@ export type CloudV2RouteDeps = {
   /** Projects' and GitHub connections' own routes. */
   projectRoutes?: ProjectRouteDeps;
   bots?: BotRouteDeps;
+  /** Present only while Automations are on (CloudV2Config.automations). */
+  automations?: Hono;
   botEvents?: CloudBotEvents;
   devGithub?: DevGithubChooser;
   devFixturePr?(workspaceId: string, userId: string, body: unknown): Promise<object | undefined>;
@@ -308,6 +310,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     app.route("/", createBotRoutes(deps.bots));
     if (deps.botEvents && deps.bots.conversations) app.route("/", createBotEventRoutes(deps.botEvents, deps.bots.conversations));
   }
+  if (deps.automations) app.route("/", deps.automations);
   const documents = async (c: Context, workspaces: readonly CloudV2Workspace[]) =>
     (deps.github ? await deps.github.documents(workspaces, c.get("user").id) : workspaces).map(workspace => toWorkspaceDocument(c, workspace));
   const document = async (c: Context, workspace: CloudV2Workspace) => {

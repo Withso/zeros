@@ -54,6 +54,7 @@ const VALID_PAGES = new Set<WorkspacePage>([
   "dashboard",
   "customize",
   "bots",
+  "automations",
   "drive",
   "repo",
 ]);

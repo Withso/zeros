@@ -39,6 +39,7 @@ export type SidebarDestination =
   | { readonly kind: "dashboard" }
   | { readonly kind: "customize" }
   | { readonly kind: "bots" }
+  | { readonly kind: "automations" }
   | { readonly kind: "drive" }
   | { readonly kind: "create"; readonly projectId: string | null }
   | { readonly kind: "repo"; readonly projectId: string }
@@ -65,7 +66,7 @@ export interface SidebarHistoryScope {
 
 /** One history entry resolved against the current sidebar. */
 export type SidebarHistoryRoute =
-  | { readonly kind: "page"; readonly page: "dashboard" | "customize" | "bots" | "drive" }
+  | { readonly kind: "page"; readonly page: "dashboard" | "customize" | "bots" | "automations" | "drive" }
   | { readonly kind: "create"; readonly projectId: string | null }
   | {
       readonly kind: "repo";
@@ -90,6 +91,7 @@ const DASHBOARD: SidebarDestination = { kind: "dashboard" };
 const CUSTOMIZE: SidebarDestination = { kind: "customize" };
 const DRIVE: SidebarDestination = { kind: "drive" };
 const BOTS: SidebarDestination = { kind: "bots" };
+const AUTOMATIONS: SidebarDestination = { kind: "automations" };
 const EMPTY_HISTORY: SidebarHistory = { entries: [], index: -1 };
 
 /** The destination a store snapshot shows, or null for Settings and for a
@@ -106,6 +108,8 @@ export function sidebarDestinationFor(
       return DRIVE;
     case "bots":
       return BOTS;
+    case "automations":
+      return AUTOMATIONS;
     case "create":
       return { kind: "create", projectId: state.createWorkspaceProjectId };
     case "repo":
@@ -182,6 +186,7 @@ export function resolveSidebarDestination(
     case "customize":
     case "drive":
     case "bots":
+    case "automations":
       return { kind: "page", page: destination.kind };
     case "create":
       return {

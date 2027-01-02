@@ -12,23 +12,26 @@ import { createOwnerSetting } from "./owner-setting";
 import { isOwnSectionId, useOwnSections, type OwnSection, type OwnSectionId } from "./sidebar-sections";
 
 export type MovableSectionId = "pinned" | "following" | OwnSectionId;
+/** From automations always stands below My workspaces. */
+export type HideableSectionId = MovableSectionId | "automations";
 export interface SectionLayout {
   /** Sections in the order the person gave them; the others stand where they start. */
   order: readonly MovableSectionId[];
   /** Taken out of the list, rows included. */
-  hidden: readonly MovableSectionId[];
+  hidden: readonly HideableSectionId[];
   /** Show sections is off: the rows of own sections show where they would without them. */
   off: boolean;
 }
 
 const MAX_SECTIONS = 128;
-export const SECTION_LAYOUT_DEFAULT: SectionLayout = Object.freeze({ order: Object.freeze([]) as readonly MovableSectionId[], hidden: Object.freeze([]) as readonly MovableSectionId[], off: false });
+export const SECTION_LAYOUT_DEFAULT: SectionLayout = Object.freeze({ order: Object.freeze([]) as readonly MovableSectionId[], hidden: Object.freeze([]) as readonly HideableSectionId[], off: false });
 
 const isMovable = (id: unknown): id is MovableSectionId => id === "pinned" || id === "following" || isOwnSectionId(id);
-const ids = (value: unknown): readonly MovableSectionId[] => Array.isArray(value) ? [...new Set(value.filter(isMovable))].slice(0, MAX_SECTIONS) : [];
+const isHideable = (id: unknown): id is HideableSectionId => id === "automations" || isMovable(id);
+const ids = <T extends string>(value: unknown, known: (id: unknown) => id is T): readonly T[] => Array.isArray(value) ? [...new Set(value.filter(known))].slice(0, MAX_SECTIONS) : [];
 function readLayout(stored: unknown): SectionLayout {
   const { order, hidden, off } = (stored && typeof stored === "object" ? stored : {}) as Record<string, unknown>;
-  return { order: ids(order), hidden: ids(hidden), off: off === true };
+  return { order: ids(order, isMovable), hidden: ids(hidden, isHideable), off: off === true };
 }
 
 const store = createOwnerSetting<SectionLayout>("sidebar-section-layout-v1", {
@@ -61,7 +64,7 @@ export function useArrangedOwnSections(owner: string): readonly OwnSection[] {
   return useMemo(() => arrangeSections(own, order).flatMap(id => own.find(section => section.id === id) ?? []), [order, own]);
 }
 
-/** Whether View > Sections has something to reset. */
-export function sectionLayoutChanged(own: readonly { id: OwnSectionId }[], { order, hidden, off }: SectionLayout): boolean {
-  return off || hidden.length > 0 || arrangeSections(own, order).join() !== arrangeSections(own, []).join();
+/** Whether View > Sections has something to reset. `automations`: it lists From automations. */
+export function sectionLayoutChanged(own: readonly { id: OwnSectionId }[], { order, hidden, off }: SectionLayout, automations = false): boolean {
+  return off || hidden.some(id => automations || id !== "automations") || arrangeSections(own, order).join() !== arrangeSections(own, []).join();
 }

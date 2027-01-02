@@ -1,4 +1,5 @@
 import { activityChannels, signalActivity } from "./api/activity.js";
+import { createAutomationRoutes } from "../automations/routes.js";
 import { repositoryBehaviorRoutes } from "./repository-behavior.js";
 import { z } from "zod";
 import { githubRepositoryAccess } from "./github-repository-access.js";
@@ -744,6 +745,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const routes: CloudV2RouteDeps = {
     promptSpeedReady: wakeRuntimeFeature(v2.runtime, runtimeFeatures, CLOUD_PROMPT_SPEED_FEATURE),
     ...(botEvents ? { botEvents } : {}),
+    ...(v2.automations ? { automations: createAutomationRoutes() } : {}),
     ...(v2.authorityRevisionCache === "on" || v2.authorityRevisionCache === "shadow" ? { promptGate: v2.authorityRevisionCache,
       promptGateMismatch: (id: string, reason: string) => authorityRevisions?.cache.mismatch(id, reason) } : {}),
     ...(devChatWrites ? { devChatWrites } : {}),

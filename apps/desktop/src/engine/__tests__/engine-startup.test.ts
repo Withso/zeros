@@ -532,6 +532,14 @@ describe("engine startup readiness", () => {
     expect(begins()).toBe(false);
   });
 
+  it.each([false, true])("starts automations with the engine and stops them with it (with no desktop: %s)", async (independent) => {
+    const automations = { start: vi.fn(), stop: vi.fn() }, engine = Object.assign(fixture(), { automations, independent, mcpVaultSeeded: Promise.resolve() });
+    Object.assign(engine.local, { replaceDesktopAuthority: vi.fn() });
+    await engine.start();
+    try { expect(automations.start).toHaveBeenCalledOnce(); } finally { await engine.stop(); }
+    expect(automations.stop).toHaveBeenCalledOnce();
+  });
+
   it("retires maintenance on shutdown before starting another repository scan", async () => {
     const engine = fixture();
     let release!: () => void;

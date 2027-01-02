@@ -1919,6 +1919,7 @@ function ExperimentalPanel() {
 function InternalPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
   const [bots, setBots] = useInternalFeature("bots");
   const [agentChat, setAgentChat] = useInternalFeature("agentChat");
+  const [automations, setAutomations] = useInternalFeature("automations");
   return (
     <div className="flex flex-col gap-8">
       <SettingsGroup>
@@ -1941,6 +1942,16 @@ function InternalPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
             checked={agentChat}
             onCheckedChange={setAgentChat}
             aria-label="Use the new agent chat"
+          />
+        </SettingsRow>
+        <SettingsRow
+          label="Automations"
+          hint="Show Automations in the sidebar. Not finished yet."
+        >
+          <Switch
+            checked={automations}
+            onCheckedChange={setAutomations}
+            aria-label="Show Automations"
           />
         </SettingsRow>
       </SettingsGroup>

@@ -135,6 +135,18 @@ describe("isInternalUser — the staff gate", () => {
     }
   });
 
+  it("keeps Automations off for everybody until staff turn them on", async () => {
+    const backing = installLocalStorageStub();
+    signedInAs("developer");
+    const store = await freshStore();
+    expect(store.isInternalFeatureActive("automations")).toBe(false);
+    store.setInternalFeatureEnabled("automations", true);
+    expect(store.isInternalFeatureActive("automations")).toBe(true);
+    expect(JSON.parse(backing.get("zeros.internalFeatures")!)).toEqual({ automations: true });
+    signedInAs(null);
+    expect(store.isInternalFeatureActive("automations")).toBe(false);
+  });
+
   it("is true for owners and developers, not a legacy support capability", async () => {
     const store = await freshStore();
 
