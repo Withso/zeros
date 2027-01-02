@@ -46,7 +46,10 @@ struct SessionScreenTests {
         #expect(field.isFirstResponder && field.window != nil)
     }
 
-    @Observable final class Opening { var chat: ChatStore? }
+    @Observable final class Opening {
+        var chat: ChatStore?
+        var late = false
+    }
 
     private struct OpeningPage: View {
         let opening: Opening
@@ -91,6 +94,28 @@ struct SessionScreenTests {
             #expect(try Self.lines(in: window) > 8, "The lines went away")
         }
         #expect(store.metadata != nil && store.transcript.value == nil)
+    }
+
+    /// Nothing of this workspace is on the phone yet: its page once slid in empty and stood so for half a second.
+    @Test func aWorkspaceNeverOpenedShowsItsLoadingLinesAtOnce() async throws {
+        let sample = try #require(SessionSample.asks("asks-91"))
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "22222222-2222-4222-8222-222222222222")
+        let scope = OrganizationStores(key: owner, generation: UUID(),
+                                       transport: SessionSampleTransport(sample, base: FixtureTransport()),
+                                       cache: GRDBChatCache.inMemory(), isPersonal: false, now: Date.init)
+        let workspace = owner.workspace(SessionSampleTransport.workspaceID)
+        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene), clock = Opening()
+        window.overrideUserInterfaceStyle = .dark
+        window.rootViewController = UIHostingController(rootView: NavigationStack {
+            SessionOpener(scope: scope, key: workspace, open: { _, _ in })
+        })
+        // Runs beside the page's own wait, so a slow machine holds both up.
+        let half = Task { try await Task.sleep(for: .milliseconds(500)); clock.late = true }
+        defer { half.cancel(); window.isHidden = true }
+        window.makeKeyAndVisible()
+        try await sessionWait { (try? Self.lines(in: window)) ?? 0 > 8 || clock.late }
+        #expect(!clock.late, "The page stood empty for half a second")
     }
 
     /// How much lighter than the ground the lightest point of the chat's middle is.
