@@ -102,6 +102,6 @@ export function HandoutApproval({ chatId, active, disabledReason }: { chatId: st
   const named = useChatName(active ? card : null), request = useMemo(() => waits && ("draft" in waits ? handoutRequest(chatId, waits, named) : goOnRequest(chatId, waits)), [chatId, waits, named]);
   // A hidden chat's card would still hear the keyboard.
   if (!active || !waits || !request) return null;
-  return <PermissionCard key={waits.askId} request={request} disabledReason={disabledReason ?? (card?.refused === "app" ? refused : undefined)}
+  return <PermissionCard key={waits.askId} permissionId={waits.askId} request={request} disabledReason={disabledReason ?? (card?.refused === "app" ? refused : undefined)}
     onRespond={({ outcome }: RequestPermissionResponse) => void press(waits, outcome.outcome === "selected" ? outcome.optionId : null)} />;
 }

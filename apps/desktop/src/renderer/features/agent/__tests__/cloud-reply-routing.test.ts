@@ -54,8 +54,8 @@ function harness(cloud = true, receipts = true) {
   Object.assign(context, remoteGuardGlobals(context, (id: string) => error(wire.REMOTE_UNAVAILABLE_MESSAGE, { id })));
   for (const [name, callback] of Object.entries(callbacks)) vm.runInNewContext(ts.transpileModule(`globalThis.${name} = ${callback}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
   return { store, slot, send, steer, requestAnswer, error, cancel, prompt, trackAgentQuestionAnswered, shellOpenUrl,
-    permission: context.respondToPermission as (id: string, answer: unknown, onAccepted?: () => void) => void,
-    question: context.respondToQuestion as (id: string, answer: unknown) => void };
+    permission: context.respondToPermission as (id: string, answer: unknown, onAccepted?: () => void, permissionId?: string) => void,
+    question: context.respondToQuestion as (id: string, answer: unknown, options?: { questionId?: string }) => void };
 }
 afterEach(() => vi.useRealTimers());
 it.each([true, false])("sends an answer to an optional question into the turn without Send now (cloud %s)", async cloud => {
@@ -106,6 +106,17 @@ describe("production cloud decision replies", () => {
     f.permission(chatId, answer, accepted);
     expect(accepted).toHaveBeenCalledOnce();
     expect(f.send).toHaveBeenCalledTimes(2);
+  });
+  it.each([true, false])("answers only the request the answer was given to (cloud %s)", cloud => {
+    const f = harness(cloud), accepted = vi.fn(), allow = { outcome: { outcome: "selected", optionId: "approve-plan" } };
+    // The one on the card is gone, and another one stands in its place.
+    f.permission(chatId, allow, accepted, "the one before");
+    f.question(chatId, signIn, { questionId: "the one before" });
+    expect([f.send, f.requestAnswer, f.store.settlePendingPermission, accepted, f.shellOpenUrl, f.prompt].map(call => call.mock.calls.length)).toEqual([0, 0, 0, 0, 0, 0]);
+    expect(f.slot.pendingQuestions.map(item => item.questionId)).toEqual(["question"]);
+    f.permission(chatId, allow, accepted, "permission");
+    f.question(chatId, signIn, { questionId: "question" });
+    expect((cloud ? f.requestAnswer : f.send).mock.calls.map(([reply]) => (reply as { type: string }).type)).toEqual(["AGENT_PERMISSION_RESPONSE", "AGENT_QUESTION_RESPONSE"]);
   });
   it("keeps Local replies unchanged", () => {
     const f = harness(false), response = { outcome: { outcome: "cancelled" } }; f.permission(chatId, response);

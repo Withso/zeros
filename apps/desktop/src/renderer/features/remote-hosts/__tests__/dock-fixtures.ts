@@ -9,6 +9,7 @@ import { mainFiles } from "../../../harnesses/main-files";
 import { setRemoteRouter } from "../../../platform/bridge/remote-router";
 import { useSessionsStore } from "../../agent/sessions-store";
 import { RemoteChatDock } from "../remote-chat-dock";
+import { clickLater } from "../../agent/__tests__/after-the-wait";
 
 const HOST = "33333333-3333-4333-8333-333333333333", WORKSPACE = "44444444-4444-4444-8444-444444444444", CHAT = "55555555-5555-4555-8555-555555555555", STREAM = "66666666-6666-4666-8666-666666666666";
 export const TURN = "77777777-7777-4777-8777-777777777777";
@@ -51,7 +52,7 @@ export async function openDock({ agentId = "claude", commands = {}, queue = {} }
     queue: (change: Partial<RemoteQueueView>) => { shown = { ...shown, ...change }; },
     box: () => editor().getText({ blockSeparator: "\n" }),
     type: (text: string) => act(async () => { editor().commands.insertContent({ type: "text", text }); await new Promise(resolve => setTimeout(resolve, 0)); }),
-    press: async (name: string) => { await act(async () => { named(name)!.click(); }); await settle(); },
+    press: async (name: string) => { await act(async () => { clickLater(named(name)!); }); await settle(); },
     close: () => { act(() => root.unmount()); parent.remove(); setRemoteRouter(null); useSessionsStore.setState({ sessions: {} }); vi.unstubAllGlobals(); vi.restoreAllMocks(); },
   };
 }

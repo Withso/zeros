@@ -19,6 +19,7 @@ import { BLANK, useAnyChatAwaitingKind, useChatAwaitingKind, useChatWorkingActiv
 import { useLocalCommandMeta } from "../../agent/renderers/use-local-command-meta";
 import { startCloudHandouts } from "../cloud-handouts";
 import { HandoutApproval } from "../handout-approval";
+import { clickLater } from "../../agent/__tests__/after-the-wait";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const id = (chat = CHAT) => cloudScopedId({ organizationId: ORG, workspaceId: WORKSPACE }, chat);
@@ -40,7 +41,7 @@ const show = (active = true, calls: never[] = []) => act(async () => root.render
 const shown = () => element.querySelector("[data-card]")!.textContent ?? "";
 const marks = () => JSON.parse(element.querySelector("output")!.firstChild!.textContent!) as unknown[];
 const button = (text: string) => [...element.querySelectorAll("button")].find(item => item.textContent?.includes(text))!;
-const press = (text: string) => act(async () => { button(text).click(); });
+const press = (text: string) => act(async () => { clickLater(button(text)); });
 
 beforeEach(async () => {
   s.known = true; s.moved = [];

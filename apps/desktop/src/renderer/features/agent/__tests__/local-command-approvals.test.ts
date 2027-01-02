@@ -17,6 +17,7 @@ import { acceptLocalCommandApprovalsForTests, resetLocalCommandApprovalsForTests
 import { LocalCommandApprovalHost, LocalCommandChatApprovals, approvalChatId } from "../local-command-approvals";
 import { TooltipProvider } from "../../../shared/ui/primitives";
 import { toast } from "../../../shared/ui/primitives/elements";
+import { clickLater } from "./after-the-wait";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const roots: Array<{ unmount(): void }> = [];
@@ -56,7 +57,7 @@ describe("local command approval surfaces", () => {
     const chat = mount(createElement(LocalCommandChatApprovals, { chatId: scoped("chat-a"), active: false }));
     expect(chat.textContent).toBe(""); expect(host.textContent).toContain("echo r1");
     const deny = [...host.querySelectorAll("button")].find(button => button.textContent === "Deny")!;
-    act(() => deny.click());
+    act(() => clickLater(deny));
     expect(state.decided).toEqual([["r1", "deny"]]);
   });
 
@@ -70,7 +71,7 @@ describe("local command approval surfaces", () => {
     for (const shown of ["Run this command on build-box?", "/srv\\u200f", "List\\u0000", "Why\\u2066", "Linux (POSIX shell)", "w-7 · Fix login"]) expect(host.textContent).toContain(shown);
     for (const hidden of ["another name", "another title", "example-repository", "\u0000", "\u001b", "\u200f", "\u202e", "\u2066"]) expect(host.textContent).not.toContain(hidden);
     state.fails = true;
-    await act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === "Yes")!.click());
+    await act(async () => clickLater([...host.querySelectorAll("button")].find(button => button.textContent === "Yes")!));
     expect(error).toHaveBeenCalledExactlyOnceWith("Couldn’t send your decision to build-box.");
   });
 

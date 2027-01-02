@@ -170,11 +170,13 @@ export interface SessionsActions {
     chatId: string,
     response: RequestPermissionResponse,
     onAccepted?: () => void,
+    /** The request the answer was given to. Another one in its place stays open. */
+    permissionId?: string,
   ): void;
   respondToQuestion(
     chatId: string,
     response: QuestionResponse,
-    options?: { deliveryWatchdog?: boolean },
+    options?: { deliveryWatchdog?: boolean; questionId?: string },
   ): void;
   resolveCloudPlanReview(chatId: string, id: string, decision: "approve" | "reject"): void;
   setMode(chatId: string, modeId: string): Promise<void>;

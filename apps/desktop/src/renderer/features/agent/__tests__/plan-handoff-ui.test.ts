@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MessageHoverActions } from "../message-hover-actions";
 import { PlanReviewCard } from "../plan-review-card";
 import { PlanRowActions } from "../renderers/tool-exit-plan-mode";
+import { clickLater } from "./after-the-wait";
 
 let root: Root | null = null;
 afterEach(() => {
@@ -34,7 +35,7 @@ describe("plan review card", () => {
     const implement = vi.fn();
     const claude = mount(card({ onImplementInNewChat: implement }));
     expect(buttons(claude)).toEqual(["Copy", "Reject", "Implement in new chat", "Approve"]);
-    act(() => button(claude, "Implement in new chat").click());
+    act(() => clickLater(button(claude, "Implement in new chat")));
     expect(implement).toHaveBeenCalledOnce();
     act(() => root?.unmount());
     const codex = mount(card({ codex: true, onImplementInNewChat: vi.fn() }));
@@ -44,7 +45,7 @@ describe("plan review card", () => {
   it("names the approval with a note while the composer has text", () => {
     const approve = vi.fn();
     const claude = mount(card({ withNote: true, onApprove: approve }));
-    act(() => button(claude, "Approve with note").click());
+    act(() => clickLater(button(claude, "Approve with note")));
     expect(approve).toHaveBeenCalledOnce();
     act(() => root?.unmount());
     expect(buttons(mount(card({ codex: true, withNote: true })))).toContain("Implement with note");

@@ -6,6 +6,7 @@ const toasts = vi.hoisted(() => ({ error: vi.fn(), info: vi.fn() }));
 vi.mock("@/renderer/shared/ui/primitives/elements", async original => ({ ...await original<object>(), toast: toasts }));
 import { RemoteRefusedError } from "../../../platform/bridge/remote-unavailable";
 import { DOCK_CHAT, openDock, TURN } from "./dock-fixtures";
+import { clickLater } from "../../agent/__tests__/after-the-wait";
 
 const answer = vi.fn(async (..._args: unknown[]) => ({ ok: true }));
 let dock: Awaited<ReturnType<typeof openDock>>;
@@ -21,7 +22,7 @@ it("stops the turn on that computer with ×, once, and sends no answer that lets
   await open(TURN);
   let done!: () => void;
   const stop = vi.spyOn(dock.bridge.queues, "stop").mockImplementation(() => new Promise<void>(resolve => { done = resolve; }));
-  await act(async () => inCard("Stop agent")!.click());
+  await act(async () => clickLater(inCard("Stop agent")!));
   expect(card()).toBeNull();
   await act(async () => done());
   expect(card()).toBeNull();
@@ -32,7 +33,7 @@ it("stops the turn on that computer with ×, once, and sends no answer that lets
 it("brings the question back when that computer couldn't be told to stop", async () => {
   await open(TURN);
   vi.spyOn(dock.bridge.queues, "stop").mockRejectedValue(new RemoteRefusedError("not-available"));
-  await act(async () => inCard("Stop agent")!.click());
+  await act(async () => clickLater(inCard("Stop agent")!));
   await dock.settle();
   expect(toasts.error).toHaveBeenCalledOnce();
   expect(inCard("Stop agent")).toBeTruthy();
@@ -44,12 +45,12 @@ it("lets the agent go on with Skip, and can do neither while the computer is out
   await dock.connection(false, true);
   for (const name of ["Stop agent", "Skip and let the agent decide"]) {
     expect(inCard(name)!.getAttribute("aria-disabled")).toBe("true");
-    await act(async () => inCard(name)!.click());
+    await act(async () => clickLater(inCard(name)!));
   }
   expect(stop).not.toHaveBeenCalled();
   expect(answer).not.toHaveBeenCalled();
   await dock.connection(true);
-  await act(async () => inCard("Skip and let the agent decide")!.click());
+  await act(async () => clickLater(inCard("Skip and let the agent decide")!));
   expect(answer.mock.calls.map(call => call[2])).toEqual([{ text: "" }]);
   expect(stop).not.toHaveBeenCalled();
 });
@@ -57,7 +58,7 @@ it("lets the agent go on with Skip, and can do neither while the computer is out
 it("closes the question as before while the box has no Stop", async () => {
   await open(null);
   expect(inCard("Stop agent")).toBeNull();
-  await act(async () => inCard("Dismiss (agent proceeds with its default)")!.click());
+  await act(async () => clickLater(inCard("Dismiss (agent proceeds with its default)")!));
   expect(answer.mock.calls.map(call => call[2])).toEqual([{ text: "" }]);
 });
 
@@ -76,7 +77,7 @@ async function pickAndOpenNote(several = false) {
   });
   return write;
 }
-const submit = () => act(async () => inCard("Submit answer")!.click());
+const submit = () => act(async () => clickLater(inCard("Submit answer")!));
 
 it("lets a multi-select note use the whole text limit", async () => {
   const write = await pickAndOpenNote(true);
@@ -96,7 +97,7 @@ it.each(["Skip and let the agent decide", "Stop agent"])("keeps both parts when 
   const pending = new Promise<never>((_, reject) => { fail = () => reject(new RemoteRefusedError("not-available")); });
   if (action === "Stop agent") vi.spyOn(dock.bridge.queues, "stop").mockReturnValueOnce(pending);
   else answer.mockReturnValueOnce(pending);
-  await act(async () => inCard(action)!.click());
+  await act(async () => clickLater(inCard(action)!));
   await act(async () => fail());
   await dock.settle();
   expect(card()?.querySelector("textarea")?.value).toBe("only for new tables");
