@@ -341,6 +341,28 @@ it.each([
   expect(!!picture()).toBe(changes);
 });
 
+it("checks the reading position again if a wheel step overtakes a late drawing", async () => {
+  vi.useFakeTimers();
+  host.dataset.followsTail = "false";
+  await render();
+  const place = inScroller(200);
+  await near();
+  host.dispatchEvent(new Event("wheel"));
+  await drawn();
+  expect(picture()).toBeNull();
+
+  await act(async () => {
+    place.top = -40;
+    vi.advanceTimersByTime(200);
+    // The block is back in view before the queued update commits.
+    place.top = 200;
+  });
+  expect(picture()).toBeNull();
+  place.top = -40;
+  await later();
+  expect(picture()).not.toBeNull();
+});
+
 it("does not get shorter where the page would run out and move", async () => {
   vi.useFakeTimers();
   host.dataset.followsTail = "false";

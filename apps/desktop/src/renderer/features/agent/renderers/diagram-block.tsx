@@ -141,19 +141,27 @@ export function DiagramBlock({ code, writing, children }: { code: string; writin
     if (ahead !== null && finished) return prepareDiagram(code, look, ahead);
   }, [ahead, finished, code, look]);
 
-  useEffect(() => {
+  // A wheel step can move the block between a timer and React's commit.
+  // Measure in the layout effect so the drawing follows in the same paint.
+  const [attempt, setAttempt] = useState(0);
+  useLayoutEffect(() => {
     if (!known || shown?.code === code) return;
-    const show = () => {
+    const canShow = () => {
       const { current } = block;
-      if (!current || !mayChange(current)) return;
+      if (!current || !mayChange(current)) return false;
       const change = drawnHeight(known, current.clientWidth) - current.getBoundingClientRect().height;
       // An edited diagram moves the text as every edit does.
-      if (shown || mayGrow(current, change, appeared.current)) setShown({ code, diagram: known });
+      return shown || mayGrow(current, change, appeared.current);
     };
-    const timer = setInterval(show, RETRY_MS);
-    show();
+    if (canShow()) {
+      setShown({ code, diagram: known });
+      return;
+    }
+    const timer = setInterval(() => {
+      if (canShow()) setAttempt((count) => count + 1);
+    }, RETRY_MS);
     return () => clearInterval(timer);
-  }, [known, shown, code]);
+  }, [known, shown, code, attempt]);
 
   useLayoutEffect(() => {
     block.current?.dispatchEvent(new Event(BLOCK_RESIZED_EVENT, { bubbles: true }));
