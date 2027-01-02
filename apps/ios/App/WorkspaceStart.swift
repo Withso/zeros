@@ -299,6 +299,13 @@ final class WorkspaceStart: AttachmentComposer {
             editable && !messages.isEmpty && progress.phase != .stopped
     }
 
+    /// The button stays while the first message goes over to the workspace's chat, which shows its own Stop in the same
+    /// place a moment later.
+    var showsStop: Bool {
+        let handsOver = progress.end == nil && (admittingFirst || progress.admitted == true)
+        return (canStop || handsOver) && progress.phase != .offline && progress.phase != .uncertain
+    }
+
     var awaitingDecision: Bool { progress.end != nil && progress.end != .stopping }
 
     func stop(in scope: OrganizationStores) {

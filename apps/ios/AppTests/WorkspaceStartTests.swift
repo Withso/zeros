@@ -836,6 +836,82 @@ extension WorkspaceStartTests {
         #expect(posts.map(\.userMessageId) == [original.id] && posts.first?.chatId == item.progress.chatID)
     }
 
+    /// The moment the workspace is ready, its page gives way to the chat: until then nothing on it goes or turns grey.
+    @Test func theFieldKeepsItsLookWhileTheWorkspaceTakesOver() async throws {
+        let scope = try await launch()
+        let home = scope.newWorkspace
+        home.text = "Keep the field"
+        let item = try #require(home.begin(in: scope, sending: true))
+        // Without a pause: the workspace is made in the next one.
+        let before = try fieldInk(item, in: scope)
+        let seen = Seen()
+        let watch = Task {
+            for await shown in Observations({ item.showsStop }) { seen.stops.append(shown) }
+        }
+        await item.flight?.value
+        watch.cancel()
+        #expect(item.opened != nil && !item.editable)
+        #expect(seen.stops.first == true && !seen.stops.contains(false), "The Stop button went away")
+        let after = try fieldInk(item, in: scope)
+        #expect(before > 150 && abs(before - after) < 12, "The field's marks went from \(before) to \(after)")
+    }
+
+    /// What you type goes to one draft: while the workspace takes it over, the field has no keyboard.
+    @Test func nothingIsTypedWhileTheWorkspaceTakesOver() async throws {
+        let scope = try await launch()
+        scope.newWorkspace.text = "Keep the field"
+        let item = try #require(scope.newWorkspace.begin(in: scope, sending: true))
+        item.words = ComposerText("And the next")
+        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: NavigationStack {
+            StartingSession(item: item, scope: scope) { _ in }
+        })
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        let field = try #require(Self.textView(in: window))
+        #expect(field.becomeFirstResponder() && item.editable)
+        await item.flight?.value
+        #expect(item.opened != nil && !item.editable)
+        try await sessionWait { !field.isFirstResponder }
+        #expect(item.words.string == "And the next")
+    }
+
+    private static func textView(in view: UIView) -> UITextView? {
+        view as? UITextView ?? view.subviews.lazy.compactMap { textView(in: $0) }.first
+    }
+
+    private final class Seen { var stops: [Bool] = [] }
+
+    /// The lightest grey of the marks in the field at the bottom of the waiting page.
+    private func fieldInk(_ item: WorkspaceStart, in scope: OrganizationStores) throws -> Int {
+        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.overrideUserInterfaceStyle = .dark
+        window.rootViewController = UIHostingController(rootView: NavigationStack {
+            StartingSession(item: item, scope: scope) { _ in }
+        })
+        window.isHidden = false
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        CATransaction.flush()
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let picture = UIGraphicsImageRenderer(size: window.bounds.size, format: format).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        let bottom = CGRect(x: 0, y: window.bounds.maxY - 100, width: window.bounds.width, height: 100)
+        let part = try #require(picture.cgImage?.cropping(to: bottom))
+        var greys = [UInt8](repeating: 0, count: part.width * part.height)
+        greys.withUnsafeMutableBytes { bytes in
+            CGContext(data: bytes.baseAddress, width: part.width, height: part.height, bitsPerComponent: 8, bytesPerRow: part.width,
+                      space: CGColorSpace(name: CGColorSpace.genericGrayGamma2_2)!, bitmapInfo: CGImageAlphaInfo.none.rawValue)?
+                .draw(part, in: CGRect(x: 0, y: 0, width: part.width, height: part.height))
+        }
+        return Int(greys.max() ?? 0)
+    }
+
     @Test func offlineCheckCannotHideManualReplay() async throws {
         await server.scenario("retryMissing")
         let scope = try await launch()
