@@ -480,6 +480,16 @@ final class NewSessionStartTests: SessionCase {
         shoot(app, "start-target-corrected")
     }
 
+    @MainActor func testPullRequestsHaveTheirWholeTitlesAtTheLargestText() {
+        let app = launchPicker(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        tap(app.buttons["Pull requests"])
+        let pull = app.buttons["start-pull-214"]
+        XCTAssertTrue(pull.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(pull.frame.height, 110, "The title stands over the number")
+        XCTAssertTrue(pull.isHittable)
+        shoot(app, "start-pulls-largest", settled: pull)
+    }
+
     @MainActor func testLargeTypeRestoresBranchAndSends() throws {
         let app = launchPicker(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
         let row = app.buttons["branch-develop"]

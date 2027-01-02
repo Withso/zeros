@@ -1073,6 +1073,7 @@ extension NewSessionTests {
         let card = app.buttons["pending-card"]
         XCTAssertTrue(card.wait(for: \.label, toEqual: "Read this project, Creating the workspace…", timeout: 10))
         checkWaitingGap(app, card: card)
+        XCTAssertLessThan(app.buttons["pending-composer"].frame.height, 80, "The hint takes one line, as in the chat")
         shoot(app, "after-creating-largest", settled: card)
     }
 
