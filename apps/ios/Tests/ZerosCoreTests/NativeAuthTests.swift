@@ -1888,7 +1888,7 @@ extension DeviceKeyTests {
         let grant = try RelayGrant(RelayObject(field: ["grantEpoch": 1, "repositories": ["one": ["read"]]]))
         let connection = RelayConnection(stream: stream, signer: signer, host: Data(count: 32), transcript: Data(),
                                          grant: grant, clock: .system)
-        try await connection.queue(.bulk, relayFrame(Data([1])))
+        try await connection.queue(relayFrame(Data(#"{"type":"read"}"#.utf8)))
         _ = try await session.signOut(.current)
         await #expect(throws: RelayError.invalid) { _ = try await connection.next() }
         #expect(!connection.active)

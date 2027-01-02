@@ -48,8 +48,14 @@ final class RelayConnection: RelayPrivate {
         }
     }
 
-    func queue(_ lane: RelayLane, _ frame: Data) async throws {
+    func queue(_ frame: Data) async throws {
         try await authorize()
+        guard let input = try? RelayObject(Data(frame.dropFirst(4)), limit: 16_777_216) else {
+            stream.abort()
+            throw RelayError.invalid
+        }
+        let request = input.fields["request"] as? [String: Any]
+        let lane = RelayLane.request(type: input.fields["type"] as? String, operation: request?["operation"] as? String)
         try stream.queue(lane, frame)
     }
 

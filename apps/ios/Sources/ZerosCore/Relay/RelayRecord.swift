@@ -22,6 +22,11 @@ func checkRelayFrame(_ frame: Data) throws {
 enum RelayLane: UInt8 {
     case bulk, control
 
+    /// The computer ends a connection that sends a request on the other lane.
+    static func request(type: String?, operation: String?) -> Self {
+        type == "answer" || (type == "operate" && operation == "AGENT_CANCEL") ? .control : .bulk
+    }
+
     var body: Int { self == .bulk ? 65_481 : 32_730 }
     var window: Int { self == .bulk ? 262_144 : 65_536 }
 

@@ -13,6 +13,7 @@ const { signReply } = await load("relay/replies");
 const { PassBook } = await load("relay/passes");
 const { handshakeRecord, readHandshake } = await load("relay/records");
 const { RelayStream, ReassemblyBudget } = await load("relay/stream");
+const { RemoteOperationRequestSchema } = await load("remote-host");
 
 function check(ok) {
   if (!ok) throw new Error("Mismatch");
@@ -58,6 +59,29 @@ function frame(data) {
 const send = bytes => child.stdin.write(frame(bytes));
 const json = value => Buffer.from(JSON.stringify(value));
 const uid = n => "00000000-0000-4000-8000-00000000000" + n;
+const result = (id, name) => frame(json({ type: "result", id, result: { ok: true, result: { [name]: true } } }));
+
+// The device writes its fields in alphabetical order.
+const principal = { controllerId: uid(4), grantEpoch: 8, hostId: uid(1), profileId: uid(2) };
+const answer = {
+  id: "a",
+  request: {
+    answer: { destination: { hostId: uid(1), workspaceId: uid(5) }, kind: "permission", requestId: uid(8), resolverEpoch: 1, turnId: uid(7) },
+    principal,
+    response: { decision: "allow" },
+  },
+  type: "answer",
+};
+const stop = {
+  id: "b",
+  params: { chatId: uid(6), turnId: uid(7) },
+  request: {
+    destination: { hostId: uid(1), kind: "workspace", workspaceId: uid(5) },
+    operation: "AGENT_CANCEL", operationId: uid(9), payloadDigest: "0".repeat(64), principal,
+  },
+  type: "operate",
+};
+RemoteOperationRequestSchema.parse(stop.request);
 
 async function run(mode) {
   const now = 1_800_000_000_000;
@@ -148,17 +172,21 @@ async function run(mode) {
     rejects(() => stream.receive(Buffer.alloc(65560)));
     return;
   }
-  check(tiny.equals(stream.receive(packet)));
+  // Only a control record is delivered at once.
+  check(frame(json(answer)).equals(stream.receive(packet)));
   if (mode === "replayHost") {
     rejects(() => stream.receive(packet));
     return;
   }
-  stream.queue("control", tiny);
-  const answer = stream.next();
-  if (mode === "malformedDevice") answer[3] ^= 1;
-  if (mode === "replayDevice") send(answer);
-  send(mode === "oversizedDevice" ? Buffer.alloc(65560) : answer);
+  stream.queue("control", result("a", "answered"));
+  const reply = stream.next();
+  if (mode === "malformedDevice") reply[3] ^= 1;
+  if (mode === "replayDevice") send(reply);
+  send(mode === "oversizedDevice" ? Buffer.alloc(65560) : reply);
   if (mode !== "exchange") return;
+  check(frame(json(stop)).equals(stream.receive(await read())));
+  stream.queue("control", result("b", "cancelled"));
+  send(stream.next());
   const event = { type: "event", data: "" };
   const bulk = frame(json({ ...event, data: "%".repeat(160000 - json(event).length) }));
   for (let i = 0; i < 3; i++) check(!stream.receive(await read()));

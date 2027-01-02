@@ -164,3 +164,91 @@ extension RelayStreamTests {
         #expect(credited)
     }
 }
+
+extension RelayStreamTests {
+    private func connected() throws -> (RelayConnection, RelayStream) {
+        let (device, computer) = try pair()
+        let signer = DeviceSigner(publicKey: Data(count: 32), current: { true }) { $0 }
+        let grant = try RelayGrant(RelayObject(field: ["grantEpoch": 1, "repositories": ["one": ["read"]]]))
+        return (RelayConnection(stream: device, signer: signer, host: Data(count: 32), transcript: Data(),
+                                grant: grant, clock: .system), computer)
+    }
+
+    @Test(arguments: [
+        #"{"type":"answer","id":"a","request":{"answer":{"kind":"question"},"response":{"answers":[{"choices":[0]}]}}}"#,
+        #"{"type":"\u0061nswer","id":"a"}"#,
+        #"{"type":"operate","id":"a","request":{"operation":"AGENT_CANCEL"},"params":{"chatId":"b","turnId":"c"}}"#,
+    ])
+    func answerAndStopLeaveOnControl(json: String) async throws {
+        let (device, computer) = try connected()
+        let frame = try relayFrame(Data(json.utf8))
+        try await device.queue(frame)
+        let packet = try await device.next().required()
+        #expect(try computer.receive(packet) == frame)
+        #expect(try computer.takeBulk() == nil)
+        #expect(try await device.next() == nil)
+    }
+
+    @Test(arguments: [
+        #"{"type":"operate","id":"a","request":{"operation":"AGENT_PROMPT"},"params":{"chatId":"b","prompt":"AGENT_CANCEL"}}"#,
+        #"{"type":"read","id":"a","request":{"operation":"AGENT_CANCEL"}}"#,
+        #"{"type":"operate","id":"a","operation":"AGENT_CANCEL","request":{"operation":"AGENT_PROMPT"}}"#,
+        #"{"type":"operate","id":"a","operation":"AGENT_CANCEL"}"#,
+        #"{"type":"operate","id":"a","request":{"operation":"AGENT_PROMPT"},"params":{"operation":"AGENT_CANCEL"}}"#,
+        #"{"type":"operate","id":"a","request":{"request":{"operation":"AGENT_CANCEL"}}}"#,
+        #"{"type":"operate","id":"a","request":{"operation":["AGENT_CANCEL"]}}"#,
+        #"{"type":"operate","id":"a","request":{"operation":"agent_cancel"}}"#,
+        #"{"type":"operate","id":"a","request":{"operation":"AGENT_CANCEL "}}"#,
+        #"{"type":"Operate","id":"a","request":{"operation":"AGENT_CANCEL"}}"#,
+        #"{"type":"Answer","id":"a"}"#,
+        #"{"type":"read","id":"a","request":{"type":"answer","operation":"answer"}}"#,
+        #"{"id":"a"}"#,
+    ])
+    func everythingElseLeavesOnBulk(json: String) async throws {
+        let (device, computer) = try connected()
+        let frame = try relayFrame(Data(json.utf8))
+        try await device.queue(frame)
+        let packet = try await device.next().required()
+        #expect(try computer.receive(packet) == nil)
+        #expect(try computer.takeBulk() == frame)
+        #expect(try await device.next() == nil)
+    }
+
+    @Test(arguments: [#"{"type":"answer","id":"a"}"#, #"{"type":"read","id":"a"}"#])
+    func brokenFramingIsNotSent(json: String) async throws {
+        let frame = try relayFrame(Data(json.utf8))
+        var short = frame, long = frame, empty = frame
+        short[3] -= 1
+        long[3] += 1
+        empty.replaceSubrange(0..<4, with: Data(count: 4))
+        for broken in [short, long, empty, frame.dropLast(), frame + Data([32]), Data(json.utf8), frame.prefix(4), Data()] {
+            try await refused(Data(broken))
+        }
+    }
+
+    @Test(arguments: [
+        #"{"type":"answer","id":"a""#, #"{"type":"answer"} {"type":"read"}"#, #"{type:"read"}"#,
+        #"[{"type":"answer"}]"#, #""answer""#, "null", " ",
+    ])
+    func brokenJSONIsNotSent(json: String) async throws {
+        try await refused(relayFrame(Data(json.utf8)))
+    }
+
+    @Test func brokenTextIsNotSent() async throws {
+        try await refused(relayFrame(Data(#"{"type":"read","id":""#.utf8) + Data([0xff]) + Data(#""}"#.utf8)))
+    }
+
+    private func refused(_ frame: Data) async throws {
+        let (device, _) = try connected()
+        await #expect(throws: RelayError.invalid) { try await device.queue(frame) }
+        #expect(!device.active)
+        await #expect(throws: RelayError.invalid) { _ = try await device.next() }
+    }
+}
+
+private extension Data? {
+    func required() throws -> Data {
+        guard let self else { throw RelayError.invalid }
+        return self
+    }
+}

@@ -25,6 +25,33 @@ private func send(_ data: Data) throws {
 
 private func uid(_ id: Int) -> String { "00000000-0000-4000-8000-00000000000\(id)" }
 
+private func answer() throws -> Data {
+    try relayFrame(relayJSON([
+        "type": "answer", "id": "a",
+        "request": [
+            "principal": ["hostId": uid(1), "profileId": uid(2), "controllerId": uid(4), "grantEpoch": 8],
+            "answer": ["destination": ["hostId": uid(1), "workspaceId": uid(5)], "requestId": uid(8),
+                       "resolverEpoch": 1, "turnId": uid(7), "kind": "permission"],
+            "response": ["decision": "allow"],
+        ],
+    ] as [String: Any]))
+}
+
+private func stop() throws -> Data {
+    try relayFrame(relayJSON([
+        "type": "operate", "id": "b", "params": ["chatId": uid(6), "turnId": uid(7)],
+        "request": [
+            "principal": ["hostId": uid(1), "profileId": uid(2), "controllerId": uid(4), "grantEpoch": 8],
+            "destination": ["kind": "workspace", "hostId": uid(1), "workspaceId": uid(5)],
+            "operationId": uid(9), "operation": "AGENT_CANCEL", "payloadDigest": String(repeating: "0", count: 64),
+        ],
+    ] as [String: Any]))
+}
+
+private func result(_ id: String, _ name: String) throws -> Data {
+    try relayFrame(Data(#"{"type":"result","id":"\#(id)","result":{"ok":true,"result":{"\#(name)":true}}}"#.utf8))
+}
+
 private func rejects(_ action: () async throws -> Void) async throws {
     do { try await action() }
     catch RelayError.invalid { return }
@@ -113,19 +140,19 @@ private func run(_ mode: String) async throws {
     case .admitted(let stream, _, let boot, let transcript):
         try requireRelay(boot == uid(3))
         try send(transcript)
-        let control = try relayFrame(Data(#"{"type":"result","id":"a"}"#.utf8))
+        let answer = try answer()
         func sendNext() async throws {
             guard let data = try await stream.next() else { throw RelayError.invalid }
             try send(data)
         }
         if ["staleQueue", "staleSend", "grantSend", "staleRead", "grantRead", "staleBulk"].contains(mode) {
-            if mode == "staleSend" || mode == "grantSend" { try await stream.queue(.control, control) }
+            if mode == "staleSend" || mode == "grantSend" { try await stream.queue(answer) }
             if mode == "staleBulk" { _ = try await stream.receive(packet()) }
             if mode.hasPrefix("grant") { wall += 1000 }
             else { await signing.invalidate() }
             try await rejects {
                 switch mode {
-                case "staleQueue": try await stream.queue(.control, control)
+                case "staleQueue": try await stream.queue(answer)
                 case "staleSend", "grantSend": _ = try await stream.next()
                 case "staleBulk": _ = try await stream.takeBulk()
                 default: _ = try await stream.receive(packet())
@@ -135,7 +162,7 @@ private func run(_ mode: String) async throws {
             return
         }
         if mode.hasPrefix("endAfter") {
-            try await stream.queue(.control, control)
+            try await stream.queue(answer)
             _ = try await stream.receive(packet())
             let end = try packet()
             if mode.hasPrefix("endAfterExpiry") { wall += 1000 }
@@ -164,21 +191,24 @@ private func run(_ mode: String) async throws {
             try await rejects { _ = try await stream.receive(packet()) }
             return
         }
-        try await stream.queue(.control, control)
+        try await stream.queue(answer)
         try await sendNext()
         if mode.hasSuffix("Host") { return }
         if mode.hasSuffix("Device") {
-            if mode == "replayDevice" { try requireRelay(try await stream.receive(packet()) == control) }
+            if mode == "replayDevice" { try requireRelay(try await stream.receive(packet()) == result("a", "answered")) }
             let bad = try packet()
             try await rejects { _ = try await stream.receive(bad) }
             try requireRelay(!stream.active)
             return
         }
         try requireRelay(mode == "exchange")
-        try requireRelay(try await stream.receive(packet()) == control)
+        try requireRelay(try await stream.receive(packet()) == result("a", "answered"))
+        try await stream.queue(stop())
+        try await sendNext()
+        try requireRelay(try await stream.receive(packet()) == result("b", "cancelled"))
         let prefix = Data(#"{"type":"event","data":""#.utf8)
         let bulk = try relayFrame(prefix + Data(repeating: 37, count: 160_000 - prefix.count - 2) + Data([34, 125]))
-        try await stream.queue(.bulk, bulk)
+        try await stream.queue(bulk)
         for _ in 0..<3 { try await sendNext() }
         _ = try await stream.receive(packet())
         for _ in 0..<3 { _ = try await stream.receive(packet()) }
