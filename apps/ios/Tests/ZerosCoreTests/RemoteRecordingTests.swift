@@ -145,7 +145,7 @@ extension RemoteRecordingTests {
             if let request = example.request, !call.hasPrefix("session.") {
                 replay.expect(example)
                 let reset = example.result?["reset"] == true
-                let permitted = reset || example.right
+                let permitted = call != "checkout.read" && (reset || example.right)
                 do {
                     if call == "answer" {
                         guard let prompt, let response = request["response"] else { throw RemoteError.invalid }
@@ -196,7 +196,7 @@ extension RemoteRecordingTests {
                         replay.expect(examples[index + 1])
                         try await pages.receive(value, from: scope, sequence: sequence, at: sequence)
                         changes += 1
-                    } else if kind != .mac && value["kind"] != "queue" {
+                    } else {
                         try await live.receive(value, from: scope, sequence: sequence, at: sequence)
                     }
                 case .promptPending, .other: break
@@ -228,6 +228,105 @@ extension RemoteRecordingTests {
             }
             #expect(sameText)
         }
+    }
+}
+
+extension RemoteRecordingTests {
+    @Test(arguments: [RemoteHostKind.linux, .windows, .mac])
+    func statusAndReadOnlyFileEvidence(_ kind: RemoteHostKind) async throws {
+        let recording = try Recording(kind)
+        let replay = Replay(recording)
+        let source = RemoteRequestPolicy(scope: recording.scope, capabilities: recording.capabilities,
+                                         current: { true }, nextID: { replay.id }, send: replay.reply)
+        let status = try #require(recording.examples.first { $0.call == "git.status" })
+        replay.expect(status)
+        let result = try await source.request(.init(operation: status.call, params: [:]))
+        let expected: Value = [["path": "README.md", "index": " ", "worktree": "M"],
+                               ["path": "src/prices.ts", "index": "M", "worktree": " "]]
+        let matches = result["files"] == expected && result["truncated"] == false
+        #expect(matches)
+        let reads = recording.examples.filter { $0.call == "checkout.read" }
+        #expect(reads.count == 3)
+        for read in reads {
+            guard let params = read.params, let path = params["path"]?.string,
+                  ["src/prices.ts", "notes.txt", ".env"].contains(path) else { throw RemoteError.invalid }
+            let readable = path == "src/prices.ts" || (path == "notes.txt" && kind != .mac)
+            #expect(read.right == readable)
+            if readable {
+                let intact = read.result?["path"] == .string(path) && read.result?["digest"]?.string?.count == 64
+                    && read.result?["text"]?.string?.utf8.count == (path == "notes.txt" ? 29 : 45)
+                #expect(intact)
+            } else {
+                let refused = read.gets.first?["result"]?["reason"] == "failed" && read.result == nil
+                #expect(refused)
+            }
+            await #expect(throws: RemoteError.unavailable) { _ = try await source.request(.init(operation: read.call, params: params)) }
+        }
+        #expect(replay.count == 1)
+    }
+
+    @Test(arguments: [RemoteHostKind.linux, .windows, .mac])
+    func interleavedQueueAndSteer(_ kind: RemoteHostKind) async throws {
+        let recording = try Recording(kind), scope = recording.scope
+        let replay = Replay(recording)
+        let (stream, ready) = AsyncStream<CheckedContinuation<Void, Never>>.makeStream()
+        var iterator = stream.makeAsyncIterator()
+        let source = RemoteRequestPolicy(scope: scope, capabilities: recording.capabilities, current: { true },
+                                         identity: recording.identity, nextID: { replay.id }) { call in
+            let reply = try replay.reply(call)
+            await withCheckedContinuation { ready.yield($0) }
+            return reply
+        }
+        let live = RemoteHistory(source)
+        var delivered = 0
+        for example in recording.examples {
+            let events = example.gets.filter { $0["type"] == "event" }
+            guard !events.isEmpty, events.allSatisfy({ ["message", "text", "done", "queue"].contains($0["event"]?["kind"]?.string ?? "") }) else { continue }
+            let prior = replay.count
+            var task: Task<Value, Error>?
+            var pending: CheckedContinuation<Void, Never>?
+            if let params = example.params {
+                replay.expect(example)
+                let operation = try RemoteRequest(operation: example.call, params: params)
+                task = Task {
+                    do { return try await source.request(operation) }
+                    catch { ready.finish(); throw error }
+                }
+                pending = try #require(await iterator.next())
+            }
+            do {
+                for frame in events {
+                    let push = RemoteReply(scope: scope, lane: .bulk, frame: frame)
+                    guard case .event(let event, let sequence) = try await source.receive(push) else { throw RemoteError.invalid }
+                    try await live.receive(event, from: scope, sequence: sequence, at: sequence)
+                    let state = await live.queued
+                    if let id = event["operationId"]?.string {
+                        #expect(state.contains(id) == (event["state"] == "queued"))
+                    }
+                    if event["kind"] == "queue" {
+                        #expect(await live.paused == (event["paused"] != .null))
+                    }
+                    if event["kind"] == "done" {
+                        #expect(await live.runningTurn == nil)
+                    }
+                    await #expect(throws: RemoteError.stale) { _ = try await source.receive(push) }
+                    if task != nil { delivered += 1 }
+                }
+            } catch {
+                pending?.resume()
+                throw error
+            }
+            pending?.resume()
+            if let task {
+                let result = try await task.value
+                let exact = result == example.result
+                #expect(exact)
+                #expect(replay.count == prior + 1)
+            } else { #expect(replay.count == prior) }
+        }
+        ready.finish()
+        #expect(delivered == (kind == .mac ? 6 : 7))
+        #expect(replay.count == 6)
     }
 }
 
@@ -320,5 +419,70 @@ extension RemoteRecordingTests {
         let retried = try await history.newest()
         #expect(retried.rows == initial.rows)
         #expect(await directory.calls == 3)
+    }
+}
+
+extension RemoteRecordingTests {
+    @Test func authorityIsRequiredForQueueAndMessagePushes() async throws {
+        let recording = try Recording(.mac)
+        let catalog = try #require(recording.examples.first { $0.call == "session.operations" }?.result)
+        let source = try RemoteRequestPolicy(scope: recording.scope, capabilities: .init(kind: .mac, catalog: catalog,
+            accepted: ["operation-catalog"]), current: { true }, identity: recording.identity) { _ in
+            Issue.record("Unexpected call")
+            throw RemoteError.invalid
+        }
+        let frames = recording.examples.flatMap(\.gets).filter {
+            $0["event"]?["kind"] == "message" || $0["event"]?["kind"] == "queue"
+        }
+        #expect(frames.count >= 2)
+        for frame in frames {
+            await #expect(throws: RemoteError.unavailable) {
+                _ = try await source.receive(.init(scope: recording.scope, lane: .bulk, frame: frame))
+            }
+        }
+    }
+
+    @Test func idlePromptWaitsForTheRecordedStart() async throws {
+        let recording = try Recording(.mac), scope = recording.scope
+        let examples = recording.examples
+        let index = try #require(examples.indices.first { i in
+            i > 0 && examples[i - 1].call == "event.done" && examples[i].result?["state"] == "queued"
+        })
+        let prompt = examples[index]
+        let replay = Replay(recording)
+        let source = RemoteRequestPolicy(scope: scope, capabilities: recording.capabilities, current: { true },
+                                         identity: recording.identity, nextID: { replay.id }, send: replay.reply)
+        let live = RemoteHistory(source)
+        func push(_ offset: Int, at time: Int) async throws {
+            guard let frame = examples[index + offset].gets.first,
+                  case .event(let event, let sequence) = try await source.receive(.init(scope: scope, lane: .bulk, frame: frame)) else {
+                throw RemoteError.invalid
+            }
+            try await live.receive(event, from: scope, sequence: sequence, at: time)
+        }
+        try await push(-1, at: 0)
+        #expect(await live.runningTurn == nil)
+        #expect(await live.queued.isEmpty)
+        replay.expect(prompt)
+        let result = try await source.request(.init(operation: prompt.call, params: prompt.params ?? .null))
+        let queued = result == ["state": "queued", "ahead": 0]
+        #expect(queued)
+        try await push(0, at: 1)
+        guard let id = prompt.request?["operationId"]?.string else { throw RemoteError.invalid }
+        #expect(await live.queued == [id])
+        #expect(await live.runningTurn == nil)
+        #expect(replay.count == 1)
+        try await push(1, at: 2001)
+        #expect(await live.queued.isEmpty)
+        let turn = try #require(await live.runningTurn)
+        #expect(examples[index + 1].gets.first?["event"]?["turnId"] == .string(turn))
+        await #expect(throws: RemoteError.stale) { try await push(1, at: 2001) }
+        try await push(2, at: 2002)
+        #expect(await live.runningTurn == turn)
+        try await push(3, at: 2003)
+        #expect(await live.runningTurn == nil)
+        let page = try await live.snapshot()
+        #expect(page.rows.isEmpty)
+        #expect(replay.count == 1)
     }
 }

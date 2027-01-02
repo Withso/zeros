@@ -501,6 +501,126 @@
       ]
     },
     {
+      "name": "a message while the agent works: it waits", "call": "AGENT_PROMPT", "right": true,
+      "sends": {
+        "type": "operate", "id": "request-19",
+        "request": {
+          "operationId": "00000000-0000-4000-8000-000000000105",
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "operation": "AGENT_PROMPT",
+          "payloadDigest": "c0ddd02a3e83ad4170880d2b1faf5db20709185a8b514b5afd6b61da4f4e9008"
+        },
+        "params": {"chatId":"00000000-0000-4000-8000-000000000001","prompt":"Then add cherries."}
+      },
+      "gets": [
+        {
+          "type": "event",
+          "cursor": {
+            "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+            "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 10
+          },
+          "event": {
+            "kind": "message", "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "chatId": "00000000-0000-4000-8000-000000000001", "turnId": null,
+            "operationId": "00000000-0000-4000-8000-000000000105",
+            "sender": {"controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","operationId":"00000000-0000-4000-8000-000000000105","name":"Sam Example"},
+            "text": "Then add cherries.", "state": "queued"
+          }
+        },
+        {"type":"result","id":"request-19","result":{"ok":true,"result":{"state":"queued","ahead":0}}}
+      ]
+    },
+    {
+      "name": "another one, which waits behind it", "call": "AGENT_PROMPT", "right": true,
+      "sends": {
+        "type": "operate", "id": "request-20",
+        "request": {
+          "operationId": "00000000-0000-4000-8000-000000000106",
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "operation": "AGENT_PROMPT",
+          "payloadDigest": "1a2177269c97bea2a92a2081189ab33dbf174bb61505b7faf797c2b87ca48e68"
+        },
+        "params": {"chatId":"00000000-0000-4000-8000-000000000001","prompt":"And plums."}
+      },
+      "gets": [
+        {
+          "type": "event",
+          "cursor": {
+            "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+            "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 11
+          },
+          "event": {
+            "kind": "message", "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "chatId": "00000000-0000-4000-8000-000000000001", "turnId": null,
+            "operationId": "00000000-0000-4000-8000-000000000106",
+            "sender": {"controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","operationId":"00000000-0000-4000-8000-000000000106","name":"Sam Example"},
+            "text": "And plums.", "state": "queued"
+          }
+        },
+        {"type":"result","id":"request-20","result":{"ok":true,"result":{"state":"queued","ahead":1}}}
+      ]
+    },
+    {
+      "name": "what waits in a chat", "call": "chats.queue", "right": true,
+      "sends": {
+        "type": "read", "id": "request-21",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "chats.queue", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"},
+          "params": {"chatId":"00000000-0000-4000-8000-000000000001"}
+        }
+      },
+      "gets": [
+        {
+          "type": "result", "id": "request-21",
+          "result": {
+            "ok": true,
+            "result": {
+              "chatId": "00000000-0000-4000-8000-000000000001",
+              "waiting": [
+                {
+                  "sender": {"controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","operationId":"00000000-0000-4000-8000-000000000105","name":"Sam Example"},
+                  "text": "Then add cherries.", "cut": false
+                },
+                {
+                  "sender": {"controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","operationId":"00000000-0000-4000-8000-000000000106","name":"Sam Example"},
+                  "text": "And plums.", "cut": false
+                }
+              ],
+              "paused": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "take a waiting message back", "call": "AGENT_UNQUEUE", "right": true,
+      "sends": {
+        "type": "operate", "id": "request-22",
+        "request": {
+          "operationId": "00000000-0000-4000-8000-000000000107",
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "operation": "AGENT_UNQUEUE",
+          "payloadDigest": "49e80579393e63f47fa1b6bb0eb9a73e7941c45a0674d520a04d8e1e67759633"
+        },
+        "params": {"chatId":"00000000-0000-4000-8000-000000000001","operationId":"00000000-0000-4000-8000-000000000106"}
+      },
+      "gets": [
+        {
+          "type": "event",
+          "cursor": {
+            "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+            "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 12
+          },
+          "event": {
+            "kind": "message", "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "chatId": "00000000-0000-4000-8000-000000000001", "turnId": null,
+            "operationId": "00000000-0000-4000-8000-000000000106",
+            "sender": {"controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","operationId":"00000000-0000-4000-8000-000000000106","name":"Sam Example"},
+            "text": "And plums.", "state": "dropped"
+          }
+        },
+        {"type":"result","id":"request-22","result":{"ok":true,"result":{"removed":true}}}
+      ]
+    },
+    {
       "name": "stop the agent: what waits doesn't start, and the turn ends", "call": "AGENT_CANCEL", "right": true,
       "sends": {
         "type": "operate", "id": "request-24",
@@ -533,6 +653,59 @@
           "event": {"kind":"done","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6","chatId":"00000000-0000-4000-8000-000000000001","turnId":"988ef8d4-df0f-4782-9c36-31157d788d51","stopReason":"cancelled"}
         },
         {"type":"result","id":"request-24","result":{"ok":true,"result":{"cancelled":true}}}
+      ]
+    },
+    {
+      "name": "a chat that someone stopped", "call": "chats.queue", "right": true,
+      "sends": {
+        "type": "read", "id": "request-25",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "chats.queue", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"},
+          "params": {"chatId":"00000000-0000-4000-8000-000000000001"}
+        }
+      },
+      "gets": [
+        {
+          "type": "result", "id": "request-25",
+          "result": {
+            "ok": true,
+            "result": {
+              "chatId": "00000000-0000-4000-8000-000000000001",
+              "waiting": [
+                {
+                  "sender": {"controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","operationId":"00000000-0000-4000-8000-000000000105","name":"Sam Example"},
+                  "text": "Then add cherries.", "cut": false
+                }
+              ],
+              "paused": {"reason":"stopped","by":{"accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","name":"Sam Example"}}
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "let what waits go on", "call": "AGENT_RESUME_QUEUE", "right": true,
+      "sends": {
+        "type": "operate", "id": "request-26",
+        "request": {
+          "operationId": "00000000-0000-4000-8000-000000000109",
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "operation": "AGENT_RESUME_QUEUE",
+          "payloadDigest": "b8352e1a8a5284b2de279d0099f8825da1e59ea968596a1d3e0c269f7d422aa0"
+        },
+        "params": {"chatId":"00000000-0000-4000-8000-000000000001"}
+      },
+      "gets": [
+        {
+          "type": "event",
+          "cursor": {
+            "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+            "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 15
+          },
+          "event": {"kind":"queue","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6","chatId":"00000000-0000-4000-8000-000000000001","paused":null}
+        },
+        {"type":"result","id":"request-26","result":{"ok":true,"result":{"resumed":true}}}
       ]
     },
     {
@@ -703,6 +876,62 @@
       ]
     },
     {
+      "name": "the changed files", "call": "git.status", "right": true,
+      "sends": {
+        "type": "read", "id": "request-38",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "git.status", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "params": {}
+        }
+      },
+      "gets": [
+        {
+          "type": "result", "id": "request-38",
+          "result": {
+            "ok": true,
+            "result": {
+              "indexFingerprint": "ab40146c4dcdc0d52f38c2fbbba88f1f753e7c5f8aa1d520794299e9f6b88c77", "truncated": false,
+              "files": [{"path":"README.md","index":" ","worktree":"M"},{"path":"src/prices.ts","index":"M","worktree":" "}]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a file as text", "call": "checkout.read", "right": true,
+      "sends": {
+        "type": "read", "id": "request-44",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "checkout.read", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"},
+          "params": {"path":"src/prices.ts"}
+        }
+      },
+      "gets": [
+        {
+          "type": "result", "id": "request-44",
+          "result": {"ok":true,"result":{"path":"src/prices.ts","digest":"ee47b7dee7b71b88b79650aa4ae12fe9eff49364f99a5a4d1961f40fba93b0f8","text":"export const prices = { apple: 3, pear: 5 };\n"}}
+        }
+      ]
+    },
+    {
+      "name": "a new file that isn't in Git yet, in the person's own workspace", "call": "checkout.read", "right": true,
+      "sends": {
+        "type": "read", "id": "request-45",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "checkout.read", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"},
+          "params": {"path":"notes.txt"}
+        }
+      },
+      "gets": [
+        {
+          "type": "result", "id": "request-45",
+          "result": {"ok":true,"result":{"path":"notes.txt","digest":"cdaad98f962a7040b60bb3c56a20365f38269b300f9a556216c3774dbd4f1c57","text":"Ask about the winter prices.\n"}}
+        }
+      ]
+    },
+    {
       "name": "a call that this kind of computer doesn't answer", "call": "chats.history", "right": false,
       "sends": {
         "type": "read", "id": "request-48",
@@ -750,6 +979,18 @@
         "params": {"chatId":"00000000-0000-4000-8000-000000000002","prompt":"Hello?"}
       },
       "gets": [{"type":"result","id":"request-51","result":{"ok":false,"reason":"failed","error":{"code":"chat-not-in-workspace","message":"That chat belongs to another workspace."}}}]
+    },
+    {
+      "name": "a file that Git ignores", "call": "checkout.read", "right": false,
+      "sends": {
+        "type": "read", "id": "request-52",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "checkout.read", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"},
+          "params": {"path":".env"}
+        }
+      },
+      "gets": [{"type":"result","id":"request-52","result":{"ok":false,"reason":"failed","error":{"code":"host-operation-failed","message":"The host could not complete this operation."}}}]
     },
     {
       "name": "the same message again, because its answer got lost", "call": "AGENT_PROMPT", "right": true,

@@ -16,6 +16,9 @@ actor RemoteHistory {
     private var changing: Int?
     private var waiting: [(RemoteFields, Int)]?
     private var told: String?
+    private(set) var queued = [String]()
+    private(set) var paused = false
+    private(set) var runningTurn: String?
 
     init(_ source: RemoteRequestPolicy,
          now: @escaping @Sendable () -> Duration = { .seconds(ProcessInfo.processInfo.systemUptime) },
@@ -100,12 +103,11 @@ actor RemoteHistory {
               value["workspaceId"] == .string(scope.workspaceID), value["chatId"] == .string(scope.chatID) else {
             throw RemoteError.stale
         }
+        if try activity(value) {
+            lastSequence = sequence
+            return
+        }
         if usesStoredHistory {
-            if value["kind"] == "text", value["text"] == "" {
-                _ = try value.fields("kind workspaceId chatId turnId text").id("turnId")
-                lastSequence = sequence
-                return
-            }
             let event = try value.fields("kind workspaceId chatId cursor")
             guard event["kind"] == "history" else { throw RemoteError.invalid }
             told = try event.cursor("cursor")
@@ -127,6 +129,59 @@ actor RemoteHistory {
             if appended { revision += 1 }
             else { try await catchUp(deferred: event["kind"] == "deferred") }
         }
+    }
+
+    // Only running messages enter a transcript. Stored history supplies its own rows.
+    private func activity(_ value: CloudJSONValue) throws -> Bool {
+        switch value["kind"] {
+        case "message":
+            guard source.capabilities.authority else { throw RemoteError.unavailable }
+            let fields = try value.fields("kind workspaceId chatId operationId turnId sender text state")
+            let id = try fields.id("operationId")
+            try fields.validateSender()
+            guard fields["sender"]?["operationId"] == .string(id),
+                  try fields.text("text", min: 0, max: 100_000).utf8.count <= 100_000 else { throw RemoteError.invalid }
+            if fields["state"] == "running" {
+                runningTurn = try fields.id("turnId")
+                queued.removeAll { $0 == id }
+                return usesStoredHistory
+            }
+            try fields.one("state", "queued dropped")
+            guard fields["turnId"] == .null else { throw RemoteError.invalid }
+            if fields["state"] == "dropped" { queued.removeAll { $0 == id } }
+            else if !queued.contains(id) {
+                guard queued.count < 32 else { throw RemoteError.invalid }
+                queued.append(id)
+            }
+        case "queue":
+            guard source.capabilities.authority else { throw RemoteError.unavailable }
+            let fields = try value.fields("kind workspaceId chatId paused")
+            guard let pause = fields["paused"] else { throw RemoteError.invalid }
+            if pause != .null {
+                let stopped = pause["reason"] == "stopped"
+                let detail = try pause.fields(stopped ? "reason by" : "reason")
+                try detail.one("reason", "stopped away")
+                if stopped {
+                    guard let by = detail["by"] else { throw RemoteError.invalid }
+                    let actor = try by.fields("accountId controllerId name")
+                    _ = try actor.id("controllerId")
+                    if actor["accountId"] != .null { _ = try actor.id("accountId") }
+                    if actor["name"] != .null { _ = try actor.text("name", max: 200) }
+                }
+            }
+            paused = pause != .null
+        case "done":
+            let fields = try value.fields("kind workspaceId chatId turnId stopReason interruption")
+            let turn = try fields.id("turnId")
+            _ = try fields.text("stopReason", max: 64)
+            if fields["interruption"] != nil { _ = try fields.text("interruption", max: 32) }
+            if turn == runningTurn { runningTurn = nil }
+            return usesStoredHistory
+        case "text" where usesStoredHistory && value["text"] == "":
+            runningTurn = try value.fields("kind workspaceId chatId turnId text").id("turnId")
+        default: return false
+        }
+        return true
     }
 
     private func catchUp(deferred: Bool, limit: Int = 200) async throws {

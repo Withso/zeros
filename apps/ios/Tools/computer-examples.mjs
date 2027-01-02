@@ -4,15 +4,17 @@ import { join } from "node:path";
 
 const calls = new Set([
   "session.capabilities", "session.operations", "chats.list", "AGENT_CANCEL", "AGENT_STEER", "answer",
+  "chats.queue", "AGENT_UNQUEUE", "AGENT_RESUME_QUEUE", "git.status",
   "event.permission", "event.question", "event.message", "event.text", "event.update",
   "event.done", "event.history", "messages.window", "chats.history", "chats.historyChanges",
 ]);
 
 function selected({ call, right, sends, gets }) {
+  if (call === "checkout.read") return !sends.request.params.encoding && gets[0].result.reason !== "invalid-params";
   if (call === "chats.upsert") return !!sends.params.chat.title;
   if (call === "AGENT_PROMPT") {
     const result = gets.at(-1).result;
-    return !sends.params.attachments && (right ? result.result.state === "started" : result.reason === "failed");
+    return !sends.params.attachments && (right || result.reason === "failed");
   }
   return calls.has(call);
 }

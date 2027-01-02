@@ -66,7 +66,7 @@ struct RemoteHistoryTests {
     }
 
     private func source(_ kind: RemoteHostKind, _ pages: Pages, gate: Gate? = nil) throws -> RemoteRequestPolicy {
-        try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(kind: kind, catalog: F.catalog(names(kind)), accepted: ["operation-catalog"]), current: { true }) { call in
+        try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(kind: kind, catalog: F.catalog(names(kind)), accepted: ["operation-catalog", "authority"]), current: { true }) { call in
             let reply = try await pages.take(call)
             if call.params["beforeMsgId"] != nil { await gate?.wait() }
             return reply
@@ -193,7 +193,7 @@ struct RemoteHistoryTests {
         let pages = try Pages(["start", "start"].map(F.read))
         let gate = Gate()
         let clock = TestTime()
-        let policy = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(kind: .linux, catalog: F.catalog(names(.linux)), accepted: ["operation-catalog"]),
+        let policy = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(kind: .linux, catalog: F.catalog(names(.linux)), accepted: ["operation-catalog", "authority"]),
                                              current: { clock.now == .zero }) { call in
             let reply = try await pages.take(call)
             if await pages.calls.count == 2 { await gate.wait() }
@@ -279,7 +279,7 @@ extension RemoteHistoryTests {
     @Test func pagingWhileLiveChangesAreInFlightRetainsBoth() async throws {
         let pages = try Pages(["page", "running", "older", "changed"].map(F.read))
         let gate = Gate()
-        let policy = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(kind: .mac, catalog: F.catalog(names(.mac)), accepted: ["operation-catalog"]),
+        let policy = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(kind: .mac, catalog: F.catalog(names(.mac)), accepted: ["operation-catalog", "authority"]),
                                              current: { true }) { call in
             let answer = try await pages.take(call)
             if call.params["since"] == F.cursor("a") { await gate.wait() }
@@ -305,7 +305,7 @@ extension RemoteHistoryTests {
 extension RemoteHistoryTests {
     private func suspended(_ kind: RemoteHostKind, _ pages: Pages, call number: Int, gate: Gate,
                            clock: TestTime = TestTime()) throws -> RemoteHistory {
-        let policy = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(kind: kind, catalog: F.catalog(names(kind)), accepted: ["operation-catalog"]),
+        let policy = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(kind: kind, catalog: F.catalog(names(kind)), accepted: ["operation-catalog", "authority"]),
                                              current: { true }) { call in
             let reply = try await pages.take(call)
             if await pages.calls.count == number { await gate.wait() }

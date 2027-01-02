@@ -26,6 +26,7 @@ struct RemoteScope: Equatable, Sendable {
 
 struct RemoteCapabilities: Sendable {
     let kind: RemoteHostKind
+    let authority: Bool
     let questions: Bool
     let questionNotes: Bool
     let permissionOptions: Bool
@@ -34,6 +35,7 @@ struct RemoteCapabilities: Sendable {
     private let revisions: [String: Int]
 
     init(kind: RemoteHostKind, catalog: CloudJSONValue, accepted: Set<String> = []) throws {
+        authority = accepted.contains("authority")
         questions = accepted.contains("questions")
         questionNotes = questions && accepted.contains("question-notes")
         permissionOptions = accepted.contains("permission-options")
@@ -49,7 +51,7 @@ struct RemoteCapabilities: Sendable {
             if offered {
                 guard item["receipt"] == nil || item["receipt"] == "none" else { throw RemoteError.invalid }
                 guard accepted.contains("operation-catalog"), let operation = RemoteOperation(rawValue: name),
-                      !operation.requiresAuthority || accepted.contains("authority") else { continue }
+                      !operation.requiresAuthority || authority else { continue }
                 available[name] = revision
                 if item["receipt"] == "none" { none.insert(name) }
             } else {
@@ -208,7 +210,10 @@ actor RemoteRequestPolicy {
             let turn = try event.fields("kind workspaceId chatId turnId stopReason interruption").id("turnId")
             prompts = prompts.filter { $0.value.turnID != turn }
             pushed = .event(event, sequence: next)
-        case "message", "history", "text", "update", "refused", "deferred", "queue", "rewound":
+        case "queue", "message":
+            guard capabilities.authority else { throw RemoteError.unavailable }
+            pushed = .event(event, sequence: next)
+        case "history", "text", "update", "refused", "deferred", "rewound":
             pushed = .event(event, sequence: next)
         default: throw RemoteError.invalid
         }
