@@ -249,7 +249,6 @@ final class SessionStore {
     /// What this account may open or do changed, or changes were missed. Its organizations are read first, because
     /// those it no longer names leave with everything saved of them; then the list on screen.
     func readAgain() async {
-        if let key = scope?.key { await accessMayHaveEnded(key) } else { await open(fresh: true) }
         await scope?.workspaces.load()
     }
 
