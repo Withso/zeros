@@ -10,6 +10,7 @@ import { CONTROL_PLANE_URL } from "../team/control-plane";
 import { getOrganizationStoreGeneration } from "../team/team-store";
 import { RemoveDevice } from "./machine-pairing";
 import { MACHINE_OFFLINE, lastSeen, machineName } from "./machine-text";
+import { useLastSeenTick } from "./use-last-seen-tick";
 import { SettingsGroup, SettingsRow } from "./settings-ui";
 
 const paired = new KeyedAsyncCache<readonly DeviceMachine[]>({ maxEntries: 4 });
@@ -42,6 +43,7 @@ export function PairedMachines({ surfaceActive }: { surfaceActive: boolean }) {
       if (rows && !rows.some(row => row.machineId === machineId && row.alwaysAllowed && row.online)) return;
     }
   };
+  useLastSeenTick(data.map(({ lastSeenAt }) => Date.parse(lastSeenAt ?? "")), surfaceActive);
   if (!data.length) return null;
   return (
     <>
