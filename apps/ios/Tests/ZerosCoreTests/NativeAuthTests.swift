@@ -1650,8 +1650,12 @@ struct DeviceKeyTests {
         _ = try await first.afterUnauthorized(first.access())
         let restarted = h.actor(keys: keys)
         _ = try await restarted.restore()
-        let same = try await restarted.deviceSigner(for: restarted.access()).sign(message) == signature
+        let again = try await restarted.deviceSigner(for: restarted.access())
+        let same = again.publicKey == signer.publicKey
         #expect(same)
+        // Two valid signatures of one key can differ.
+        let stillVerified = try await key.isValidSignature(again.sign(message), for: message)
+        #expect(stillVerified)
         _ = try await restarted.signOut(.current)
         #expect(storage.empty)
         try await h.login(restarted)
