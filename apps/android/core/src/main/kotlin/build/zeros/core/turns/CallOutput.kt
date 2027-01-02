@@ -152,7 +152,10 @@ private class ReadableJson {
             }
 
             value is JsonPrimitive -> {
-                val short = value.string?.takeIf { it.length > LONGEST_JSON }?.cutTo(LONGEST_JSON)
+                val words = value.string
+                // A tool can pass on what a program printed. Its colors would stand there as codes.
+                val plain = if (words != null && ESCAPE in words) terminalText(words) else words
+                val short = plain?.cutTo(LONGEST_JSON)
                 text.append(if (short == null) value else JsonPrimitive(short))
             }
         }

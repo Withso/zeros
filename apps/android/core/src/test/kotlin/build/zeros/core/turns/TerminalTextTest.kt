@@ -1,5 +1,6 @@
 package build.zeros.core.turns
 
+import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -60,5 +61,11 @@ class TerminalTextTest {
         assertEquals("ab", "ab".cutTo(2))
         assertEquals("ab…", "abc".cutTo(2))
         assertEquals("a…", "a🙂b".cutTo(2))
+    }
+
+    @Test
+    fun `an answer of a tool has no colors either`() {
+        val answer = Json.parseToJsonElement("""{"log":"\u001b[31mred\u001b[0m\nnext"}""")
+        assertEquals("{\n  \"log\": \"red\\nnext\"\n}", readableJson(answer))
     }
 }

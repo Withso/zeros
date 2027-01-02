@@ -1,5 +1,7 @@
 package build.zeros.core.pulls
 
+import build.zeros.core.turns.terminalLine
+
 public data class CheckLogLine(
     val text: String,
     val tone: Tone = Tone.Plain,
@@ -27,7 +29,7 @@ internal fun checkLog(
 ): CheckLog.Lines {
     val tail = ArrayDeque<CheckLogLine>()
     var partial = truncated
-    for (rawLine in raw.removePrefix("\uFEFF").trimEnd('\r', '\n').lineSequence()) {
+    for (rawLine in raw.removePrefix("\uFEFF").trimEnd('\r', '\n').splitToSequence('\n')) {
         val line = checkLogLine(rawLine) ?: continue
         if (tail.size == MOST_LINES) {
             tail.removeFirst()
@@ -47,14 +49,14 @@ internal fun checkLog(
 private fun String.shortened(): String = take(LONGEST_LINE).dropLastWhile(Char::isHighSurrogate) + "…"
 
 private fun checkLogLine(raw: String): CheckLogLine? {
-    val text = raw.removeSuffix("\r").replaceFirst(TIME, "").replace(COLORS, "")
+    val text = terminalLine(raw.replaceFirst(TIME, ""))
     val mark = MARK.find(text)
     if (mark == null) {
         return if (ERROR.containsMatchIn(text)) CheckLogLine(text, CheckLogLine.Tone.Error) else CheckLogLine(text)
     }
     val rest = text.removeRange(mark.range)
-    return when (mark.value.trim('#', '[', ']')) {
-        "endgroup" -> null
+    return when (mark.groupValues[1].ifEmpty { "command" }) {
+        "endgroup", "add-matcher", "remove-matcher", "start-action", "end-action" -> null
         "error" -> CheckLogLine("Error: $rest", CheckLogLine.Tone.Error)
         "warning" -> CheckLogLine("Warning: $rest", CheckLogLine.Tone.Warning)
         "notice" -> CheckLogLine("Notice: $rest")
@@ -68,11 +70,16 @@ private const val MOST_LINES = 4_096
 
 /** An error can quote a whole file that has no line breaks. */
 private const val LONGEST_LINE = 2_000
-private val COLORS = Regex("\u001B\\[[0-9;?]*[ -/]*[@-~]")
 private val TIME = Regex("""^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ?""")
 private val ERROR =
     Regex(
         """(?:^\s*|: )(?:(?:fatal )?error:|FAIL(?:ED)?\b|Process completed with exit code [1-9])""",
         RegexOption.IGNORE_CASE,
     )
-private val MARK = Regex("""^(?:##\[(?:group|endgroup|error|warning|notice|debug|command|section)]|\[command])""")
+
+/** What GitHub's own page reads too, and doesn't show as it stands there. */
+private val MARK =
+    Regex(
+        """^(?:##\[(group|endgroup|error|warning|notice|debug|command|section|""" +
+            """add-matcher|remove-matcher|start-action|end-action)(?: [^]]*)?]|\[command])""",
+    )

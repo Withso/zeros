@@ -231,6 +231,7 @@ import {
   PlanModePill,
 } from "./composer-pills";
 import { McpChatToasts } from "./mcp-chat-toasts";
+import { NoChatHistory } from "./no-chat-history";
 import { sessionToolQuerySchema } from "@zeros/protocol/agent-extensions";
 import {
   sessionToolsResource,
@@ -5356,10 +5357,10 @@ function AgentChatBody({
             )}
             {/* Describes the workspace, not the session, so it is not gated on status
                 and a respawn cannot make it blink. Hidden on error. */}
-            {readOnly &&
+            {readOnly && chatThread &&
               session.transcriptState === "resident" &&
               session.messages.length === 0 && (
-                <p className={TRANSCRIPT_STATUS_ROW_CLS}>No chat history.</p>
+                <NoChatHistory chat={chatThread} waits={dockQueue.length > 0} active={surfaceActive} />
               )}
             {/* A side chat opens on its branch banner, above Add chat
                 transcripts; after the first send only the banner remains, as
