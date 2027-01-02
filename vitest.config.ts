@@ -28,7 +28,7 @@ export default defineConfig({
       // Native renderer boundary parsers (pure validation, no Electron host).
       "apps/desktop/src/renderer/platform/__tests__/**/*.test.ts",
       // Pure-function @-mention helpers (fuzzy file/folder ranking).
-      "apps/desktop/src/renderer/features/agent/__tests__/**/*.test.ts",
+      "apps/desktop/src/renderer/features/agent/**/__tests__/**/*.test.ts",
       "apps/desktop/src/renderer/features/browser/__tests__/**/*.test.ts",
       // Agent control chrome shared by the browser, computer use and simulators.
       "apps/desktop/src/renderer/features/agent-control/__tests__/**/*.test.ts",

@@ -5,7 +5,7 @@ import type { LayoutElement } from "./layout-props";
 
 export interface SurfaceProps extends React.HTMLAttributes<HTMLElement> {
   as?: LayoutElement;
-  kind: "canvas" | "raised" | "floating" | "sidebar";
+  kind: "canvas" | "raised" | "frame" | "floating" | "sidebar";
 }
 
 const SURFACE_CLASSES = {
@@ -13,6 +13,9 @@ const SURFACE_CLASSES = {
     "bg-bg1 [--surface-hover:var(--bg1-hover)] [--surface-border:var(--border1)]",
   raised:
     "bg-bg2 [--surface-hover:var(--bg2-hover)] [--surface-border:var(--border2)]",
+  // Around the new message box, a grey card in the chat, the small card of a pill.
+  frame:
+    "bg-frame-bg [--surface-hover:var(--frame-bg-hover)] [--surface-border:var(--border2)]",
   floating:
     "bg-bg3 [--surface-hover:var(--bg3-hover)] [--surface-border:var(--border2)]",
   sidebar:

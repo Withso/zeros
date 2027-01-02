@@ -123,6 +123,28 @@
 .zeros-prompt-fold-scroll[data-more-below] {
   --prompt-fold-fade-bottom: 2rem;
 }
+/* The same for what scrolls in the frame around the message box and in its
+ * menus (features/agent/next/look/soft-scroll.tsx), over one line. */
+.zeros-soft-scroll {
+  --soft-scroll-top: 0px;
+  --soft-scroll-bottom: 0px;
+  mask-image:
+    linear-gradient(
+      to bottom,
+      transparent,
+      black var(--soft-scroll-top),
+      black calc(100% - var(--soft-scroll-bottom)),
+      transparent
+    ),
+    linear-gradient(to left, black var(--scrollbar-size), transparent var(--scrollbar-size));
+  mask-composite: add;
+}
+.zeros-soft-scroll[data-more-above] {
+  --soft-scroll-top: 18px;
+}
+.zeros-soft-scroll[data-more-below] {
+  --soft-scroll-bottom: 18px;
+}
 
 /* xterm paints this layer black behind its rows. In a centred dialog on a 1x
  * screen it shows as a thin grey line above and below them. */
