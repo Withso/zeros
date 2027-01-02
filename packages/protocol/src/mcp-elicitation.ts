@@ -36,6 +36,10 @@ const MAX_MCP_LABEL_CHARS = 1_024;
 const MAX_MCP_MODE_CHARS = 64;
 const MAX_APPROVAL_PARAM_ROWS = 3;
 const MAX_APPROVAL_PARAM_CHARS = 120;
+const MAX_APPROVAL_VALUE_CHARS = 1_024;
+/** As JSON, where one character can take six. That's room for the eight longest
+ * lines of a card, so what follows them can't be crowded out. */
+const MAX_APPROVAL_ARGUMENTS_CHARS = 65_536;
 
 export interface McpElicitationRequestLike {
   serverName?: string;
@@ -485,6 +489,9 @@ function buildFormQuestions(
       const browserOrigin = browserOriginApproval
         ? codexMcpBrowserOrigin(approvalMeta)
         : null;
+      const approvalArguments = browserOriginApproval
+        ? {}
+        : codexMcpApprovalArguments(approvalMeta);
       return [
         {
           id: MCP_CONFIRM_ID,
@@ -502,6 +509,7 @@ function buildFormQuestions(
           approvalPrompt: copy,
           approvalKind: browserOriginApproval ? "browser_origin" : "tool",
           ...(browserOrigin ? { approvalTarget: browserOrigin } : {}),
+          ...approvalArguments,
           multiSelect: false,
           options: [
             { id: CODEX_MCP_APPROVAL_ACCEPT_ONCE_ID, label: "Allow" },
@@ -665,29 +673,75 @@ function codexMcpToolApprovalDetails(meta: Record<string, unknown>): string[] {
     ...(toolTitle ? [`Tool: ${toolTitle}`] : []),
     ...(toolDescription ? [toolDescription] : []),
   ];
-  const displayParams = Array.isArray(meta.tool_params_display)
-    ? meta.tool_params_display.flatMap((raw) => {
-        const param = asRecord(raw);
-        if (!param) return [];
-        const name = nonEmpty(param.display_name) ?? nonEmpty(param.name);
-        if (!name || !("value" in param)) return [];
-        const value = displayApprovalParam(param.value);
-        return value ? [`${name}: ${value}`] : [];
-      })
-    : [];
-  const rawParams = asRecord(meta.tool_params);
-  const fallbackParams = rawParams
-    ? Object.entries(rawParams)
-        .sort(([left], [right]) => left.localeCompare(right))
-        .flatMap(([name, value]) => {
-          const rendered = displayApprovalParam(value);
-          return rendered ? [`${name}: ${rendered}`] : [];
-        })
-    : [];
+  // This text is saved with the chat, unlike the card's values, so it holds only
+  // what the connector names, and the count of the rest.
+  const { named, rest } = codexMcpToolArguments(meta);
+  const lines = (list: ApprovalArgument[]) =>
+    list.flatMap(({ name, value }) => {
+      const rendered = displayApprovalParam(value);
+      return rendered ? [`${name}: ${rendered}`] : [];
+    });
+  const display = lines(named);
   const params = (
-    displayParams.length > 0 ? displayParams : fallbackParams
+    display.length > 0
+      ? display
+      : lines(rest.sort((left, right) => left.name.localeCompare(right.name)))
   ).slice(0, MAX_APPROVAL_PARAM_ROWS);
+  const left = named.length + rest.length - params.length;
+  if (left > 0) params.push(`… ${left} more`);
   return params.length > 0 ? [...details, params.join("\n")] : details;
+}
+
+type ApprovalArgument = NonNullable<QuestionSpec["approvalArguments"]>[number];
+
+/** The values Codex names for a person, then those it only sends along. One of
+ * these is left out only when it was named already, with the same value. */
+function codexMcpToolArguments(
+  meta: Record<string, unknown>,
+): { named: ApprovalArgument[]; rest: ApprovalArgument[] } {
+  const keys = new Map<string, string>();
+  const named = (
+    Array.isArray(meta.tool_params_display) ? meta.tool_params_display : []
+  ).flatMap((raw) => {
+    const param = asRecord(raw);
+    const key = nonEmpty(param?.name);
+    const name = nonEmpty(param?.display_name) ?? key;
+    if (!param || !name || !("value" in param)) return [];
+    if (key) keys.set(key, JSON.stringify(param.value));
+    return [{ name, value: param.value }];
+  });
+  const rest = Object.entries(asRecord(meta.tool_params) ?? {})
+    .filter(([key, value]) => keys.get(key) !== JSON.stringify(value))
+    .map(([name, value]) => ({ name, value }));
+  return { named, rest };
+}
+
+/** Bounded, so that no value and no number of them keeps the question from
+ * arriving. A cut value says so, and what doesn't fit is counted. */
+function codexMcpApprovalArguments(
+  meta: Record<string, unknown>,
+): Pick<QuestionSpec, "approvalArguments" | "approvalArgumentsLeft"> {
+  const { named, rest } = codexMcpToolArguments(meta);
+  const all = [...named, ...rest];
+  const shown: ApprovalArgument[] = [];
+  let room = MAX_APPROVAL_ARGUMENTS_CHARS;
+  for (const { name, value } of all) {
+    const text = typeof value === "string" ? value : JSON.stringify(value) ?? "";
+    const argument = {
+      name: truncateText(name, MAX_MCP_FIELD_KEY_CHARS),
+      value: text.length <= MAX_APPROVAL_VALUE_CHARS
+        ? value
+        : truncateText(text, MAX_APPROVAL_VALUE_CHARS),
+    };
+    room -= JSON.stringify(argument).length + 1;
+    if (room < 0) break;
+    shown.push(argument);
+  }
+  const left = all.length - shown.length;
+  return {
+    ...(shown.length > 0 ? { approvalArguments: shown } : {}),
+    ...(left > 0 ? { approvalArgumentsLeft: left } : {}),
+  };
 }
 
 function codexMcpBrowserOrigin(meta: Record<string, unknown>): string | null {
@@ -1468,7 +1522,8 @@ function boundedNonEmpty(value: unknown, maximum: number): string | undefined {
 }
 
 function truncateText(value: string, maximum: number): string {
-  const characters = [...value];
+  // No character takes more than two code units.
+  const characters = [...value.slice(0, maximum * 2 + 2)];
   if (characters.length <= maximum) return value;
   return `${characters.slice(0, Math.max(0, maximum - 1)).join("")}…`;
 }

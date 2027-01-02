@@ -366,6 +366,62 @@ describe("Codex MCP elicitation mapping", () => {
     ).toMatch(/alpha: first[\s\S]*zeta: last/);
   });
 
+  it("carries every value a connected tool is called with", () => {
+    const ask = (meta: Record<string, unknown>) =>
+      mapCodexQuestionToCanonical("session-1", request({
+        serverName: "codex_apps",
+        mode: "form",
+        message: "Allow Issues to run tool \"Create issue\"?",
+        requestedSchema: { type: "object", properties: {} },
+        _meta: { codex_approval_kind: "mcp_tool_call", connector_name: "Issues", ...meta },
+      })).questions[0]!;
+    const body = "b".repeat(40_000);
+
+    const shown = ask({
+      tool_params: { title: "Dates", team: "ledger", priority: 2, labels: ["a", "b"], body },
+      tool_params_display: [
+        { name: "title", display_name: "Title", value: "Dates" },
+        { name: "team", display_name: "Team", value: "ledger" },
+      ],
+    });
+    // Named as the connector names them, and what it leaves out still follows.
+    expect(shown.approvalArguments?.map(({ name }) => name)).toEqual(["Title", "Team", "priority", "labels", "body"]);
+    expect(shown.approvalArguments?.slice(0, 4).map(({ value }) => value)).toEqual(["Dates", "ledger", 2, ["a", "b"]]);
+    // A long value is cut and says so, so the question itself always arrives.
+    expect(JSON.stringify(shown.approvalArguments).length).toBeLessThan(20_000);
+    expect(shown.approvalArguments?.at(-1)?.value).toMatch(/^b+…$/);
+    expect(ask({ tool_params: { body, team: "ledger" } }).approvalArguments?.at(-1)).toEqual({ name: "team", value: "ledger" });
+    // The text is saved, so it holds only what the connector names, and how many more there are.
+    expect(shown.prompt).toMatch(/Title: Dates\nTeam: ledger\n… 3 more$/);
+
+    // What a card can show is there, whatever comes before it.
+    const long = Object.fromEntries(Array.from({ length: 7 }, (_, index) => [`text${index}`, "\u0001".repeat(4_096)]));
+    expect(ask({ tool_params: { ...long, notify: false, team: "Design" } }).approvalArguments?.slice(-2))
+      .toEqual([{ name: "notify", value: false }, { name: "team", value: "Design" }]);
+    // Names count too, and what doesn't fit is counted.
+    const flags = ask({ tool_params: Object.fromEntries(Array.from({ length: 40_000 }, (_, index) => [`${index}`.padEnd(235, "n"), true])) });
+    expect(JSON.stringify(flags).length).toBeLessThan(80_000);
+    expect(flags.approvalArguments!.length + flags.approvalArgumentsLeft!).toBe(40_000);
+    expect(flags.prompt).toMatch(/… 39997 more$/);
+    expect(shown.approvalArgumentsLeft).toBeUndefined();
+    // A field that is being cleared is one of them.
+    expect(ask({ tool_params: { title: "", team: "ledger", a: 1, b: 2, c: 3 } }).prompt).toMatch(/\n\na: 1\nb: 2\nc: 3\n… 2 more$/);
+    expect(ask({ tool_params: { title: "", note: "  " } }).prompt).toMatch(/\n\n… 2 more$/);
+    expect(ask({}).prompt).not.toContain("more");
+    // A name is saved whole: two of them can differ only at their end.
+    const name = "n".repeat(300);
+    expect(ask({ tool_params: { [`${name}1`]: 1, [`${name}2`]: 2 } }).prompt).toContain(`${name}1: 1\n${name}2: 2`);
+    // Only the same value under the same name is left out the second time.
+    const twice = ask({ tool_params: { Title: "Old", team: "ledger", id: 7 }, tool_params_display: [
+      { display_name: "Title", value: "New" }, { name: "team", display_name: "Team", value: "Ledger team" }, { name: "id", value: 7 },
+    ] });
+    expect(twice.approvalArguments).toEqual([{ name: "Title", value: "New" }, { name: "Team", value: "Ledger team" }, { name: "id", value: 7 },
+      { name: "Title", value: "Old" }, { name: "team", value: "ledger" }]);
+
+    expect(ask({}).approvalArguments).toBeUndefined();
+    expect(ask({ tool_params: {} }).approvalArguments).toBeUndefined();
+  });
+
   it("marks Browser origin approvals for one-click scoped presentation", () => {
     const native = request({
       threadId: "thread-1",

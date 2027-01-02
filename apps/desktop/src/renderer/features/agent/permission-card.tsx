@@ -191,18 +191,21 @@ const shortArgument = (value: unknown): value is string | number | boolean | nul
  * characters, then a count of the arguments left. */
 export function mcpArgumentLines(args: unknown): string[] {
   if (!args || typeof args !== "object" || Array.isArray(args)) return [];
-  const entries = Object.entries(args as Record<string, unknown>);
+  return namedArgumentLines(Object.entries(args as Record<string, unknown>));
+}
+
+/** `left` counts those that didn't even arrive. */
+export function namedArgumentLines(entries: Array<[name: string, value: unknown]>, left = 0): string[] {
   const clip = (line: string) => line.length > MAX_ARGUMENT_CHARS ? `${line.slice(0, MAX_ARGUMENT_CHARS - 1)}…` : line;
   const lines: string[] = [];
   let group: string[] = [];
   let shown = 0;
   const flush = () => { if (group.length) { lines.push(clip(group.join(" · "))); group = []; } };
-  for (const [name, value] of entries) {
+  for (const [key, value] of entries) {
+    const name = key.replace(/\s+/g, " ");
     const short = shortArgument(value);
-    let text = `${name}: ${String(value)}`;
-    if (!short) {
-      try { text = `${name}: ${JSON.stringify(value) ?? String(value)}`; } catch { /* keep String(value) */ }
-    }
+    // Only JSON for the rest: an object's own `toString` field would make String() throw.
+    const text = `${name}: ${short ? String(value) : JSON.stringify(value)}`;
     // A short value joins the open line while the whole line still fits.
     if (short && group.length && [...group, text].join(" · ").length <= MAX_ARGUMENT_CHARS) {
       group.push(text);
@@ -216,8 +219,26 @@ export function mcpArgumentLines(args: unknown): string[] {
     shown++;
   }
   flush();
-  if (entries.length > shown) lines.push(`… ${entries.length - shown} more`);
+  const more = entries.length - shown + left;
+  if (more > 0) lines.push(`… ${more} more`);
   return lines;
+}
+
+export function ArgumentLines({ lines, className }: { lines: string[]; className?: string }) {
+  if (lines.length === 0) return null;
+  // The count of what is left stays outside the part that scrolls. Half a line more than the eight shows that wrapped ones go on.
+  const left = lines.slice(MAX_ARGUMENT_LINES);
+  return (
+    <div
+      data-permission-arguments=""
+      className={cn("text-fg2 min-w-0 font-code text-3xxs leading-4 select-text", className)}
+    >
+      <pre className="max-h-34 overflow-auto font-code break-words whitespace-pre-wrap">
+        {lines.slice(0, MAX_ARGUMENT_LINES).join("\n")}
+      </pre>
+      {left.length > 0 ? <div>{left}</div> : null}
+    </div>
+  );
 }
 
 export const PermissionCard = memo(function PermissionCard({
@@ -407,14 +428,7 @@ export const PermissionCard = memo(function PermissionCard({
             </div>
           </div>
         </div>
-        {argumentLines.length > 0 ? (
-          <pre
-            data-permission-arguments=""
-            className="text-fg2 max-h-32 min-w-0 overflow-auto px-3.5 pt-2.5 font-code text-3xxs leading-4 break-words whitespace-pre-wrap select-text"
-          >
-            {argumentLines.join("\n")}
-          </pre>
-        ) : null}
+        <ArgumentLines lines={argumentLines} className="px-3.5 pt-2.5" />
         <div className="border-border1 mt-3 flex items-center gap-1.5 border-t px-2.5 py-2">
           {reject ? (
             <Tooltip label="Deny" shortcut={requiresExplicitApproval ? "↵" : "⌫"}>

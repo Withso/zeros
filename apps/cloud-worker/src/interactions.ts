@@ -5,7 +5,7 @@ import { answerMcpElicitation, validMcpTime, type McpElicitationRequestLike } fr
 import { createMessage, type BridgeMessage } from "@zeros/protocol/messages";
 import { CLOUD_INPUT_TIMEOUT_MS } from "./drivers/shared/native-input";
 import type { SessionStore } from "./sessions/session-store";
-import { cancelledInteraction, INPUT_CANCELLED, INPUT_STOPPED, INPUT_TIMEOUT, interactionRecord, needsTimeFallback, releasedForm, interactionSettled, interactionStarted, type InteractionResponse, type SavedInteraction } from "./sessions/interaction-history";
+import { cancelledInteraction, INPUT_CANCELLED, INPUT_STOPPED, INPUT_TIMEOUT, interactionRecord, needsTimeFallback, releasedForm, interactionSettled, interactionStarted, savedInteraction, type InteractionResponse, type SavedInteraction } from "./sessions/interaction-history";
 import { WorkspaceError } from "./workspace/scope";
 
 interface Pending {
@@ -64,8 +64,8 @@ export class AgentInteractions {
     this.pending.set(value.id, pending);
     pending.ready = this.owner.enqueue(async () => {
       if (!this.owner.current()) throw new WorkspaceError("session-expired", "This execution has ended.");
-      const notification = interactionStarted(value);
-      await this.store.saveInteraction(this.owner.chatId, value, notification);
+      const saved = savedInteraction(value), notification = interactionStarted(saved);
+      await this.store.saveInteraction(this.owner.chatId, saved, notification);
       await this.owner.update(notification);
       if (!pending.finishing) await this.owner.publish(this.requestFrame(value));
     });

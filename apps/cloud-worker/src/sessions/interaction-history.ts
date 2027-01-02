@@ -30,6 +30,12 @@ export function releasedForm(request: QuestionRequest): QuestionRequest {
   }) };
 }
 
+/** What is saved and copied: the values of a tool call are only shown while the question is open. */
+export function savedInteraction(value: SavedInteraction): SavedInteraction {
+  return value.kind !== "question" ? value : { ...value, request: { ...value.request, questions: value.request.questions.map(
+    ({ approvalArguments: _values, approvalArgumentsLeft: _left, ...question }) => question) } };
+}
+
 export function interactionStarted(value: SavedInteraction): SessionNotification {
   const request = value.request;
   return { sessionId: request.sessionId, update: value.kind === "question" ? {
