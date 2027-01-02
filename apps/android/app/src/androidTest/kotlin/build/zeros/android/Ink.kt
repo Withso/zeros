@@ -9,11 +9,12 @@ import org.junit.Assert.assertEquals
 /** The color of a light sign on a dark ground. Its edges are darker, and only its middle has the color itself. */
 internal fun ImageBitmap.assertInk(
     expected: Color,
+    left: Int = 0,
     right: Int = width,
 ) {
     val pixels = toPixelMap()
     val brightest =
-        (0 until right)
+        (left until right)
             .flatMap { x -> (0 until height).map { y -> pixels[x, y] } }
             .maxBy { it.luminance() }
     assertEquals(expected.red, brightest.red, ROUNDED)

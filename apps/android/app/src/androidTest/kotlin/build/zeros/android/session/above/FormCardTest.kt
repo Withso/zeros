@@ -18,6 +18,7 @@ import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
@@ -29,7 +30,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.assertInk
 import build.zeros.android.session.SessionSamples
 import build.zeros.core.AgentId
 import build.zeros.core.ServerValue
@@ -44,6 +47,7 @@ import build.zeros.core.asks.Form.Field
 import build.zeros.core.asks.Form.Input
 import build.zeros.core.asks.WaitingAsk
 import build.zeros.core.turns.Working
+import build.zeros.design.ZerosColors
 import build.zeros.session.above.AboveMenu
 import build.zeros.session.above.AskDrafts
 import build.zeros.session.above.FormCard
@@ -187,6 +191,8 @@ class FormCardTest {
             compose.onNodeWithText(word).assertIsDisplayed()
         }
         stage.screenshot("session-050")
+        val list = compose.onNodeWithContentDescription("Team, Phone apps").captureToImage()
+        with(compose.density) { list.assertInk(ZerosColors.fg3, left = list.width - 32.dp.roundToPx()) }
         send(
             "team" to Chosen(setOf("phone")),
             "tell" to Yes(true),
