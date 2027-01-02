@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { Hono } from "hono";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { deviceSignsOut } from "../account-sessions.js";
 import type { AuthedUser } from "../auth.js";
 import { ed25519Verified } from "../cloud/local-commands/machines.js";
 import { loadConfig } from "../config.js";
@@ -13,6 +14,8 @@ import { requestTiming } from "../request-timing.js";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { hostedTestEnv } from "../test-hosted-env.js";
 import { workosTestEnv } from "../test-workos-env.js";
+import { createWorkOSNativeRevocationRoutes } from "../workos-desktop-revocation.js";
+import { ingestWorkOSManagementEvent } from "../workos-sync-events.js";
 import { REMOTE_DIRECTORY_CONTEXTS, RemoteDirectoryReplySchema, RemoteDirectorySchema, type RemoteDirectory } from "./directory-contract.js";
 import { directorySigner } from "./directory-signer.js";
 import { REMOTE_MACHINE_CONTEXTS, REMOTE_PERSONAL_MACHINE_LIMIT, remoteMachineDeviceProof, remoteMachineHostProof, RemoteMachineListSchema, type RemoteMachine, type RemoteMachineDetail } from "./machine-contract.js";
@@ -737,6 +740,76 @@ suite("computers people control from another device", () => {
       expect((await w.device(w.admin, machineId, laptop)).reply.status).toBe(204);
       expect((await pool.query("SELECT provider_session_id AS id FROM remote_machine_devices")).rows).toEqual([{ id: session }]);
     }
+  });
+
+  const ended = async (id: string) => expect(await ingestWorkOSManagementEvent(pool, { id: `event_${randomUUID()}`, event: "session.revoked", createdAt: new Date().toISOString(),
+    data: { id, userId: "user_sam", updatedAt: new Date().toISOString() } }, "webhook")).toEqual({ status: "applied" });
+
+  it("takes a device off every computer when its sign-in ends at the service", async () => {
+    const w = await setup({ holdMs: 2_000 }), machineId = await w.enrolled(w.admin, null), laptop = pair(), other = pair();
+    w.sign("first");
+    await w.device(w.admin, machineId, laptop);
+    w.sign("second");
+    await w.device(w.admin, machineId, other);
+    const held = await directory(w), waiting = directory(w, held.revision);
+    await ended("first");
+    expect((await waiting).members[0]!.devices).toEqual([other.key]);
+  });
+
+  /** One device on a person's computer with its own sign-in, and how it signs itself out. */
+  const signedIn = async (revokeSession: (id: string) => Promise<void> = async () => {}) => {
+    const w = await setup(), machineId = await w.enrolled(w.admin, null), laptop = pair(), other = pair();
+    for (const [session, device] of [["first", laptop], ["second", other]] as const) {
+      await pool.query("INSERT INTO auth_sessions(provider_session_id, provider_sub, user_id, client_kind) VALUES ($1, 'user_sam', $2, 'desktop')", [session, w.admin]);
+      w.sign(session);
+      await w.device(w.admin, machineId, device);
+    }
+    const routes = createWorkOSNativeRevocationRoutes({
+      verifyDesktopBearer: async () => ({ subject: "user_sam", sessionId: "first" }), revokeSession,
+      listSessions: async () => ({ data: ["first", "second"].map(id => ({ id, status: "active" })), listMetadata: { after: null } }),
+    } as never, { signsOut: (subject, sessionId) => deviceSignsOut(pool, subject, sessionId) });
+    return {
+      laptop: laptop.key, other: other.key,
+      listed: async () => (await pool.query<{ key: string }>("SELECT device_key AS key FROM remote_machine_devices")).rows.map(row => row.key).sort(),
+      signOut: async (scope: string) => (await routes.request("/auth/desktop-revoke", { method: "POST",
+        headers: { authorization: "Bearer fixture", "content-type": "application/json" }, body: JSON.stringify({ scope }) })).status,
+    };
+  };
+  const unreachable = async () => { throw new Error("unreachable"); };
+
+  it.each(["current", "all"])("keeps a device that signs itself out, also when the service says so twice: %s", async scope => {
+    const { laptop, other, listed, signOut } = await signedIn();
+    expect(await signOut(scope)).toBe(200);
+    for (const id of ["first", "first", "second"]) {
+      expect(await listed()).toEqual([laptop, other].sort());
+      await ended(id);
+    }
+    expect(await listed()).toEqual([laptop]);
+  });
+
+  it.each(["current", "all"])("takes a device off when its sign-in ends later than a sign-out that the service didn't hear: %s", async scope => {
+    const { other, listed, signOut } = await signedIn(unreachable);
+    expect(await signOut(scope)).toBe(503);
+    await ended("first");
+    expect(await listed()).toEqual([other]);
+  });
+
+  it("keeps a device that signs itself out while another sign-in can't be ended, or asks again once it is over", async () => {
+    const over = new Set<string>();
+    const { laptop, other, listed, signOut } = await signedIn(async id => {
+      if (id === "second" || over.has(id)) throw new Error("not now");
+      over.add(id);
+    });
+    for (const scope of ["all", "current", "all"]) expect(await signOut(scope)).toBe(503);
+    await ended("first");
+    expect(await listed()).toEqual([laptop, other].sort());
+  });
+
+  it("keeps a device whose sign-in isn't known when another one ends", async () => {
+    const w = await setup(), machineId = await w.enrolled(w.admin, null), laptop = pair();
+    await w.device(w.admin, machineId, laptop);
+    await ended("first");
+    expect((await directory(w)).members[0]!.devices).toEqual([laptop.key]);
   });
 
   it("offers an administrator the organization's people and projects, and makes a project that starts nothing in the cloud", async () => {

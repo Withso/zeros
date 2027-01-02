@@ -10,6 +10,7 @@ import { toast } from "../../shared/ui/primitives/elements";
 import { IconButton } from "../../shared/ui/primitives/icon-button";
 import { Textarea } from "../../shared/ui/primitives/textarea";
 import { nativeInvoke } from "../../platform/runtime";
+import { removingHere } from "../remote-hosts/access-notice";
 import { machineName, OTHER as other } from "./machine-text";
 import { dropMachine, machineAdded, useOwnMachines } from "./machine-people-store";
 import { CHANNEL } from "../../config/release-channel";
@@ -373,7 +374,7 @@ export function RemoveMachine({ machineId, name: given, paired, onClose }: Close
   const { client } = useRemotePairing();
   const [busy, setBusy] = useState(false);
   const name = machineName(given);
-  const remove = async () => {
+  const remove = () => removingHere(paired?.hostId, async () => {
     if (busy) return;
     setBusy(true);
     if (!await nativeInvoke<boolean>("remote_hosts_remove_machine", { machineId }).catch(() => false)) {
@@ -383,8 +384,9 @@ export function RemoveMachine({ machineId, name: given, paired, onClose }: Close
     }
     dropMachine(machineId);
     if (paired) await client?.forget(paired.hostId, paired.pairing).catch(() => undefined);
+    toast.success(`${name} was removed.`);
     onClose();
-  };
+  });
   return (
     <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
       <DialogContent className="max-w-md">

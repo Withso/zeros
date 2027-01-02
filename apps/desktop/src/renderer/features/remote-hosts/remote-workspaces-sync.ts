@@ -5,6 +5,7 @@
 // remote id falls back to the gate 0 refusal and never to Local or Cloud.
 import { createElement, useEffect, useSyncExternalStore } from "react";
 import { visibleRemoteChats } from "./remote-chat-focus";
+import { dropHost } from "../settings/machine-people-store";
 import { MachinePermissionPrompt } from "../settings/machine-permission-prompt";
 import { toast } from "../../shared/ui/primitives/elements";
 import { isElectron, nativeInvoke, nativeListen, onNativeBeforeQuit } from "../../platform/runtime";
@@ -25,6 +26,7 @@ import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-
 import { RemotePairingClient, type RemotePairingCommands } from "../../platform/bridge/remote-host-pairing";
 import { chatUnreadState, forgetChatUnread, noteChatsFinished } from "../agent/chat-unread";
 import { confirmRemoteWorkspaces, forgetRemoteWorkspaces, hideExpiredRemoteWorkspaces, nameRemoteChats, nameSavedRemoteWorkspaces } from "./open-remote-workspace";
+import { accessNotice, sayEnded } from "./access-notice";
 import { computersActive, useComputersActive, useComputersRefused } from "./computers-gate";
 
 type CallResult = { ok: boolean; reason?: string; result?: unknown };
@@ -95,7 +97,7 @@ const nativeRuntime: RemoteWorkspacesRuntime = {
 };
 
 /** `local`: a separate host on this Mac itself, which the app attaches without asking. */
-export type RemoteMachine = Pick<RemoteHostView, "hostId" | "pairing" | "name" | "connected" | "reconnects" | "paused" | "historyProhibited" | "organizationId" | "noAccess" | "takenOff"> &
+export type RemoteMachine = Pick<RemoteHostView, "hostId" | "pairing" | "name" | "connected" | "reconnects" | "paused" | "historyProhibited" | "organizationId" | "noAccess" | "takenOff" | "endedBy"> &
   Partial<Pick<RemoteHostView, "cause" | "state" | "recovering" | "lastSeen" | "retryAt" | "expired">> & { local?: true };
 const empty: readonly RemoteMachine[] = [];
 let machines = empty;
@@ -125,8 +127,6 @@ export async function disconnectMachine(machine: RemoteMachine): Promise<{ ok: b
 
 const savedHere = () => { try { return globalThis.localStorage; } catch { return undefined; } };
 
-const endedToast = (hostId: string) => `remote-access:${hostId}`;
-
 /**
  * Starts routing for one gate-on period and returns its teardown. The router
  * is installed before main is told, and removed before main is told it is
@@ -146,8 +146,9 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
       const hosts = [...listed];
       if (activeRemoteHostBridge() !== bridge) return;
       retainCreates(new Set(hosts.map(host => host.hostId)));
-      machines = hosts.map(({ hostId, pairing, name, connected, reconnects, paused, historyProhibited, organizationId, noAccess, takenOff, carrier, cause, state, recovering, lastSeen, retryAt, expired }) =>
-        ({ hostId, pairing, name, connected, ...(organizationId !== undefined && { organizationId }), ...(reconnects && { reconnects }), ...(paused && { paused }), ...(historyProhibited && { historyProhibited }), ...(noAccess && { noAccess }), ...(takenOff && { takenOff }),
+      // One that left the account is no computer of theirs any more. Set up anew, Zeros lists it as one to add.
+      machines = hosts.filter(({ endedBy }) => endedBy !== "account").map(({ hostId, pairing, name, connected, reconnects, paused, historyProhibited, organizationId, noAccess, takenOff, endedBy, carrier, cause, state, recovering, lastSeen, retryAt, expired }) =>
+        ({ hostId, pairing, name, connected, ...(organizationId !== undefined && { organizationId }), ...(reconnects && { reconnects }), ...(paused && { paused }), ...(historyProhibited && { historyProhibited }), ...(noAccess && { noAccess }), ...(takenOff && { takenOff }), ...(endedBy && { endedBy }),
           ...(state && { state }), ...(cause && { cause }), ...(recovering && { recovering }), ...(retryAt !== undefined && { retryAt }),
           ...(lastSeen !== null && { lastSeen }), ...(expired && { expired }), ...(carrier === "local" && { local: true as const }) }));
       for (const listener of machineListeners) listener();
@@ -170,8 +171,9 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
     for (const { id, folder } of before.chats) if (open.has(folder) && !left.has(id)) bridge.queues.drafts.forget(id);
   });
   let unlisten: (() => void) | null = null;
-  const told = new Set<string>();
-  const untell = (hostId: string) => { told.delete(hostId); toast.dismiss(endedToast(hostId)); };
+  /** What was said of a computer, and whether it still holds. */
+  const told = new Map<string, (host: RemoteHostView | undefined) => boolean>();
+  const untell = (hostId: string) => { told.delete(hostId); toast.dismiss(accessNotice(hostId)); };
   void runtime.listen(message => {
     if (!live) return;
     bridge.apply(message);
@@ -185,11 +187,17 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
     // Its workspaces go from under the person's hands, so this waits for them to read it, or to add the computer again.
     if (message.kind === "access-ended" || message.kind === "access-back") {
       const name = bridge.host(message.hostId)?.name ?? "that computer";
-      told.add(message.hostId);
+      told.set(message.hostId, host => !!host?.noAccess);
       toast.info(message.kind === "access-ended" ? `Your account no longer has access to ${name}. Ask its administrator.`
-        : `You have access to ${name} again. Ask its administrator for a new invitation, then add it in Settings.`, { id: endedToast(message.hostId), duration: Infinity });
+        : `You have access to ${name} again. Ask its administrator for a new invitation, then add it in Settings.`, { id: accessNotice(message.hostId), duration: Infinity });
     }
-    if (message.kind === "hosts") for (const hostId of told) if (!bridge.host(hostId)?.noAccess) untell(hostId);
+    if (message.kind === "computer-ended") {
+      const { hostId, by } = message;
+      told.set(hostId, host => host?.endedBy === by);
+      if (by === "account") dropHost(hostId);
+      sayEnded(hostId, bridge.host(hostId)?.name ?? "", by);
+    }
+    if (message.kind === "hosts") for (const [hostId, holds] of told) if (!holds(bridge.host(hostId))) untell(hostId);
     if (message.kind === "access") forgetRemoteWorkspaces(({ hostId, workspaceId }) => hostId !== message.hostId || !message.removed.includes(workspaceId));
     pairing.apply(message);
   }).then(stop => {
@@ -239,7 +247,7 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
     setRemoteRouter(null);
     forgetRemoteWorkspaces();
     setActivePairing(null);
-    for (const hostId of told) untell(hostId);
+    for (const hostId of told.keys()) untell(hostId);
     unlisten?.();
     void runtime.report(false).catch(() => {});
   };

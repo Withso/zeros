@@ -107,6 +107,8 @@ export interface RemoteHostView {
   /** Its organization gives this person no access any more. */
   noAccess?: true;
   takenOff?: true;
+  /** With `takenOff`: that computer ended it itself, or it left the person's account. */
+  endedBy?: "computer" | "account";
   /** The app connects it by itself at the next start. */
   reconnects?: true;
   /** It isn't connected because Zeros has paused everybody's connections. */
@@ -127,6 +129,8 @@ export type RemoteHostsMessage =
   /** An administrator took this person's access there, or added them again: each said once. */
   | { kind: "access-ended"; hostId: string }
   | { kind: "access-back"; hostId: string }
+  /** This Mac lost one of the person's own computers, said once. */
+  | { kind: "computer-ended"; hostId: string; by: "computer" | "account" }
   /** What this device keeps for one chat, for {@link RemoteChatQueues}. */
   | { kind: "prompts"; hostId: string; workspaceId: string; chatId: string; prompts: readonly unknown[]; failed: readonly unknown[]; problem?: string; deviceId: string }
   /** How far a file of a message box is on its way, for {@link RemoteAttachments}. */
@@ -1159,7 +1163,7 @@ export class RemoteHostBridge implements RemoteRouter {
       this.goingOn = message.goOn ?? [];
       return promptsMoved();
     }
-    if (message.kind === "access-ended" || message.kind === "access-back") return;
+    if (message.kind === "access-ended" || message.kind === "access-back" || message.kind === "computer-ended") return;
     if (message.kind !== "hosts") return this.receive(message);
     this.reports += 1;
     if (!message.enabled) {

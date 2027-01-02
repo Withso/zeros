@@ -26,7 +26,7 @@ const HOST = "44444444-4444-4444-8444-444444444444";
 import { remoteHostsAuthorizationChanged, remoteHostsFeature, remoteHostsForTests, remoteHostsLocalDevices, remoteHostsMacAccess } from "../remote-hosts";
 import { RemoteHostsEntitlements } from "../../../remote-hosts/entitlement";
 import type { RemoteHostController } from "../../../remote-hosts/controller";
-import { fakeOverdue, fakeReconnects } from "../../../remote-hosts/__tests__/fake-host";
+import { fakeOverdue, fakeEndings, fakeReconnects } from "../../../remote-hosts/__tests__/fake-host";
 const ACCOUNT = "11111111-1111-4111-8111-111111111111", ORIGIN = "https://zeros-relay-staging.example.workers.dev";
 vi.stubGlobal("__ZEROS_INTERNAL_RELAY_TARGET__", { account: { origin: ORIGIN } });
 let app: EventEmitter & { id: number; mainFrame: object; isDestroyed(): boolean; send(): void };
@@ -40,7 +40,7 @@ beforeEach(() => {
   writeFileSync(file(), JSON.stringify({ account: ACCOUNT, base: controlPlaneBaseUrl(), origin: ORIGIN, selection: "all" }), { mode: 0o600 });
   remoteHostsForTests.setAuthorizationRetryDelays([]);
   remoteHostsForTests.setEntitlements(new RemoteHostsEntitlements({ lookup: async () => ({ accountId: native.user!.accountId, remoteMachines: true }), api: () => controlPlaneBaseUrl() }),
-    () => ({ paired: () => [], repositoryLabels: () => ({}), status: () => ({}), shutdown: () => {}, noAccess: fakeReconnects(), addedAgain: fakeReconnects(), takenOff: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(), openHistoryCache: () => null }) as unknown as RemoteHostController);
+    () => ({ paired: () => [], repositoryLabels: () => ({}), status: () => ({}), shutdown: () => {}, noAccess: fakeReconnects(), addedAgain: fakeReconnects(), takenOff: fakeReconnects(), endings: fakeEndings(), reconnects: fakeReconnects(), overdue: fakeOverdue(), openHistoryCache: () => null }) as unknown as RemoteHostController);
 });
 afterEach(async () => {
   native.user = null;
