@@ -872,9 +872,13 @@ extension WorkspaceStartTests {
         window.layoutIfNeeded()
         let field = try #require(Self.textView(in: window))
         #expect(field.becomeFirstResponder() && item.editable)
-        await item.flight?.value
-        #expect(item.opened != nil && !item.editable)
-        try await sessionWait { !field.isFirstResponder }
+        // Saving the draft in its chat takes a moment. Later the chat stands there, so only this moment counts.
+        var keyboard: [Bool] = []
+        try await sessionWait(10) {
+            if !item.editable, item.opened == nil { keyboard.append(field.isFirstResponder) }
+            return item.opened != nil
+        }
+        #expect(keyboard.last == false, "A letter could still be typed: \(keyboard)")
         #expect(item.words.string == "And the next")
     }
 
