@@ -11,6 +11,15 @@ import kotlin.test.assertTrue
 
 class RelayValidationTest {
     @Test
+    fun hostPinRequiresTrustedIdentity() {
+        assertTrue(
+            RelayPin::class.java.declaredConstructors.none { constructor ->
+                constructor.parameterTypes.all { it == String::class.java }
+            },
+        )
+    }
+
+    @Test
     fun passScopeRoomAndExpiry() =
         runTest {
             val pin = testPin(testSigner("host-vector"), testSigner("controller-vector"))

@@ -22,9 +22,12 @@ internal fun decoded(
         Base64.getUrlDecoder().decode(value).also { check(it.size == size && encoded(it) == value) }
     }
 
-internal fun parseObject(bytes: ByteArray): JsonObject =
+internal fun parseObject(
+    bytes: ByteArray,
+    limit: Int = 32726,
+): JsonObject =
     checkedRelay {
-        check(bytes.size in 1..32726)
+        check(bytes.size in 1..limit)
         Json.parseToJsonElement(bytes.decodeToString(throwOnInvalidSequence = true)).jsonObject
     }
 

@@ -154,6 +154,7 @@ fun main(args: Array<String>) {
                 error("Relay interop failed: $mode")
             }
         }
+        boundCases(::send, ::read)
         send("done".encodeToByteArray())
         check(process.waitFor() == 0)
         println("Relay interop passed (${cases.size} cases)")

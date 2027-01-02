@@ -34,6 +34,8 @@ internal class RelayContext(
     ) {
         private val started = mono()
 
+        fun close() = state.close()
+
         @Transient val message = state.write(ByteArray(0))
 
         @Synchronized

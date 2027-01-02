@@ -2,24 +2,31 @@ package build.zeros.core.relay
 
 import com.google.crypto.tink.subtle.Ed25519Verify
 import kotlinx.serialization.json.JsonObject
-import java.math.BigInteger
+
+// Supplied only by an existing pairing that validated the signing identity before pinning it.
+internal interface TrustedHostIdentity {
+    val hostId: String
+    val profileId: String
+    val signingKey: String
+}
 
 internal class RelayPin(
-    val hostId: String,
-    val profileId: String,
-    @Transient val hostKey: String,
+    host: TrustedHostIdentity,
     val controllerId: String,
     @Transient val controllerKey: String,
     val environment: String,
     val roomId: String,
 ) {
+    val hostId = identifier(host.hostId)
+    val profileId = identifier(host.profileId)
+
+    @Transient val hostKey = host.signingKey
+
+    @Transient private val verifier = Ed25519Verify(decoded(hostKey, 32))
+
     init {
-        identifier(hostId)
-        identifier(profileId)
         identifier(controllerId)
         decoded(controllerKey, 32)
-        val y = BigInteger(1, decoded(hostKey, 32).reversedArray()).clearBit(255)
-        require(y > BigInteger.ONE && y < BigInteger.ONE.shiftLeft(255).subtract(BigInteger.valueOf(20)))
         RelayContext(environment, decoded(roomId, 16), 0)
     }
 
@@ -27,7 +34,7 @@ internal class RelayPin(
         signature: String,
         message: ByteArray,
     ) {
-        Ed25519Verify(decoded(hostKey, 32)).verify(decoded(signature, 64), message)
+        verifier.verify(decoded(signature, 64), message)
     }
 }
 

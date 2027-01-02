@@ -341,6 +341,7 @@ public class AuthSession(
         }
 
     private fun closed(failure: AuthFailure): SignInState {
+        if (deviceKeys != null && failure.reason == Reason.Storage) return SignInState.Closed(failure)
         val record = orNull { read() ?: AuthRecord() }
         val signedOut = record != null && record.active == null && record.unbound == null
         if (!signedOut) return SignInState.Closed(failure)
@@ -351,8 +352,11 @@ public class AuthSession(
         upgrade?.let { throw it }
         // Whatever ended an earlier sign-in, even a vault that lost it, nothing of it stays here.
         val signedIn = read()?.active?.account
-        if (signedIn == null) deviceKeys?.remove()
-        orNull { accounts.eraseAll(except = signedIn) }
+        try {
+            if (signedIn == null) deviceKeys?.remove()
+        } finally {
+            orNull { accounts.eraseAll(except = signedIn) }
+        }
         var record = read() ?: return null
         val person = record.active?.session?.subject ?: record.unbound?.subject
         if (person in record.owedEverywhere) {
@@ -625,10 +629,12 @@ public class AuthSession(
         }
 
     private fun devicePin(account: AccountKey): Secret? {
-        if (transitioning || upgrade != null || current?.me?.user?.id != account.accountId) return null
+        val access = current ?: return null
+        if (transitioning || upgrade != null || needsRenewal || renewal != null) return null
+        if (access.me.user.id != account.accountId || clock.instant() >= access.expiresAt) return null
         val active = read()?.active ?: return null
-        if (active.account != account || active.refused || refusedSession != null) return null
-        return active.devicePin?.takeIf { it == current?.devicePin }
+        if (active.account != account || active.refused || refusedSession == active.session.sessionId) return null
+        return active.devicePin?.takeIf { it == access.devicePin }
     }
 
     private fun publish(
@@ -788,6 +794,7 @@ public class AuthSession(
                     else -> if (scope == SignOutScope.Current) SignOutResult.Revoked else SignOutResult.Refused
                 }
             mutableState.value = SignInState.SignedOut()
+            if (active == null) deviceKeys?.remove()
             result
         }
 
@@ -800,7 +807,7 @@ public class AuthSession(
             unboundAccess = null
             waiting = null
             mutableState.value = SignInState.SignedOut()
-            accounts.eraseAll()
+            eraseSignedOut()
         }
 
     /** Lets a renewal under way take its answer, because its credential works only once, but not try again. */
@@ -926,7 +933,7 @@ public class AuthSession(
             } finally {
                 leave()
                 mutableState.value = SignInState.SignedOut(elsewhere)
-                accounts.eraseAll()
+                eraseSignedOut()
             }
         } finally {
             transitioning = wasTransitioning
@@ -941,7 +948,14 @@ public class AuthSession(
         unsaved = null
         upgrade = null
         generation += 1
-        deviceKeys?.remove()
+    }
+
+    private suspend fun eraseSignedOut() {
+        try {
+            deviceKeys?.remove()
+        } finally {
+            accounts.eraseAll()
+        }
     }
 
     private suspend fun sendEverywhereNow(people: Set<String>) {

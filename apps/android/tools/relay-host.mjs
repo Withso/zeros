@@ -78,6 +78,8 @@ async function run() {
   for (;;) {
     const mode = take().toString();
     if (mode === "done") return;
+    const bound = mode.startsWith("bound-");
+    if (bound) device.publicKey = crypto.toBase64(take());
     const cert = keys.current(now);
     await send(json(cert));
     const scope = ["reentry", "recovery"].includes(mode) ? mode : "session";
@@ -108,6 +110,14 @@ async function run() {
       const replay = take();
       if (!replay.equals(first)) throw Error();
       rejects(() => stream.receive(replay));
+      continue;
+    }
+    const malformed = async () => {
+      stream.queue("control", frame(Buffer.from("{")));
+      await send(stream.next());
+    };
+    if (mode === "bound-challenge") {
+      await malformed();
       continue;
     }
     const packet = control(challenge.receive(intro, access, now));
@@ -141,13 +151,28 @@ async function run() {
       body.session = { ...body.session, passId: body.reentry.passId };
     if (mode === "wrong-epoch") body.session = { ...body.session, epoch: 2 };
     if (mode === "grant-expiry") body.grant.expiresAt = now + 1;
+    if (mode === "bound-reply") {
+      await malformed();
+      continue;
+    }
+    if (bound) {
+      body.grant.expiresAt = now + 1000;
+      body.session = book.issue("session", now, body.grant.expiresAt);
+      body.reentry = book.issue("reentry", now, body.grant.expiresAt);
+    }
     const result = signReply(
       host,
       mode === "wrong-binding" ? transcript + "x" : transcript,
       body,
     );
     await send(control(result));
-    if (mode === "ended-later") {
+    if (bound) {
+      stream.admit();
+      stream.queue("bulk", frame(json({ type: "event" })));
+      await send(stream.next());
+      if (mode === "bound-terminal") await malformed();
+    }
+    if (mode === "ended-later" || mode === "bound-ended") {
       await send(
         control(
           signReply(host, transcript, {

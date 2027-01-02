@@ -16,7 +16,7 @@ public abstract class DeviceKeyStore {
         try {
             erase()
         } catch (_: Exception) {
-            // Without the pin in the sign-in, no remaining file can be used.
+            throw AuthFailure(AuthFailure.Reason.Storage)
         }
     }
 

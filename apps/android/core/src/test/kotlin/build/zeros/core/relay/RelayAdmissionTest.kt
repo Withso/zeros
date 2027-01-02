@@ -29,16 +29,20 @@ internal fun uid(n: Int): String = "00000000-0000-4000-8000-" + n.toString().pad
 internal suspend fun testPin(
     host: DeviceSigner,
     device: DeviceSigner,
-): RelayPin =
-    RelayPin(
-        uid(1),
-        uid(2),
-        encoded(host.publicKey()),
+): RelayPin {
+    val public = encoded(host.publicKey())
+    return RelayPin(
+        object : TrustedHostIdentity {
+            override val hostId = uid(1)
+            override val profileId = uid(2)
+            override val signingKey = public
+        },
         uid(5),
         encoded(device.publicKey()),
         "dev",
         encoded(ByteArray(16) { it.toByte() }),
     )
+}
 
 class RelayAdmissionTest {
     private val host = testSigner("host-vector")
@@ -107,7 +111,7 @@ class RelayAdmissionTest {
                     },
                     NOW,
                 )
-            for (mode in 0..4) {
+            for (mode in 0..5) {
                 var elapsed = 0L
                 val session = channel()
                 val admission = RelayAdmission(session, cert, pass, device, { NOW }, { elapsed })
@@ -121,7 +125,7 @@ class RelayAdmissionTest {
                         put("hostId", if (mode == 1) uid(2) else pin.hostId)
                         put("profileId", pin.profileId)
                         put("bootId", uid(3))
-                        put("hostKey", pin.hostKey)
+                        put("hostKey", if (mode == 5) pin.controllerKey else pin.hostKey)
                         put("nonce", encoded(ByteArray(32)))
                         put("expiresAt", if (mode == 2) NOW else NOW + 30000)
                         if (mode == 3) put("extra", true)
