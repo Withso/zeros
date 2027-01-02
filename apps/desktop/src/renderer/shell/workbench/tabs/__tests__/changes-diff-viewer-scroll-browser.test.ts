@@ -36,6 +36,7 @@ type ChangesDiffScrollWindow = Window & {
     anchorSide?: string;
     anchorLine?: string | null;
     anchorVisible?: boolean;
+    wrappedRows?: number;
   }>;
   sampleScrollFrames: boolean;
 };
@@ -147,7 +148,12 @@ it.each(["markerless", "marked"] as const)(
       await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-changes-diff-scroll.html?case=${fixtureCase}&preposition=1`);
       const scroller = page.locator('[aria-label^="Changes diff."] > div').first();
       await browserExpect(scroller).toBeVisible({ timeout: 60_000 });
-      await page.evaluate(async () => await document.fonts.ready);
+      // The blank rows can mount before any text requests the diff font.
+      // Load it before positioning against the six-row wrap.
+      await page.evaluate(async () => {
+        await document.fonts.load('12px "Geist Mono Variable"');
+        await document.fonts.ready;
+      });
       await page.evaluate(
         () =>
           (window as unknown as ChangesDiffScrollWindow).changesDiffScrollFixture
@@ -207,6 +213,7 @@ it.each(["markerless", "marked"] as const)(
             anchorSide: geometry.anchor.side,
             anchorLine: geometry.anchor.line,
             anchorVisible: geometry.anchor.visibleBelowStickyHeader,
+            wrappedRows: geometry.wrappedContext.visualRows,
           });
           requestAnimationFrame(sample);
         };

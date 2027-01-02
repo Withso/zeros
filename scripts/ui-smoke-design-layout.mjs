@@ -1,3 +1,4 @@
+/* global DOMMatrix, DOMParser, document, getComputedStyle, window */
 import { editLayer, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 // Layout-specific browser checks use the real inspector, runtime, and mutation
 // lane. The fixture is reset by the caller before the broader workspace smoke.
@@ -412,6 +413,15 @@ export async function runDesignLayoutSmoke({ page, waitFor, check }) {
   // Center uses read-only calc() expressions. Pick editable pixel offsets.
   await constrain("x", "Left");
   await constrain("y", "Top");
+  // A remaining calc() in either column still takes room from the other.
+  await page.waitForFunction(() =>
+    ["left", "top"].every((property) => {
+      const field = document.querySelector(
+        `[data-design-position-section] [data-design-style-property="${property}"] input`,
+      );
+      return field && !field.readOnly && /^-?\d+(?:\.\d+)?$/.test(field.value);
+    }),
+  );
   // These fields size to their contents. Measure the typed value, then
   // cancel each edit so none of the following geometry depends on this test.
   const fields = page.locator(

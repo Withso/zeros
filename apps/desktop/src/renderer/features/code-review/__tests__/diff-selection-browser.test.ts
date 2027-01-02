@@ -13,6 +13,7 @@ declare global {
 }
 
 const PAGE = "/apps/desktop/src/renderer/harnesses/harness-diff-selection.html";
+const FIND_PAGE = PAGE.replace("diff-selection.html", "turn-changes.html?find&skipped=");
 let browser: Browser;
 let context: BrowserContext;
 let server: ViteDevServer;
@@ -41,6 +42,7 @@ beforeAll(async () => {
   // The first load compiles the whole page, which can take more than half a minute on a busy runner.
   const page = await context.newPage();
   await page.goto(`${origin}${PAGE}`, { timeout: 150_000 });
+  await page.goto(origin + FIND_PAGE + "0", { timeout: 150_000 });
   await page.close();
 }, 180_000);
 
@@ -85,7 +87,7 @@ const spot = (page: Page, { path, line, side = "additions" }: Spot) =>
         const text = document.createRange();
         text.selectNodeContents(row);
         const { left, right, top, height } = text.getBoundingClientRect();
-        return { left, right, y: top + height / 2, letter: (right - left) / (row.textContent ?? "").replace(/\n$/, "").length };
+        return { left, right, y: top + height / 2, pressable: getComputedStyle(row).pointerEvents !== "none", letter: (right - left) / (row.textContent ?? "").replace(/\n$/, "").length };
       }
     return null;
   }, { path, line, side });
@@ -96,16 +98,16 @@ const scrollBy = (page: Page, y: number) =>
     all.at(-1)!.scrollTop += y;
   }, y);
 
-/** The viewer takes no pointer events for a moment after it scrolled. */
-const PRESSABLE_MS = 150;
-
 /** Scrolls until a line is well on screen. */
 async function reveal(page: Page, at: Spot, step = 400) {
   for (let turn = 0; turn < 80; turn++) {
     const found = await spot(page, at);
     if (found && found.y > 120 && found.y < 740) {
-      await page.waitForTimeout(PRESSABLE_MS);
-      return found;
+      // The viewer suspends pointer events while scrolling. Re-read the
+      // coordinates once the line can receive the press.
+      if (found.pressable) return found;
+      await settle(page);
+      continue;
     }
     await scrollBy(page, found ? found.y - 430 : step);
     await settle(page);
@@ -351,8 +353,7 @@ describe("the list in Changes", () => {
       buttons[0].click();
     });
     await expect.poll(() => spot(folds, { path: TAXES, line: 16 })).not.toBeNull();
-    const row = (await spot(folds, { path: TAXES, line: 18 }))!;
-    await folds.waitForTimeout(PRESSABLE_MS);
+    const row = await reveal(folds, { path: TAXES, line: 18 });
     await folds.mouse.click(row.left + 60, row.y);
     await settle(folds);
     await folds.keyboard.press("ControlOrMeta+a");
@@ -624,7 +625,7 @@ describe("Find in Changes", () => {
     const page = await context.newPage();
     await page.setViewportSize({ width, height: 800 });
     await page.route("https://**", route => route.abort());
-    await page.goto(origin + PAGE.replace("diff-selection.html", "turn-changes.html?find&skipped=" + skipped));
+    await page.goto(origin + FIND_PAGE + skipped);
     await page.locator("[data-line]").first().click();
     await page.keyboard.press("Meta+f");
     await page.getByRole("textbox", { name: "Find in Changes" }).fill("deleteUser");
@@ -758,7 +759,7 @@ describe("Find in Changes", () => {
   it("follows the found file in the list through Escape and still selects a different row", async () => {
     const page = await context.newPage();
     await page.route("https://**", route => route.abort());
-    await page.goto(origin + PAGE.replace("diff-selection.html", "turn-changes.html?find&skipped=2"));
+    await page.goto(origin + FIND_PAGE + "2");
     await page.getByRole("button", { name: "Collapse src/jobs/inactive.ts", exact: true }).click();
     await page.keyboard.press("Meta+f");
     await page.getByRole("textbox", { name: "Find in Changes" }).fill("deleteUser");
