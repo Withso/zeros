@@ -469,7 +469,7 @@ struct QuietLine: View {
         BalancedLines {
             Text(verbatim: words)
             // Never narrower than the longest word: it would break in the middle.
-            Text(verbatim: words.split(whereSeparator: \.isWhitespace).max { $0.count < $1.count }.map(String.init) ?? "")
+            Text(verbatim: words.components(separatedBy: .whitespacesAndNewlines).max { $0.count < $1.count } ?? "")
                 .lineLimit(1).hidden().accessibilityHidden(true)
         }
         .font(.subheadline).foregroundStyle(isBad ? ZerosColor.deletionText : ZerosColor.secondary)
