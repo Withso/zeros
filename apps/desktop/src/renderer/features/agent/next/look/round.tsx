@@ -41,12 +41,11 @@ export interface RoundButton extends RoundProps {
 }
 const GAP = 6;
 
-/** At most three of them, and the arrow at the right end. Where their words don't fit, each keeps its sign and its number. */
+/** At most three of them (arrange), and the arrow at the right end. Where their words don't fit, each keeps its sign and its number. */
 export function RoundRow({ buttons, end }: { buttons: RoundButton[]; end?: ReactNode }) {
   const row = useRef<HTMLDivElement>(null), needed = useRef(0);
-  const shown = buttons.slice(0, 3);
   // A time counts down without changing its width.
-  const words = shown.map(({ id, say, time }) => `${id} ${say} ${time?.length ?? 0}`).join("|") + (end ? "|end" : "");
+  const words = buttons.map(({ id, say, time }) => `${id} ${say} ${time?.length ?? 0}`).join("|") + (end ? "|end" : "");
   const [fit, setFit] = useState({ words, tiny: false });
   const tiny = fit.words === words && fit.tiny;
   useLayoutEffect(() => {
@@ -67,10 +66,10 @@ export function RoundRow({ buttons, end }: { buttons: RoundButton[]; end?: React
     observer.observe(element);
     return () => observer.disconnect();
   }, [words]);
-  if (shown.length === 0 && !end) return null;
+  if (buttons.length === 0 && !end) return null;
   return (
     <div ref={row} data-round-row="" className="flex min-w-0 items-center gap-1.5">
-      {shown.map(({ id, open, ...button }) => <Round key={id} data-round={id} aria-expanded={!!open} tiny={tiny} {...button} />)}
+      {buttons.map(({ id, open, ...button }) => <Round key={id} data-round={id} aria-expanded={!!open} tiny={tiny} {...button} />)}
       {end && <span className="ml-auto flex shrink-0">{end}</span>}
     </div>
   );

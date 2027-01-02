@@ -24,30 +24,28 @@ export function Card({ agent, sign, icon, red, title, more, words, details, also
 }) {
   const [open, setOpen] = useState(false);
   const shown = words ?? (open ? details : undefined);
-  const buttons = (details || also || main || children) ? (
-    <span className="-mr-1 ml-auto flex shrink-0 flex-wrap items-center justify-end gap-1">
-      {details && <Act tone="grey" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Less" : "Details"}</Act>}
-      {details && open && alsoOpen && <ActionButton tone="grey" action={alsoOpen} />}
-      {also && <ActionButton tone="grey" action={also} />}
-      {children}
-      {main && <ActionButton action={main} />}
-    </span>
-  ) : null;
   return (
     <Surface as="section" kind="frame" data-chat-card="" role="status" className="flex w-full min-w-0 flex-col rounded-xl p-1 text-xs leading-4.5">
-      {/* Without a panel the buttons stand beside the description, so it stays two lines high. */}
-      <div className={cn("flex min-w-0 flex-wrap items-end gap-x-3 gap-y-1 px-2 pt-1.5", shown ? "pb-1.5" : "pb-1")}>
-        <div className="flex min-w-0 flex-1 basis-48 items-start gap-2 pb-0.5">
+      {/* Without a panel the buttons stand beside the description, so it stays two lines high. They are the same ones with it, so the keyboard stays on them. */}
+      <div className={cn("flex min-w-0 flex-wrap items-end gap-1 pt-1.5", !shown && "pb-1")}>
+        <div className="box-content flex min-w-0 flex-1 basis-48 items-start gap-2 px-2 pb-0.5">
           <Sign agent={agent} sign={sign} icon={icon} red={red} />
           <span className="flex min-w-0 flex-col">
             <span className="text-fg1 font-medium">{title}</span>
             {more && <span className="text-fg2 wrap-anywhere">{more}</span>}
           </span>
         </div>
-        {!shown && buttons}
+        {shown && <Inner code={code} className="mt-0.5 basis-full">{shown}</Inner>}
+        {(details || also || main || children) && (
+          <span className="mr-1 ml-auto flex shrink-0 flex-wrap items-center justify-end gap-1">
+            {details && <Act tone="grey" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Less" : "Details"}</Act>}
+            {details && open && alsoOpen && <ActionButton tone="grey" action={alsoOpen} />}
+            {also && <ActionButton tone="grey" action={also} />}
+            {children}
+            {main && <ActionButton action={main} />}
+          </span>
+        )}
       </div>
-      {shown && <Inner code={code}>{shown}</Inner>}
-      {shown && buttons && <div className="flex px-2 pt-1">{buttons}</div>}
     </Surface>
   );
 }

@@ -24,9 +24,14 @@ export const Below = ({ className, ...props }: ComponentProps<"div">) => (
   <div data-menu-below="" className={cn("text-fg3 text-3xxs flex h-8.5 shrink-0 items-center gap-2 leading-4", className)} {...props} />
 );
 /** The button in it. Its words start where those of the inner card start, or below the names of its rows when it has a sign too. */
-export const BelowButton = ({ sign, className, children, ...props }: { /** 12px. */ sign?: ReactNode } & ComponentProps<typeof Button>) => (
-  <Button type="button" variant="ghost" size="compact" className={cn("text-fg2 w-full justify-start gap-2 rounded-lg px-3", POINT, className)} {...props}>
-    {sign && <span aria-hidden="true" className="flex size-4 shrink-0 items-center justify-center">{sign}</span>}
+export const BelowButton = ({ sign, short, className, children, ...props }: {
+  /** 12px, in a short one 14. */
+  sign?: ReactNode;
+  /** Only as wide as its words, such as "Edit" beside another one. */
+  short?: boolean;
+} & ComponentProps<typeof Button>) => (
+  <Button type="button" variant="ghost" size="compact" className={cn("text-fg2 rounded-lg", short ? "gap-1.5 px-2" : "w-full justify-start gap-2 px-3", POINT, className)} {...props}>
+    {sign && <span aria-hidden="true" className={cn("flex shrink-0 items-center justify-center", short ? "size-3.5" : "size-4")}>{sign}</span>}
     {children}
   </Button>
 );
@@ -44,10 +49,12 @@ export const MenuHead = ({ end, quiet, className, children, ...props }: { /** At
 );
 /** Its rows. They lie on the card: only the one somebody points at, or the chosen one, has a ground. */
 export const MenuRows = ({ className, ...props }: ComponentProps<"div">) => <div className={cn("flex min-w-0 flex-col", className)} {...props} />;
-/** One of them, where the app's own menu rows don't fit. */
-export const MenuRow = ({ className, ...props }: ComponentProps<"div">) => (
-  <div data-menu-row="" className={cn("flex min-w-0 items-center", MENU_ITEM_BOX, MENU_ITEM_RADIUS, POINT, className)} {...props} />
-);
+const ROW = cn("flex min-w-0 items-center", MENU_ITEM_BOX, MENU_ITEM_RADIUS);
+/** One of them, where the app's own menu rows don't fit. What it does on a click the keyboard can do too. Without one it only says something. */
+export const MenuRow = ({ className, onClick, disabled, ...props }: Omit<ComponentProps<"div">, "onClick" | "ref"> & Pick<ComponentProps<typeof Button>, "onClick" | "disabled">) =>
+  onClick
+    ? <Button type="button" variant="ghost" data-menu-row="" disabled={disabled} onClick={onClick} className={cn(ROW, "w-full justify-start border-0 text-left font-normal", POINT, className)} {...(props as ComponentProps<typeof Button>)} />
+    : <div data-menu-row="" className={cn(ROW, className)} {...props} />;
 /** Its last line, such as "Show all 7". */
 export const MenuFoot = ({ className, ...props }: ComponentProps<"div">) => (
   <div className={cn("flex min-h-7 min-w-0 items-center gap-2 px-2 pt-1 text-xs leading-4.5", className)} {...props} />
