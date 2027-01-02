@@ -39,6 +39,7 @@ import { useShortcutAriaKeys } from "../state/shortcuts";
 import { useWorkspaceStore } from "../state/store";
 import { isRemoteDestinationValue } from "../state/remote-destination";
 import { remoteRowIsUnnamed, useProjects, useWorkspaceRowsFor } from "../state/use-projects";
+import { workspaceIsReadOnly } from "../state/workspace-history";
 import { findWorkspaceForFolder } from "../state/workspace-resolution";
 import { cn } from "../shared/ui/cn";
 import { ActivityScope } from "../shared/ui/loading/activity-scope";
@@ -501,7 +502,8 @@ function ShellTabMark({ tab, workspace, bot }: { tab: ShellTab; workspace: Works
   return (
     <span className="text-fg3 flex size-3.5 shrink-0 items-center justify-center" aria-hidden={destination.kind !== "workspace" || undefined}>
       {destination.kind === "workspace" ? (
-        <WorkspaceTabMark workspace={workspace} folder={destination.folder} />
+        // History has a name but no status, as in the sidebar's Archived.
+        <WorkspaceTabMark workspace={workspaceIsReadOnly(workspace) ? null : workspace} folder={destination.folder} />
       ) : bot ? (
         <BotAvatar avatar={bot.avatar} size={14} motion="still" />
       ) : destination.kind === "repo" ? (

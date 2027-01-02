@@ -1482,6 +1482,8 @@ export function useArchivedWorkspaces(repoSlug?: string): {
 export function useArchivedWorkspaceRows(repoSlug?: string): {
   workspaces: Workspace[];
   resolved: boolean;
+  /** The engine confirmed the Local rows; saved ones alone prove nothing gone. */
+  localComplete: boolean;
 } {
   const key = archivedWorkspacesKey(repoSlug);
   const subscribe = useArchivedWorkspaceSubscription(key);
@@ -1508,7 +1510,9 @@ export function useArchivedWorkspaceRows(repoSlug?: string): {
     hasContent: cold === null, retry: refresh, connected,
   });
   return useMemo(
-    () => ({ workspaces: "pending" in read ? EMPTY_WORKSPACES : read.workspaces, resolved: !("pending" in read) }),
+    () => "pending" in read
+      ? { workspaces: EMPTY_WORKSPACES, resolved: false, localComplete: false }
+      : { workspaces: read.workspaces, resolved: true, localComplete: read.localComplete },
     [read],
   );
 }

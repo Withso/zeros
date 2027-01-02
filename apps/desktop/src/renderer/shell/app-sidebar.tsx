@@ -81,7 +81,9 @@ import {
 } from "../state/live-workspace-selectors";
 import { isLocalMainWorkspace } from "../state/local-main-workspace";
 import {
+  selectArchivingRows,
   usePendingCreatesAll,
+  usePendingWorkspacesStore,
   useWorkspaceProvisioning,
 } from "../state/pending-workspaces";
 import {
@@ -112,13 +114,14 @@ import { isOwnSectionId, ownSectionLookup, SECTION_LIMIT, SECTION_LIMIT_REASON, 
 import {
   notifyProjectsChanged,
   peekWorkspacesFor,
+  useArchivedWorkspaceRows,
   useLiveWorkspaces,
   useSyncProjectsToEngine,
   useFolderProject,
   useWorkspacesFor,
 } from "../state/use-projects";
 import { getCloudWorkspaceRows } from "../state/cloud-workspace-catalog";
-import { workspaceIsReadOnly } from "../state/workspace-history";
+import { selectWorkspaceHistory, workspaceIsReadOnly } from "../state/workspace-history";
 import {
   findProjectForFolder,
   findWorkspaceForFolder,
@@ -795,9 +798,18 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
     workspaces: liveVisibleWorkspaces,
     pendingCreates: historyScope.pendingCreates,
   }), [historyScope.pendingCreates, liveVisibleWorkspaces, projects]);
+  const { workspaces: archivedWorkspaces, localComplete: archivesComplete } = useArchivedWorkspaceRows();
+  const archivingRows = usePendingWorkspacesStore((state) => state.archivingRows);
+  const tabHistory = useMemo(() => ({
+    workspaces: filterRowsForOrganization([
+      ...selectArchivingRows({ archivingRows }).filter((row) => row.placement !== "remote"),
+      ...selectWorkspaceHistory(listedWorkspaces, archivedWorkspaces),
+    ], activeOrganization),
+    loading: !archivesComplete,
+  }), [activeOrganization, archivedWorkspaces, archivesComplete, archivingRows, listedWorkspaces]);
   useEffect(() => {
-    connectShellTabs({ scope: tabScope, workspaces: liveVisibleWorkspaces, loading: liveLoading, navigator: { dispatch, openWorkspace } });
-  }, [tabScope, liveVisibleWorkspaces, liveLoading, dispatch, openWorkspace]);
+    connectShellTabs({ scope: tabScope, workspaces: liveVisibleWorkspaces, history: tabHistory, loading: liveLoading, navigator: { dispatch, openWorkspace } });
+  }, [tabScope, liveVisibleWorkspaces, tabHistory, liveLoading, dispatch, openWorkspace]);
 
   // A cold repository switch is allowed to publish its remembered folder
   // before the workspace list settles. Only a completed exact-key snapshot may
