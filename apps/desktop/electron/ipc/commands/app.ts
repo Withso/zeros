@@ -17,6 +17,7 @@ import { app } from "electron";
 import { IS_DEV, IS_LOCAL_DEVELOPMENT } from "../../runtime-mode";
 import { installedDevProfile } from "../../../shared/installed-dev-profile";
 import { channel, type Channel } from "../../../src/engine/runtime";
+import { localLifetime } from "../../local-engine-lifetime";
 import { currentRoot, spawnEngine } from "../../sidecar";
 import { emitEvent, getMainWindow, suspendLocalNavigation, takePendingLocalNavigation } from "../events";
 import type { CommandHandler } from "../router";
@@ -146,7 +147,7 @@ export const engineRestart: CommandHandler = async () => {
   if (!root) return null;
   if (installedDevProfile())
     throw new Error("Finish active work, quit Zeros Dev, run zeros-engine engine stop, then reopen the app.");
-  const port = await spawnEngine(root);
+  const port = await (localLifetime.restart ?? spawnEngine)(root);
   emitEvent("engine-restarted", port);
   return port;
 };

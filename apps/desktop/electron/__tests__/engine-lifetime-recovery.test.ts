@@ -1,17 +1,18 @@
 import fs from "node:fs";
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter, once } from "node:events";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { MCP_VAULT_ACCOUNT } from "../../src/engine/agents/gateway/vault-persist";
 import { lifetimeChannel } from "../local-engine-lifetime";
 import { LifetimeDesktop } from "./lifetime-desktop";
 
-const host = vi.hoisted(() => ({ home: "", emit: vi.fn(), launch: vi.fn(), stop: vi.fn(), hardware: vi.fn(), quit: [] as (() => void)[], platform: process.platform }));
+const host = vi.hoisted(() => ({ home: "", emit: vi.fn(), launch: vi.fn(), stop: vi.fn(), hardware: vi.fn(), encrypt: vi.fn(), quit: [] as (() => void)[], platform: process.platform }));
 vi.mock("../runtime-mode", () => ({ IS_DEV: true, IS_PACKAGED: false, IS_LOCAL_DEVELOPMENT: true }));
 vi.mock("electron", () => ({
   app: { getPath: () => host.home, getVersion: () => "0.2.0", on: vi.fn(), off: vi.fn(),
     once: (event: string, run: () => void) => { if (event === "will-quit") host.quit.push(run); } },
-  safeStorage: { isEncryptionAvailable: () => true, encryptString: (value: string) => Buffer.from(value), decryptString: (value: Buffer) => value.toString() },
+  safeStorage: { isEncryptionAvailable: () => true, encryptString: host.encrypt, decryptString: (value: Buffer) => value.toString() },
   BrowserWindow: { getAllWindows: () => [] }, dialog: {},
 }));
 vi.mock("../ipc/events", () => ({ emitEvent: host.emit }));
@@ -89,6 +90,8 @@ describe.runIf(process.platform === "linux")("Local lifetime recovery", () => {
     refresh = vi.fn();
     warnings = [];
     host.emit.mockClear();
+    host.stop.mockClear();
+    host.encrypt.mockReset().mockImplementation((value: string) => Buffer.from(value));
     vi.spyOn(process, "cwd").mockReturnValue(desktop.directory);
     vi.spyOn(console, "warn").mockImplementation((...line: unknown[]) => { warnings.push(line.join(" ")); });
   });
@@ -294,6 +297,189 @@ describe.runIf(process.platform === "linux")("Local lifetime recovery", () => {
       expect(asked).toHaveLength(before);
       expect(desktop.launched).toHaveLength(1);
       expect(desktop.owner).toBeNull();
+    }, 60_000);
+  });
+
+  describe("a window that uses the service", () => {
+    /** The guards refuse temporary folders, so this one is in the checkout. Nothing starts an engine in it. */
+    const project = resolve("packages/protocol");
+    const request = {} as Parameters<import("../ipc/router").CommandHandler>[1];
+    const open = async (path: string) => (await import("../ipc/commands/sidecar")).openProjectFolderPath({ path }, request);
+    const restart = async () => (await import("../ipc/commands/app")).engineRestart({}, request);
+    const ask = (op: string, params: object) => desktop.ask(sidecar.currentPort()!, sidecar.currentLocalToken(), op, params);
+    const attached = async (control: string | undefined) => {
+      desktop.reset(control);
+      desktop.store.commit({ independent: true, root: desktop.directory });
+      await window();
+      await sidecar.spawnEngine(root);
+      return desktop.owner!.bootId;
+    };
+    const attachesAgain = async () => {
+      await failedLaunch(desktop.launched.length);
+      await vi.waitFor(() => expect(sidecar.currentPort()).not.toBeNull(), { timeout: 20_000 });
+    };
+    const controls = [["with", "1"], ["without", undefined]] as const;
+
+    it.each(controls)("opens another project on it, %s the control", async (_, control) => {
+      const boot = await attached(control);
+      const port = sidecar.currentPort(), token = sidecar.currentLocalToken();
+      expect(await open(project)).toEqual({ root: project, port });
+      const projects = () => host.emit.mock.calls.filter(([name]) => String(name).startsWith("project-"));
+      expect(projects()).toEqual([["project-opening", { root: project }], ["project-changed", { root: project, port }]]);
+      expect(sidecar.currentRoot()).toBe(root);
+      expect(sidecar.currentLocalToken() === token).toBe(true);
+      expect(await ask("project.upsert", { repoRoot: project })).toMatchObject({ ok: true, project: { repoRoot: project } });
+      expect(await sidecar.spawnEngine(root)).toBe(port);
+      expect(desktop.owner!.bootId).toBe(boot);
+      expect(desktop.launched).toHaveLength(1);
+      await expect(open("/etc")).rejects.toThrow(/system directory/);
+      await expect(open(resolve(project, ".."))).rejects.toThrow(/not a project/);
+      await expect(open(join(project, "absent"))).rejects.toThrow(/does not exist/);
+      expect(projects()).toHaveLength(2);
+    }, 60_000);
+
+    it("opens another project while it starts", async () => {
+      desktop.reset(undefined);
+      desktop.store.commit({ independent: true, root: desktop.directory });
+      await window();
+      const started = sidecar.spawnEngine(root);
+      const [port, opened] = await Promise.all([started, open(project)]);
+      expect(opened).toEqual({ root: project, port });
+      expect(desktop.kinds).toEqual(["engine attach"]);
+    }, 60_000);
+
+    it("opens another project in the last step of a switch to it", async () => {
+      desktop.reset("1");
+      await window();
+      await sidecar.spawnEngine(root);
+      let opened: ReturnType<typeof open> | undefined;
+      desktop.onLaunch = () => {
+        desktop.onLaunch = () => {};
+        opened = open(project);
+        opened.catch(() => {});
+      };
+      process.emit("SIGUSR2");
+      await vi.waitFor(() => expect(opened).toBeDefined(), { timeout: 15_000 });
+      expect(await opened).toEqual({ root: project, port: sidecar.currentPort() });
+      expect(desktop.kinds).toEqual(["serve", "engine attach"]);
+      expect(desktop.owner?.mode).toBe("service");
+    }, 60_000);
+
+    it.each(controls)("restarts it with its saves, %s the control", async (_, control) => {
+      const boot = await attached(control);
+      const databases = () => fs.readdirSync(desktop.data).filter(name => name.startsWith("zeros.db")).sort();
+      const secrets = await import("../secret-store");
+      expect(databases()).toContain("zeros.db-wal");
+      await ask("project.upsert", { repoRoot: project, name: "Kept" });
+      await ask("mcp.gateway.setHeaderSecret", { url: "https://mcp.invalid/one", headerName: "X-Fixture", value: "kept" });
+      let found: unknown;
+      desktop.onLaunch = () => {
+        found = { owner: desktop.owner, databases: databases(), saved: secrets.getSecret(MCP_VAULT_ACCOUNT)?.includes("kept") };
+      };
+      const port = await restart();
+      expect(found).toEqual({ owner: null, databases: ["zeros.db"], saved: true });
+      expect(port).toBe(sidecar.currentPort());
+      expect(host.emit).toHaveBeenLastCalledWith("engine-restarted", port);
+      expect(desktop.owner).toMatchObject({ mode: "service" });
+      expect(desktop.owner!.bootId).not.toBe(boot);
+      expect(sidecar.currentRoot()).toBe(root);
+      expect(desktop.kinds).toEqual(["engine attach", "engine attach"]);
+      expect(await ask("project.list", {})).toMatchObject({ projects: [expect.objectContaining({ repoRoot: project, name: "Kept" })] });
+      expect(desktop.store.read()).toMatchObject({ independent: true });
+    }, 60_000);
+
+    it("starts one service for a restart, a project and a page that ask together", async () => {
+      const boot = await attached(undefined);
+      const restarted = restart();
+      restarted.catch(() => {});
+      await vi.waitFor(() => expect(host.stop).toHaveBeenCalled());
+      const answers = await Promise.all([restarted, restart(), sidecar.spawnEngine(project), sidecar.ensureEngineRunning()]);
+      expect(answers[0]).toBe(sidecar.currentPort());
+      expect(answers[1]).toBe(answers[0]);
+      expect(answers[2]).toBe(answers[0]);
+      expect(desktop.owner!.bootId).not.toBe(boot);
+      expect(host.stop).toHaveBeenCalledOnce();
+      expect(desktop.launched).toHaveLength(2);
+    }, 60_000);
+
+    it("stays attached when a save cannot be confirmed", async () => {
+      const boot = await attached(undefined);
+      const pid = sidecar.getEnginePid(), port = sidecar.currentPort();
+      host.encrypt.mockImplementation(() => { throw new Error("No storage"); });
+      await ask("mcp.gateway.setHeaderSecret", { url: "https://mcp.invalid/one", headerName: "X-Fixture", value: "kept" });
+      await expect(restart()).rejects.toThrow("The engine did not confirm that it stopped.");
+      expect(host.emit).not.toHaveBeenCalledWith("engine-restarted", expect.anything());
+      expect(desktop.owner!.bootId).toBe(boot);
+      expect(sidecar.getEnginePid()).toBe(pid);
+      expect(sidecar.currentPort()).toBe(port);
+      expect(await ask("project.list", {})).toMatchObject({ projects: [] });
+      host.encrypt.mockImplementation((value: string) => Buffer.from(value));
+      await restart();
+      expect(desktop.owner!.bootId).not.toBe(boot);
+      expect((await import("../secret-store")).getSecret(MCP_VAULT_ACCOUNT)).toContain("kept");
+    }, 60_000);
+
+    it("attaches again when it ends without a confirmation", async () => {
+      const boot = await attached(undefined);
+      const { child } = desktop.latest;
+      fake();
+      host.stop.mockImplementationOnce(async () => {
+        process.kill(desktop.owner!.pid, "SIGKILL");
+        if (child.exitCode === null) await once(child, "exit");
+        return new Error("Not stopped");
+      });
+      await expect(restart()).rejects.toThrow("The engine did not confirm that it stopped.");
+      await attachesAgain();
+      expect(desktop.kinds).toEqual(["engine attach", "engine attach"]);
+      expect(desktop.owner).toMatchObject({ mode: "service" });
+      expect(desktop.owner!.bootId).not.toBe(boot);
+      expect(host.emit).toHaveBeenLastCalledWith("engine-restarted", sidecar.currentPort());
+    }, 60_000);
+
+    it("never stops a service that followed the one it knows", async () => {
+      const boot = await attached(undefined);
+      let successor = "", exit: number | null = null;
+      fake();
+      host.stop.mockImplementationOnce(async (args: string[]) => {
+        expect(await desktop.command("engine", "stop", "--root", root)).toBe(0);
+        successor = await desktop.service(root);
+        exit = await desktop.command(...args);
+        return new Error("Not stopped");
+      });
+      await expect(restart()).rejects.toThrow("The engine did not confirm that it stopped.");
+      expect(exit).not.toBe(0);
+      expect(successor).not.toBe(boot);
+      expect(desktop.owner!.bootId).toBe(successor);
+      await attachesAgain();
+      expect(desktop.owner!.bootId).toBe(successor);
+    }, 60_000);
+
+    it("restarts it although a switch waits for its work", async () => {
+      const boot = await attached("1");
+      desktop.work();
+      process.emit("SIGURG");
+      await vi.waitFor(() => expect(desktop.latest.busy).toBeGreaterThan(0), { timeout: 15_000 });
+      await restart();
+      expect(desktop.owner).toMatchObject({ mode: "service" });
+      expect(desktop.owner!.bootId).not.toBe(boot);
+      desktop.finish();
+      await vi.waitFor(() => expect(desktop.owner?.mode).toBe("sidecar"), { timeout: 20_000 });
+      const own = desktop.owner!.bootId;
+      await sidecar.ensureEngineRunning();
+      await restart();
+      expect(desktop.owner).toMatchObject({ mode: "sidecar" });
+      expect(desktop.owner!.bootId).not.toBe(own);
+      expect(desktop.kinds).toEqual(["engine attach", "engine attach", "serve", "serve"]);
+      expect(host.stop).toHaveBeenCalledOnce();
+    }, 60_000);
+
+    it("leaves a window alone that never used it", async () => {
+      desktop.reset(undefined);
+      await window();
+      await sidecar.spawnEngine(root);
+      await restart();
+      expect(desktop.kinds).toEqual(["serve", "serve"]);
+      expect(host.stop).not.toHaveBeenCalled();
     }, 60_000);
   });
 

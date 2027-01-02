@@ -67,6 +67,9 @@ export function lifetimeStore(data: string, machine = macIdentity) {
   return { read, commit };
 }
 
+/** Set by a window whose engine can outlive it: starting that engine again only attaches to it. */
+export const localLifetime: { restart?: (root: string) => Promise<number> } = {};
+
 type Child = import("node:child_process").ChildProcess;
 type Outcome = "stopped" | "busy" | "failed" | "lost" | "timeout";
 

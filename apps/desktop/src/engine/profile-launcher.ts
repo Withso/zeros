@@ -270,7 +270,8 @@ export async function runProfileCommand(action: string | undefined, options: Lau
   const data = zerosDataDir();
   const owner = inspectProfileOwner(data);
   if (!owner) { console.log("Engine stopped"); return; }
-  if (owner.mode !== "service") throw new Error("Another launcher owns this profile.");
+  if (owner.mode !== "service" || (action === "stop" && options.recoverBoot && owner.bootId !== options.recoverBoot))
+    throw new Error("Another launcher owns this profile.");
   const endpoint = await discoverProfile(options.root, owner.bootId, options.allowUserFile);
   try {
     const client = await connectProfile(endpoint, action);

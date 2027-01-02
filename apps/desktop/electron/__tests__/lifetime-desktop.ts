@@ -6,6 +6,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
 import { build } from "esbuild";
 import { vi } from "vitest";
+import { WebSocket } from "ws";
 import { inspectProfileOwner } from "../../src/engine/profile-owner";
 import { lifetimeStore } from "../local-engine-lifetime";
 
@@ -119,6 +120,41 @@ export class LifetimeDesktop {
   async command(...args: string[]): Promise<number | null> {
     const child = spawn(process.execPath, [this.cli, ...args, "--allow-user-file"], { env: this.env(), stdio: "ignore" });
     return (await once(child, "exit"))[0] as number | null;
+  }
+
+  /** A service that no window started. Resolves to its boot once it answers. */
+  async service(root: string): Promise<string> {
+    spawn(process.execPath, [this.cli, "engine", "start", "--root", root, "--port", this.port, "--port-start", this.port,
+      "--port-span", "10", "--local-lifetime", "--allow-user-file"], { env: this.env(), stdio: "ignore", detached: true }).unref();
+    return vi.waitFor(async () => {
+      const owner = this.owner;
+      if (!owner || await this.command("engine", "status", "--root", root) !== 0) throw new Error("No service answers");
+      return owner.bootId;
+    }, { timeout: 15_000 });
+  }
+
+  /** One request over the connection that the page uses. */
+  async ask(port: number, token: string, op: string, params: object): Promise<Record<string, unknown>> {
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${encodeURIComponent(token)}`);
+    try {
+      return await new Promise((resolve, reject) => {
+        const request = randomUUID();
+        socket.on("error", reject);
+        socket.on("close", () => reject(new Error("The engine closed the connection")));
+        socket.on("message", frame => {
+          const message = JSON.parse(frame.toString());
+          const send = (fields: object) => socket.send(JSON.stringify({ timestamp: Date.now(), source: "browser", ...fields }));
+          if (message.type === "ENGINE_READY") {
+            send({ id: randomUUID(), type: "CONNECTED", capabilities: [], protocolVersion: 3 });
+            send({ id: request, type: "WORKSPACE_REQUEST", op, params });
+          }
+          if (message.requestId === request) {
+            if (message.type === "WORKSPACE_RESPONSE") resolve(message.result);
+            else reject(new Error(JSON.stringify(message)));
+          }
+        });
+      });
+    } finally { socket.terminate(); }
   }
 
   /** Ends whatever this profile still runs. */

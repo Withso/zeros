@@ -3,7 +3,7 @@ import { isLocalAgentNotice, type LocalAgentNotice } from "../shared/notify-user
 import { ENGINE_DEBUG_MESSAGE, FAILED_CHECKS_MESSAGE } from "../shared/failed-checks";
 import { appendLogRecord } from "./log-store";
 import { isMacMessage } from "../shared/mac-access";
-import { lifetimeChannel, lifetimeStore, type LocalLifetime } from "./local-engine-lifetime";
+import { lifetimeChannel, lifetimeStore, localLifetime, type LocalLifetime } from "./local-engine-lifetime";
 import { quitUnderway } from "./quit-confirm";
 import { installedDevProfile } from "../shared/installed-dev-profile";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
@@ -1061,6 +1061,7 @@ export function configureLocalLifetime(refresh: () => void): void {
   const enabled = process.env.LOCAL_ENGINE_LIFETIME_CONTROL === "1";
   if (!enabled && !stored?.independent && !stored?.revoked) return;
   store = choice;
+  localLifetime.restart = restartEngine;
   refreshQuit = refresh;
   if (!enabled) return;
   const request = (next: boolean) => {
@@ -1228,6 +1229,9 @@ export function spawnEngine(projectRoot: string): Promise<number> {
       return open();
     });
   }
+  // The service also serves other projects, and keeps the trusted root it was started with.
+  if (verifiedBoot && state.child && state.port !== null && !pendingSpawn) return Promise.resolve(state.port);
+  if (stored?.independent || stored?.revoked) projectRoot = defaultProjectRoot();
   if (pendingSpawnRoot === projectRoot && pendingSpawn) {
     return pendingSpawn;
   }
@@ -1240,7 +1244,10 @@ export function spawnEngine(projectRoot: string): Promise<number> {
     if (!(error instanceof EngineReplacementCancelledError)) throw error;
     return await switching ?? launch().catch(join);
   };
-  const next = guard ? launch().catch(join) : launch();
+  return trackSpawn(projectRoot, guard ? launch().catch(join) : launch());
+}
+
+function trackSpawn(projectRoot: string, next: Promise<number>): Promise<number> {
   pendingSpawnRoot = projectRoot;
   pendingSpawn = next;
   // Clear the coalesce slot once THIS spawn settles (only if it's still the
@@ -1256,6 +1263,20 @@ export function spawnEngine(projectRoot: string): Promise<number> {
     if (store && !switching && !pendingSpawn) retryLocalLaunch(projectRoot);
   });
   return next;
+}
+
+/** Ends the service that this window verified, never one that followed it, and starts the next one. */
+function restartEngine(root: string): Promise<number> {
+  const boot = verifiedBoot;
+  if (!boot || pendingSpawn) return spawnEngine(root);
+  if (switching || control?.pending)
+    return (switching ?? changeLocalLifetime(switchTarget)).then(port => port ?? restartEngine(root));
+  return trackSpawn(root, enqueueEngineSpawn(async () => {
+    if (state.shuttingDown) throw new Error("Local engine unavailable");
+    // A start that came first may have replaced it already.
+    if (verifiedBoot === boot) await stopProfileOwner(boot);
+    return spawnEngineWithRecovery(root, engineSpawnBarrier);
+  }));
 }
 
 /** Start on the channel base, publish only after an external exact-identity
@@ -1365,11 +1386,11 @@ async function doSpawnEngine(
   console.log(
     `[Zeros] engine spawn prerequisites complete; requesting ${requestedPort}-${requestedPort + portSpan - 1}`,
   );
-  if ((independentEngine || verifiedBoot) && state.child && state.root && state.root !== projectRoot)
-    throw new Error("Stop the independent engine before changing its project root.");
   // The service binds its root into every attachment. Use the same
   // trusted launch root even after a legacy folder selection.
   if (stored?.independent || stored?.revoked) projectRoot = defaultProjectRoot();
+  if ((independentEngine || verifiedBoot) && state.child && state.root && state.root !== projectRoot)
+    throw new Error("Stop the independent engine before changing its project root.");
   let recover: string | undefined;
   if (stored?.revoked) {
     const { inspectProfileOwner } = await import("../src/engine/profile-owner");
@@ -2074,12 +2095,15 @@ export function shutdown(): void {
 
 /** Stops the engine that would otherwise outlive this app, or undefined when it ends with the app. */
 export function profileOwnerStop(): (() => Promise<void>) | undefined {
-  if (!independentEngine) return undefined;
-  return () => new Promise((resolve, reject) => {
+  return independentEngine ? () => stopProfileOwner() : undefined;
+}
+
+function stopProfileOwner(boot?: string): Promise<void> {
+  return new Promise((resolve, reject) => {
     const root = state.root ?? defaultProjectRoot();
     const { cmd, args } = resolveEngineSpawn();
     // The attachment stays open: the engine confirms its last encrypted saves through it.
-    execFile(cmd, [...args, "engine", "stop", "--root", root], { cwd: root, timeout: 30_000, env: stripWorkOSApiKeys({ ...process.env }) },
+    execFile(cmd, [...args, "engine", "stop", "--root", root, ...(boot ? ["--owner-boot", boot] : [])], { cwd: root, timeout: 30_000, env: stripWorkOSApiKeys({ ...process.env }) },
       error => error ? reject(new Error("The engine did not confirm that it stopped.")) : resolve());
   });
 }
