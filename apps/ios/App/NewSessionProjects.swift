@@ -234,8 +234,7 @@ final class NewSessionProjects {
     /// What the menu offers: the projects used last. Before the first one it would only lead to the list, so it has the
     /// list's first ones. Home's workspaces say which were used on another device, so they have to be known for that.
     func offered(in store: WorkspaceStore) -> [CloudProject] {
-        let used = recent(in: store)
-        return used.isEmpty && store.page?.value != nil ? Array(listed.prefix(8)) : used
+        recent(in: store)
     }
 
     func settled() async { await saves.settled() }
