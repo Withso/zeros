@@ -716,7 +716,24 @@ export function readQuestionStamp(
   ) {
     return null;
   }
-  return stamp as unknown as QuestionRecordStamp;
+  return readableStamp(stamp as Record<string, unknown>) as unknown as QuestionRecordStamp;
+}
+
+const isStrings = (value: unknown) => Array.isArray(value) && value.every(isString);
+const isSet = (value: unknown) => value === true;
+/** The record itself, or a copy without the parts that aren't what they should be. */
+function withReadable(record: Record<string, unknown>, parts: Record<string, (value: unknown) => boolean>): Record<string, unknown> {
+  const broken = Object.keys(parts).filter((part) => record[part] !== undefined && !parts[part]!(record[part]));
+  return broken.length === 0 ? record : Object.fromEntries(Object.entries(record).filter(([part]) => !broken.includes(part)));
+}
+/** Of a damaged row, a card still shows what was asked and answered. */
+function readableStamp(stamp: Record<string, unknown>): Record<string, unknown> {
+  const read = withReadable(stamp, { stopped: isSet, timedOut: isSet, asked: isStrings, form: isRecord, answers: (value) => Array.isArray(value) && value.every(isRecord) });
+  const form = read.form && withReadable(read.form as Record<string, unknown>, { server: isString, host: isString, message: isString });
+  const answers = (read.answers as Record<string, unknown>[] | undefined)?.map((answer) =>
+    withReadable(answer, { label: isString, chosen: isStrings, own: isString, none: isSet, hidden: isSet }));
+  const same = form === read.form && (answers ?? []).every((answer, i) => answer === (read.answers as unknown[])[i]);
+  return same ? read : { ...read, ...(form !== undefined && { form }), ...(answers && { answers }) };
 }
 
 const isPlainObject = (x: unknown): x is Record<string, unknown> =>

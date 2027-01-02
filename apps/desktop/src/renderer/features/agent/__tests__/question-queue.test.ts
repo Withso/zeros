@@ -5,6 +5,7 @@
 //   - applyBridgeAgentExit evicts a parked question EVEN for a streaming
 //     (activelyDriven) session — a dead session's card must not linger.
 
+import { normalizeStoredAgentMessage } from "@zeros/protocol/agent-messages";
 import { buildMcpElicitationQuestion, MCP_OPTIONAL_OMIT_ID } from "@zeros/protocol/mcp-elicitation";
 import { beforeEach, describe, expect, it } from "vitest";
 
@@ -291,7 +292,7 @@ describe("buildQuestionStamp", () => {
   });
 
   it("names a form, who asked with it and its fields, whether it was filled in or not", () => {
-    const form = buildMcpElicitationQuestion({ sessionId: "s", questionId: "q", nativeRequestId: "n", serverUrl: "https://mcp.figma.com/mcp", request: {
+    const form = buildMcpElicitationQuestion({ sessionId: "s", questionId: "q", nativeRequestId: "n", toolCallId: "t", serverUrl: "https://mcp.figma.com/mcp", request: {
       serverName: "Figma", message: "Figma needs a file to open", requestedSchema: { type: "object", properties: {
         file: { type: "string", title: "File" }, notify: { type: "boolean", title: "Notify" } }, required: ["file"] } } });
     const asker = { server: "Figma", host: "figma.com", message: "Figma needs a file to open" };
@@ -469,5 +470,31 @@ describe("applyBridgeAgentExit — evicts parked questions", () => {
     expect(s?.executionId ?? null).toBeNull();
     expect(s?.boundary).toBeNull();
     expect(s?.boundaryPorts).toBeNull();
+  });
+});
+
+describe("a damaged record of an answered question", () => {
+  const answer = { prompt: "Database?", value: "Postgres, with TLS" };
+  const stored = (zerosQuestion: object) => normalizeStoredAgentMessage({ id: "q", kind: "tool", createdAt: 1, title: "Question", toolCallId: "ask", status: "completed", rawOutput: { zerosQuestion } }, "q", 1, "tool", "cloud");
+  const read = (stamp: object) => {
+    const message = stored(stamp);
+    return message.kind === "tool" ? readQuestionStamp(message.rawOutput) : message.kind;
+  };
+
+  it.each([{ label: 1 }, { chosen: "Postgres" }, { chosen: [1] }, { own: {} }, { none: "yes" }, { hidden: 1 }])("keeps the question and the answer without %j", broken => {
+    expect(read({ outcome: "answered", summary: "Postgres", answers: [answer, { ...answer, ...broken }] })).toEqual({ outcome: "answered", summary: "Postgres", answers: [answer, answer] });
+  });
+
+  it.each([{ asked: "Database?" }, { asked: [null] }, { form: "Linear" }, { stopped: "yes" }, { timedOut: 1 }])("leaves out %j of a question nobody answered", broken => {
+    expect(read({ outcome: "skipped", ...broken })).toEqual({ outcome: "skipped" });
+  });
+
+  it("leaves out one part of a form and keeps the others", () => {
+    expect(read({ outcome: "declined", asked: ["Team"], form: { server: "Linear", host: "linear.app", message: 7 } })).toEqual({ outcome: "declined", asked: ["Team"], form: { server: "Linear", host: "linear.app" } });
+  });
+
+  it("gives a whole record back as it is", () => {
+    const stamp = { outcome: "answered", summary: "Postgres", form: { server: "Linear" }, answers: [{ ...answer, label: "Team", chosen: ["Postgres"], own: "with TLS" }], later: 1 };
+    expect(readQuestionStamp({ zerosQuestion: stamp })).toBe(stamp);
   });
 });
