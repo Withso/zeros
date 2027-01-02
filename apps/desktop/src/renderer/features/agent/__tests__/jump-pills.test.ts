@@ -17,7 +17,7 @@ describe("jump pills", () => {
 
   it("leaves no trace of the pill in the chat or its turns", () => {
     const chat = read("agent-chat.tsx");
-    expect(chat).not.toMatch(/JumpToPromptPill|activePromptEl|setActivePromptEl/);
+    for (const source of [chat, read("chat-turns.tsx")]) expect(source).not.toMatch(/JumpToPromptPill|activePromptEl|setActivePromptEl/);
     expect(chat).toContain("<JumpToLatestButton");
     expect(read("transcript-turn.tsx")).not.toContain("setActivePromptEl");
   });
