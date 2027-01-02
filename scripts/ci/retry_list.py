@@ -94,8 +94,8 @@ def collect(api, state, now):
     cutoff = now - 14 * DAY
     seen = {key: row for key, row in state.get("items", {}).items() if row["time"] >= cutoff}
     # Artifact pages can overlap or shift during uploads. Re-read a window,
-    # and never advance beyond a run that was still in progress.
-    start = max(cutoff, state.get("through", 0) - DAY)
+    # keeping unfinished runs in scope for up to three days.
+    start = max(now - 3 * DAY, state.get("through", 0) - DAY)
     through = now
     attempts = {}
     for page in pages(api, "actions/artifacts?", "artifacts"):

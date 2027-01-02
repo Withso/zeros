@@ -130,6 +130,18 @@ class RetryList(unittest.TestCase):
             self.assertNotIn(token, body)
         self.assertIn("team", next(line for line in body.splitlines() if "/runs/" in line))
 
+    def test_long_pause_preserves_history_but_only_scans_three_days(self):
+        self.add(1, ["recorded"])
+        self.collect()
+        self.add(2, ["too old to backfill"])
+        self.add(3, ["recent"])
+        self.artifacts[0]["created_at"] = "2027-01-17T08:00:00Z"
+        self.now += 5 * DAY
+        body = self.collect()
+        self.assertIn("recorded", body)
+        self.assertNotIn("too old to backfill", body)
+        self.assertIn("recent", body)
+
     def test_interrupted_read_and_missed_schedule(self):
         self.add(1, ["first"])
         self.collect()

@@ -7,6 +7,8 @@ import ControlPlaneSequencer from "./vitest.sequencer.js";
 export default defineConfig({
   test: {
     ...retryOptions,
+    // A row left by a failed attempt in the shared database can make a retry pass.
+    retry: 0,
     include: ["src/**/*.test.ts"],
     environment: "node",
     // Migrates TEST_DATABASE_URL once and records the baseline that

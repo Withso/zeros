@@ -38,13 +38,20 @@ it("keeps a first failure red outside Actions including CI-only replays", () => 
   expect(result.records).toBe("");
 });
 
-it.each(["vitest.config.ts", "apps/cloud-worker/vitest.config.ts", "apps/control-plane/vitest.config.ts",
+it("annotates control-plane failures without retrying them", () => {
+  const result = run(flaky, true, "apps/control-plane/vitest.config.ts");
+  expect(result.status, result.log).toBe(1);
+  expect(result.log).toContain("::error");
+  expect(result.records).toBe("");
+});
+
+it.each(["vitest.config.ts", "apps/cloud-worker/vitest.config.ts",
   "scripts/release/vitest.config.ts", "scripts/internal-release/native-shared.config.mjs", "scripts/internal-release/native-c.config.mjs"])(
   "reports recovery in %s", (config) => {
     const result = run(flaky, true, config);
     expect(result.status, result.log).toBe(0);
     expect(result.log).toMatch(/::warning::.*recovers.*first/);
-    expect(result.summary).toMatch(/recovers.*first/);
+    expect(result.summary.trim()).toMatch(/^- .*recovers.*first.*$/);
     expect(result.summary).not.toMatch(/@user|\[link\]\(url\)/);
     expect(JSON.parse(result.records)).toEqual({ name: "sample.test.js > recovers", outcome: "passed" });
     expect(failedTests("vitest", result.log)).toEqual([]);
@@ -91,11 +98,11 @@ it.each([
 
 it("uploads retry data even from failing test jobs and keeps the reporter with CLI overrides", async () => {
   const { load } = await import("js-yaml");
-  for (const workflow of ["ci", "preflight", "real-agents", "windows", "windows-terminal", "windows-exchange"]) {
+  for (const workflow of ["ci", "preflight", "agent-runtime-qualification", "real-agents", "windows", "windows-terminal", "windows-exchange"]) {
     const { jobs } = load(readFileSync(path.join(repo, ".github/workflows", workflow + ".yml"), "utf8")) as any;
     for (const { steps = [] } of Object.values<any>(jobs)) {
       const commands = steps.map((step: { run?: string }) => step.run ?? "").join("\n");
-      if (!/vitest run|vitest\.mjs run|pnpm test:git|test:ui-smoke|cloud-worker run test|internal-release\/\$SCRIPT/.test(commands)) continue;
+      if (!/vitest run|vitest\.mjs run|pnpm test:git|test:ui-smoke|cloud-worker run test|node scripts\/smoke-host-bun\.mjs|internal-release\/\$SCRIPT/.test(commands)) continue;
       expect(steps.at(-1)).toMatchObject({ uses: "./.github/actions/upload-test-retries", if: "${{ !cancelled() }}" });
       if (commands.includes("--reporter=")) expect(commands).toMatch(/--reporter=\S*ci\/vitest-retries.mjs/);
     }
@@ -145,5 +152,6 @@ it("does not count an expected failure as a recovery", () => {
   const result = run('it.fails("negative control", () => { throw Error("expected"); });');
   expect(result.status, result.log).toBe(0);
   expect(result.log).not.toContain("::warning::");
+  expect(result.summary).toBe("");
   expect(result.records).toBe("");
 });
