@@ -177,13 +177,15 @@ function useSignedInSince(turnId: string, agent: string, folder: string | null |
   };
 }
 /** The last answer of a chat on another computer. What helps goes through the same queue as its box. */
-function LastThere({ chatId, turnId, prompt, agent, name, ending, active, target }: EndingProps & { target: RemoteWorkspaceTarget }) {
+function LastThere({ chatId, turnId, prompt, events, agent, name, ending, active, target }: EndingProps & { target: RemoteWorkspaceTarget }) {
   const send = useSendThere({ chatId, turnId, target, provider: agent, active }), signIn = useRemoteAgentSignIn(chatId, agent, active);
-  const words = ending.words({ agent, name, worked: true });
+  const worked = useMemo(() => turnProducedWork(events), [events]), words = ending.words({ agent, name, worked });
   const ways: EndingWays = {
     ...(send ? { continue: () => send() } : {}),
-    // Its files are over there already, and can't be sent a second time from here.
-    ...(send && prompt?.text && !prompt.attachments?.length ? { again: () => send(prompt.text) } : {}),
+    // Work that was begun goes on. The same message again would do it twice.
+    ...(send && worked ? { again: () => send() }
+      // Its files are over there already, and can't be sent a second time from here.
+      : send && prompt?.text && !prompt.attachments?.length ? { again: () => send(prompt.text) } : {}),
     ...(signIn ? { "sign-in": signIn } : {}),
   };
   return <EndingView id={turnId} last={Object.keys(ways).length > 0} words={words} ways={ways} />;
