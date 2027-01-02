@@ -226,15 +226,15 @@ export class WorkspaceService {
   }
 
   /** A later repository of several is told only its name now and its stored one, so the names it was told before are kept
-   * here: its origin may still be on one of them. Told none (an older control plane, or its stored name again), it stays
-   * on the last, as the stored name may be another repository's by now. */
+   * here: its origin may still be on one of them. Names sent without its own mean it has its stored name. With none sent
+   * at all (also by an older control plane) it stays on the last, as the stored name may be another repository's by now. */
   private async githubBinding(workspace: WorkerConfig["workspace"]): Promise<{ github: WorkerConfig["workspace"]["github"]; follow: boolean }> {
     const github = workspace.github;
     if (!github || this.scope.several) return { github, follow: true };
-    const told = workspace.repositoryNames?.some(list => list.repositoryId === github.repositoryId);
+    const told = workspace.repositoryNames !== undefined;
     if (told) await this.update(state => ({ ...state, githubNames: [github.repository, ...(state.githubNames ?? []).filter(name => name !== github.repository)] }));
     const [name, ...earlier] = this.state.githubNames ?? [];
-    return name ? { github: { ...github, repository: name, previousRepositories: [...github.previousRepositories, ...earlier] }, follow: told === true } : { github, follow: true };
+    return name ? { github: { ...github, repository: name, previousRepositories: [...github.previousRepositories, ...earlier] }, follow: told } : { github, follow: true };
   }
 
   private async settingsText(file: string): Promise<string | null> {

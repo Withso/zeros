@@ -209,10 +209,32 @@ describe("the Git address of a later repository renamed on GitHub", () => {
     const woken = await start(web("shop", "web"), undefined, f.directory);
     expect((await woken.addresses())[1]).toBe(github("shop"));
   });
+  /** The repository the control plane is asked a token for, by a request under that name; the first one's names none. */
+  const tokenFor = async (f: Awaited<ReturnType<typeof start>>, repository: string) => {
+    const before = f.tokenRequests().length, token = brokerRequest(f.broker(), "token", undefined, repository);
+    await Promise.race([token, vi.waitFor(() => expect(f.tokenRequests()).toHaveLength(before + 1))]);
+    const request = f.tokenRequests().at(-1)!;
+    await f.relay.receive({ t: "reply", id: request.id, token: "synthetic-token", expiresAt: Date.now() + 120_000 });
+    expect(await token).toMatchObject({ token: "synthetic-token" });
+    return request.repository;
+  };
+  it("goes back with a repository renamed back while another has a new name, and its token is given", async () => {
+    const f = await start(WEB_RENAMED), core: Names = [{ repositoryId: "42", names: ["withso/core", "withso/api"] }];
+    expect((await f.addresses())[1]).toBe(github("site"));
+    await f.configure(core, "1");
+    const address = (await f.addresses())[1]!;
+    expect(await tokenFor(f, address.slice("https://github.com/".length, -".git".length))).toBe("withso/web");
+    expect(address).toBe(github("web"));
+    await f.configure(WEB_RENAMED, "2");
+    await f.worker.dispose();
+    expect((await (await start(core, undefined, f.directory)).addresses())[1]).toBe(github("web"));
+  });
   it("is left where it is by a control plane that sends no names", async () => {
     const f = await start(web("site", "web"));
     await f.configure(undefined, "1");
     expect((await f.addresses())[1]).toBe(github("site"));
+    // Not refused: the sign-in the first repository's token carries is the person's, and opens this one too.
+    expect(await tokenFor(f, "withso/site")).toBeUndefined();
   });
   it("is left where a person put it when no names are sent", async () => {
     const f = await start(web("site", "web"));
