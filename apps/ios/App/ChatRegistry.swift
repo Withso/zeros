@@ -46,8 +46,6 @@ final class ChatStore {
     let transcript = Resource<TranscriptPage>()
     /// The screen can lay out saved messages while the other parts of the chat read the same rows.
     private(set) var openingRows: TranscriptSnapshot?
-    /// Only a cache miss needs first-read lines while waiting for history.
-    private(set) var needsHistory = false
     let queue = Resource<CloudChatPromptPages>()
     /// Your messages on their way to this chat.
     let sender: ChatSender
@@ -261,8 +259,7 @@ final class ChatStore {
             }
             try Task.checkCancellation()
             if self.transcript.value == nil {
-                self.needsHistory = base.snapshot?.rows.isEmpty != false
-                if !self.needsHistory {
+                if base.snapshot?.rows.isEmpty == false {
                     self.openingRows = base.snapshot
                     self.transcript.retain(await TranscriptPage.reading(base))
                     self.openingRows = nil
