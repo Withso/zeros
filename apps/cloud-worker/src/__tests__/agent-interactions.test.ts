@@ -277,6 +277,18 @@ it("bounds a blocking input to 15 minutes and interrupts the turn with a durable
   expect(f.relay.frames.filter(frame => frame.t === "idle" && !frame.idle)).toHaveLength(busyReports);
 });
 
+it("says with a permission until when it waits, as with a question", async () => {
+  const f = await fixture(), from = Date.now();
+  const pending = f.driver.opened!.onPermission!({ sessionId: f.executionId, nativeRequestId: "native-command",
+    toolCall: { toolCallId: "command", title: "Run command", kind: "execute" }, options: [{ optionId: "accept", name: "Allow once", kind: "allow_once" }] });
+  await until(() => f.relay.bridge("AGENT_PERMISSION_REQUEST").length).toBe(1);
+  const { request } = f.relay.bridge("AGENT_PERMISSION_REQUEST")[0].frame as Extract<BridgeMessage, { type: "AGENT_PERMISSION_REQUEST" }>;
+  expect(request.expiresAt).toBeGreaterThanOrEqual(from + CLOUD_INPUT_TIMEOUT_MS);
+  expect(request.expiresAt).toBeLessThanOrEqual(Date.now() + CLOUD_INPUT_TIMEOUT_MS);
+  await f.worker.dispose();
+  await pending;
+});
+
 it("interrupts the turn before it lets go of its question when the person stops, and refuses an answer that comes later", async () => {
   const f = await fixture(true, true), order: string[] = [], interrupt = f.driver.interrupt.bind(f.driver);
   f.driver.interrupt = () => { order.push("interrupt"); return interrupt(); };

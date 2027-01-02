@@ -1,6 +1,7 @@
 import { chatApprovalName } from "@zeros/protocol/agent-approvals";
 import { Kbd } from "../../shared/ui/primitives/kbd";
 import { cn } from "../../shared/ui/cn";
+import { AnswerClock, STOPS_AT_EXPIRY } from "./answer-clock";
 import { createCardArming } from "./card-arming";
 import { DOCK_CARD_CLS } from "./composer-shell";
 import { memo, useEffect, useLayoutEffect, useRef, useState, type Ref } from "react";
@@ -33,6 +34,8 @@ interface PermissionCardProps {
   cwd?: string | null;
   /** Why no answer can be given now. */
   disabledReason?: string;
+  /** What happens at `request.expiresAt`: the agent stops. Otherwise it hears a No and goes on. */
+  expiryStops?: boolean;
 }
 
 interface Described {
@@ -228,6 +231,7 @@ export const PermissionCard = memo(function PermissionCard({
   chatId,
   cwd,
   disabledReason,
+  expiryStops = false,
 }: PermissionCardProps) {
   const { title, Icon, label, detail, command, writeAccessPath, diff } = describePermission(
     request,
@@ -384,6 +388,11 @@ export const PermissionCard = memo(function PermissionCard({
     return () => window.removeEventListener("keydown", onKey, true);
   }, [arming]);
 
+  const clock = request.expiresAt === undefined ? null : (
+    <AnswerClock expiresAt={request.expiresAt} verb={expiryStops ? "Stops" : "Denies"}
+      title={expiryStops ? STOPS_AT_EXPIRY : "Denies when it runs out"} />
+  );
+
   if (request.mcpTool) {
     // A tool set to Ask (Cust-MCP-Chat #1): the server's logo, the action,
     // one meta line, the call's arguments, then Deny … Always allow / Allow
@@ -406,6 +415,7 @@ export const PermissionCard = memo(function PermissionCard({
               {`${tool} · ${readOnly ? "read-only" : "can make changes"}${account ? ` · as ${account}` : ""}`}
             </div>
           </div>
+          {clock}
         </div>
         {argumentLines.length > 0 ? (
           <pre
@@ -449,7 +459,10 @@ export const PermissionCard = memo(function PermissionCard({
       data-permission-card=""
       className={cn(DOCK_CARD_CLS, "flex w-full min-w-0 flex-col gap-2.5 px-3.5 py-3")}
     >
-      <div className="text-fg1 text-xs leading-4.5 font-medium">{title}</div>
+      <div className="flex min-w-0 items-start gap-2.5">
+        <div className="text-fg1 min-w-0 flex-1 text-xs leading-4.5 font-medium">{title}</div>
+        {clock}
+      </div>
 
       {contextItems.length > 0 ? (
         <div className="flex min-w-0 flex-wrap gap-1.5">
