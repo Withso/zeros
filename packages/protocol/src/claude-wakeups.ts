@@ -9,15 +9,52 @@ export type ClaudeWakeupSource = "loop_wakeup" | "schedule_wakeup";
 
 /** Claude Code allows 50 jobs at a time. */
 const MAX_STOPPED = 200;
-interface Cron { id: string; prompt: string; loop?: boolean }
+/** As much of a stopped prompt as Claude needs to recognize it. */
+const MAX_NAMED = 500;
+interface Cron { id: string; prompt: string; loop?: boolean; durable?: boolean }
+/** One job of a prompt that came due. Without the job for lines that fit none. */
+interface Part { text: string; crons: Cron[] }
 
 const record = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const wakeupSource = (value: unknown): value is ClaudeWakeupSource => value === "loop_wakeup" || value === "schedule_wakeup";
 
-/** Claude shortens a long prompt in its list, never in the prompt that comes due. */
-function samePrompt(listed: string, due: string): boolean {
-  const cut = /^([\s\S]*)… \[\+\d+ chars\]$/.exec(listed);
-  return cut ? due.trim().startsWith(cut[1]!.trim()) : due.trim() === listed.trim();
+/** Claude writes out such a placeholder only when it comes due. */
+const placeholder = (cron: Cron) => cron.prompt.startsWith("<<");
+
+/** Claude shortens a long prompt in its list and says by how much, never in the prompt that comes due. */
+function listed(cron: Cron) {
+  const cut = /… \[\+(\d+) chars\]$/.exec(cron.prompt), start = cut ? cron.prompt.slice(0, cut.index) : cron.prompt;
+  return { cron, start, length: start.length + Number(cut?.[1] ?? 0) };
+}
+
+/** Jobs that come due together arrive as one prompt, one below the other. Claude
+ * names none of them, and a prompt can have several lines itself: so this is the
+ * split that leaves the fewest lines without a known job. */
+function dueParts(due: string, crons: readonly Cron[]): Part[] {
+  const known = crons.filter(cron => cron.prompt).map(listed), written = crons.filter(placeholder);
+  const at = (from: number) => known.filter(({ start, length }) => due.startsWith(start, from) &&
+    (from + length === due.length || due[from + length] === "\n"));
+  const ends = [...due.matchAll(/\n|$/g)].map(({ index }) => index);
+  // From the last line up: how many lines fit nothing from here on, and where this part ends.
+  const best = new Map([[due.length + 1, { unknown: 0, end: 0, fits: false }]]);
+  for (let line = ends.length - 1; line >= 0; line--) {
+    const from = line ? ends[line - 1]! + 1 : 0, end = ends[line]!;
+    let split = { unknown: best.get(end + 1)!.unknown + 1, end, fits: false };
+    for (const { length } of at(from)) {
+      const { unknown } = best.get(from + length + 1)!;
+      if (unknown < split.unknown) split = { unknown, end: from + length, fits: true };
+    }
+    best.set(from, split);
+  }
+  const parts: Part[] = [];
+  for (let from = 0, open = false; from <= due.length;) {
+    const { end, fits } = best.get(from)!, text = due.slice(from, end);
+    if (!fits && open) parts.at(-1)!.text += `\n${text}`;
+    else parts.push({ text, crons: fits ? at(from).filter(({ length }) => from + length === end).map(({ cron }) => cron) : written });
+    open = !fits;
+    from = end + 1;
+  }
+  return parts;
 }
 
 /** One per chat. It outlives a Claude process, as the repeating prompts do. */
@@ -74,15 +111,16 @@ export class ClaudeWakeups {
       for (const [id, cron] of this.crons) if (cron.loop) this.crons.delete(id);
       return;
     }
-    const { id } = record(response), { prompt } = record(input);
+    const { id, durable } = record(response), { prompt } = record(input);
     if (typeof id !== "string" || !id || typeof prompt !== "string") return;
     this.since?.add(id);
-    this.crons.set(id, { id, prompt });
+    this.crons.set(id, { id, prompt, durable: durable === true });
   }
 
   /** Claude's own list after a turn. Returns what of it still runs. */
   list<T extends { id: string; prompt?: string }>(crons: readonly T[]): T[] {
-    this.crons = new Map();
+    // A job that Claude keeps in the folder isn't in its list.
+    this.crons = new Map([...this.crons].filter(([, cron]) => cron.durable));
     return crons.filter(cron => {
       const loop = (cron as { loop?: unknown }).loop === true;
       this.crons.set(cron.id, { id: cron.id, prompt: cron.prompt ?? "", loop });
@@ -110,17 +148,27 @@ export class ClaudeWakeups {
   }
 
   refuses(source: ClaudeWakeupSource, prompt: string): boolean {
-    const refused = source === "loop_wakeup" ? this.loopStopped : this.scheduleStopped(prompt);
+    const refused = source === "loop_wakeup" ? this.loopStopped : this.parts(prompt).every(({ stopped }) => stopped);
     if (this.due) this.due.refused = refused;
     return refused;
   }
 
-  private scheduleStopped(prompt: string): boolean {
-    const crons = [...this.crons.values()].filter(cron => !cron.loop);
-    const named = crons.filter(cron => samePrompt(cron.prompt, prompt));
-    // Claude writes out such a placeholder only when it comes due.
-    const due = named.length ? named : crons.filter(cron => cron.prompt.startsWith("<<"));
-    return due.length ? due.every(cron => this.stopped.has(cron.id)) : this.since?.size === 0;
+  /** For Claude, with a prompt in which only a part was stopped: it comes in one piece. */
+  leaves(source: ClaudeWakeupSource, prompt: string): string | undefined {
+    const stopped = source === "loop_wakeup" ? [] : this.parts(prompt).filter(part => part.stopped);
+    if (!stopped.length) return undefined;
+    return "Several scheduled prompts came due together, and the person had stopped some of them. Don't do what the stopped ones ask, and do the rest as usual. Stopped:\n" +
+      stopped.map(({ text }) => `<stopped>${text.length > MAX_NAMED ? `${text.slice(0, MAX_NAMED)}…` : text}</stopped>`).join("\n");
+  }
+
+  /** Whether all of it is planned work, for a prompt that comes while the chat closes. */
+  knows(prompt: string): boolean {
+    return dueParts(prompt, [...this.crons.values()]).every(({ crons }) => crons.some(cron => !placeholder(cron)));
+  }
+
+  private parts(prompt: string): (Part & { stopped: boolean })[] {
+    return dueParts(prompt, [...this.crons.values()].filter(cron => !cron.loop)).map(part => ({ ...part,
+      stopped: part.crons.length ? part.crons.every(cron => this.stopped.has(cron.id)) : this.since?.size === 0 }));
   }
 
   /** For Claude, with the next message: it still sees in its list what was stopped. */

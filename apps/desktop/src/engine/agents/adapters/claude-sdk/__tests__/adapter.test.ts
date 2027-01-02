@@ -9019,6 +9019,32 @@ describe("Claude wake-ups after Stop", () => {
     } finally { await t.adapter.dispose(); }
   });
 
+  it("tells Claude which part of a joined prompt was stopped, and refuses it when all of it was", async () => {
+    const t = chat();
+    try {
+      const { session: { sessionId } } = await t.adapter.newSession({ cwd: "/tmp" });
+      const [a, b] = ["check A", "check B"].map(prompt => ({ ...planned["a one-time job"], cron: { ...planned["a one-time job"].cron, id: prompt, prompt } }) as unknown as Plan);
+      const both = { ...a, cron: { ...a!.cron, prompt: "check A\ncheck B" } } as unknown as Plan;
+      await t.say(sessionId, "watch both", async () => { await t.plan(a!); await t.plan(b!); await t.list(a!, b!); });
+      await t.adapter.stopBackgroundTask({ sessionId, taskId: "scheduled-wakeup:check A" });
+      const before = t.emitted.length, told = await t.due(both) as { hookSpecificOutput: { additionalContext: string } };
+      expect(told.hookSpecificOutput.additionalContext).toContain("<stopped>check A</stopped>");
+      expect(told.hookSpecificOutput.additionalContext).not.toContain("check B");
+      expect(t.said(before)).toContain("wakeup_notice");
+      await t.adapter.cancel({ sessionId });
+      expect(await t.due(both)).toEqual(blocked);
+    } finally { await t.adapter.dispose(); }
+  });
+
+  it.each(Object.entries(planned))("doesn't start Claude for %s while the chat closes", async (_, plan) => {
+    const t = chat();
+    const { session: { sessionId } } = await t.adapter.newSession({ cwd: "/tmp" });
+    await t.say(sessionId, "watch the build", async () => { await t.plan(plan); await t.list(plan); });
+    await t.adapter.dispose();
+    expect(await t.due(plan)).toEqual(blocked);
+    expect(await t.due({ ...plan, cron: { ...plan.cron, prompt: "a message" } } as unknown as Plan)).toEqual({});
+  });
+
   it("keeps a repeating job stopped after Zeros was closed and the conversation resumes", async () => {
     const plan = planned["a repeating job"], first = chat(), second = chat();
     try {

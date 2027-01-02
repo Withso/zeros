@@ -4960,15 +4960,13 @@ export class ClaudeSdkAdapter implements AgentAdapter {
             hooks: [
               async (input) => {
                 if (input.hook_event_name !== "UserPromptSubmit" || input.agent_id) return {};
-                const source = await state.wakeups.source(input.source);
-                if (!ownsQuery()) return {};
-                if (!source) {
-                  const note = state.wakeups.note();
-                  return note ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: note } } : {};
-                }
-                if (state.wakeups.refuses(source, input.prompt ?? "")) {
-                  return { decision: "block", reason: "Stopped", hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } };
-                }
+                const source = await state.wakeups.source(input.source), prompt = input.prompt ?? "";
+                const refused = { decision: "block" as const, reason: "Stopped", hookSpecificOutput: { hookEventName: "UserPromptSubmit" as const, suppressOriginalPrompt: true } };
+                const tell = (note: string | undefined) => note ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit" as const, additionalContext: note } } : {};
+                // Claude still answers for two seconds while its chat closes, and its frames aren't read any more.
+                if (!ownsQuery()) return source || state.wakeups.knows(prompt) ? refused : {};
+                if (!source) return tell(state.wakeups.note());
+                if (state.wakeups.refuses(source, prompt)) return refused;
                 if (ownsActivity()) {
                   state.translator.resumeActivity();
                   state.translator.announceWakeup({
@@ -4980,7 +4978,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
                   state.providerRunActive = true;
                   this.markSessionBusy(state);
                 }
-                return {};
+                return tell(state.wakeups.leaves(source, prompt));
               },
             ],
           },
