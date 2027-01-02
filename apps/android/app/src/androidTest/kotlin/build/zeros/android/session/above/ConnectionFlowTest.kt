@@ -12,6 +12,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleRefusal
+import build.zeros.android.cloud.text
 import build.zeros.core.WorkspaceState
 import build.zeros.core.live.LiveState
 import kotlinx.serialization.json.JsonPrimitive
@@ -85,6 +86,50 @@ class ConnectionFlowTest : AboveFlow() {
         compose.onNodeWithText(UPDATE).assertDoesNotExist()
         compose.mainClock.advanceTimeBy(5_000)
         compose.onNodeWithText(UPDATE).assertDoesNotExist()
+    }
+
+    @Test
+    fun rightsThatChangeWhileItConnectsDoNotEndTheLiveSession() {
+        val connect = app.cloud.routes.getValue(CONNECT)
+        var refusals = 2
+        app.cloud.routes[CONNECT] = { call ->
+            if (refusals-- > 0) throw SampleRefusal(409, "actor_changed")
+            connect(call)
+        }
+        open()
+        compose.mainClock.advanceTimeBy(5_000)
+        play("question")
+        press("Agent puzzle")
+        press("Send answer")
+        waitUntilGone(hasText("Send answer"))
+        waitFor(hasText("Agent puzzle"))
+        assertEquals(1, app.cloud.frames.count { it.text("type") == "AGENT_QUESTION_RESPONSE" })
+    }
+
+    @Test
+    fun aMessageToAWorkspaceThatIsGoneSaysSo() {
+        // Nothing was read yet, so the message waits for the count of Stops.
+        app.cloud.routes[PROMPTS] = { throw IOException() }
+        open()
+        app.cloud.routes[PROMPTS] = { throw SampleRefusal(404, "not_found") }
+        send("Run the parity tests again")
+        app.closeKeyboard()
+        waitFor(hasText("You have no access"))
+        compose.onNodeWithText("Try again").assertDoesNotExist()
+        save("no-access")
+        assertEquals(0, prompts.size)
+    }
+
+    @Test
+    fun aMessageWhileOnHoldSaysWhoCanHelp() {
+        app.cloud.routes[POST] = { throw SampleRefusal(403, "organization_member_on_hold") }
+        open()
+        send("Run the parity tests again")
+        app.closeKeyboard()
+        waitFor(hasText("You’re on hold in Zeros. Ask an owner to free a seat."))
+        compose.onNodeWithText("You have no access").assertDoesNotExist()
+        save("on-hold")
+        app.cloud.routes -= POST
     }
 
     @Test
@@ -268,6 +313,8 @@ class ConnectionFlowTest : AboveFlow() {
     }
 
     private companion object {
+        const val CONNECT = "POST /v1/cloud-v2/workspaces/{id}/connect"
+        const val PROMPTS = "GET /v1/cloud-v2/workspaces/{id}/prompts"
         const val POST = "POST /v1/cloud-v2/workspaces/{id}/prompts"
         const val UPDATE = "Zeros is being updated"
     }

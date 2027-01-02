@@ -89,6 +89,7 @@ public data class QueueNames(
     val creator: String? = null,
     /** Why the workspace didn't start. */
     val startFailure: String? = null,
+    val organization: String = "",
 )
 
 /** The words of the notice after [QueueActions.delete]. */
@@ -368,7 +369,7 @@ private val SendProblem.help: QueueHelp?
 
             // Somebody else has to do something first, or nobody can.
             SendProblem.CreatorNotSetUp, SendProblem.CreatorMissing, SendProblem.SessionDeleted,
-            SendProblem.Archived, SendProblem.NoAccess,
+            SendProblem.Archived, SendProblem.NoAccess, SendProblem.OnHold,
             -> null
         }
 
@@ -410,7 +411,7 @@ internal fun QueueActions.choices(
     // The person hears elsewhere that the agent is connected by now.
     val waitsForSomeone =
         problem == SendProblem.AgentNotSetUp || problem == SendProblem.CreatorNotSetUp ||
-            problem == SendProblem.CreatorMissing
+            problem == SendProblem.CreatorMissing || problem == SendProblem.OnHold
     val retryNote = issue.takeIf { recovery == null }
     // The answer to a plan is no text to be changed, and a chat that is gone takes nothing more.
     val canEdit =
@@ -585,6 +586,10 @@ private fun WaitReason.Problem.words(
 
         SendProblem.NoAccess -> {
             stringResource(R.string.above_queue_no_access)
+        }
+
+        SendProblem.OnHold -> {
+            stringResource(R.string.above_queue_hold, names.organization)
         }
 
         SendProblem.HistoryChanged -> {

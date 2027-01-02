@@ -176,6 +176,7 @@ internal class DeskPhone(
             OrganizationHome(
                 account = account,
                 organizationId = ORGANIZATION,
+                name = "Zeros",
                 slug = null,
                 client = client,
                 streams = machine.streams,
