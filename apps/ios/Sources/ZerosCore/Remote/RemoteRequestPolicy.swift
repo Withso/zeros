@@ -1,7 +1,6 @@
 import Foundation
 
 enum RemoteError: Error { case invalid, stale, unavailable, refused, tooLong, directoryExpired }
-enum RemoteHostKind: Sendable { case linux, windows, mac }
 
 struct RemoteScope: Equatable, Sendable {
     let hostID: String
@@ -25,7 +24,6 @@ struct RemoteScope: Equatable, Sendable {
 }
 
 struct RemoteCapabilities: Sendable {
-    let kind: RemoteHostKind
     let authority: Bool
     let questions: Bool
     let questionNotes: Bool
@@ -34,12 +32,11 @@ struct RemoteCapabilities: Sendable {
     var usesStoredHistory: Bool { offers("chats.history") && offers("chats.historyChanges") }
     private let revisions: [String: Int]
 
-    init(kind: RemoteHostKind, catalog: CloudJSONValue, accepted: Set<String> = []) throws {
+    init(catalog: CloudJSONValue, accepted: Set<String> = []) throws {
         authority = accepted.contains("authority")
         questions = accepted.contains("questions")
         questionNotes = questions && accepted.contains("question-notes")
         permissionOptions = accepted.contains("permission-options")
-        self.kind = kind
         let rows = try catalog.fields("operations").list("operations", max: 256)
         var seen = Set<String>(), none = Set<String>(), available = [String: Int]()
         for row in rows {

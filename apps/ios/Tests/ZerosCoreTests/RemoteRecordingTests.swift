@@ -40,7 +40,7 @@ private struct Recording {
             guard let values = round.gets.first?["result"]?["result"]?["accepted"]?.array else { throw RemoteError.invalid }
             return values
         }
-        capabilities = try RemoteCapabilities(kind: kind, catalog: catalog, accepted: Set(accepted.compactMap(\.string)))
+        capabilities = try RemoteCapabilities(catalog: catalog, accepted: Set(accepted.compactMap(\.string)))
     }
 }
 
@@ -426,7 +426,7 @@ extension RemoteRecordingTests {
     @Test func authorityIsRequiredForQueueAndMessagePushes() async throws {
         let recording = try Recording(.mac)
         let catalog = try #require(recording.examples.first { $0.call == "session.operations" }?.result)
-        let source = try RemoteRequestPolicy(scope: recording.scope, capabilities: .init(kind: .mac, catalog: catalog,
+        let source = try RemoteRequestPolicy(scope: recording.scope, capabilities: .init(catalog: catalog,
             accepted: ["operation-catalog"]), current: { true }, identity: recording.identity) { _ in
             Issue.record("Unexpected call")
             throw RemoteError.invalid

@@ -20,7 +20,7 @@ struct RemoteIsolationTests {
         let compatible = files[expected] != nil && Set(files.keys).isSubset(of: [expected, expected + "-wal", expected + "-shm"])
         #expect(compatible)
         let source = try RemoteRequestPolicy(scope: HistoryFixture.scope(),
-            capabilities: .init(kind: .mac, catalog: HistoryFixture.catalog(["chats.history"])), current: { false }) { _ in
+            capabilities: .init(catalog: HistoryFixture.catalog(["chats.history"])), current: { false }) { _ in
             Issue.record("Unexpected request")
             throw RemoteError.invalid
         }

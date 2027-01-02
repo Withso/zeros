@@ -2,6 +2,9 @@ import Foundation
 import Testing
 @testable import ZerosCore
 
+/// Only recordings differ by computer. The app reads what each one offers and never asks which it is.
+enum RemoteHostKind: Sendable { case linux, windows, mac }
+
 enum HistoryFixture {
     static let host = "00000000-0000-4000-8000-000000000001"
     static let workspace = "00000000-0000-4000-8000-000000000002"
@@ -71,7 +74,7 @@ struct RemoteHistoryTests {
     }
 
     private func source(_ kind: RemoteHostKind, _ pages: Pages, gate: Gate? = nil) throws -> RemoteRequestPolicy {
-        try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(kind: kind, catalog: F.catalog(names(kind)), accepted: ["operation-catalog", "authority"]), current: { true }) { call in
+        try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(catalog: F.catalog(names(kind)), accepted: ["operation-catalog", "authority"]), current: { true }) { call in
             let reply = try await pages.take(call)
             if call.params["beforeMsgId"] != nil { await gate?.wait() }
             return reply
@@ -198,7 +201,7 @@ struct RemoteHistoryTests {
         let pages = try Pages(["start", "start"].map(F.read))
         let gate = Gate()
         let clock = TestTime()
-        let policy = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(kind: .linux, catalog: F.catalog(names(.linux)), accepted: ["operation-catalog", "authority"]),
+        let policy = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(catalog: F.catalog(names(.linux)), accepted: ["operation-catalog", "authority"]),
                                              current: { clock.now == .zero }) { call in
             let reply = try await pages.take(call)
             if await pages.calls.count == 2 { await gate.wait() }
@@ -284,7 +287,7 @@ extension RemoteHistoryTests {
     @Test func pagingWhileLiveChangesAreInFlightRetainsBoth() async throws {
         let pages = try Pages(["page", "running", "older", "changed"].map(F.read))
         let gate = Gate()
-        let policy = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(kind: .mac, catalog: F.catalog(names(.mac)), accepted: ["operation-catalog", "authority"]),
+        let policy = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(catalog: F.catalog(names(.mac)), accepted: ["operation-catalog", "authority"]),
                                              current: { true }) { call in
             let answer = try await pages.take(call)
             if call.params["since"] == F.cursor("a") { await gate.wait() }
@@ -310,7 +313,7 @@ extension RemoteHistoryTests {
 extension RemoteHistoryTests {
     private func suspended(_ kind: RemoteHostKind, _ pages: Pages, call number: Int, gate: Gate,
                            clock: TestTime = TestTime()) throws -> RemoteHistory {
-        let policy = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(kind: kind, catalog: F.catalog(names(kind)), accepted: ["operation-catalog", "authority"]),
+        let policy = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(catalog: F.catalog(names(kind)), accepted: ["operation-catalog", "authority"]),
                                              current: { true }) { call in
             let reply = try await pages.take(call)
             if await pages.calls.count == number { await gate.wait() }
@@ -534,18 +537,15 @@ extension RemoteHistoryTests {
 }
 
 extension RemoteHistoryTests {
-    @Test func historyFollowsOffersAcrossSoftwareKinds() async throws {
-        for kind in [RemoteHostKind.linux, .windows, .mac] {
-            for stored in [false, true] {
-                let catalog = F.catalog(stored ? ["chats.history", "chats.historyChanges"] : ["messages.window"])
-                let pages = Pages([stored ? page([row(1, "stored")], cursor: "a") : window(["window"])])
-                let source = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(kind: kind, catalog: catalog,
-                    accepted: ["operation-catalog", "authority"]), current: { true }) { try await pages.take($0) }
-                let snapshot = try await RemoteHistory(source).newest()
-                #expect(fields(snapshot, 0)["text"] == (stored ? "stored" : "window"))
-                #expect(await pages.calls.count == 1)
-            }
-        }
+    @Test(arguments: [false, true])
+    func historyFollowsWhatTheComputerOffers(stored: Bool) async throws {
+        let catalog = F.catalog(stored ? ["chats.history", "chats.historyChanges"] : ["messages.window"])
+        let pages = Pages([stored ? page([row(1, "stored")], cursor: "a") : window(["window"])])
+        let source = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(catalog: catalog,
+            accepted: ["operation-catalog", "authority"]), current: { true }) { try await pages.take($0) }
+        let snapshot = try await RemoteHistory(source).newest()
+        #expect(fields(snapshot, 0)["text"] == (stored ? "stored" : "window"))
+        #expect(await pages.calls.count == 1)
     }
 }
 

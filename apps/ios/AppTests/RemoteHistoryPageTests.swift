@@ -7,7 +7,7 @@ struct RemoteHistoryPageTests {
     @Test func storedHistoryUsesTheSessionPageMaker() async throws {
         let scope = try RemoteScope(hostID: "00000000-0000-4000-8000-000000000001", workspaceID: "00000000-0000-4000-8000-000000000002",
                                     chatID: "00000000-0000-4000-8000-000000000003", generation: 1)
-        let capabilities = try RemoteCapabilities(kind: .mac, catalog: ["operations": [
+        let capabilities = try RemoteCapabilities(catalog: ["operations": [
             ["operation": "chats.history", "revision": 1, "state": "available"],
             ["operation": "chats.historyChanges", "revision": 1, "state": "available"]
         ]], accepted: ["operation-catalog"])
@@ -54,14 +54,14 @@ extension RemoteHistoryPageTests {
 }
 
 extension RemoteHistoryPageTests {
-    private func page(_ kind: RemoteHostKind, _ make: @Sendable (String) -> CloudJSONValue) async throws -> SessionPage {
+    private func page(stored: Bool, _ make: @Sendable (String) -> CloudJSONValue) async throws -> SessionPage {
         let scope = try RemoteScope(hostID: "00000000-0000-4000-8000-000000000001", workspaceID: "00000000-0000-4000-8000-000000000002",
                                     chatID: "00000000-0000-4000-8000-000000000003", generation: 1)
-        let names = kind == .mac ? ["chats.history", "chats.historyChanges"] : ["messages.window"]
+        let names = stored ? ["chats.history", "chats.historyChanges"] : ["messages.window"]
         let catalog: CloudJSONValue = ["operations": .array(names.map {
             ["operation": .string($0), "revision": 1, "state": "available"]
         })]
-        let capabilities = try RemoteCapabilities(kind: kind, catalog: catalog, accepted: ["operation-catalog"])
+        let capabilities = try RemoteCapabilities(catalog: catalog, accepted: ["operation-catalog"])
         let reply = make(scope.chatID)
         let policy = RemoteRequestPolicy(scope: scope, capabilities: capabilities, current: { true }) { RemoteReply($0, result: reply) }
         let snapshot = try await RemoteHistory(policy).newest()
@@ -69,7 +69,7 @@ extension RemoteHistoryPageTests {
     }
 
     @Test func omittedSearchDetailsAreNotAnEmptySearch() async throws {
-        let page = try await page(.mac) { chat in
+        let page = try await page(stored: true) { chat in
             ["chatId": .string(chat), "cursor": .string(String(repeating: "a", count: 32)), "hasOlder": false, "rows": [
                 ["msgId": "start", "ord": 1, "createdAt": 1, "message": ["kind": "text", "role": "user", "text": "go"]],
                 ["msgId": "missing", "ord": 2, "createdAt": 2, "message": ["kind": "tool", "toolCallId": "a",
@@ -90,13 +90,13 @@ extension RemoteHistoryPageTests {
     }
 
     @Test func unavailableRowsReachTheSessionFeed() async throws {
-        let stored = try await page(.mac) { chat in
+        let stored = try await page(stored: true) { chat in
             ["chatId": .string(chat), "cursor": .string(String(repeating: "a", count: 32)), "hasOlder": false, "rows": [
                 ["msgId": "start", "ord": 1, "createdAt": 1, "message": ["kind": "omitted", "userTurn": true]],
                 ["msgId": "step", "ord": 2, "createdAt": 2, "message": ["kind": "omitted", "turnId": "start"]]
             ]]
         }
-        let window = try await page(.linux) { chat in
+        let window = try await page(stored: false) { chat in
             ["chatId": .string(chat), "hasOlder": false, "entries": [
                 ["turnId": .string(chat), "seq": 1, "recordedAt": 1, "kind": "user", "text": "go"],
                 ["turnId": .string(chat), "seq": 2, "recordedAt": 2, "kind": "gap", "missing": 2]
@@ -112,7 +112,7 @@ extension RemoteHistoryPageTests {
 
 extension RemoteHistoryPageTests {
     @Test func completedSearchUpdatesRetainContentAvailability() async throws {
-        let page = try await page(.windows) { chat in
+        let page = try await page(stored: false) { chat in
             ["chatId": .string(chat), "hasOlder": false, "entries": [
                 ["turnId": .string(chat), "seq": 1, "recordedAt": 1, "kind": "user", "text": "go"],
                 ["turnId": .string(chat), "seq": 2, "recordedAt": 2, "kind": "update", "update":
@@ -144,7 +144,7 @@ extension RemoteHistoryPageTests {
     }
 
     @Test func missingEditBaseIsNotAnEmptyFile() async throws {
-        let page = try await page(.mac) { chat in
+        let page = try await page(stored: true) { chat in
             ["chatId": .string(chat), "cursor": .string(String(repeating: "a", count: 32)), "hasOlder": false, "rows": [
                 ["msgId": "start", "ord": 1, "createdAt": 1, "message": ["kind": "text", "role": "user", "text": "go"]],
                 ["msgId": "base", "ord": 2, "createdAt": 2, "message": ["kind": "tool", "toolCallId": "a",
