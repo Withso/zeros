@@ -11,7 +11,7 @@ struct RelayPin: RelayPrivate {
 
 final class RelayAdmission: RelayPrivate {
     enum Result: RelayPrivate {
-        case admitted(RelayStream, RelayWelcome, boot: String, transcript: Data)
+        case admitted(RelayConnection, RelayWelcome, boot: String, transcript: Data)
         case refreshed(RelayWelcome)
         case ended(String)
     }
@@ -64,6 +64,17 @@ final class RelayAdmission: RelayPrivate {
         try check()
     }
 
+    private func sign(_ message: Data, until deadline: Int64 = .max) async throws -> Data {
+        try requireRelay(await signer.current())
+        try check()
+        try requireRelay(clock.wall() < deadline)
+        let signature = try await signer.sign(message)
+        try requireRelay(await signer.current())
+        try check()
+        try requireRelay(clock.wall() < deadline)
+        return signature
+    }
+
     private func send(_ object: [String: Any], next: Phase) throws -> Data {
         try check()
         guard let stream else { throw RelayError.invalid }
@@ -91,7 +102,7 @@ final class RelayAdmission: RelayPrivate {
             let session = try noise.finish(id.readHandshake(response))
             stream = RelayStream(id: id, session: session, budget: budget)
             binding = session.binding
-            let proof = try await signer.sign(Self.accessProof(binding))
+            let proof = try await sign(Self.accessProof(binding))
             return try send(["type": "introduce", "protocol": "zeros.remote", "versions": [4], "mode": "admit",
                              "nonce": nonce, "controllerKey": signer.publicKey.relayEncoded, "proof": proof.relayEncoded],
                             next: .challenge)
@@ -119,8 +130,7 @@ final class RelayAdmission: RelayPrivate {
                                  binding.relayEncoded, cert.context.room.relayEncoded, cert.context.environment.rawValue,
                                  cert.context.generation]
             transcript = try relayJSON(fields)
-            let signature = try await signer.sign(relaySigned("controller-hello", NSNull(), transcript: transcript))
-            try requireRelay(clock.wall() < expires)
+            let signature = try await sign(relaySigned("controller-hello", NSNull(), transcript: transcript), until: expires)
             return try send(["type": "hello", "controllerKey": signer.publicKey.relayEncoded,
                              "controllerId": pin.controller, "signature": signature.relayEncoded], next: .welcome)
         } catch { throw fail() }
@@ -135,14 +145,11 @@ final class RelayAdmission: RelayPrivate {
             guard let stream else { throw RelayError.invalid }
             let host = pin.certificate.hostKey
             if try body.text("type") == "access-ended" {
-                try body.check(["type", "reason"])
-                let reason = try body.text("reason")
-                try requireRelay(["revoked", "expired", "grant-changed"].contains(reason))
-                try envelope.verify("host-access-ended", host: host, body: body.fields, transcript: transcript)
+                let reason = try RelayAccessEnd.verify(envelope, host: host, transcript: transcript)
                 try requireRelay(await signer.current())
                 try check()
                 stream.abort()
-                return .ended(reason)
+                return .ended(reason.rawValue)
             }
             let welcome = try RelayWelcome(body, controller: pin.controller,
                                            room: pin.certificate.context.room, now: clock.wall())
@@ -156,7 +163,9 @@ final class RelayAdmission: RelayPrivate {
             }
             try stream.admit()
             self.stream = nil
-            return .admitted(stream, welcome, boot: boot, transcript: transcript)
+            let connection = RelayConnection(stream: stream, signer: signer, host: host, transcript: transcript,
+                                             grant: welcome.grant, clock: clock)
+            return .admitted(connection, welcome, boot: boot, transcript: transcript)
         } catch { throw fail() }
     }
 }

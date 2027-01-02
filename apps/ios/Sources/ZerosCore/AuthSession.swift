@@ -278,6 +278,7 @@ public actor AuthSession {
         defer { sendOwedSignOutsLater() }
         transitioning = true
         defer { transitioning = false }
+        if keys != nil { try retryDeviceRemoval(saved) }
         for owner in saved.cleanup {
             try await cache.purge(owner)
         }
@@ -871,7 +872,8 @@ public actor AuthSession {
         }
         backoff?.cancel()
         if let flight { _ = try? await flight.value }
-        if var unbound = try vault.read()?.unbound {
+        let stored = try vault.read()
+        if var unbound = stored?.unbound {
             var result: RevokeResult = .needsFreshBearer
             if let unboundAccess { result = await revoke(unboundAccess, scope: scope) }
             if result == .needsFreshBearer {
@@ -900,7 +902,14 @@ public actor AuthSession {
         }
         // A refresh on its way can find the session already ended. Nothing is left to send the sign-out with then, so
         // only this device's holds: one of every session wasn't heard.
-        guard var bound = try active() else { return scope == .current ? .revoked : .refused }
+        guard var bound = try active() else {
+            if keys != nil, let stored, !stored.cleanup.isEmpty {
+                try retryDeviceRemoval(stored)
+                for owner in stored.cleanup { try await cache.purge(owner) }
+                try changeVault { $0.cleanup.subtract(stored.cleanup) }
+            }
+            return scope == .current ? .revoked : .refused
+        }
         var result: RevokeResult = .needsFreshBearer
         if let current, !needsRefresh, current.expiry.timeIntervalSince(now()) > 60 {
             result = await revoke(current.value, scope: scope)
@@ -948,6 +957,13 @@ public actor AuthSession {
         }
     }
 
+    private func retryDeviceRemoval(_ record: AuthRecord) throws {
+        if record.active == nil, !record.cleanup.isEmpty {
+            do { try keys?.remove() }
+            catch { throw AuthFailure.storage }
+        }
+    }
+
     private func forget(_ bound: BoundRefresh, pending: AuthScope?) async throws {
         let previousTransition = transitioning
         transitioning = true
@@ -979,7 +995,7 @@ public actor AuthSession {
         }
         await signedOut()
         try await cache.purge(bound.account)
-        try changeVault { $0.cleanup.remove(bound.account) }
         guard removed else { throw AuthFailure.storage }
+        try changeVault { $0.cleanup.remove(bound.account) }
     }
 }

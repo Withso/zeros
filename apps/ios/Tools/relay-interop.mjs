@@ -76,7 +76,7 @@ async function run(mode) {
   const context = { environment: "dev", roomId, relayKeyGeneration: 7 };
   const { message, session } = acceptRelay(context, keys.secretKey, readHandshake(id, await read()));
   send(handshakeRecord(id, message));
-  if (mode === "lateNoise") return;
+  if (["lateNoise", "stale", "lostIntro"].includes(mode)) return;
   const stream = new RelayStream(id, session, "host", new ReassemblyBudget());
   const receive = async () => JSON.parse(Buffer.from(stream.receive(await read())).subarray(4));
   function control(value) {
@@ -92,7 +92,7 @@ async function run(mode) {
   if (mode === "expired") challenge.expiresAt = now;
   if (mode === "downgrade") challenge.version = 3;
   control(challenge);
-  if (["wrongPin", "expired", "lateChallenge", "downgrade"].includes(mode)) return;
+  if (["wrongPin", "expired", "lateChallenge", "downgrade", "staleHello", "lostHello"].includes(mode)) return;
   const hello = await receive();
   if (mode === "lateHello") {
     rejects(() => admission.verify(hello, now + 30000));
@@ -103,16 +103,39 @@ async function run(mode) {
   rejects(() => admission.verify(hello, now));
   const grant = { grantEpoch: 8, repositories: { "a/b": ["edit"], "Z": ["read"], "12": ["terminal"], "2": ["read"] } };
   if (mode === "badGrant") grant.expiresAt = now + 1;
-  const reentry = { ...passes.issue("reentry", now) };
+  const until = mode.startsWith("grant") ? now + 1000 : undefined;
+  if (until) grant.expiresAt = until;
+  const reentry = { ...passes.issue("reentry", now, until) };
   if (mode === "wrongRoom") reentry.roomId = toBase64(randomBytes(16));
   if (mode === "wrongEpoch") reentry.epoch++;
   const body = mode === "ended" ? { type: "access-ended", reason: "revoked" } :
-    { type: "welcome", grant, controllerId: uid(4), session: passes.issue("session", now), reentry };
+    { type: "welcome", grant, controllerId: uid(4), session: passes.issue("session", now, until), reentry };
   control(signReply(mode === "badSignature" ? signer() : host, verified.transcript, body));
-  if (!mode.endsWith("Host") && !mode.endsWith("Device") && mode !== "exchange") return;
+  if (["badSignature", "badGrant", "staleWelcome", "lateReply", "wrongRoom", "wrongEpoch", "refresh", "ended"].includes(mode)) return;
   check((await read()).equals(Buffer.from(verified.transcript)));
   stream.admit();
-  const tiny = frame(Buffer.of(7));
+  const tiny = frame(json({ type: "result", id: "a" }));
+  if (["staleQueue", "staleSend", "grantSend"].includes(mode)) return;
+  if (mode === "staleRead" || mode === "grantRead") {
+    stream.queue("control", tiny);
+    send(stream.next());
+    return;
+  }
+  if (mode === "staleBulk" || mode.startsWith("endAfter")) {
+    stream.queue("bulk", tiny);
+    send(stream.next());
+    if (mode === "staleBulk") return;
+    const transcript = mode === "endAfterStale" ? verified.transcript + " " : verified.transcript;
+    const end = signReply(host, transcript, { type: "access-ended", reason: "revoked" });
+    if (mode === "endAfterMalformed") delete end.signature;
+    if (mode === "endAfterWrongLane") {
+      stream.queue("bulk", frame(json(end)));
+      send(stream.next());
+    } else control(end);
+    stream.queue("control", tiny);
+    send(stream.next());
+    return;
+  }
   const packet = await read();
   if (mode === "malformedHost") {
     packet[3] ^= 1;
@@ -134,7 +157,8 @@ async function run(mode) {
   if (mode === "replayDevice") send(answer);
   send(mode === "oversizedDevice" ? Buffer.alloc(65560) : answer);
   if (mode !== "exchange") return;
-  const bulk = frame(Buffer.alloc(160000, 37));
+  const event = { type: "event", data: "" };
+  const bulk = frame(json({ ...event, data: "%".repeat(160000 - json(event).length) }));
   for (let i = 0; i < 3; i++) check(!stream.receive(await read()));
   check(bulk.equals(stream.takeBulk()));
   send(stream.next());
@@ -146,6 +170,8 @@ async function run(mode) {
 
 const modes = ["exchange", "refresh", "ended", "lateNoise", "lateChallenge", "lateHello", "lateReply",
   "wrongPin", "expired", "downgrade", "badSignature", "badGrant", "wrongRoom", "wrongEpoch", "stale",
+  "lostIntro", "staleHello", "lostHello", "staleWelcome", "staleQueue", "staleSend", "staleRead", "staleBulk",
+  "grantSend", "grantRead", "endAfterWelcome", "endAfterStale", "endAfterMalformed", "endAfterWrongLane",
   "replayDevice", "replayHost", "malformedDevice", "malformedHost", "oversizedDevice", "oversizedHost"];
 let passed = 0;
 try {

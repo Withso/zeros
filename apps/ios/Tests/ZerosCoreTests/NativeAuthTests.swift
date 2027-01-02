@@ -1717,52 +1717,172 @@ struct DeviceKeyTests {
     }
 }
 
-private final class AuthTrace: AuthVault, @unchecked Sendable {
+private final class AuthTrace: AuthVault, RelayPrivate, @unchecked Sendable {
+    enum Event: Equatable, RelayPrivate {
+        case request(URL?, String?, [String: String], [String: String]?, URLRequest.CachePolicy, TimeInterval)
+        case write(Data?)
+
+        static func expected(_ url: String, bearer: String? = nil, body: [String: String]? = nil) -> Self {
+            var headers = ["accept": "application/json", "x-zeros-client": "ios/alpha/1.2.3"]
+            if body != nil { headers["content-type"] = "application/json" }
+            if let bearer {
+                headers["authorization"] = "Bearer " + bearer
+                headers["x-zeros-team-sharing"] = "1"
+                headers["x-zeros-client-features"] = "workspace-title-code-points"
+            }
+            return .request(URL(string: url), body == nil ? "GET" : "POST", headers, body, .reloadIgnoringLocalCacheData, 20)
+        }
+    }
+
     private let lock = NSLock()
     private let vault = TestVault()
-    private var trace: [String] = []
-    var events: [String] { lock.withLock { trace } }
-    func record(_ event: String) { lock.withLock { trace.append(event) } }
+    private var trace: [Event] = []
+    var events: [Event] { lock.withLock { trace } }
+
+    func record(_ request: URLRequest) throws {
+        var headers: [String: String] = [:]
+        for (key, value) in request.allHTTPHeaderFields ?? [:] { headers[key.lowercased()] = value }
+        var body: [String: String]?
+        if let data = request.httpBody {
+            guard let fields = try? JSONDecoder().decode([String: String].self, from: data) else { throw AuthFailure.storage }
+            body = fields
+        }
+        lock.withLock {
+            trace.append(.request(request.url, request.httpMethod, headers, body, request.cachePolicy, request.timeoutInterval))
+        }
+    }
+
     func read() throws -> AuthRecord? { try vault.read() }
     func write(_ value: AuthRecord?) throws {
-        record(value == nil ? "delete" : "save")
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try value.map { try encoder.encode($0) }
+        lock.withLock { trace.append(.write(data)) }
         try vault.write(value)
     }
 }
 
 extension DeviceKeyTests {
     @Test func disabledSignInKeepsCloudRecordAndWriteOrder() async throws {
-        let h = Harness(), trace = AuthTrace()
+        let h = Harness(), trace = AuthTrace(), now = Date()
         let session = AuthSession(config: .init(channel: .alpha, version: "1.2.3", clientID: h.script.client),
                                   vault: trace, cache: h.cache, send: { request in
-            trace.record(request.url?.path ?? "")
+            try trace.record(request)
             return try await h.script.send(request)
-        }, now: Date.init, sleep: { _ in })
-        try await h.login(session)
-        let auth = "/user_management/authenticate"
-        #expect(trace.events == [auth, "/v1/me", "save"])
+        }, now: { now }, sleep: { _ in })
+        let start = try await session.begin(), code = UUID().uuidString
+        let items = URLComponents(url: start, resolvingAgainstBaseURL: false)?.queryItems
+        guard let challenge = items?.first(where: { $0.name == "code_challenge" })?.value else { throw AuthFailure.callback }
+        _ = try await session.complete(h.callback(start, fields: "code=" + code))
+        guard case .request(_, _, _, let body, _, _) = trace.events.first,
+              let verifier = body?["code_verifier"],
+              Data(SHA256.hash(data: Data(verifier.utf8))).urlSafe == challenge else { throw AuthFailure.callback }
+        let first = await h.script.rotation, access = await h.script.lastAccess
         _ = try await session.afterUnauthorized(session.access())
-        let record = try trace.read()
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        let encoded = try encoder.encode(record)
-        guard let active = record?.active else { throw AuthFailure.storage }
-        struct Legacy: Encodable {
+        let second = await h.script.rotation, renewed = await h.script.lastAccess
+        _ = try await session.signOut(.current)
+
+        struct Legacy: Encodable, RelayPrivate {
             let account: ChatCacheKey.Account
             let sub, sid, refresh: String
-            let method: String?
-            let since: Date?
+            let method: String
+            let since: Date
         }
-        struct Envelope: Encodable {
-            let active: Legacy
+        struct Envelope: Encodable, RelayPrivate {
+            let active: Legacy?
             let pending: [PendingRevoke] = []
-            let cleanup: Set<ChatCacheKey.Account> = []
+            let cleanup: Set<ChatCacheKey.Account>
         }
-        let old = Envelope(active: Legacy(account: active.account, sub: active.sub, sid: active.sid,
-                                         refresh: active.refresh, method: active.method, since: active.since))
-        let same = try encoder.encode(old) == encoded
-        #expect(same)
+        let account = ChatCacheKey.Account(environment: "alpha", accountID: h.script.account)
+        func saved(_ refresh: String?) throws -> AuthTrace.Event {
+            let active = refresh.map { Legacy(account: account, sub: h.script.subject, sid: h.script.sid,
+                                               refresh: $0, method: "GoogleOAuth", since: now) }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            return .write(try encoder.encode(Envelope(active: active, cleanup: active == nil ? [account] : [])))
+        }
+        let auth = "https://api.workos.com/user_management/authenticate"
+        let expected: [AuthTrace.Event] = [
+            .expected(auth, body: ["grant_type": "authorization_code", "code": code,
+                                   "code_verifier": verifier, "client_id": h.script.client]),
+            .expected("https://api-alpha.zeros.build/v1/me", bearer: access),
+            try saved(first),
+            .expected(auth, body: ["grant_type": "refresh_token", "refresh_token": first, "client_id": h.script.client]),
+            try saved(second),
+            .expected("https://api-alpha.zeros.build/auth/ios-revoke", bearer: renewed, body: ["scope": "current"]),
+            try saved(nil), .write(nil),
+        ]
+        let matches = trace.events == expected
+        #expect(matches)
+    }
+}
+
+extension DeviceKeyTests {
+    @Test(arguments: [true, false])
+    func retriesRemovalWithoutAnotherRevoke(restart: Bool) async throws {
+        let h = Harness(), storage = DeviceStorage()
+        let keys = DeviceKeyStore(storage: storage)
+        let session = h.actor(keys: keys)
+        try await h.login(session)
+        let signer = try await session.deviceSigner()
+        storage.block(true)
+        await #expect(throws: AuthFailure.storage) { _ = try await session.signOut(.current) }
+        let pending = try h.vault.read()?.cleanup.isEmpty == false
+        #expect(pending)
+        #expect(!storage.empty)
+        #expect(await !signer.current())
+        let retry = restart ? h.actor(keys: keys) : session
+        func finish() async throws {
+            if restart { _ = try await retry.restore() }
+            else { _ = try await retry.signOut(.current) }
+        }
+        await #expect(throws: AuthFailure.storage) { try await finish() }
+        storage.block(false)
+        let remains = try Curve25519.Signing.PrivateKey(rawRepresentation: storage.load()).publicKey.rawRepresentation == signer.publicKey
+        #expect(remains)
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await signer.sign(Data()) }
+        try await finish()
+        #expect(storage.empty)
+        #expect(h.vault.empty)
+        #expect(await h.script.revokes == 1)
+        #expect(await h.script.grants == 1)
+        #expect(await !signer.current())
+    }
+
+    @Test func traceDetectsSamePathAndSameSlotSubstitutions() throws {
+        let a = AuthTrace(), b = AuthTrace()
+        var request = URLRequest(url: URL(string: "https://example.invalid/")!)
+        request.httpMethod = "POST"
+        request.httpBody = try JSONEncoder().encode(["scope": "current"])
+        try a.record(request)
+        request.httpBody = try JSONEncoder().encode(["scope": "all"])
+        try b.record(request)
+        let distinctRequests = a.events != b.events
+        #expect(distinctRequests)
+        try a.write(AuthRecord())
+        var record = AuthRecord()
+        record.cleanup.insert(.init(environment: "alpha", accountID: UUID().uuidString))
+        try b.write(record)
+        let distinctWrites = a.events.last != b.events.last
+        #expect(distinctWrites)
+    }
+}
+
+extension DeviceKeyTests {
+    @Test func signOutStopsQueuedRecords() async throws {
+        let h = Harness(), storage = DeviceStorage()
+        let session = h.actor(keys: DeviceKeyStore(storage: storage))
+        try await h.login(session)
+        let signer = try await session.deviceSigner()
+        let noise = RelaySession(binding: Data(count: 32), send: .init(size: .bits256), receive: .init(size: .bits256))
+        let stream = RelayStream(id: .init(stream: 1, generation: 1), session: noise)
+        try stream.admit()
+        let grant = try RelayGrant(RelayObject(field: ["grantEpoch": 1, "repositories": ["one": ["read"]]]))
+        let connection = RelayConnection(stream: stream, signer: signer, host: Data(count: 32), transcript: Data(),
+                                         grant: grant, clock: .system)
+        try await connection.queue(.bulk, relayFrame(Data([1])))
         _ = try await session.signOut(.current)
-        #expect(trace.events == [auth, "/v1/me", "save", auth, "save", "/auth/ios-revoke", "save", "delete"])
+        await #expect(throws: RelayError.invalid) { _ = try await connection.next() }
+        #expect(!connection.active)
     }
 }
