@@ -607,6 +607,7 @@ actor FixtureTransport: ShellTransport {
     }
 
     func sessions(_ workspace: ChatCacheKey.Workspace) async throws -> CloudHistoryReply<CloudChatListResult> {
+        if Self.slow.contains("-film-slow-open") { try? await Task.sleep(for: .seconds(1.5)) }
         if listScenario == "offline-list" { throw URLError(.notConnectedToInternet) }
         if workspace.workspaceID == Self.writableID {
             if listScenario == "opening", Self.openingCache != nil {
@@ -795,6 +796,7 @@ actor FixtureTransport: ShellTransport {
     private var missedNews = false
 
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange> {
+        if Self.slow.contains("-film-slow-open") { try? await Task.sleep(for: .seconds(2)) }
         if listScenario == "offline-list" { throw URLError(.notConnectedToInternet) }
         if key.chatID == "chat-1" { try await Self.openingRange() }
         let history = try history(key)
