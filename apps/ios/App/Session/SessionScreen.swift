@@ -60,7 +60,7 @@ struct SessionScreen: View {
             // iOS 27 draws a lighter band with a line under the bar otherwise.
             .scrollEdgeEffectStyle(.soft, for: .top)
             .scrollEdgeEffectHidden(true, for: .bottom)
-            .overlay { SessionTitleGround(color: ZerosColor.canvas, start: SessionChatMetrics.top) }
+            .endsUnderTitle(ZerosColor.canvas)
             .safeAreaInset(edge: .top, spacing: 0) { SessionNoticeBar(model: model) }
             // Not a safeAreaBar: on iOS 26.5 the field in one never learns that it has the keyboard.
             .safeAreaInset(edge: .bottom, spacing: 0) {
