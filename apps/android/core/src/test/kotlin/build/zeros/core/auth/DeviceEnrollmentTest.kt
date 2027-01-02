@@ -19,6 +19,10 @@ import java.time.ZoneOffset
 import kotlin.test.Test
 
 private class Device : DeviceKeyStore() {
+    fun truncateRetirement() {
+        retired = ByteArray(0)
+    }
+
     var saves = 0
     var loads = 0
     var failSave = false
@@ -58,6 +62,8 @@ private class Install(
     private var bytes: ByteArray? = null
     var writes = 0
     var failWrites = false
+    var failNextRead = false
+    var failVerification = false
     var markWrites = 0
     var failMark = false
     var failReset = false
@@ -66,6 +72,10 @@ private class Install(
     var afterRead: () -> Unit = {}
 
     override fun read(): AuthRecord? {
+        if (failNextRead) {
+            failNextRead = false
+            throw AuthFailure(AuthFailure.Reason.Storage)
+        }
         val result = bytes?.let { Json.decodeFromString<AuthRecord>(it.decodeToString()) }
         afterRead()
         return result
@@ -77,6 +87,7 @@ private class Install(
         if (dropMark && record?.active?.devicePin != null) return
         if (failWrites || (failMark && record?.active?.devicePin != null)) throw AuthFailure(AuthFailure.Reason.Storage)
         bytes = record?.let { Json.encodeToString(it).encodeToByteArray() }
+        if (failVerification && record?.active?.devicePin != null) failNextRead = true
     }
 
     override fun reset() {
@@ -611,6 +622,183 @@ class DeviceEnrollmentTest {
                 check(keys.saves == 1)
                 check(!old.contentEquals(checkNotNull(again.deviceSigner(account)).publicKey()))
                 check(keys.saves == 2)
+            }
+        }
+
+    @Test
+    fun replacementDuringRenewalSurvives() =
+        runTest {
+            for (replacePin in listOf(false, true)) {
+                with(Install(this)) {
+                    legacy()
+                    val session = launch()
+                    session.restore()
+                    val held = CompletableDeferred<Unit>()
+                    server.held[FakeServer.AUTHENTICATE] = held
+                    server.answer(FakeServer.LIST, FakeServer.Answer(401))
+                    val request = async { runCatching { phone.list(session) } }
+                    runCurrent()
+                    check(!request.isCompleted && server.count(FakeServer.AUTHENTICATE) == 2)
+                    val record = checkNotNull(read())
+                    val bound = checkNotNull(record.active)
+                    val other =
+                        if (replacePin) {
+                            bound.copy(devicePin = checkNotNull(keys.create()))
+                        } else {
+                            bound.copy(session = bound.session.copy(sessionId = bound.session.sessionId.reversed()))
+                        }
+                    val replacement = record.copy(active = other)
+                    write(replacement)
+                    val before = keys.saves
+                    held.complete(Unit)
+                    request.await()
+                    check(read() == replacement)
+                    check(session.deviceSigner(account) == null && keys.saves == before)
+                }
+            }
+        }
+
+    @Test
+    fun retriedRequestEndsDeviceAccessUntilChecked() =
+        runTest {
+            with(Install(this)) {
+                val session = launch()
+                phone.signIn(session)
+                val signer = checkNotNull(session.deviceSigner(account))
+                val before = signer.publicKey()
+                server.answer(FakeServer.LIST, FakeServer.Answer(401), ended())
+                check(runCatching { phone.list(session) }.isFailure)
+                val count = server.requests.size
+                check(session.deviceSigner(account) == null && runCatching { signer.publicKey() }.isFailure)
+                check(server.requests.size == count)
+                session.refresh()
+                check(before.contentEquals(signer.publicKey()) && keys.saves == 1)
+            }
+        }
+
+    private fun ended() = FakeServer.Answer(401, """{"error":{"code":"session_revoked"}}""")
+
+    @Test
+    fun confirmedRevocationOutlivesFailedVaultRead() =
+        runTest {
+            with(Install(this)) {
+                val session = launch()
+                phone.signIn(session)
+                val signer = checkNotNull(session.deviceSigner(account))
+                val issued = session.issue(account)
+                server.answer(FakeServer.SNAPSHOT, ended(), ended())
+                val held = CompletableDeferred<Unit>()
+                server.held[FakeServer.SNAPSHOT] = held
+                val checking = async { runCatching { session.confirm(issued) }.exceptionOrNull() }
+                runCurrent()
+                check(server.count(FakeServer.SNAPSHOT) == 1 && !checking.isCompleted)
+                failNextRead = true
+                held.complete(Unit)
+                check((checking.await() as? AuthFailure)?.reason == AuthFailure.Reason.Storage)
+                check(server.count(FakeServer.SNAPSHOT) == 2)
+                check(session.deviceSigner(account) == null && runCatching { signer.publicKey() }.isFailure)
+                check(keys.saves == 1)
+            }
+        }
+
+    @Test
+    fun earlyRenewalBlocksKeyUseWithoutFetching() =
+        runTest {
+            val phone = Phone(this)
+            val keys = Device()
+            val session = phone.launch(keys)
+            phone.signIn(session)
+            val signer = checkNotNull(session.deviceSigner(phone.account))
+            phone.skipped += FakeServer.LIFETIME - 30
+            val count = phone.server.requests.size
+            check(session.deviceSigner(phone.account) == null && runCatching { signer.publicKey() }.isFailure)
+            check(phone.server.requests.size == count)
+            check(phone.list(session).status == 200)
+            check(signer.publicKey().size == 32 && keys.saves == 1)
+        }
+
+    @Test
+    fun committedMarkRecoversOnFirstNeed() = runTest { recoverMark(renew = false) }
+
+    @Test
+    fun committedMarkRecoversThroughRenewal() = runTest { recoverMark(renew = true) }
+
+    private suspend fun TestScope.recoverMark(renew: Boolean) {
+        with(Install(this)) {
+            legacy()
+            val session = launch()
+            session.restore()
+            failVerification = true
+            check(session.deviceSigner(account) == null)
+            val committed = checkNotNull(read()?.active?.devicePin)
+            check(keys.saves == 1)
+            failVerification = false
+            if (renew) {
+                server.answer(FakeServer.LIST, FakeServer.Answer(401))
+                check(phone.list(session).status == 200)
+            }
+            val count = writes
+            check(checkNotNull(session.deviceSigner(account)).publicKey().contentEquals(keys.use(committed, null)))
+            check(keys.saves == 1 && writes == count && read()?.active?.devicePin == committed)
+        }
+    }
+
+    @Test
+    fun startingOverDiscardsTruncatedRetirement() =
+        runTest {
+            with(Install(this)) {
+                phone.signIn(launch())
+                keys.truncateRetirement()
+                val reset = launch()
+                check(reset.restore() is SignInState.Closed)
+                reset.startOver()
+                phone.signIn(reset)
+                val next = launch()
+                check(next.restore() is SignInState.SignedIn)
+                check(next.deviceSigner(account) != null)
+            }
+        }
+
+    @Test
+    fun oldProfileAnswerCannotClearANewerRefusal() =
+        runTest {
+            with(Install(this)) {
+                val session = launch()
+                phone.signIn(session)
+                val held = CompletableDeferred<Unit>()
+                server.held[FakeServer.ME] = held
+                val profile = async { session.refresh() }
+                runCurrent()
+                check(!profile.isCompleted && server.count(FakeServer.ME) == 2)
+                server.answer(FakeServer.LIST, FakeServer.Answer(401), ended())
+                check(runCatching { phone.list(session) }.isFailure)
+                held.complete(Unit)
+                profile.await()
+                check(session.deviceSigner(account) == null)
+                session.refresh()
+                check(session.deviceSigner(account) != null)
+            }
+        }
+
+    @Test
+    fun refusedRenewalLeavesAnotherBindingAlone() =
+        runTest {
+            with(Install(this)) {
+                val session = launch()
+                phone.signIn(session)
+                val held = CompletableDeferred<Unit>()
+                server.held[FakeServer.AUTHENTICATE] = held
+                server.answer(FakeServer.LIST, FakeServer.Answer(401))
+                val request = async { runCatching { phone.list(session) }.isFailure }
+                runCurrent()
+                check(!request.isCompleted && server.count(FakeServer.AUTHENTICATE) == 2)
+                server.endEverySession()
+                val record = checkNotNull(read())
+                val replacement = record.copy(active = checkNotNull(record.active).copy(devicePin = keys.create()))
+                write(replacement)
+                held.complete(Unit)
+                check(request.await())
+                check(read() == replacement && keys.retained && session.deviceSigner(account) == null)
             }
         }
 }

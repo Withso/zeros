@@ -46,7 +46,11 @@ public abstract class DeviceKeyStore {
                 throw failure
             }
         }
-        if (retired != null) retired = null
+        clearRetirement()
+    }
+
+    internal fun clearRetirement() {
+        retired = null
     }
 
     internal fun remove() {
