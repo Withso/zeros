@@ -219,6 +219,62 @@ final class SessionAsksTests: SessionAsksCase {
         goes(app, "ask-approval")
     }
 
+    /// On an iPhone on its side a card once ran under the title, which then stood on the card's first words.
+    @MainActor func testCardsEndUnderTheTitleOnTheirSide() {
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        for (sample, name) in [("45", "ask-question"), ("48", "ask-question"), ("54", "ask-approval"), ("58", "ask-plan")] {
+            let app = launchOnItsSide(sample), card = element(app, name)
+            XCTAssertTrue(card.waitForExistence(timeout: 10))
+            waitUntilStill(card)
+            shootOnItsSide("session-\(sample)-on-its-side")
+            let title = app.navigationBars.firstMatch.frame.maxY, field = element(app, "composer").frame
+            XCTAssertGreaterThanOrEqual(card.frame.minY, title, "\(sample): the card runs under the title")
+            XCTAssertLessThanOrEqual(card.frame.maxY, field.minY, "\(sample): the card runs into the field")
+            XCTAssertGreaterThan(card.frame.height, 150, "\(sample): the card is folded without need")
+        }
+        let app = launchOnItsSide("54"), allow = app.buttons["ask-allow"]
+        press(allow)
+        goes(app, "ask-approval")
+    }
+
+    /// With the keyboard there is room for the field only. The card once lay over the title.
+    @MainActor func testTheFieldStandsAloneOverTheKeyboardOnItsSide() {
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        let app = launchOnItsSide("52"), card = element(app, "ask-approval"), small = element(app, "ask-approval-small")
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        write(app)
+        let text = app.textViews["composer-text"]
+        waitUntilStill(text)
+        shootOnItsSide("session-52-on-its-side-writing")
+        let title = app.navigationBars.firstMatch.frame.maxY
+        XCTAssertFalse(card.exists, "The whole card stays over the keyboard")
+        XCTAssertTrue(!small.exists || small.frame.minY >= title, "The card lies over the title")
+        XCTAssertGreaterThanOrEqual(text.frame.minY, title, "The field runs under the title")
+        text.typeText("and tell me")
+        XCTAssertEqual(text.value as? String, "and tell me")
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(small.waitForExistence(timeout: 5), "Upright the small card is back")
+        shoot(app, "session-52-upright-again", settled: small)
+        press(app.buttons["ask-answer"])
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+    }
+
+    @MainActor private func launchOnItsSide(_ sample: String) -> XCUIApplication {
+        let app = launch("asks-" + sample)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(eventually { app.frame.width > app.frame.height })
+        return app
+    }
+
+    @MainActor private func shootOnItsSide(_ name: String) {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+        // The app's own picture is cut while it lies on its side.
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "tour-" + name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
     // MARK: Messages that wait
 
     @MainActor func testWaitingReasons() {

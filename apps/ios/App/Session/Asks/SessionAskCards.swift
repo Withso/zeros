@@ -9,6 +9,7 @@ struct SessionAskCards: SessionDockCard {
     @State private var hasKeyboard = false
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.sessionCardRoom) private var room
+    @Environment(\.verticalSizeClass) private var heightClass
 
     init(model: SessionModel) { self.init(desk: model.desk) }
 
@@ -29,9 +30,11 @@ struct SessionAskCards: SessionDockCard {
             }
     }
 
-    /// As drawn, or at the largest text sizes what the screen has, less the message field and a few lines of the chat.
+    /// As drawn, or at the largest text sizes what the screen has, less the message field and a few lines of the chat. On a
+    /// phone on its side it ends under the title, and its words scroll.
     private var maxHeight: CGFloat {
-        if hasKeyboard { 260 } else if typeSize.isAccessibilitySize, room > 0 { max(200, room - 150) } else { 380 }
+        if heightClass == .compact, room > 0 { min(380, max(100, room - (typeSize.isAccessibilitySize ? 110 : 80))) }
+        else if hasKeyboard { 260 } else if typeSize.isAccessibilitySize, room > 0 { max(200, room - 150) } else { 380 }
     }
 
     @ViewBuilder private var card: some View {
@@ -66,7 +69,7 @@ struct SessionAskCards: SessionDockCard {
 private struct SessionCardRoomKey: EnvironmentKey { static let defaultValue: CGFloat = 0 }
 
 extension EnvironmentValues {
-    /// The chat's height between its bar and the screen's end, at the largest text sizes only.
+    /// The chat's height between its bar and the screen's end, at the largest text sizes and on a phone on its side only.
     var sessionCardRoom: CGFloat {
         get { self[SessionCardRoomKey.self] }
         set { self[SessionCardRoomKey.self] = newValue }
