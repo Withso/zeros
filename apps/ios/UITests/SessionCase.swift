@@ -51,11 +51,11 @@ class SessionCase: XCTestCase {
 
     /// Pulls a list six times and measures the ground right of the bar's first button, where its lines pass.
     @MainActor func checkEndsUnderTitle(_ app: XCUIApplication, in list: XCUIElement, after button: XCUIElement, pulling way: CGFloat,
-                                        picture: String? = nil, line: UInt = #line) throws {
+                                        pulls: Int = 6, picture: String? = nil, line: UInt = #line) throws {
         let beside = CGRect(x: button.frame.maxX + 6, y: button.frame.minY, width: 40, height: button.frame.height)
         let below = CGRect(x: beside.minX, y: beside.maxY + 20, width: app.frame.width - 2 * beside.minX, height: 240)
         var shown = try greys(app, in: below)
-        for step in 1...6 {
+        for step in 1...pulls {
             let from = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: way)), withVelocity: .slow,
                        thenHoldForDuration: 0.3)

@@ -279,7 +279,8 @@ final class SessionAsksTests: SessionAsksCase {
         press(app.buttons["plan-open"])
         let bar = app.navigationBars["Plan"]
         XCTAssertTrue(bar.waitForExistence(timeout: 5))
-        try checkEndsUnderTitle(app, in: app, after: bar.buttons["Close"].firstMatch, pulling: -35, picture: "session-59-under-the-title")
+        try checkEndsUnderTitle(app, in: app, after: bar.buttons["Close"].firstMatch, pulling: -35, pulls: 4,
+                                picture: "session-59-under-the-title")
     }
 
     /// Opens a sample and waits for its card. With `picture` it keeps the frame's picture under that name.

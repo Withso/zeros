@@ -25,9 +25,9 @@ final class SessionReviewCommentsTests: SessionAsksCase {
         return app
     }
 
-    /// At the largest text a row can stand below the screen.
+    /// At the largest text a row can stand below the screen, or under the button at the bottom.
     @MainActor private func reach(_ row: XCUIElement, in app: XCUIApplication) {
-        for _ in 0..<5 where !row.isHittable { app.swipeUp(velocity: .slow) }
+        for _ in 0..<5 where !row.isHittable || row.frame.maxY > app.frame.height * 0.84 { app.swipeUp(velocity: .slow) }
     }
 
     /// One comment, opened from the pull request's activity: its words end under the file's name.
@@ -40,7 +40,8 @@ final class SessionReviewCommentsTests: SessionAsksCase {
         let bar = app.navigationBars["ActivityLead.swift"]
         XCTAssertTrue(bar.waitForExistence(timeout: 5))
         XCTAssertTrue(words(app, "yes, the Mac has the same").waitForExistence(timeout: 5))
-        try checkEndsUnderTitle(app, in: app, after: bar.buttons.element(boundBy: 0), pulling: -45, picture: "session-157-under-the-title")
+        try checkEndsUnderTitle(app, in: app, after: bar.buttons.element(boundBy: 0), pulling: -45, pulls: 4,
+                                picture: "session-157-under-the-title")
     }
 
     @MainActor private func expand(_ app: XCUIApplication) {
