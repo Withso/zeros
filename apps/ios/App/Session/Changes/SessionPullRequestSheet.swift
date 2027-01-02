@@ -2,7 +2,7 @@ import SwiftUI
 import ZerosCore
 
 struct SessionPullRequestSheet: View {
-    private static let ground = Color(uiColor: .systemGroupedBackground)
+    static let ground = Color(uiColor: .systemGroupedBackground)
     let model: SessionModel
     @State private var path: [Route]
     @State private var detent: PresentationDetent

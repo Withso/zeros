@@ -8,7 +8,7 @@ struct SessionSheet<Content: View>: View {
     /// At every height the solid ground Apple gives a full sheet, #1c1c1e. Half high its glass lets the chat shine
     /// through the grey words.
     var ground = Color.sessionSheet
-    /// The content has a ground of its own and ends under the title by itself.
+    /// The content says itself where it ends under the title, or never passes it.
     var endsItself = false
     @ViewBuilder let content: () -> Content
     @Environment(\.dismiss) private var dismiss
@@ -38,7 +38,10 @@ extension Color {
 
 extension View {
     /// For what scrolls under a bar with a title. `ground` is the page's own.
-    func endsUnderTitle(_ ground: Color = .sessionSheet) -> some View { overlay { SessionTitleGround(color: ground) } }
+    func endsUnderTitle(_ ground: Color = .sessionSheet) -> some View {
+        // iOS 27 draws a lighter band with a line under the bar otherwise.
+        scrollEdgeEffectStyle(.soft, for: .top).overlay { SessionTitleGround(color: ground) }
+    }
 }
 
 /// What scrolls ends under the title, as on the boards. Apple's own edge only blurs what passes behind the bar, so large

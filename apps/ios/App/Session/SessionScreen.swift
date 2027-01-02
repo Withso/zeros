@@ -57,8 +57,6 @@ struct SessionScreen: View {
         ZStack { SessionTimeline(model: model) }
             .environment(\.sessionLoaderMoves, model.movesChatLoader)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // iOS 27 draws a lighter band with a line under the bar otherwise.
-            .scrollEdgeEffectStyle(.soft, for: .top)
             .scrollEdgeEffectHidden(true, for: .bottom)
             .endsUnderTitle(ZerosColor.canvas)
             .safeAreaInset(edge: .top, spacing: 0) { SessionNoticeBar(model: model) }

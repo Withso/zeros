@@ -18,6 +18,7 @@ struct SessionPlanSheet: View {
                     .padding(.horizontal, 20).padding(.vertical, 12)
             }
             .safeAreaInset(edge: .bottom) { buttons }
+            .endsUnderTitle()
             .navigationTitle("Plan")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
