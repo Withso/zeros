@@ -12,7 +12,7 @@ import { discoverProfile, requireProfileRuntime } from "./profile-discovery";
 import { lazyMacAccess } from "./host/mac-access-loader";
 import type { LocalEnginePorts } from "./local-orchestration/engine-ports";
 import { connectProfile, listenForDesktop, type DesktopAccess, type ServiceEndpoint } from "./profile-service";
-import { changeLifetime, lifetimeRequested, prepareLifetimeStop, stopped, type LifetimeReply } from "./local-lifetime";
+import { changeLifetime, draining, lifetimeRequested, prepareLifetimeStop, stopped, type LifetimeReply } from "./local-lifetime";
 import { ServingPower } from "./serving-power";
 
 declare const __ZEROS_INSTALLED_DEV_ENGINE__: Record<string, string> | undefined;
@@ -86,7 +86,7 @@ async function serve(options: Launch) {
         if (!confirm) return runtime.prepareShutdown();
         await prepareLifetimeStop(() => attached === confirm && ZerosEngine.isIdleForHandoff(engine), runtime.prepareShutdown, confirm, () => {
           owner.verify();
-          confirm?.('{"type":"engine.lifetimeDraining"}\n');
+          confirm?.(draining);
           retiring = engine.stop();
         });
       },

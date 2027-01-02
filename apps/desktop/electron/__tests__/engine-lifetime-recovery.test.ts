@@ -1,7 +1,9 @@
 import fs from "node:fs";
-import { once } from "node:events";
+import type { ChildProcess } from "node:child_process";
+import { EventEmitter, once } from "node:events";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { lifetimeChannel } from "../local-engine-lifetime";
 import { LifetimeDesktop } from "./lifetime-desktop";
 
 const host = vi.hoisted(() => ({ home: "", emit: vi.fn(), launch: vi.fn(), stop: vi.fn(), hardware: vi.fn(), quit: [] as (() => void)[], platform: process.platform }));
@@ -25,6 +27,18 @@ vi.mock("node:child_process", async importOriginal => {
       args.includes("stop") ? void host.stop(args).then((error: Error | null) => done(error, "")) : done(null, ""),
     spawn: (file: string, ...args: unknown[]) => file === process.execPath ? Reflect.apply(real.spawn, real, [file, ...args]) : host.launch(...args),
   };
+});
+
+it("asks an engine later that is in use but not listening yet", async () => {
+  const child = Object.assign(new EventEmitter(), { stdin: { writable: true }, exitCode: null as number | null, signalCode: null });
+  const own = lifetimeChannel(child as unknown as ChildProcess, true);
+  expect(await own.stop()).toBe("busy");
+  expect(await lifetimeChannel(child as unknown as ChildProcess).stop()).toBe("lost");
+  const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 31_000);
+  expect(await own.stop()).toBe("lost");
+  clock.mockRestore();
+  child.exitCode = 0;
+  expect(await own.stop()).toBe("lost");
 });
 
 // The Linux fixture uses private file storage. Never open the login Keychain in CI.
@@ -106,6 +120,182 @@ describe.runIf(process.platform === "linux")("Local lifetime recovery", () => {
     expect(desktop.kinds).toEqual(["engine attach"]);
     expect(desktop.owner).toBeNull();
   }, 30_000);
+
+  describe("a switch that waits for work to end", () => {
+    const folder = (name: string) => {
+      const path = join(desktop.data, name);
+      fs.mkdirSync(path);
+      return path;
+    };
+    const settled = async <T>(promise: Promise<T>): Promise<T> => {
+      let done = false;
+      const end = () => { done = true; };
+      promise.then(end, end);
+      await vi.waitFor(() => expect(done).toBe(true), { timeout: 15_000 });
+      return promise;
+    };
+    /** Lets time pass without waiting for it, for as long as the check fails. */
+    const passUntil = async (check: () => boolean) => {
+      for (const end = performance.now() + 15_000; !check() && performance.now() < end;) {
+        await vi.advanceTimersByTimeAsync(500);
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      expect(check()).toBe(true);
+    };
+    const answersBusy = (engine = desktop.latest, more = 0) =>
+      vi.waitFor(() => expect(engine.busy).toBeGreaterThan(more), { timeout: 15_000 });
+    const switched = (mode: string) => vi.waitFor(() => {
+      expect(desktop.owner?.mode).toBe(mode);
+      expect(sidecar.currentPort()).not.toBeNull();
+      expect(!!sidecar.profileOwnerStop()).toBe(mode === "service");
+    }, { timeout: 20_000 });
+    const waitForWork = async (clock = () => {}) => {
+      desktop.reset("1");
+      await window();
+      await sidecar.spawnEngine(root);
+      clock();
+      desktop.work();
+      process.emit("SIGUSR2");
+      await answersBusy();
+    };
+
+    it.each([["has ended", "SIGKILL"], ["no longer answers", "SIGSTOP"]] as const)("keeps the watchdog, which replaces an engine that %s", async (_, signal) => {
+      await waitForWork(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] }));
+      sidecar.startWatchdog();
+      const { child } = desktop.latest;
+      process.kill(child.pid!, signal);
+      if (signal === "SIGKILL") await once(child, "exit");
+      await passUntil(() => desktop.launched.length > 1);
+      await vi.waitFor(() => expect(sidecar.currentPort()).not.toBeNull(), { timeout: 20_000 });
+      expect(desktop.kinds).toEqual(["serve", "serve"]);
+      expect(sidecar.getEnginePid()).toBe(desktop.latest.child.pid);
+      await answersBusy();
+      desktop.finish();
+      await switched("service");
+      expect(desktop.kinds).toEqual(["serve", "serve", "engine attach"]);
+    }, 60_000);
+
+    it("restarts the engine and opens another folder as before", async () => {
+      await waitForWork();
+      const first = desktop.owner!.bootId;
+      await settled(sidecar.spawnEngine(root));
+      expect(desktop.kinds).toEqual(["serve", "serve"]);
+      expect(desktop.owner!.bootId).not.toBe(first);
+      await answersBusy();
+      const other = folder("other");
+      expect(await settled(sidecar.spawnEngine(other))).toBe(sidecar.currentPort());
+      expect(desktop.kinds).toEqual(["serve", "serve", "serve"]);
+      expect(sidecar.currentRoot()).toBe(other);
+      expect(desktop.store.read()).toBeNull();
+      await answersBusy();
+      desktop.finish();
+      await switched("service");
+      expect(desktop.launched).toHaveLength(4);
+    }, 60_000);
+
+    it("follows the newest request", async () => {
+      await waitForWork(fake);
+      process.emit("SIGURG");
+      await new Promise(resolve => setImmediate(resolve));
+      const asked = desktop.latest.asked.length;
+      for (let second = 0; second < 5; second++) {
+        await vi.advanceTimersByTimeAsync(1_000);
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      expect(desktop.latest.asked).toHaveLength(asked);
+      expect(desktop.owner?.mode).toBe("sidecar");
+      process.emit("SIGUSR2");
+      await answersBusy(desktop.latest, desktop.latest.busy);
+      desktop.finish();
+      await switched("service");
+      expect(desktop.kinds).toEqual(["serve", "engine attach"]);
+    }, 60_000);
+
+    it("keeps the request when the engine ends instead of answering", async () => {
+      desktop.reset("1");
+      await window();
+      await sidecar.spawnEngine(root);
+      desktop.onAsk = child => {
+        desktop.onAsk = () => {};
+        process.kill(child.pid!, "SIGKILL");
+      };
+      process.emit("SIGUSR2");
+      await switched("service");
+      expect(desktop.kinds).toEqual(["serve", "serve", "engine attach"]);
+    }, 60_000);
+
+    it("asks again at once for a request that came with the answer", async () => {
+      desktop.reset("1");
+      await window();
+      await sidecar.spawnEngine(root);
+      desktop.work();
+      fake();
+      desktop.onBusy = () => {
+        desktop.onBusy = () => {};
+        desktop.finish();
+        process.emit("SIGURG");
+        process.emit("SIGUSR2");
+      };
+      process.emit("SIGUSR2");
+      // The clock stands still, so a wait of any length would never end.
+      for (const end = performance.now() + 5_000; desktop.latest.asked.length < 2 && performance.now() < end;)
+        await new Promise(resolve => setImmediate(resolve));
+      expect(desktop.launched[0]!.asked).toHaveLength(2);
+      await switched("service");
+      expect(desktop.kinds).toEqual(["serve", "engine attach"]);
+    }, 60_000);
+
+    it("honours a request from the last step right after it", async () => {
+      desktop.reset("1");
+      await window();
+      await sidecar.spawnEngine(root);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      desktop.onLaunch = () => {
+        desktop.onLaunch = () => {};
+        process.emit("SIGURG");
+      };
+      let ready = Infinity;
+      host.emit.mockImplementationOnce(() => { ready = Date.now(); });
+      process.emit("SIGUSR2");
+      await vi.waitFor(() => expect(desktop.launched).toHaveLength(3), { timeout: 20_000 });
+      expect(desktop.launched[1]!.asked).toHaveLength(1);
+      expect(desktop.launched[1]!.asked[0]! - ready).toBeLessThan(500);
+      await switched("sidecar");
+      expect(desktop.kinds).toEqual(["serve", "engine attach", "serve"]);
+    }, 60_000);
+
+    it("opens another folder after the last step", async () => {
+      desktop.reset("1");
+      desktop.store.commit({ independent: true, root: desktop.directory });
+      await window();
+      await sidecar.spawnEngine(root);
+      const other = folder("other");
+      let opened: Promise<number> | undefined;
+      desktop.onLaunch = () => {
+        desktop.onLaunch = () => {};
+        opened = sidecar.spawnEngine(other);
+        opened.catch(() => {});
+      };
+      process.emit("SIGURG");
+      await vi.waitFor(() => expect(opened).toBeDefined(), { timeout: 15_000 });
+      expect(await settled(opened!)).toBe(sidecar.currentPort());
+      expect(sidecar.currentRoot()).toBe(other);
+      expect(desktop.kinds).toEqual(["engine attach", "serve", "serve"]);
+      expect(desktop.store.read()).toMatchObject({ independent: false });
+    }, 60_000);
+
+    it("leaves no timer and no engine behind when the app quits", async () => {
+      await waitForWork(fake);
+      const { child, asked } = desktop.latest, before = asked.length;
+      sidecar.shutdown();
+      await once(child, "exit");
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(asked).toHaveLength(before);
+      expect(desktop.launched).toHaveLength(1);
+      expect(desktop.owner).toBeNull();
+    }, 60_000);
+  });
 
   describe("a service that cannot start", () => {
     it.each([["a live switch", "1"], ["a later launch", undefined]])("gives the window its own engine after three failed starts: %s", async (when, control) => {

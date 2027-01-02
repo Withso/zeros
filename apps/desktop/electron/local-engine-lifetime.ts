@@ -78,9 +78,12 @@ export function lifetimeChannel(child: Child, sidecar = false) {
   let confirmed = false;
   let draining = false;
   let receive: ((outcome: Outcome) => void) | undefined;
+  const opened = performance.now();
   return {
     child,
     get pending() { return pending; },
+    /** The engine has said that it is idle and stops. */
+    get draining() { return draining; },
     vault: sidecar ? { receipt: undefined as string | undefined } : undefined,
     accept(line: string) {
       if (line === '{"type":"engine.lifetimeReady"}') ready = true;
@@ -93,8 +96,10 @@ export function lifetimeChannel(child: Child, sidecar = false) {
       return true;
     },
     stop(waitOnly = false): Promise<Outcome> {
-      if (!ready || (!pending && !child.stdin?.writable) || child.exitCode !== null || child.signalCode !== null)
+      if ((!pending && !child.stdin?.writable) || child.exitCode !== null || child.signalCode !== null)
         return Promise.resolve("lost");
+      // The window's own engine can be in use a moment before it listens here.
+      if (!ready) return Promise.resolve(sidecar && performance.now() - opened < 30_000 ? "busy" : "lost");
       return new Promise(resolve => {
         const closed = (code: number | null) => finish(confirmed && code === 0 ? "stopped" : draining ? "failed" : "lost");
         const finish = (result: Outcome) => {

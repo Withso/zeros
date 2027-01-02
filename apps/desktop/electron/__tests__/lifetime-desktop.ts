@@ -12,8 +12,8 @@ import { lifetimeStore } from "../local-engine-lifetime";
 export interface Launched {
   args: string[];
   child: ChildProcess;
-  /** How often this engine was asked to end, and how often it answered that it works. */
-  asked: number;
+  /** When this engine was asked to end, and how often it answered that it works. */
+  asked: number[];
   busy: number;
 }
 
@@ -31,6 +31,9 @@ export class LifetimeDesktop {
   /** The program for the next launches; null starts one that ends at once. */
   program: (args: string[]) => string | null = () => this.cli;
   onLaunch: (args: string[]) => void = () => {};
+  onAsk: (child: ChildProcess) => void = () => {};
+  /** Runs before the window hears that an engine still works. */
+  onBusy: () => void = () => {};
 
   async build(): Promise<void> {
     const probe = createServer().listen(0, "127.0.0.1");
@@ -68,14 +71,18 @@ export class LifetimeDesktop {
 
   get store() { return lifetimeStore(this.data, () => this.hardware); }
   get owner() { return inspectProfileOwner(this.data); }
+  get latest() { return this.launched.at(-1)!; }
   get kinds() { return this.launched.map(({ args }) => args.slice(0, args[0] === "engine" ? 2 : 1).join(" ")); }
+
+  work(): void { fs.writeFileSync(this.working, ""); }
+  finish(): void { fs.rmSync(this.working); }
 
   /** A new profile, and the environment of an unpackaged Local window on a Mac. */
   reset(control: string | undefined): void {
     this.data = fs.mkdtempSync(join(this.directory, "data-"));
     this.launched.length = 0;
     this.program = () => this.cli;
-    this.onLaunch = () => {};
+    this.onLaunch = this.onAsk = this.onBusy = () => {};
     fs.rmSync(this.working, { force: true });
     for (const [key, value] of Object.entries(this.env())) vi.stubEnv(key, value);
     vi.stubEnv("LOCAL_ENGINE_LIFETIME_CONTROL", control);
@@ -90,13 +97,20 @@ export class LifetimeDesktop {
     const child = spawn(process.execPath, program ? [program, ...args, "--allow-user-file"] : ["-e", "process.exit(1)"], {
       cwd: args[args.indexOf("--root") + 1], env: this.env(), stdio: ["pipe", "ignore", "ignore", "pipe"], detached: true,
     });
-    const launched: Launched = { args, child, asked: 0, busy: 0 };
+    const launched: Launched = { args, child, asked: [], busy: 0 };
     const input = child.stdin!, write = input.write.bind(input);
     input.write = ((line: string) => {
-      if (line.includes("host.changeLifetime")) launched.asked++;
+      if (line.includes("host.changeLifetime")) {
+        launched.asked.push(Date.now());
+        this.onAsk(child);
+      }
       return write(line);
     }) as typeof input.write;
-    child.stdio[3]!.on("data", chunk => { if (String(chunk).includes("engine.lifetimeBusy")) launched.busy++; });
+    child.stdio[3]!.on("data", chunk => {
+      if (!String(chunk).includes("engine.lifetimeBusy")) return;
+      launched.busy++;
+      this.onBusy();
+    });
     this.launched.push(launched);
     this.onLaunch(args);
     return child;
@@ -114,7 +128,7 @@ export class LifetimeDesktop {
     if (owner?.mode === "service" && owner.pid !== process.pid && await this.command("engine", "stop", "--root", root) !== 0)
       process.kill(owner.pid, "SIGKILL");
     for (const { child } of this.launched) if (child.exitCode === null && child.signalCode === null) {
-      child.kill("SIGCONT");
+      child.kill("SIGKILL");
       await once(child, "exit");
     }
     await vi.waitFor(() => { if (this.owner) throw new Error("An engine still owns the profile"); }, { timeout: 10_000 });
