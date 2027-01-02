@@ -9,7 +9,9 @@ import { workspaceNumberName } from "../../shared/lib/workspace-name";
 import { cloudWorkspaceDocumentById } from "../../state/cloud-workspace-catalog";
 import { toast } from "../../shared/ui/primitives/elements";
 import { machineName } from "../settings/machine-text";
-import { LocalCommandApprovalCard } from "./local-command-card";
+import { LocalCommandApprovalCard, type LocalCommandApproval } from "./local-command-card";
+import { PlaceAsk, PlaceCorner } from "./next/asks/place-ask";
+import { twoSides } from "./two-sides";
 
 /** The renderer chat id of an approval's chat, once its workspace is in the catalog. */
 export function approvalChatId(approval: LocalCommandApprovalView, lookup = cloudWorkspaceDocumentById): string | null {
@@ -33,8 +35,8 @@ function claimChat(chatId: string): () => void {
 }
 function useVisibleChats(): ReadonlyMap<string, number> { useSyncExternalStore(subscribe, snapshot, snapshot); return visibleChats; }
 
-const decide = (approval: LocalCommandApprovalView, decision: LocalCommandDecision) =>
-  void decideLocalCommand(approval.requestId, decision).catch(() => toast.error(approval.machine || approval.target ? `Couldn’t send your decision to ${machineName(approval.macName)}.` : "Couldn't send your decision to this Mac's request."));
+const lost = (approval: LocalCommandApprovalView) => () =>
+  void toast.error(approval.machine || approval.target ? `Couldn’t send your decision to ${machineName(approval.macName)}.` : "Couldn't send your decision to this Mac's request.");
 
 /** A workspace as this app's own list names it, where it knows it; Zeros' name and title otherwise. */
 function workspaceNamed(id: string, name: string, title: string | null): { name: string; title: string | null } {
@@ -54,22 +56,45 @@ function shownRequest(approval: LocalCommandApprovalView): LocalCommandApprovalV
     ...text(approval.description, "description"), ...text(approval.reason, "reason"), ...text(approval.extendedTimeoutReason, "extendedTimeoutReason") };
 }
 
-function card(raised: LocalCommandApprovalView) {
+/** What waits for a decision, the first in front. */
+export interface PlaceCommandsAsked {
+  asked: {
+    request: LocalCommandApproval;
+    deciding: boolean;
+    /** Fails when nobody knows whether it arrived. */
+    decide: (decision: LocalCommandDecision) => Promise<void>;
+    lost: () => void;
+  }[];
+  where: "chat" | "corner";
+  chatId?: string;
+  agentName?: string;
+  onSay?: (text: string) => void;
+}
+function askedFor(raised: LocalCommandApprovalView): PlaceCommandsAsked["asked"][number] {
   const approval = shownRequest(raised);
-  return <LocalCommandApprovalCard key={approval.requestId} deciding={isDecidingLocalCommand(approval.requestId)} onDecide={decision => decide(approval, decision)}
-    request={{ requestId: approval.requestId, macName: approval.macName, workspaceName: joined({ name: approval.workspaceName, title: approval.workspaceTitle }),
+  return {
+    deciding: isDecidingLocalCommand(approval.requestId), decide: decision => decideLocalCommand(approval.requestId, decision), lost: lost(approval),
+    request: { requestId: approval.requestId, macName: approval.macName, workspaceName: joined({ name: approval.workspaceName, title: approval.workspaceTitle }),
       chatTitle: approval.chatTitle || "Untitled chat", command: approval.command, timeoutMs: approval.timeoutMs,
       ...(approval.cwd ? { cwd: approval.cwd } : {}), ...(approval.description ? { description: approval.description } : {}), ...(approval.reason ? { reason: approval.reason } : {}),
       ...(approval.extendedTimeoutReason ? { extendedTimeoutReason: approval.extendedTimeoutReason } : {}), ...(approval.explicitFrom ? { explicitFrom: approval.explicitFrom } : {}),
-      ...(approval.machine ? { platform: approval.machine.platform } : {}), ...(approval.target ? { target: approval.target } : {}) }} />;
+      ...(approval.machine ? { platform: approval.machine.platform } : {}), ...(approval.target ? { target: approval.target } : {}) },
+  };
 }
 
+const cards = (asked: PlaceCommandsAsked["asked"]) => asked.map(({ request, deciding, decide, lost }) => (
+  <LocalCommandApprovalCard key={request.requestId} request={request} deciding={deciding} onDecide={decision => void decide(decision).catch(lost)} />
+));
+const InChat = twoSides<PlaceCommandsAsked>(({ asked }) => <>{cards(asked)}</>, PlaceAsk);
+const InCorner = twoSides<PlaceCommandsAsked>(
+  ({ asked }) => <div aria-label="Local command requests" role="region" className="z-toast fixed right-4 bottom-4 flex w-[420px] flex-col gap-2">{cards(asked)}</div>, PlaceCorner);
+
 /** In a chat's dock: this chat's approvals, while the chat is the visible one. */
-export function LocalCommandChatApprovals({ chatId, active }: { chatId: string | undefined; active: boolean }) {
+export function LocalCommandChatApprovals({ chatId, active, ...chat }: { chatId: string | undefined; active: boolean; agentName?: string; onSay?: (text: string) => void }) {
   const approvals = useLocalCommandApprovals();
   useEffect(() => (active && chatId ? claimChat(chatId) : undefined), [active, chatId]);
   const mine = useMemo(() => active && chatId ? approvals.filter(approval => approvalChatId(approval) === chatId) : [], [approvals, active, chatId]);
-  return mine.length ? <>{mine.map(card)}</> : null;
+  return mine.length ? <InChat where="chat" chatId={chatId} asked={mine.map(askedFor)} {...chat} /> : null;
 }
 
 /** App-wide: approvals whose chat is not on screen, so a request never waits unseen.
@@ -82,5 +107,5 @@ export function LocalCommandApprovalHost() {
   useEffect(() => { for (const id of orphanIds ? orphanIds.split(",") : []) notifyLocalCommand(id); }, [orphanIds]);
   if (!orphans.length) return null;
   const ordered = opened ? [...orphans].sort((a, b) => Number(b.requestId === opened) - Number(a.requestId === opened)) : orphans;
-  return <div aria-label="Local command requests" role="region" className="z-toast fixed right-4 bottom-4 flex w-[420px] flex-col gap-2">{ordered.map(card)}</div>;
+  return <InCorner where="corner" asked={ordered.map(askedFor)} />;
 }
