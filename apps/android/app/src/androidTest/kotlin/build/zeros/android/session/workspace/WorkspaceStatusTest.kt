@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
+import build.zeros.android.assertAnswersInsideRoundCorners
 import build.zeros.android.cloud.SampleApp
 import build.zeros.android.cloud.SamplePull
 import build.zeros.android.cloud.SampleRefusal
@@ -280,6 +281,7 @@ class WorkspaceStatusTest {
         val first = text("Adjust the row width").fetchSemanticsNode().boundsInRoot.top
         assertTrue(first < text("Please check the spacing.").fetchSemanticsNode().boundsInRoot.top)
         save("activity")
+        compose.assertAnswersInsideRoundCorners(compose.onNodeWithContentDescription("Back"))
         compose.onNodeWithContentDescription("Add all comments to chat").performClick()
         text("Added to chat").assertIsDisplayed()
         compose.pressBack()

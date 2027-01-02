@@ -27,6 +27,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
@@ -173,7 +174,10 @@ internal fun StatusTitle(
     ) {
         val label = stringResource(if (close) DesignR.string.design_close else R.string.session_back)
         Box(
-            Modifier.align(Alignment.CenterStart).size(48.dp).clickable(role = Role.Button, onClick = onBack),
+            Modifier
+                .align(Alignment.CenterStart)
+                .size(48.dp)
+                .clickable(null, ripple(bounded = false, radius = 20.dp), role = Role.Button, onClick = onBack),
             Alignment.Center,
         ) {
             Box(Modifier.size(40.dp).background(ZerosColors.border2, CircleShape), Alignment.Center) {

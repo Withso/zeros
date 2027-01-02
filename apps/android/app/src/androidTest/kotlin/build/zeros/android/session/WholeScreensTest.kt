@@ -26,6 +26,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
+import build.zeros.android.assertAnswersInsideRoundCorners
 import build.zeros.android.cloud.SampleApp
 import build.zeros.android.cloud.SampleScenes
 import build.zeros.android.cloud.text
@@ -154,6 +155,7 @@ class WholeScreensTest {
         send("And compare both phones")
         app.closeKeyboard()
         check("queued", hasText("1 queued") and hasClickAction())
+        compose.assertAnswersInsideRoundCorners(compose.onNode(hasText("1 queued") and hasClickAction()))
         openPill("1 queued")
         check("090", hasText("And compare both phones") and !hasSetTextAction())
         compose.onNodeWithText("1 queued message").performClick()

@@ -32,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
@@ -435,6 +436,7 @@ private fun MenuField(
             Modifier
                 .offOnItsWay()
                 .opens(menu, page)
+                .clip(PressShape)
                 .clickable(role = Role.DropdownList) { menu.page = page }
                 .semantics {
                     contentDescription = if (value == null) name else "$name, $shown"
@@ -466,6 +468,7 @@ private fun SwitchField(
         Modifier
             .offOnItsWay()
             .fillMaxWidth()
+            .clip(PressShape)
             .toggleable(isOn, role = Role.Switch, onValueChange = onChange)
             .semantics { stateDescription = requirement }
             .heightIn(min = 48.dp)

@@ -18,6 +18,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -223,6 +224,7 @@ class NewSessionFlowTest {
         ready()
         tap("Library")
         tap("Start from")
+        compose.assertAnswersInsideRoundCorners(compose.onNode(hasText("Merge into") and hasClickAction()))
         tap("Merge into")
         button("Back").assertIsDisplayed()
         text("Merge into").assertIsDisplayed()

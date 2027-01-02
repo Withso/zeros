@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -19,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -89,6 +91,7 @@ internal fun ReferenceSheet(
                         Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable(role = Role.Button) { onFile(Pill.File("${read.path}/$name")) }
                             .padding(vertical = 12.dp),
                         Arrangement.spacedBy(12.dp),

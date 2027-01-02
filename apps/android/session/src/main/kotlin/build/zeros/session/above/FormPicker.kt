@@ -22,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -58,7 +59,7 @@ internal fun FormPicker(
     val shown = if (value.isEmpty()) requirement else pickerLabel(value, date)
     FieldGround(
         modifier =
-            Modifier.offOnItsWay().clickable(role = Role.Button) { open = true }.semantics {
+            Modifier.offOnItsWay().clip(PressShape).clickable(role = Role.Button) { open = true }.semantics {
                 contentDescription = if (value.isEmpty()) name else "$name, $shown"
                 stateDescription = requirement
                 if (wrong != null) error(wrong)
