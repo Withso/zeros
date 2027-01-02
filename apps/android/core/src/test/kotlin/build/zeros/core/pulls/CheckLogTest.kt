@@ -44,6 +44,25 @@ class CheckLogTest {
     }
 
     @Test
+    fun `marks for programs and every code of a terminal stay away`() {
+        val raw =
+            listOf(
+                "##[start-action display=Set up Node;id=node]",
+                "2026-12-26T10:00:00Z ##[add-matcher]/home/runner/work/_actions/tsc.json",
+                "##[remove-matcher owner=tsc]",
+                "\u001B[36;1m##[group]Run tests\u001B[0m",
+                "\u001B[38:2::255:0:0mred\u001B(B\u001B[m and \u001B]8;;https://example.com\u0007a link\u001B]8;;\u0007",
+                "10%\r55%\r100%",
+                "##[link](https://example.com)",
+                "##[end-action id=node;outcome=success]",
+            ).joinToString("\n")
+        assertEquals(
+            listOf("Run tests", "red and a link", "100%", "##[link](https://example.com)"),
+            checkLogLines(raw).map { it.text },
+        )
+    }
+
+    @Test
     fun `only the last lines of a long one are shown`() {
         val output = checkLog((1..5000).joinToString("\n"), truncated = false)
         val lines = output.lines
