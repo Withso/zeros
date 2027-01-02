@@ -25,8 +25,8 @@ Ask:
 
 1. **Structure first.** A failing test, a lint rule, a type or a script check
    that makes the mistake impossible to repeat (principle 18).
-2. **An eval case**, `agents/zstack/evals/cases/<id>.json`, with `fixedBy` and
-   the command that catches it (`zstack-eval`).
+2. **Plant the bug** on current source only for lost work, security or money
+   (`zstack-eval`). Every fix still needs a regression test.
 3. **Guidance**, only when no structure can hold it: one or two sentences in
    the principle, skill, playbook or `gotchas.md` entry an agent will read at
    that moment. Replace a weaker rule; never append an incident narrative.

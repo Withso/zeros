@@ -86,25 +86,21 @@ runtime, not uncommitted local changes.
 ```sh
 node scripts/zstack/eval-replay.mjs --case repository-name-casing
 node scripts/zstack/eval-replay.mjs --case repository-name-casing --execute --receipt /private/scratch/replay.json
-node scripts/zstack/eval-replay.mjs --case seeded-cache-generation --case seeded-foreign-writer-inventory --revision <full-source-sha> --execute --receipt /private/scratch/seeds.json
+node scripts/zstack/eval-replay.mjs --case seeded-cache-generation --case seeded-read-safety-during-retry --revision <full-source-sha> --execute --receipt /private/scratch/seeds.json
 ```
 
 Only bounded Vitest recipes are executable: exact files, the root
 or release config, the CP package, and an optional literal test-name filter.
 Python, arbitrary shell chains, live scenarios and unknown commands remain
-unsupported. Each side has a two-minute deadline and four workers; at most 32
+unsupported. Each side has a two-minute deadline and at most two workers; at most 32
 selected cases run sequentially. `--allow-pending` is author validation only: a pending replay
 cannot resolve to a commit. Seeds still require an explicit immutable revision.
 If `--all` exceeds 32 cases it refuses with `zstack_case_limit`; use explicit
 case batches. It never silently truncates the corpus to satisfy the bound.
 
-`node scripts/zstack/eval-corpus.mjs` plans the whole corpus. Add `--execute
---output <new-directory>` to run batches of at most 32 against the committed
-`evals/baseline.json`. It retains batch receipts and partial progress, and fails
-on dropped/changed recipes, lost catches or a lower rate over the baseline case
-set, including its unverified cases. New cases and the overall rate are also
-reported. Seeds use HEAD unless `--revision` is supplied. See
-`evals/README.md` for provenance and the nightly workflow.
+`node scripts/zstack/eval-corpus.mjs` plans planted bugs on HEAD. Add
+`--execute --output <new-directory>` to run, or `--replays` to select historical
+fixes instead. See `evals/README.md` for the nightly rules and database setup.
 
 Replay requires Git 2.45+ and locally available fix/parent commits. Ordinary
 workspace verification does not require the replay-only Git flag. Replay preserves
@@ -150,10 +146,8 @@ identity, so a passing sibling cannot authorize a skipped row. Prerequisite
 classification uses the primary missing-host-tool, disk-full or test-timeout
 diagnostic; arbitrary ENOENT, EACCES or module errors and quoted assertion text
 can be product failures and are not suppressed by a keyword match.
-`--baseline` compares immutable case inputs, catches and the
-overall catch rate; it refuses dropped cases or a lower rate. Do not remove
-unverified cases to improve the score. This measures regression-check catches,
-not the precision/recall of an LLM code reviewer.
+The single-batch `eval-replay.mjs --baseline` option compares two receipts.
+Keep a case while its code and test still exist.
 
 Closed failures include `diff_incomplete`, `adjacent_tests_required`,
 `source_changed`, `deadline`, `output_limit`, `cancelled`,

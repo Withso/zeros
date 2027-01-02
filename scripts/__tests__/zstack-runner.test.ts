@@ -166,3 +166,24 @@ describe("bounded zstack execution and receipts", () => {
     await expect(writeReceipt(path.join(root, "receipt.json"), { status: "synthetic" })).rejects.toThrow("zstack_receipt_unsafe");
   });
 });
+
+it("forwards only a local test database to opted-in commands", () => {
+  const local = "postgres://postgres@127.0.0.1:5432/postgres";
+  const env = { TEST_DATABASE_URL: local, DATABASE_URL: local };
+  expect(childEnvironment(env)).not.toHaveProperty("TEST_DATABASE_URL");
+  expect(childEnvironment(env, true)).toHaveProperty("TEST_DATABASE_URL", local);
+  expect(childEnvironment(env, true)).not.toHaveProperty("DATABASE_URL");
+  for (const url of [local + "?host=elsewhere", "https://localhost/postgres", "postgres://localhost.example/postgres"])
+    expect(childEnvironment({ TEST_DATABASE_URL: url }, true)).not.toHaveProperty("TEST_DATABASE_URL");
+});
+
+it("pins localhost to loopback and rejects alternate database targets", () => {
+  const address = (url: string) => childEnvironment({ TEST_DATABASE_URL: url }, true).TEST_DATABASE_URL;
+  expect(address("postgresql://localhost:5432/zeros_test")).toBe("postgresql://127.0.0.1:5432/zeros_test");
+  expect(address("postgres://[::1]/postgres")).toBe("postgres://[::1]/postgres");
+  const misleading = new URL("postgres://remote.example/postgres");
+  misleading.username = "127.0.0.1";
+  for (const url of ["postgres://127.0.0.1/other", "postgres://localhost:65536/postgres", "postgres://localhost/postgres?host=remote",
+    misleading.href, "postgres://localhost/postgres#override"])
+    expect(address(url)).toBeUndefined();
+});

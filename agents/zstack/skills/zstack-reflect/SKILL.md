@@ -68,7 +68,7 @@ Search `agents/zstack/`, `AGENTS.md` and `RULES.md` before routing anything.
 
 Use `zstack-learn`'s order, strongest first:
 1. A test, lint, type or script check that fails on this session's mistake.
-2. An eval case.
+2. A planted bug on current source only for lost work, security or money.
 3. One or two sentences that replace a weaker sentence in an existing
    principle, skill, playbook or `gotchas.md` entry.
 

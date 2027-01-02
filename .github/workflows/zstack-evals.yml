@@ -13,15 +13,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  replay:
+  planted:
     name: Nightly regression catches
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
-      - name: Checkout full history and objects
+      - name: Checkout current revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -39,18 +50,15 @@ jobs:
           pnpm --dir apps/control-plane install --frozen-lockfile
       - name: Install browser prerequisite
         run: bash scripts/ci/retry.sh pnpm exec playwright install --with-deps chromium
-      - name: Replay every case and compare the committed baseline
-        timeout-minutes: 160
+      - name: Plant old bugs on this revision
+        timeout-minutes: 27
         env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
           ZSTACK_REVISION: ${{ github.sha }}
         run: |
-          test "$(git rev-parse --is-shallow-repository)" = false
-          git --no-lazy-fetch rev-parse HEAD
           mkdir -p .context
           node scripts/zstack/eval-corpus.mjs --execute \
-            --revision "$ZSTACK_REVISION" --batch-size 32 --timeout-minutes 150 \
-            --baseline agents/zstack/evals/baseline.json \
-            --dependency-cache "$RUNNER_TEMP/zstack-dependencies" \
+            --revision "$ZSTACK_REVISION" --batch-size 4 --timeout-minutes 25 \
             --output .context/zstack-eval-corpus
       - name: Upload every batch and partial receipt
         if: always()

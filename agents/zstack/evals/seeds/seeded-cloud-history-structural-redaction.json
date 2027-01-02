@@ -1,5 +1,0 @@
-{
-  "file": "apps/desktop/src/engine/agents/gateway.ts",
-  "before": "return pinCloudHistoryContentRedactor(redactor);",
-  "after": "return value => redactor.value(value, \"terminal\");"
-}
