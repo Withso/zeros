@@ -172,6 +172,8 @@ export async function runDesignLayersCardSmoke({ page, check }) {
   await canvas.focus();
   await page.keyboard.press("Shift+S");
   await expect.poll(async () => (await surface(page, "read")).propertiesOpen).toBe(true);
+  // Open Layers while the zoom still has the selection tools set aside.
+  await surface(page, "view", { zoom: 0.26, panX: 64, panY: 96 });
   await page.keyboard.press("l");
   await shown();
   const narrow = (await surface(page, "read")).propertiesOpen;

@@ -117,6 +117,9 @@ function ShownLayersCard({ workspaceId, active, zoomActionsRef, frameBounds, chi
     };
     /** Something took or gave back room without moving the camera. */
     const resize = () => {
+      // During a zoom the first resize can precede makeRoom. The opening
+      // card gets the first choice of space when the camera comes to rest.
+      if (!settledIn.has(card)) return;
       if (!designCardSpot(card) && crowded()) closeDesignCard(workspaceId, "layers");
       else place();
     };
