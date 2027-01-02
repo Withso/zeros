@@ -31,12 +31,17 @@ actor RemoteHistory {
             try await refreshStored(limit: limit)
             try await changed()
         } else {
-            epoch += 1
-            let value = try await read(.window, ["limit": .integer(Int64(limit))])
-            try window.read(value, before: nil, scope: source.scope)
-            revision += 1
+            if waiting != nil { try await catchUp(deferred: false, limit: limit) }
+            else { try await refreshWindow(limit) }
         }
         return try snapshot()
+    }
+
+    private func refreshWindow(_ limit: Int) async throws {
+        epoch += 1
+        let value = try await read(.window, ["limit": .integer(Int64(limit))])
+        try window.read(value, before: nil, scope: source.scope)
+        revision += 1
     }
 
     private func refreshStored(limit: Int = 200) async throws {
@@ -94,8 +99,13 @@ actor RemoteHistory {
             throw RemoteError.stale
         }
         if mac {
+            if value["kind"] == "text", value["text"] == "" {
+                _ = try value.fields("kind workspaceId chatId turnId text").id("turnId")
+                lastSequence = sequence
+                return
+            }
             let event = try value.fields("kind workspaceId chatId cursor")
-            guard event["kind"] == "history", refreshing || stored.cursor != nil else { throw RemoteError.invalid }
+            guard event["kind"] == "history" else { throw RemoteError.invalid }
             told = try event.cursor("cursor")
             lastSequence = sequence
             try await changed()
@@ -117,12 +127,13 @@ actor RemoteHistory {
         }
     }
 
-    private func catchUp(deferred: Bool) async throws {
+    private func catchUp(deferred: Bool, limit: Int = 200) async throws {
         let prior = window.lastSequence
-        defer { waiting = nil }
         for attempt in 0..<3 {
+            let owner = epoch + 1
             waiting = []
-            _ = try await newest()
+            defer { if epoch == owner { waiting = nil } }
+            try await refreshWindow(limit)
             guard let events = waiting, !events.isEmpty else { return }
             // A deferred batch occupies at least one slot. If more arrived, only
             // another authoritative read can tell which identical chunks overlap.

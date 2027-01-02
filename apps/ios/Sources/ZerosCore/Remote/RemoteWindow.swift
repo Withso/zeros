@@ -5,7 +5,7 @@ import Foundation
 struct RemoteWindow {
     private struct Entry {
         let bodyBytes: Int
-        let seq: Int
+        var seq: Int
         let turn: String
         let time: Int
         let kind: String
@@ -51,6 +51,7 @@ struct RemoteWindow {
     private var entries = [Entry]()
     private var hasOlder = false
     private var unrecorded = 0
+    private var confirmed = 0
     // When a page starts inside a chunk, earlier chunks join the row already on screen.
     private var pageStarts = Set<Int>()
     var lastSequence: Int { entries.last?.seq ?? 0 }
@@ -76,14 +77,29 @@ struct RemoteWindow {
             entries.insert(contentsOf: batch, at: 0)
             hasOlder = more
         } else {
-            // Keep earlier pages and any live suffix delivered during this read.
-            if let first = batch.first, let last = batch.last {
-                let prefix = more ? entries.prefix { $0.seq < first.seq } : []
-                let tail = entries.drop { $0.seq <= last.seq }
+            let end = batch.last?.seq ?? confirmed
+            guard end >= confirmed else { throw RemoteError.stale }
+            // A persisted gap takes one sequence but covers several live events.
+            var consumed = end - confirmed + missing - unrecorded
+            for entry in batch where entry.seq > confirmed && entry.kind == "gap" {
+                consumed += try entry.fields.int("missing") - 1
+            }
+            guard consumed >= 0 else { throw RemoteError.stale }
+            let live = entries.drop { $0.seq <= confirmed }.dropFirst(consumed)
+            if let first = batch.first {
+                let prefix = more ? entries.prefix { $0.seq < first.seq && $0.seq <= confirmed } : []
                 if prefix.isEmpty { hasOlder = more }
                 if let old = entries.first, first.seq < old.seq { pageStarts.insert(old.seq) }
-                entries = prefix + batch + tail
-            } else if entries.isEmpty { hasOlder = false }
+                entries = prefix + batch
+            } else {
+                entries.removeAll { $0.seq > confirmed }
+                if entries.isEmpty { hasOlder = false }
+            }
+            for (index, var entry) in live.enumerated() {
+                entry.seq = end + index + 1
+                entries.append(entry)
+            }
+            confirmed = end
             unrecorded = missing
         }
     }
@@ -123,7 +139,12 @@ struct RemoteWindow {
         var starts = [String: Int]()
         var tools = [String: Int]()
         var previous = 0
+        var pendingGap = unrecorded > 0
         for entry in entries {
+            if pendingGap, entry.seq > confirmed {
+                rows.append((prefix + "gap", entry.time, gap(unrecorded, entry.turn)))
+                pendingGap = false
+            }
             let id = prefix + String(entry.seq)
             let start = starts[entry.turn]
             let turn = start.map { rows[$0].id } ?? entry.turn
@@ -190,7 +211,7 @@ struct RemoteWindow {
             }
             rows.append((id, entry.time, message))
         }
-        if unrecorded > 0 { rows.append((prefix + "gap", entries.last?.time ?? 0, gap(unrecorded, entries.last?.turn))) }
+        if pendingGap { rows.append((prefix + "gap", entries.last?.time ?? 0, gap(unrecorded, entries.last?.turn))) }
         return try rows.map { row in
             var fields = row.fields
             if fields["kind"] == "tool", fields["content"] == nil { fields["remoteOmittedFields"] = ["content"] }

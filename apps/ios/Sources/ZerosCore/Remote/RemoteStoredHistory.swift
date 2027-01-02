@@ -79,7 +79,7 @@ struct RemoteStoredHistory {
             if let opening {
                 if let index = batch.firstIndex(where: { $0.message.msgId == opening.message.msgId }) {
                     guard batch[index].ord == opening.ord else { throw RemoteError.invalid }
-                    batch[index] = opening
+                    guard batch[index].startsTurn else { throw RemoteError.invalid }
                 } else {
                     guard more, opening.ord < batch[0].ord, context == nil || context?.message.msgId == opening.message.msgId else {
                         throw RemoteError.invalid
@@ -114,6 +114,7 @@ struct RemoteStoredHistory {
             if id == context?.message.msgId {
                 guard row.startsTurn, row.ord == context?.ord else { throw RemoteError.invalid }
                 context = row
+                pending?[id] = row
             } else if !hasOlder || row.ord >= (rows.first?.ord ?? 0) || byID[id] != nil {
                 byID[id] = row
             } else if pending != nil {

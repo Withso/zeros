@@ -428,3 +428,100 @@ extension RemoteHistoryTests {
         await #expect(throws: RemoteError.self) { _ = try await stored.newest() }
     }
 }
+
+extension RemoteHistoryTests {
+    @Test func newestSupersedesDeferredReadWithoutLosingLaterText() async throws {
+        let gate = Gate()
+        let pages = Pages([window(["a"]), window(["a", "b"]), window(["a", "b"])])
+        let history = try suspended(.linux, pages, call: 2, gate: gate)
+        _ = try await history.newest()
+        let marker: CloudJSONValue = ["kind": "deferred", "workspaceId": .string(F.workspace),
+                                      "chatId": .string(F.chat), "turnId": .string(F.turn)]
+        let delayed = Task { try await history.receive(marker, from: F.scope(), sequence: 1, at: 101) }
+        await gate.entered()
+        _ = try await history.newest()
+        try await history.receive(F.text("b"), from: F.scope(), sequence: 2, at: 102)
+        await gate.release()
+        await #expect(throws: RemoteError.stale) { try await delayed.value }
+        let last = try await history.snapshot()
+        #expect(fields(last, 0)["text"] == "abb")
+        await #expect(throws: RemoteError.stale) { try await history.receive(F.text("b"), from: F.scope(), sequence: 2, at: 102) }
+    }
+
+    @Test(arguments: [false, true])
+    func gapsConsumeMissingLivePositions(unfinished: Bool) async throws {
+        let gap: CloudJSONValue = ["seq": 2, "turnId": .string(F.turn), "kind": "gap", "missing": 2, "recordedAt": 102]
+        let word: CloudJSONValue = ["seq": 3, "turnId": .string(F.turn), "kind": "text", "text": "C", "recordedAt": 103]
+        let start = window(["start"])
+        let entries = try #require(start["entries"]?.array)
+        let saved: CloudJSONValue = ["chatId": .string(F.chat), "entries": .array(entries + [gap, word]), "hasOlder": false]
+        let partial: CloudJSONValue = ["chatId": .string(F.chat), "entries": .array(entries), "unrecorded": 2, "hasOlder": false]
+        let pages = Pages(unfinished ? [start, partial, saved] : [start, saved])
+        let history = RemoteHistory(try source(.windows, pages))
+        _ = try await history.newest()
+        for (index, chunk) in ["A", "B", "C", "C"].enumerated() {
+            try await history.receive(F.text(chunk), from: F.scope(), sequence: index + 1, at: 101 + index)
+        }
+        if unfinished {
+            let pending = try await history.newest()
+            #expect(fields(pending, 1)["missing"] == 2)
+            #expect(fields(pending, 2)["text"] == "CC")
+        }
+        let result = try await history.newest()
+        #expect(fields(result, 1)["missing"] == 2)
+        #expect(fields(result, 2)["text"] == "CC")
+        #expect(result.rows.count == 3)
+    }
+
+    @Test(arguments: [false, true])
+    func olderOpeningUsesOnlyConcurrentChanges(changed: Bool) async throws {
+        let gate = Gate()
+        let omitted: CloudJSONValue = ["ord": 1, "msgId": "m1", "createdAt": 1, "message": ["kind": "omitted", "userTurn": true]]
+        let pages = Pages([page([row(5, "end")], cursor: "a", older: true, opening: row(1, "old", user: true)),
+                           page([omitted]), changes([row(1, "updated", user: true)])])
+        let history = try suspended(.mac, pages, call: 2, gate: gate)
+        _ = try await history.newest()
+        let earlier = Task { try await history.older() }
+        await gate.entered()
+        if changed { try await history.receive(F.notice("b"), from: F.scope(), sequence: 1, at: 1) }
+        await gate.release()
+        let rows = try await earlier.value
+        #expect(rows.turnOpenings.isEmpty)
+        if changed { #expect(fields(rows, 0)["text"] == "updated") }
+        else {
+            #expect(fields(rows, 0)["text"] == nil)
+            #expect(fields(rows, 0)["remoteOmitted"] == true)
+        }
+    }
+
+    @Test func runningSignalDoesNotReplaceStoredWords() async throws {
+        let pages = Pages([page([row(1, "answer")], cursor: "a"), changes([row(1, "updated")])])
+        let history = RemoteHistory(try source(.mac, pages))
+        try await history.receive(F.text(""), from: F.scope(), sequence: 1, at: 1)
+        try await history.receive(F.notice("b"), from: F.scope(), sequence: 2, at: 2)
+        #expect(await pages.calls.isEmpty)
+        let loaded = try await history.newest()
+        #expect(fields(loaded, 0)["text"] == "updated")
+        try await history.receive(F.text(""), from: F.scope(), sequence: 3, at: 3)
+        let unchanged = try await history.snapshot()
+        #expect(unchanged == loaded)
+        #expect(await pages.calls.count == 2)
+    }
+}
+
+extension RemoteHistoryTests {
+    @Test func senderNameCanChangeWhenLiveRowsAreRecorded() async throws {
+        func sender(_ name: String) -> CloudJSONValue {
+            ["accountId": .null, "controllerId": .string(F.host), "operationId": .string(F.workspace), "name": .string(name)]
+        }
+        let saved: CloudJSONValue = ["chatId": .string(F.chat), "hasOlder": false, "entries": [
+            ["kind": "user", "turnId": .string(F.turn), "text": "go", "seq": 1, "recordedAt": 2, "sender": sender("New")]]]
+        let history = RemoteHistory(try source(.linux, Pages([saved])))
+        try await history.receive(["kind": "message", "workspaceId": .string(F.workspace), "chatId": .string(F.chat),
+            "turnId": .string(F.turn), "operationId": .string(F.workspace), "text": "go", "state": "running",
+            "sender": sender("Old")], from: F.scope(), sequence: 1, at: 1)
+        let page = try await history.newest()
+        #expect(page.rows.count == 1)
+        #expect(fields(page, 0)["sender"]?["name"] == "New")
+    }
+}
