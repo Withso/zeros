@@ -229,7 +229,7 @@ export async function runDesignLayoutGesturesSmoke({ page, check }) {
   await expect
     .poll(() => heading.evaluate((el) => getComputedStyle(el).width))
     .toBe("160px");
-  // The optimistic width can paint while its save still owns the history queue.
+  // This measures Undo after saves finish. A pending drag save can delay Undo.
   const settled = () => page.waitForFunction(() =>
     !window.__zerosHarnessDesignSurface.measurement.editing("ws_design_harness"),
   );

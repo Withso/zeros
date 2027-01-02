@@ -37,6 +37,7 @@ type ChangesDiffScrollWindow = Window & {
     anchorLine?: string | null;
     anchorVisible?: boolean;
     wrappedRows?: number;
+    fontsReady?: boolean;
   }>;
   sampleScrollFrames: boolean;
 };
@@ -200,7 +201,7 @@ it.each(["markerless", "marked"] as const)(
       expect(positioned.anchor.side).toBe("new");
       expect(positioned.anchor.visibleBelowStickyHeader).toBe(true);
       expect(positioned.anchor.offset).toBeCloseTo(50.64, 0);
-      await page.evaluate(() => {
+      await scroller.evaluate((list) => {
         const fixtureWindow = window as unknown as ChangesDiffScrollWindow;
         fixtureWindow.scrollSamples = [];
         fixtureWindow.sampleScrollFrames = true;
@@ -214,6 +215,8 @@ it.each(["markerless", "marked"] as const)(
             anchorLine: geometry.anchor.line,
             anchorVisible: geometry.anchor.visibleBelowStickyHeader,
             wrappedRows: geometry.wrappedContext.visualRows,
+            fontsReady: document.fonts.status === "loaded" && document.fonts.check('12px "Geist Mono Variable"'),
+            scrollTop: list.scrollTop,
           });
           requestAnimationFrame(sample);
         };

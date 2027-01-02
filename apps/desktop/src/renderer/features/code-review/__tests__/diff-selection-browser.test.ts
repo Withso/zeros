@@ -103,8 +103,8 @@ async function reveal(page: Page, at: Spot, step = 400) {
   for (let turn = 0; turn < 80; turn++) {
     const found = await spot(page, at);
     if (found && found.y > 120 && found.y < 740) {
-      // The viewer suspends pointer events while scrolling. Re-read the
-      // coordinates once the line can receive the press.
+      // This checks selection once clicks work again. A click just after
+      // scrolling can be lost, leaving Select All to copy other text.
       if (found.pressable) return found;
       await settle(page);
       continue;

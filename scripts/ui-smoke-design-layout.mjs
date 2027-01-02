@@ -413,7 +413,7 @@ export async function runDesignLayoutSmoke({ page, waitFor, check }) {
   // Center uses read-only calc() expressions. Pick editable pixel offsets.
   await constrain("x", "Left");
   await constrain("y", "Top");
-  // A remaining calc() in either column still takes room from the other.
+  // Measure settled Left and Top offsets. X can clip during the save or with Left and Center.
   await page.waitForFunction(() =>
     ["left", "top"].every((property) => {
       const field = document.querySelector(
