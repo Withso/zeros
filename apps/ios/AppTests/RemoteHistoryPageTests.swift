@@ -52,3 +52,60 @@ extension RemoteHistoryPageTests {
         }
     }
 }
+
+extension RemoteHistoryPageTests {
+    private func page(_ kind: RemoteHostKind, _ make: @Sendable (String) -> CloudJSONValue) async throws -> SessionPage {
+        let scope = try RemoteScope(hostID: "00000000-0000-4000-8000-000000000001", workspaceID: "00000000-0000-4000-8000-000000000002",
+                                    chatID: "00000000-0000-4000-8000-000000000003", generation: 1)
+        let capabilities = try RemoteCapabilities(kind: kind, catalog: ["operations": [
+            ["operation": "messages.window", "revision": 1, "state": "available"],
+            ["operation": "chats.history", "revision": 1, "state": "available"],
+            ["operation": "chats.historyChanges", "revision": 1, "state": "available"]
+        ]])
+        let reply = make(scope.chatID)
+        let policy = RemoteRequestPolicy(scope: scope, capabilities: capabilities, current: { true }) { RemoteReply($0, result: reply) }
+        let snapshot = try await RemoteHistory(policy).newest()
+        return await SessionPageMaker().make(snapshot, .init())
+    }
+
+    @Test func omittedSearchDetailsAreNotAnEmptySearch() async throws {
+        let page = try await page(.mac) { chat in
+            ["chatId": .string(chat), "cursor": .string(String(repeating: "a", count: 32)), "hasOlder": false, "rows": [
+                ["msgId": "start", "ord": 1, "createdAt": 1, "message": ["kind": "text", "role": "user", "text": "go"]],
+                ["msgId": "missing", "ord": 2, "createdAt": 2, "message": ["kind": "tool", "toolCallId": "a",
+                    "title": "Find", "toolKind": "search", "updatedAt": 2, "status": "completed"]],
+                ["msgId": "empty", "ord": 3, "createdAt": 3, "message": ["kind": "tool", "toolCallId": "b",
+                    "title": "Find", "toolKind": "search", "updatedAt": 3, "status": "completed", "content": []]]
+            ]]
+        }
+        let steps = page.items.flatMap { item -> [SessionStep] in
+            if case .work(let work) = item { return work.steps }
+            return []
+        }
+        let first = try #require(steps.first { $0.id == "missing" })
+        let second = try #require(steps.first { $0.id == "empty" })
+        #expect(first.kind == .searched && second.kind == .searched)
+        #expect(SessionStepBoxes.make(first).isEmpty)
+        #expect(SessionStepBoxes.make(second).count == 1)
+    }
+
+    @Test func unavailableRowsReachTheSessionFeed() async throws {
+        let stored = try await page(.mac) { chat in
+            ["chatId": .string(chat), "cursor": .string(String(repeating: "a", count: 32)), "hasOlder": false, "rows": [
+                ["msgId": "start", "ord": 1, "createdAt": 1, "message": ["kind": "omitted", "userTurn": true]],
+                ["msgId": "step", "ord": 2, "createdAt": 2, "message": ["kind": "omitted", "turnId": "start"]]
+            ]]
+        }
+        let window = try await page(.linux) { chat in
+            ["chatId": .string(chat), "hasOlder": false, "entries": [
+                ["turnId": .string(chat), "seq": 1, "recordedAt": 1, "kind": "user", "text": "go"],
+                ["turnId": .string(chat), "seq": 2, "recordedAt": 2, "kind": "gap", "missing": 2]
+            ]]
+        }
+        func unavailable(_ page: SessionPage) -> [String] {
+            page.items.compactMap { if case .unknown(let id) = $0 { id } else { nil } }
+        }
+        #expect(unavailable(stored) == ["start", "step"])
+        #expect(unavailable(window).count == 1)
+    }
+}

@@ -130,7 +130,7 @@ nonisolated struct SessionPageBuilder {
     private mutating func read(_ row: SessionRow, at index: Int, of scope: Scope, _ place: inout Place, _ todos: inout SessionTodoRecord,
                                into feed: inout SessionFeed) {
         if row.isHidden || row.kind == "error_notice" { return }
-        if row.fields.isEmpty { return feed.add(.unknown(id: row.id)) }
+        if row.fields.isEmpty || row.availability == .unavailable { return feed.add(.unknown(id: row.id)) }
         if row.isYours {
             if scope.isHelper, row.words == scope.prompt { return }
             return feed.add(.message(SessionTurnReader.message(row)))

@@ -109,7 +109,7 @@ nonisolated enum SessionStepBoxes {
         mutating func output(or empty: String? = nil) {
             guard !failed else { return }
             let whole = SessionStepOutput.text(row).trimmingCharacters(in: .newlines)
-            let text = whole.isEmpty ? (step.state == .running ? nil : empty) : whole
+            let text = whole.isEmpty ? (step.state == .running || row.availability != .available ? nil : empty) : whole
             guard let text else { return }
             let bounded = SessionStepOutput.bounded(text, keepsEnd: step.kind == .command)
             add(String(localized: "Output"), .output(bounded.text, leftOut: bounded.leftOut), copy: text)

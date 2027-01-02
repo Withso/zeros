@@ -5,6 +5,15 @@ import ZerosCore
 nonisolated extension SessionRow {
     typealias Fields = [String: CloudJSONValue]
 
+    enum Availability { case available, missingContent, unavailable }
+
+    var availability: Availability {
+        if fields["remoteOmitted"] == true || fields["remoteGap"] == true { return .unavailable }
+        if fields["remoteOmittedFields"]?.arrayValue?.contains("content") == true ||
+            (fields["remotePartial"] == true && fields["content"] == nil) { return .missingContent }
+        return .available
+    }
+
     var input: Fields { fields["rawInput"]?.objectValue ?? [:] }
     var output: Fields { fields["rawOutput"]?.objectValue ?? [:] }
     var toolKind: String? { fields["toolKind"]?.text }
