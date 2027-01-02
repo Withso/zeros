@@ -4,6 +4,7 @@ import { ENGINE_DEBUG_MESSAGE, FAILED_CHECKS_MESSAGE } from "../shared/failed-ch
 import { appendLogRecord } from "./log-store";
 import { isMacMessage } from "../shared/mac-access";
 import { lifetimeChannel, lifetimeStore, type LocalLifetime } from "./local-engine-lifetime";
+import { quitUnderway } from "./quit-confirm";
 import { installedDevProfile } from "../shared/installed-dev-profile";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import {
@@ -1050,14 +1051,15 @@ let switchTarget = false;
 let wakeDrain: (() => void) | undefined;
 let verifiedBoot: string | undefined;
 let retry: NodeJS.Timeout | undefined;
+let failedStarts = 0;
 
 export function configureLocalLifetime(refresh: () => void): void {
   if (!IS_LOCAL_DEVELOPMENT || IS_PACKAGED || process.platform !== "darwin" || forcedIndependent) return;
   const choice = lifetimeStore(zerosDataDir());
   stored = choice.read();
-  independentEngine = stored?.independent === true;
+  switchTarget = independentEngine = stored?.independent === true;
   const enabled = process.env.LOCAL_ENGINE_LIFETIME_CONTROL === "1";
-  if (!enabled && !stored?.revoked) return;
+  if (!enabled && !stored?.independent && !stored?.revoked) return;
   store = choice;
   refreshQuit = refresh;
   if (!enabled) return;
@@ -1091,13 +1093,35 @@ function announceReplacement(port: number) {
   if (!state.shuttingDown && state.child && state.port === port) emitEvent("engine-restarted", port);
 }
 
-function commitLifetime(root: string, revoked?: string) {
-  stored = store!.commit({ independent: switchTarget, root, revoked });
+function adoptLifetime(choice: LocalLifetime | null) {
+  stored = choice;
   independentEngine = stored?.independent === true;
   refreshQuit?.();
   stopWatcher?.();
   startEngineCodeWatcher();
+}
+
+function commitLifetime(root: string, revoked?: string) {
+  adoptLifetime(store!.commit({ independent: switchTarget, root, revoked }));
   return stored?.independent === switchTarget && stored.revoked === revoked;
+}
+
+/** True once the window should start its own engine. While anybody holds the
+ * profile a start did not fail: that engine could not have the lease either. */
+async function giveUpService(root: string): Promise<boolean> {
+  const { inspectProfileOwner } = await import("../src/engine/profile-owner");
+  try {
+    if (inspectProfileOwner(zerosDataDir())) return false;
+  } catch { return false; }
+  if (state.shuttingDown || ++failedStarts < 3) return false;
+  failedStarts = 0;
+  switchTarget = false;
+  const saved = commitLifetime(root);
+  if (!saved) adoptLifetime({ independent: false, root });
+  console.warn("[Zeros] The Local engine service failed to start three times. " + (saved
+    ? "It is switched off, and this window uses its own engine."
+    : "This window uses its own engine, but the choice could not be saved."));
+  return true;
 }
 
 async function reconcileLifetime(): Promise<number> {
@@ -1203,7 +1227,7 @@ export function spawnEngine(projectRoot: string): Promise<number> {
   };
   next.then(clear, () => {
     clear();
-    if ((stored?.independent || store) && !switching && !pendingSpawn) retryLocalLaunch(projectRoot);
+    if (store && !switching && !pendingSpawn) retryLocalLaunch(projectRoot);
   });
   return next;
 }
@@ -1248,7 +1272,11 @@ async function spawnEngineWithRecovery(
       );
     } catch (err) {
       if (state.shuttingDown) throw err;
-      if (store && (independentEngine || stored?.revoked)) throw err;
+      if (store && (independentEngine || stored?.revoked)) {
+        if (!independentEngine || err instanceof EngineReplacementCancelledError || !await giveUpService(projectRoot)) throw err;
+        replacementGuard = undefined;
+        continue;
+      }
       if (!(err instanceof EngineHealthUnreachableError)) throw err;
       lastFailedPort = err.port;
       const nextPort = Math.max(requestedPort + 1, err.port + 1);
@@ -1328,7 +1356,7 @@ async function doSpawnEngine(
   const service = independentEngine || !!recover;
   const { cmd, args: engineArgs } = resolveEngineSpawn();
   await killCurrentChild();
-  const lifetimeLaunch = !!store || stored?.independent === true;
+  const lifetimeLaunch = !!store;
   if (lifetimeLaunch && state.shuttingDown) throw new Error("Local engine launch cancelled");
   attachedOwner = null;
   let attachedBoot: string | undefined;
@@ -1558,7 +1586,7 @@ async function doSpawnEngine(
       return;
     }
     if (lifetime?.pending || (service && lifetime && stored?.revoked)) retryLocalLaunch(projectRoot);
-    if (lifetime?.pending || (service && lifetime && code === 0)) {
+    if (lifetime?.pending || (service && lifetime && code === 0 && !quitUnderway())) {
       // Stop monitoring this service, but allow a later developer request
       // to restore desktop ownership while the window is still open.
       state.port = null;
@@ -1972,6 +2000,7 @@ async function doSpawnEngine(
       // proved this exact child can answer. ensureEngineRunning/currentPort
       // can never expose a manifest-only listener to the renderer.
       verifiedBoot = attachedBoot;
+      if (attachedBoot) failedStarts = 0;
       state.instance = manifest.instance;
       state.port = port;
       if (dataProblem) emitEvent("data-problem", dataProblem = null);
@@ -2571,7 +2600,7 @@ export function startWatchdog(): void {
           );
         } catch (error) {
           if (error instanceof EngineReplacementCancelledError) return null;
-          if (stored?.independent || store) retryLocalLaunch(target.root);
+          if (store) retryLocalLaunch(target.root);
           throw error;
         }
       });

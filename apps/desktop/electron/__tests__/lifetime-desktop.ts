@@ -1,0 +1,124 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import fs from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
+import { join, resolve } from "node:path";
+import { build } from "esbuild";
+import { vi } from "vitest";
+import { inspectProfileOwner } from "../../src/engine/profile-owner";
+import { lifetimeStore } from "../local-engine-lifetime";
+
+export interface Launched {
+  args: string[];
+  child: ChildProcess;
+  /** How often this engine was asked to end, and how often it answered that it works. */
+  asked: number;
+  busy: number;
+}
+
+/** The real engine program under a private profile, started the way the window starts it. */
+export class LifetimeDesktop {
+  readonly directory = fs.mkdtempSync("/tmp/zl-");
+  readonly cli = join(this.directory, "cli.cjs");
+  readonly earlierCli = join(this.directory, "earlier.cjs");
+  /** While it exists, an engine answers that it still works. */
+  readonly working = join(this.directory, "working");
+  readonly hardware = randomUUID();
+  readonly launched: Launched[] = [];
+  data = "";
+  port = "";
+  /** The program for the next launches; null starts one that ends at once. */
+  program: (args: string[]) => string | null = () => this.cli;
+  onLaunch: (args: string[]) => void = () => {};
+
+  async build(): Promise<void> {
+    const probe = createServer().listen(0, "127.0.0.1");
+    await once(probe, "listening");
+    this.port = String((probe.address() as AddressInfo).port);
+    await new Promise<void>(done => probe.close(() => done()));
+    fs.symlinkSync(resolve("node_modules"), join(this.directory, "node_modules"));
+    const edit = (path: string, from: string, to: string) => {
+      const source = fs.readFileSync(path, "utf8");
+      if (!source.includes(from)) throw new Error("The engine source changed: " + from);
+      return { contents: source.replace(from, () => to), loader: "ts" as const };
+    };
+    await build({
+      entryPoints: ["apps/desktop/src/cli.ts"], outfile: this.cli, bundle: true, platform: "node", format: "cjs",
+      external: ["bun:sqlite", "better-sqlite3", "node-pty", "@cursor/sdk", "playwright-core"],
+      alias: { "jsonc-parser": "jsonc-parser/lib/esm/main.js" }, logLevel: "silent",
+      define: { "import.meta.url": "entryUrl" },
+      banner: { js: 'const entryUrl = require("node:url").pathToFileURL(__filename).href;' },
+      plugins: [{ name: "fixture", setup: builder => {
+        builder.onLoad({ filter: /local-lifetime\.ts$/ }, ({ path }) => edit(path, "process.platform", '"darwin"'));
+        builder.onLoad({ filter: /zeros-engine\.ts$/ }, ({ path }) => edit(path, "static isIdleForHandoff(engine: ZerosEngine): boolean {",
+          `static isIdleForHandoff(engine: ZerosEngine): boolean {
+            if (require("node:fs").existsSync(${JSON.stringify(this.working)})) return false;`));
+      } }],
+    });
+  }
+
+  env(): Record<string, string> {
+    return {
+      PATH: "/usr/bin:/bin", HOME: this.directory, CI: "true", ZEROS_DATA_DIR: this.data,
+      ZEROS_CHANNEL: "dev", ZEROS_DEV: "1", ZEROS_LOCAL_DEVELOPMENT: "1", ZEROS_INSTANCE: "1234567890abcdef",
+      ZEROS_CONTROL_FD: "3", ZEROS_PARENT_PID: String(process.pid), ZEROS_REQUIRE_ACCOUNT: "0",
+    };
+  }
+
+  get store() { return lifetimeStore(this.data, () => this.hardware); }
+  get owner() { return inspectProfileOwner(this.data); }
+  get kinds() { return this.launched.map(({ args }) => args.slice(0, args[0] === "engine" ? 2 : 1).join(" ")); }
+
+  /** A new profile, and the environment of an unpackaged Local window on a Mac. */
+  reset(control: string | undefined): void {
+    this.data = fs.mkdtempSync(join(this.directory, "data-"));
+    this.launched.length = 0;
+    this.program = () => this.cli;
+    this.onLaunch = () => {};
+    fs.rmSync(this.working, { force: true });
+    for (const [key, value] of Object.entries(this.env())) vi.stubEnv(key, value);
+    vi.stubEnv("LOCAL_ENGINE_LIFETIME_CONTROL", control);
+    vi.stubEnv("ZEROS_INDEPENDENT_ENGINE", undefined);
+    vi.stubEnv("ZEROS_ENGINE_BASE_PORT", this.port);
+    vi.stubEnv("ZEROS_SHARED_SECRETS_DIR", this.data);
+    vi.stubEnv("ZEROS_NO_ENGINE_HMR", "1");
+  }
+
+  start(args: string[]): ChildProcess {
+    const program = this.program(args);
+    const child = spawn(process.execPath, program ? [program, ...args, "--allow-user-file"] : ["-e", "process.exit(1)"], {
+      cwd: args[args.indexOf("--root") + 1], env: this.env(), stdio: ["pipe", "ignore", "ignore", "pipe"], detached: true,
+    });
+    const launched: Launched = { args, child, asked: 0, busy: 0 };
+    const input = child.stdin!, write = input.write.bind(input);
+    input.write = ((line: string) => {
+      if (line.includes("host.changeLifetime")) launched.asked++;
+      return write(line);
+    }) as typeof input.write;
+    child.stdio[3]!.on("data", chunk => { if (String(chunk).includes("engine.lifetimeBusy")) launched.busy++; });
+    this.launched.push(launched);
+    this.onLaunch(args);
+    return child;
+  }
+
+  async command(...args: string[]): Promise<number | null> {
+    const child = spawn(process.execPath, [this.cli, ...args, "--allow-user-file"], { env: this.env(), stdio: "ignore" });
+    return (await once(child, "exit"))[0] as number | null;
+  }
+
+  /** Ends whatever this profile still runs. */
+  async clear(root: string): Promise<void> {
+    fs.rmSync(this.working, { force: true });
+    const owner = this.owner;
+    if (owner?.mode === "service" && owner.pid !== process.pid && await this.command("engine", "stop", "--root", root) !== 0)
+      process.kill(owner.pid, "SIGKILL");
+    for (const { child } of this.launched) if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGCONT");
+      await once(child, "exit");
+    }
+    await vi.waitFor(() => { if (this.owner) throw new Error("An engine still owns the profile"); }, { timeout: 10_000 });
+  }
+
+  remove(): void { fs.rmSync(this.directory, { recursive: true, force: true }); }
+}
