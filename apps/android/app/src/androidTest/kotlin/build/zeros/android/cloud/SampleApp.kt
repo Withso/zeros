@@ -10,12 +10,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.FontScale
@@ -23,6 +27,7 @@ import androidx.compose.ui.test.ForcedSize
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import build.zeros.android.OnPhone
 import build.zeros.android.SMALL_TEXT
@@ -178,11 +183,10 @@ internal class SampleApp(
                         else -> {
                             val size = screenSize
                             val onPhone: @Composable () -> Unit = {
-                                OnPhone(
-                                    keyboard,
-                                    this@SampleApp.fontScale,
-                                    content,
-                                )
+                                OnPhone(keyboard, this@SampleApp.fontScale) {
+                                    val window = if (size == null) LocalWindowInfo.current else windowOf(size)
+                                    CompositionLocalProvider(LocalWindowInfo provides window, content)
+                                }
                             }
                             if (size == null) {
                                 onPhone()
@@ -195,6 +199,19 @@ internal class SampleApp(
             }
         }
         if (restoration == null) compose.setContent(screen) else restoration.setContent(screen)
+    }
+
+    /** A forced size says nothing about the window, and some parts of the app take a share of that. */
+    @Composable
+    private fun windowOf(size: DpSize): WindowInfo {
+        val window = LocalWindowInfo.current
+        val pixels = with(LocalDensity.current) { IntSize(size.width.roundToPx(), size.height.roundToPx()) }
+        return remember(window, size, pixels) {
+            object : WindowInfo by window {
+                override val containerSize = pixels
+                override val containerDpSize = size
+            }
+        }
     }
 
     /** Waits until [condition] is true, and not any longer once the app asked for something that has no answer. */

@@ -6,8 +6,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -166,11 +168,13 @@ private fun RepositoryChips(
 @Composable
 private fun NothingFound(words: String) {
     Column(
-        Modifier.fillMaxWidth().padding(start = 40.dp, top = 56.dp, end = 40.dp),
-        Arrangement.spacedBy(16.dp),
-        Alignment.CenterHorizontally,
+        Modifier.fillMaxWidth().padding(horizontal = 40.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        // Above a keyboard there can be less room than this.
+        Spacer(Modifier.weight(1f, fill = false).height(56.dp))
         Icon(painterResource(DesignR.drawable.ic_search), null, Modifier.size(24.dp), ZerosColors.fg3)
+        Spacer(Modifier.height(16.dp))
         Text(
             stringResource(R.string.home_no_results, words),
             Modifier.semantics { liveRegion = LiveRegionMode.Polite },

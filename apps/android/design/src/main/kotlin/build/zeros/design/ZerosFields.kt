@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -71,6 +72,7 @@ public fun ZerosTextField(
                     Text(
                         placeholder,
                         color = ZerosColors.fg3,
+                        overflow = TextOverflow.Ellipsis,
                         maxLines = 1,
                         style = ZerosType.body,
                     )
