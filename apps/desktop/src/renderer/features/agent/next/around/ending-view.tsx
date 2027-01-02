@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { TriangleAlert } from "lucide-react";
 import { AgentNoticeText } from "../../agent-notice";
-import { Act, Card, InFrame, Logo, Notice, Said, Site, useFrame, type Action, type NoticeProps } from "../look";
+import { Card, InFrame, Logo, Notice, Said, Site, useFrame, type Action, type NoticeProps } from "../look";
 import { hasPlace, isRaw, type FailureAct, type FailureDo, type FailureWords, type PastWords } from "./failure-words";
 
 /** What a person can do here. What is missing gets no button. */
@@ -46,11 +46,10 @@ function logoSign(agent: string) {
   return sign;
 }
 
-const Words = ({ words, page, children }: { words?: string; page?: string; children?: ReactNode }) => (
+const Words = ({ words, page }: { words?: string; page?: string }) => (
   <div className="flex min-w-0 flex-col gap-1">
     {words && <div className="max-h-60 min-w-0 overflow-y-auto"><AgentNoticeText message={words} /></div>}
     {page && <a href={page} target="_blank" rel="noopener noreferrer" className="text-fg1 min-w-0 no-underline hover:underline"><Site at={page} /></a>}
-    {children}
   </div>
 );
 
@@ -77,13 +76,9 @@ function Placed({ id, words, ways }: { id: string; words: FailureWords; ways: En
   const action = (act: FailureAct | undefined): Action | undefined => act && ways[act.do] && {
     label: act.after && due ? "Try again" : act.label, disabled: !!busy && busy !== act.do || !!act.after && !due, busy: busy === act.do, onClick: () => void press(act.do),
   };
-  const main = action(words.main), also = action(words.also), behind = (words.behind ?? []).flatMap((act) => action(act) ?? []);
-  const details = failed ? <Words words={failed.why} /> : (words.details || words.page) ? (
-    <Words words={words.details} page={words.page}>
-      {behind.length > 0 && <div className="-ml-1.5 flex flex-wrap gap-1">{behind.map(({ label, busy: turning, ...act }) => <Act key={label} tone="grey" disabled={act.disabled} loading={turning} onClick={act.onClick}>{label}</Act>)}</div>}
-    </Words>
-  ) : undefined;
-  const look: NoticeProps = { agent: words.agent, sign: words.sign, red: words.red, title: words.title, more: words.more, details, code: !failed && !!words.details && isRaw(words.details), also, main };
+  const main = action(words.main), also = action(words.also);
+  const details = failed ? <Words words={failed.why} /> : words.details || words.page ? <Words words={words.details} page={words.page} /> : undefined;
+  const look: NoticeProps = { agent: words.agent, sign: words.sign, red: words.red, title: words.title, more: words.more, details, code: !failed && !!words.details && isRaw(words.details), also, main, alsoOpen: failed ? undefined : action(words.behind) };
   const shown: NoticeProps = failed ? { ...look, agent: undefined, sign: TriangleAlert, red: true, title: FAILED[failed.way] ?? "Didn’t work", more: undefined, code: false } : look;
   if (words.place === "card") return <Card {...shown} words={failed ? undefined : words.words && <Words words={words.words} />} />;
   return (

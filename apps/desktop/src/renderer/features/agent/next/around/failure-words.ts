@@ -40,7 +40,7 @@ export interface FailureWords extends PastWords {
   main?: FailureAct;
   also?: FailureAct;
   /** What else can be done, behind Details. */
-  behind?: FailureAct[];
+  behind?: FailureAct;
   /** What stays once the chat went on. */
   past: PastWords;
 }
@@ -186,9 +186,9 @@ export function failureWords(failure: TurnFailure, notice: AgentErrorNoticeMessa
   if (failure.remedy === "vertex") {
     const words = /project missing/i.test(failure.title ?? "") ? { title: "Google Cloud project missing", more: "Add it in Settings" }
       : /refused/i.test(failure.title ?? "") ? { title: "Google Cloud refused", more: "Check your project’s rights" } : { title: "Google Cloud sign-in expired" };
-    return card({ ...words, details: own, behind: [AGAIN], main: SETTINGS });
+    return card({ ...words, details: own, behind: AGAIN, main: SETTINGS });
   }
-  if (ORGANIZATION.test(said)) return card({ title: "Sign-in not allowed", more: "Set by your organization", ...(code === "org_config_refused" ? {} : { details: own, behind: [AGAIN] }), main: SETTINGS });
+  if (ORGANIZATION.test(said)) return card({ title: "Sign-in not allowed", more: "Set by your organization", ...(code === "org_config_refused" ? {} : { details: own, behind: AGAIN }), main: SETTINGS });
   if (/organization's Codex policy/.test(said)) return card({ title: "Not allowed in Codex", more: "Set by your organization", details: own, main: AGAIN });
   if (failure.remedy === "sign-in") return signIn();
 
@@ -196,7 +196,7 @@ export function failureWords(failure: TurnFailure, notice: AgentErrorNoticeMessa
   if (failure.outage) {
     const down = /overload|\b529\b|capacity|too busy/i.test(said), still = context.again ? "still " : "";
     return card({ title: down ? `${name} is ${still}overloaded` : `${name} ${still}can’t be reached`, ...(down ? { more: "Try again in a few minutes" } : {}), details: own,
-      ...(failure.outage.statusPage ? { page: failure.outage.statusPage.url } : {}), behind: failure.newChatAllowed ? [FRESH] : undefined, main: AGAIN,
+      ...(failure.outage.statusPage ? { page: failure.outage.statusPage.url } : {}), behind: failure.newChatAllowed ? FRESH : undefined, main: AGAIN,
       past: { title: down ? `${name} was overloaded` : `${name} couldn’t be reached` } });
   }
   if (failure.remedy === "model" || MODEL_GONE.test(said)) return box({ sign: Sparkles, title: `${context.model ?? "Model"} not available`, details: failure.remedy === "model" ? undefined : own, main: { do: "model", label: "Choose another model" } });
@@ -222,10 +222,10 @@ export function failureWords(failure: TurnFailure, notice: AgentErrorNoticeMessa
   if (/^Antigravity acted without asking\b/m.test(said))
     return card({ title: "Stopped by Zeros", more: "Antigravity didn’t ask first", also: FRESH, main: AGAIN });
   const twins = /^Antigravity found two MCP tools named "([^"]+)"/m.exec(said)?.[1];
-  if (twins) return card({ title: `Two tools named “${twins}”`, more: "Turn one off", main: CONNECTIONS, behind: [AGAIN], details: own });
+  if (twins) return card({ title: `Two tools named “${twins}”`, more: "Turn one off", main: CONNECTIONS, behind: AGAIN, details: own });
   const broken = /^Antigravity couldn't load the MCP tool "([^"]+)"/m.exec(said)?.[1];
   if (broken || /^Gemini rejected an MCP tool's description/m.test(said))
-    return card({ title: broken ? `Tool “${broken}” didn’t load` : "A tool wasn’t accepted", more: broken ? "Turn it off" : "Turn new tools off", main: CONNECTIONS, behind: [AGAIN], details: own });
+    return card({ title: broken ? `Tool “${broken}” didn’t load` : "A tool wasn’t accepted", more: broken ? "Turn it off" : "Turn new tools off", main: CONNECTIONS, behind: AGAIN, details: own });
   const why = START.find(([words]) => words.test(said))?.[1];
   if (why || DIDNT_START.test(said))
     return card({ title: `${name} couldn’t start`, more: why, details: own, ...(binary ? { also: SETTINGS } : {}), main: AGAIN });

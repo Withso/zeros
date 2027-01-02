@@ -28,6 +28,8 @@ import { SideChatBranchBanner } from "./side-chat-banner";
 import { StepDisclosuresContext } from "./step-disclosures";
 import { tailTurnInFlight } from "./tail-indicators";
 import { shouldRenderTranscriptTurnInitially } from "./transcript-content-policy";
+import { ChatEnd, ChatNotLoaded } from "./next/around/chat-end";
+import { useNextChat } from "./next/next-chat";
 import { TranscriptTurn, type TranscriptTurnShared, type TranscriptTurnTail } from "./transcript-turn";
 import { groupMessagesIntoTurns, isProviderTurnTail, turnKey, type EditAgentContext } from "./turn-container";
 import { TurnFailureCard } from "./turn-failure-card";
@@ -129,6 +131,7 @@ export function ChatTurns({
   historyStatus, start, turns, isStreaming, pendingLocalTurnId, authenticationRecoveredAt, initialAnchorTurnIndex, shared, tail, steps,
   findFolds, edit, preparation, selection, rail, find, benchmark,
 }: ChatTurnsProps) {
+  const nextChat = useNextChat();
   // A connection can end in the middle of a read. Let the reason take the same row.
   const loadingHistory = historyStatus === "loading" ? (
     <div className={TRANSCRIPT_STATUS_ROW_CLS}>
@@ -200,13 +203,15 @@ export function ChatTurns({
               {loadingHistory}
             </RemoteChatOffline>
           ) : loadingHistory}
-          {historyStatus === "unavailable" && (
+          {historyStatus === "unavailable" && (nextChat ? (
+            <ChatNotLoaded error={session.transcriptReadError} retryAt={surfaceActive ? session.transcriptRetryAt : undefined} retry={() => session.hydrateChat({ retry: true })} />
+          ) : (
             <div role="status" aria-label="Chat history unavailable" className={TRANSCRIPT_STATUS_ROW_CLS}>
               <span>{session.transcriptReadError ?? "Chat history isn’t available yet."}</span>
               <TranscriptRetryButton retryAt={surfaceActive ? session.transcriptRetryAt : undefined}
                 retry={() => { void session.hydrateChat({ retry: true }).catch(() => {}); }} />
             </div>
-          )}
+          ))}
           {/* Describes the workspace, not the session, so it is not gated on status
               and a respawn cannot make it blink. Hidden on error. */}
           {readOnly && chat &&
@@ -311,6 +316,9 @@ export function ChatTurns({
           })}
           </FindFoldsContext.Provider>
           </StepDisclosuresContext.Provider>
+          {nextChat ? (
+            <ChatEnd chatId={chatId} chat={chat} session={session} interactive={interactive} transcriptReadOnly={transcriptReadOnly} readOnly={readOnly} surfaceActive={surfaceActive} preparation={preparation} />
+          ) : (<>
           {!readOnly && isCloudWorkspace(session.cwd) && (session.cloudStop?.state === "unconfirmed" || session.cloudStop?.state === "failed") && (
             <AgentNotice
               data-cloud-stop-notice
@@ -333,6 +341,7 @@ export function ChatTurns({
             />
           )}
           {chatId && <ChatStatusLine chatId={chatId} />}
+          </>)}
           {/* -mt-5 cancels the column's gap-5 so the spacer adds exactly its height
               to scrollHeight, which the rail's reach math assumes. */}
           {rail.bottomSpacerPx > 0 && (
