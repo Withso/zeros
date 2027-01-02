@@ -200,6 +200,21 @@ final class SessionAsksTests: SessionAsksCase {
         XCTAssertGreaterThanOrEqual(command.frame.minY, card.frame.minY, "The second command begins above the card's edge")
     }
 
+    /// The next command stands where the last one stood, so a second tap would allow what nobody has read.
+    @MainActor func testADoubleTapAllowsOneCommand() {
+        let app = launch("asks-62"), command = element(app, "ask-detail"), allow = app.buttons["ask-allow"]
+        XCTAssertTrue(command.waitForExistence(timeout: 10) && eventually { allow.isHittable })
+        waitUntilStill(allow)
+        let first = command.label
+        allow.doubleTap()
+        sleep(1)
+        shoot(app, "session-62-after-a-double-tap")
+        XCTAssertTrue(command.exists, "The second command was allowed too")
+        XCTAssertNotEqual(command.label, first)
+        press(allow)
+        goes(app, "ask-approval")
+    }
+
     /// The lines of a changed file scroll with the card as a command does, not in a box of their own that hides most of them.
     @MainActor func testAChangeIsReadBeforeItsButtonsAtTheLargestText() {
         let app = launch("asks-54", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])

@@ -7,6 +7,8 @@ struct SessionAskCards: SessionDockCard {
     let desk: SessionDesk
     /// Any field's keyboard, a card's own field included.
     @State private var hasKeyboard = false
+    /// The ask whose buttons can be pressed.
+    @State private var ready: String?
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.sessionCardRoom) private var room
     @Environment(\.verticalSizeClass) private var heightClass
@@ -17,8 +19,29 @@ struct SessionAskCards: SessionDockCard {
 
     static func isShown(_ model: SessionModel) -> Bool { model.desk.shown.contains(.ask) }
 
+    /// The next ask takes the last one's place at once. The second tap of a double tap would answer it unread.
+    private var isReady: Bool { ready == nil || ready == front }
+
+    private var front: String? {
+        switch desk.front {
+        case .question(let question), .page(let question, _, _): question.id
+        case .approval(let approval): approval.id
+        case .plan(let plan):
+            switch plan.source {
+            case .live(let approval): approval.id
+            case .parked(let id), .written(let id): id
+            }
+        case nil: nil
+        }
+    }
+
     var body: some View {
         card
+            .allowsHitTesting(isReady)
+            .task(id: front) {
+                if !isReady { try? await Task.sleep(for: .milliseconds(600)) }
+                if !Task.isCancelled { ready = front }
+            }
             .transition(.sessionCard)
             .background(alignment: .top) { if desk.place != nil { SessionCardBehind() } }
             .padding(.top, desk.place == nil ? 0 : SessionCardBehind.height)
