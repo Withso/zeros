@@ -4,13 +4,17 @@ import android.content.res.Resources
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -264,71 +268,86 @@ private fun CommentRow(
     val copy = stringResource(R.string.chat_copy)
     val open = stringResource(R.string.workspace_open_on_github)
     val held = comment === rows.held
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .then(if (held) Modifier.background(ZerosColors.bg2) else Modifier)
-            .opensMenu { finger, _ -> rows.show(comment, finger) }
-            .clickable(role = Role.Button) { rows.show(comment, null) }
-            .semantics(mergeDescendants = true) {
-                customActions =
-                    listOfNotNull(
-                        rows.add?.let {
-                            CustomAccessibilityAction(add) {
-                                it(comment)
+    Box {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .then(if (held) Modifier.background(ZerosColors.bg2) else Modifier)
+                .opensMenu { finger, _ -> rows.show(comment, finger) }
+                .clickable(role = Role.Button) { rows.show(comment, null) }
+                .semantics(mergeDescendants = true) {
+                    customActions =
+                        listOfNotNull(
+                            rows.add?.let {
+                                CustomAccessibilityAction(add) {
+                                    it(comment)
+                                    true
+                                }
+                            },
+                            CustomAccessibilityAction(copy) {
+                                rows.copy(comment)
                                 true
-                            }
-                        },
-                        CustomAccessibilityAction(copy) {
-                            rows.copy(comment)
-                            true
-                        },
-                        CustomAccessibilityAction(open) {
-                            rows.open(comment)
-                            true
-                        },
-                    )
-            }.heightIn(min = 48.dp)
-            .padding(8.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        FirstLetter(comment.first.author)
-        Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
-            val location = LocalResources.current.location(comment)
-            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    comment.first.author.withShortWords(),
-                    Modifier.weight(1f, fill = false),
-                    ZerosColors.fg1,
-                    style = Name,
-                )
-                val time =
-                    if (age.unit == AgeUnit.Now) {
-                        age.brief()
-                    } else {
-                        stringResource(
-                            R.string.status_ago,
-                            age.brief(),
+                            },
+                            CustomAccessibilityAction(open) {
+                                rows.open(comment)
+                                true
+                            },
                         )
-                    }
-                Text(time, color = ZerosColors.fg3, style = ZerosType.note)
+                }.heightIn(min = 48.dp)
+                .padding(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            FirstLetter(comment.first.author)
+            Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
+                val location = LocalResources.current.location(comment)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        comment.first.author.withShortWords(),
+                        Modifier.weight(1f, fill = false),
+                        ZerosColors.fg1,
+                        style = Name,
+                    )
+                    val time =
+                        if (age.unit == AgeUnit.Now) {
+                            age.brief()
+                        } else {
+                            stringResource(
+                                R.string.status_ago,
+                                age.brief(),
+                            )
+                        }
+                    Text(time, color = ZerosColors.fg3, style = ZerosType.note)
+                }
+                if (location != null) Text(location, color = ZerosColors.fg3, style = ZerosType.note)
+                AnswerWords(comment.preview, Preview, ZerosColors.fg2, onOpen = {}, maxLines = 4)
+                val count = comment.replies.size
+                if (count > 0 || comment.commentsTruncated) {
+                    val amount = if (comment.commentsTruncated) "$count+" else "$count"
+                    Text(
+                        pluralStringResource(R.plurals.workspace_pull_replies, count, amount),
+                        color = ZerosColors.fg3,
+                        style = ZerosType.note,
+                    )
+                }
             }
-            if (location != null) Text(location, color = ZerosColors.fg3, style = ZerosType.note)
-            AnswerWords(comment.preview, Preview, ZerosColors.fg2, onOpen = {}, maxLines = 4)
-            val count = comment.replies.size
-            if (count > 0 || comment.commentsTruncated) {
-                val amount = if (comment.commentsTruncated) "$count+" else "$count"
-                Text(
-                    pluralStringResource(R.plurals.workspace_pull_replies, count, amount),
-                    color = ZerosColors.fg3,
-                    style = ZerosType.note,
-                )
-            }
+            if (rows.add != null) Spacer(Modifier.width(32.dp))
         }
         rows.add?.let {
-            ZerosIconButton(R.drawable.ic_status_comment, add, { it(comment) }, size = 18.dp, color = ZerosColors.fg2)
+            // Level with the name, and its sign ends where the other rows end.
+            ZerosIconButton(
+                R.drawable.ic_status_comment,
+                add,
+                { it(comment) },
+                Modifier.align(Alignment.TopEnd).offset((-2).dp, (-6).dp),
+                size = 18.dp,
+                color = ZerosColors.fg2,
+            )
         }
     }
 }

@@ -28,6 +28,7 @@ class SetupOutputTest {
     fun `a line that was written over is as it was in the end`() {
         assertEquals(listOf("Progress: 3 of 3", "done"), lines("Progress: 1 of 3\rProgress: 3 of 3\r\ndone"))
         assertEquals(listOf("a title"), lines("\u001B]0;pnpm\u0007a title"))
+        assertEquals(listOf("red"), lines("\u001B[31mred\u001B(B\u001B[m"))
     }
 
     @Test

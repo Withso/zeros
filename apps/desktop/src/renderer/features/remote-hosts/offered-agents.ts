@@ -65,6 +65,10 @@ export function waitsForAgent(row: RemoteAgentRow, host: string): string | undef
   return reason === NOT_CHECKED ? `Couldn’t check ${name} on ${host}.` : reason === NOT_SIGNED_IN ? `Starts when ${name} is signed in on ${host}.` : undefined;
 }
 
+/** What a message that came back needs before it can go. Undefined: it isn't a sign-in. */
+export const signInFirst = (row: RemoteAgentRow, host: string): string | undefined =>
+  agentReason(row) === NOT_SIGNED_IN ? `Sign ${AGENT_PROVIDERS[row.provider].name} in on ${host} first.` : undefined;
+
 /** Those it couldn't look at: a full disk is enough for that. Nobody has to sign them in again. */
 export const uncheckedAgents = (agents: readonly RemoteAgentRow[]): RemoteAgentRow[] => agents.filter(row => agentReason(row) === NOT_CHECKED);
 

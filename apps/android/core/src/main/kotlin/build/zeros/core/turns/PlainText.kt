@@ -16,6 +16,14 @@ internal fun terminalText(printed: String): String {
     return "…\n" + text.substring(if (wholeLine in 1..start + LONGEST_LINE) wholeLine else start.behindPair(text))
 }
 
+/** The same for one line of a log. Most have nothing to take away. */
+internal fun terminalLine(printed: String): String =
+    if (printed.none { (it < ' ' && it != '\t') || it == DELETE }) {
+        printed
+    } else {
+        Screen().apply { print(printed) }.text()
+    }
+
 /** Cuts words at the end, never in the middle of a sign that takes two places. */
 internal fun String.cutTo(most: Int): String {
     if (length <= most) return this
@@ -126,7 +134,7 @@ private class Screen {
     }
 }
 
-private const val ESCAPE = '\u001B'
+internal const val ESCAPE = '\u001B'
 private const val BELL = '\u0007'
 private const val DELETE = '\u007F'
 private const val LONGEST_TEXT = 200_000

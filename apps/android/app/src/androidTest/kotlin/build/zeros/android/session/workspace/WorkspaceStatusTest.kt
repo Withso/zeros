@@ -9,7 +9,9 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -150,9 +152,12 @@ class WorkspaceStatusTest {
     fun failedCheckOpensInline() {
         val log =
             buildString {
-                repeat(997) { appendLine("Run layout test ${it + 1}") }
+                appendLine("##[add-matcher]/home/runner/java.json")
+                appendLine("##[group]Run the layout tests")
+                repeat(996) { appendLine("Run layout test ${it + 1}") }
+                appendLine("##[endgroup]")
                 appendLine("LayoutTest.kt:42: error: expected 24 dp")
-                appendLine("1 test failed.")
+                appendLine("\u001B[31m1 test failed.\u001B(B\u001B[m")
                 appendLine("##[error]Process completed with exit code 1.")
             }
         pull.fail("Simulator UI", Duration.ofSeconds(192), log = log)
@@ -172,6 +177,7 @@ class WorkspaceStatusTest {
         text("Simulator UI").performClick()
         app.waitUntil { text("1000 lines").isDisplayed() }
         text("Error: Process completed with exit code 1.").assertIsDisplayed()
+        text("1 test failed.").assertIsDisplayed()
         save("log")
         text("Failed").performClick()
         text("Simulator UI").assertDoesNotExist()
@@ -280,6 +286,36 @@ class WorkspaceStatusTest {
         val first = text("Adjust the row width").fetchSemanticsNode().boundsInRoot.top
         assertTrue(first < text("Please check the spacing.").fetchSemanticsNode().boundsInRoot.top)
         save("activity")
+        // The sign of a comment stands level with its name, not lower, and its words have the room up to it.
+        val add =
+            compose
+                .onAllNodesWithContentDescription("Add to chat")
+                .onFirst()
+                .fetchSemanticsNode()
+                .boundsInRoot
+        val name = compose.onNodeWithText("sam", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        with(compose.density) {
+            assertEquals(
+                name.center.y
+                    .toDp()
+                    .value,
+                add.center.y
+                    .toDp()
+                    .value,
+                2f,
+            )
+            assertEquals(
+                26f,
+                (
+                    compose
+                        .onAllNodes(isRoot())
+                        .onFirst()
+                        .fetchSemanticsNode()
+                        .size.width - add.center.x
+                ).toDp().value,
+                1.2f,
+            )
+        }
         compose.onNodeWithContentDescription("Add all comments to chat").performClick()
         text("Added to chat").assertIsDisplayed()
         compose.pressBack()

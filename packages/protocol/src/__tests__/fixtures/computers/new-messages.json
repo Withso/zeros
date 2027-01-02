@@ -1,0 +1,969 @@
+{
+  "about": "The messages with which a device that is signed in comes in without a code. No program answers them yet: example-messages.test.ts made each one from its schema. The people, computers and keys are made up. The signatures and the seals are real, and everything happens at 15:10 UTC on 2 January 2027. `call` is the address. `sends` is the request, `gets` the answer to it, and each `body` is the exact text that is sent. `right` is false where the device doesn't get what it asked for. `refuse` stands at an answer that the device must not believe, and names its first check that fails: the key it remembers for this `hostId`, then the signature, the question, the seal, and what is inside it. `inside` is the exact text in `sealed`. `keys` has both halves of each key. Each `private` is the SHA-256 digest of its `madeFrom`, so none of them ever belonged to anybody. Some libraries sign the same text differently each time, so check a signature with these, and never compare it.",
+  "keys": {
+    "phone": {
+      "kind": "Ed25519",
+      "madeFrom": "Zeros example: a phone",
+      "private": "QWGPaOgGv5wYQCc5Pr8Z40pCyZpyqzwKomfFHDofsyg",
+      "public": "8Lu-n5gtU_FSWmXt6ogt9GG-gmq84tLfh6hkSKlmV7I"
+    },
+    "mac": {
+      "kind": "Ed25519",
+      "madeFrom": "Zeros example: a second Mac",
+      "private": "4iv_oU_fFIsarseRkHUMGoNqVC1alpVqTZKE4wdOP8o",
+      "public": "HiJcTX7-zzYUtu04pSfQlaxgqDdxlvpFt005J_yi9kc"
+    },
+    "phoneSeals": {
+      "kind": "X25519",
+      "madeFrom": "Zeros example: the phone's question",
+      "private": "RqiXCXVsmQTv-fmhVMDtbsgOOqv1Cmv0ZEmTKYTP4X4",
+      "public": "OqiCiwG5cjAqLw1aehVWA7kJnepoz3Tf4cKs0V4Xh2Q"
+    },
+    "phoneSealsBefore": {
+      "kind": "X25519",
+      "madeFrom": "Zeros example: an earlier question of the phone",
+      "private": "PF4oo82yY-yThoJDbcju9gm9gwDXtcSCB4XmEHLXBmg",
+      "public": "6p6Fv0dK2ntOVf6uv0ww4-I1FhHIfsYNJ9hbpNKBNX8"
+    },
+    "macSeals": {
+      "kind": "X25519",
+      "madeFrom": "Zeros example: the second Mac's question",
+      "private": "XLfmBoesKP_yYQfbbgsDXTDZHV7q807Yqcf_5dc9Mg8",
+      "public": "Ak_IUBXm_DJ6f764DMsOFU1nB2ORy34tTgWskI8gwnE"
+    },
+    "computer": {
+      "kind": "Ed25519",
+      "madeFrom": "Zeros example: the computer",
+      "private": "7FDWmA4fizwxqm9gVpZlkY4r_G6qdYS01DGlfS7AIcQ",
+      "public": "PNpfwp1Flt7ySJf0qrx0EmGyH51ImMJaLFU_SpL-g4I"
+    },
+    "anotherComputer": {
+      "kind": "Ed25519",
+      "madeFrom": "Zeros example: somebody who says to be that computer",
+      "private": "HX_DRhd2R1mQQdswfIpgYVOo0P0dszM8N2UWB87ejBM",
+      "public": "6YbUGXpp2TqHae36QdQwzSyGxD6w-j9qgCl3XKsCb6M"
+    },
+    "server": {
+      "kind": "Ed25519",
+      "madeFrom": "Zeros example: the server",
+      "private": "zSnDEXjtYGsMMhJjynkLUaN5jrozh4mapWGzYyKuqMk",
+      "public": "jNgafSSdj4xMVu7ZoqctYAClfVl4vyQl3_TF329qj_k"
+    },
+    "room": {
+      "kind": "Ed25519",
+      "madeFrom": "Zeros example: the computer's room",
+      "private": "rW1-3PTqm_RRyxOqD7gbi7kihFI9HIwrLz4HcVQkMMc",
+      "public": "aLpgLUeVLsWzV73pl8xpfoHTXTqINxECWUgIELXEMSo"
+    },
+    "relay": {
+      "kind": "X25519",
+      "madeFrom": "Zeros example: the Relay",
+      "private": "JyrqKmPTUBuz99tLVGniSD5xHQ8WMvRUiOJ8VaIyX8U",
+      "public": "7OOG8LpUdyP0F4LpNJ9mUGTjJB1KU3eFBmPam6ePFWw"
+    }
+  },
+  "examples": [
+    {
+      "name": "the key of a phone",
+      "call": "POST /v1/remote-hosts/devices",
+      "right": true,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/devices",
+        "body": "{\"payload\":\"{\\\"accountId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"deviceKey\\\":\\\"8Lu-n5gtU_FSWmXt6ogt9GG-gmq84tLfh6hkSKlmV7I\\\",\\\"deviceName\\\":\\\"iPhone 17\\\",\\\"at\\\":1798902600000}\",\"keyId\":\"IdE-X3qGx6CPxNfm\",\"signature\":\"v7Q_r7gqf0fHFbNN_UVUdS08LhshFzCIPt1GcFrqsjJKiYh7QRc17XwQ8wMoJPf9RLGp-3Zaj4r2Hbdc_GpICA\"}"
+      },
+      "gets": [
+        {
+          "status": 204
+        }
+      ]
+    },
+    {
+      "name": "the key of a Mac",
+      "call": "POST /v1/remote-hosts/devices",
+      "right": true,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/devices",
+        "body": "{\"payload\":\"{\\\"accountId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"deviceKey\\\":\\\"HiJcTX7-zzYUtu04pSfQlaxgqDdxlvpFt005J_yi9kc\\\",\\\"deviceName\\\":\\\"MacBook Pro\\\",\\\"at\\\":1798902600000}\",\"keyId\":\"lkAPhbJ2DDAeSbRI\",\"signature\":\"IjBH1SYX0nQ_hHQD840RTWgR52Zp7nzcMvlrM3Gng3NlrJSCXbhVB7R5pfRm76a9pLEn1LOgRtN-WMyfer81Bg\"}"
+      },
+      "gets": [
+        {
+          "status": 204
+        }
+      ]
+    },
+    {
+      "name": "the same key again, which announces nothing",
+      "call": "POST /v1/remote-hosts/devices",
+      "right": true,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/devices",
+        "body": "{\"payload\":\"{\\\"accountId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"deviceKey\\\":\\\"8Lu-n5gtU_FSWmXt6ogt9GG-gmq84tLfh6hkSKlmV7I\\\",\\\"deviceName\\\":\\\"iPhone 17\\\",\\\"at\\\":1798902600000}\",\"keyId\":\"IdE-X3qGx6CPxNfm\",\"signature\":\"v7Q_r7gqf0fHFbNN_UVUdS08LhshFzCIPt1GcFrqsjJKiYh7QRc17XwQ8wMoJPf9RLGp-3Zaj4r2Hbdc_GpICA\"}"
+      },
+      "gets": [
+        {
+          "status": 204
+        }
+      ]
+    },
+    {
+      "name": "a sign-in that isn't from the Zeros app",
+      "call": "POST /v1/remote-hosts/devices",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/devices",
+        "body": "{\"payload\":\"{\\\"accountId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"deviceKey\\\":\\\"8Lu-n5gtU_FSWmXt6ogt9GG-gmq84tLfh6hkSKlmV7I\\\",\\\"deviceName\\\":\\\"iPhone 17\\\",\\\"at\\\":1798902600000}\",\"keyId\":\"IdE-X3qGx6CPxNfm\",\"signature\":\"v7Q_r7gqf0fHFbNN_UVUdS08LhshFzCIPt1GcFrqsjJKiYh7QRc17XwQ8wMoJPf9RLGp-3Zaj4r2Hbdc_GpICA\"}"
+      },
+      "gets": [
+        {
+          "status": 403,
+          "body": "{\"error\":{\"code\":\"device_not_app\",\"message\":\"Only the Zeros app can do this.\"}}"
+        }
+      ]
+    },
+    {
+      "name": "a key that another account or another sign-in has, or that was signed out from another device",
+      "call": "POST /v1/remote-hosts/devices",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/devices",
+        "body": "{\"payload\":\"{\\\"accountId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"deviceKey\\\":\\\"8Lu-n5gtU_FSWmXt6ogt9GG-gmq84tLfh6hkSKlmV7I\\\",\\\"deviceName\\\":\\\"iPhone 17\\\",\\\"at\\\":1798902600000}\",\"keyId\":\"IdE-X3qGx6CPxNfm\",\"signature\":\"v7Q_r7gqf0fHFbNN_UVUdS08LhshFzCIPt1GcFrqsjJKiYh7QRc17XwQ8wMoJPf9RLGp-3Zaj4r2Hbdc_GpICA\"}"
+      },
+      "gets": [
+        {
+          "status": 409,
+          "body": "{\"error\":{\"code\":\"device_key_used\",\"message\":\"This key is used elsewhere. Make a new one.\"}}"
+        }
+      ]
+    },
+    {
+      "name": "20 devices are signed in with this account",
+      "call": "POST /v1/remote-hosts/devices",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/devices",
+        "body": "{\"payload\":\"{\\\"accountId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"deviceKey\\\":\\\"8Lu-n5gtU_FSWmXt6ogt9GG-gmq84tLfh6hkSKlmV7I\\\",\\\"deviceName\\\":\\\"iPhone 17\\\",\\\"at\\\":1798902600000}\",\"keyId\":\"IdE-X3qGx6CPxNfm\",\"signature\":\"v7Q_r7gqf0fHFbNN_UVUdS08LhshFzCIPt1GcFrqsjJKiYh7QRc17XwQ8wMoJPf9RLGp-3Zaj4r2Hbdc_GpICA\"}"
+      },
+      "gets": [
+        {
+          "status": 409,
+          "body": "{\"error\":{\"code\":\"device_limit\",\"message\":\"20 devices are signed in. Sign out another one first.\"}}"
+        }
+      ]
+    },
+    {
+      "name": "Zeros can't write the notice down, so it doesn't take the key either",
+      "call": "POST /v1/remote-hosts/devices",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/devices",
+        "body": "{\"payload\":\"{\\\"accountId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"deviceKey\\\":\\\"8Lu-n5gtU_FSWmXt6ogt9GG-gmq84tLfh6hkSKlmV7I\\\",\\\"deviceName\\\":\\\"iPhone 17\\\",\\\"at\\\":1798902600000}\",\"keyId\":\"IdE-X3qGx6CPxNfm\",\"signature\":\"v7Q_r7gqf0fHFbNN_UVUdS08LhshFzCIPt1GcFrqsjJKiYh7QRc17XwQ8wMoJPf9RLGp-3Zaj4r2Hbdc_GpICA\"}"
+      },
+      "gets": [
+        {
+          "status": 503,
+          "body": "{\"error\":{\"code\":\"unavailable\",\"message\":\"Try again\"}}"
+        }
+      ]
+    },
+    {
+      "name": "the sign-in is over",
+      "call": "POST /v1/remote-hosts/devices",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/devices",
+        "body": "{\"payload\":\"{\\\"accountId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"deviceKey\\\":\\\"8Lu-n5gtU_FSWmXt6ogt9GG-gmq84tLfh6hkSKlmV7I\\\",\\\"deviceName\\\":\\\"iPhone 17\\\",\\\"at\\\":1798902600000}\",\"keyId\":\"IdE-X3qGx6CPxNfm\",\"signature\":\"v7Q_r7gqf0fHFbNN_UVUdS08LhshFzCIPt1GcFrqsjJKiYh7QRc17XwQ8wMoJPf9RLGp-3Zaj4r2Hbdc_GpICA\"}"
+      },
+      "gets": [
+        {
+          "status": 401,
+          "body": "{\"error\":{\"code\":\"session_revoked\",\"message\":\"This session was revoked.\"}}"
+        }
+      ]
+    },
+    {
+      "name": "a field that isn't part of it",
+      "call": "POST /v1/remote-hosts/devices",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/devices",
+        "body": "{\"payload\":\"{\\\"accountId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"deviceKey\\\":\\\"8Lu-n5gtU_FSWmXt6ogt9GG-gmq84tLfh6hkSKlmV7I\\\",\\\"deviceName\\\":\\\"iPhone 17\\\",\\\"at\\\":1798902600000,\\\"platform\\\":\\\"ios\\\"}\",\"keyId\":\"IdE-X3qGx6CPxNfm\",\"signature\":\"iihcSmnSZq3BhTnvoIjzX3sl88njgNRJLHvvp0tyonrADa_lKmPJLZ46N0870JDWbJoJPdXnomLSAE-0-sObAw\"}"
+      },
+      "gets": [
+        {
+          "status": 400,
+          "body": "{\"error\":{\"code\":\"invalid_request\",\"message\":\"That request can't be read\"}}"
+        }
+      ]
+    },
+    {
+      "name": "this account can't use other computers yet",
+      "call": "POST /v1/remote-hosts/devices",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/devices",
+        "body": "{\"payload\":\"{\\\"accountId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"deviceKey\\\":\\\"8Lu-n5gtU_FSWmXt6ogt9GG-gmq84tLfh6hkSKlmV7I\\\",\\\"deviceName\\\":\\\"iPhone 17\\\",\\\"at\\\":1798902600000}\",\"keyId\":\"IdE-X3qGx6CPxNfm\",\"signature\":\"v7Q_r7gqf0fHFbNN_UVUdS08LhshFzCIPt1GcFrqsjJKiYh7QRc17XwQ8wMoJPf9RLGp-3Zaj4r2Hbdc_GpICA\"}"
+      },
+      "gets": [
+        {
+          "status": 403,
+          "body": "{\"error\":{\"code\":\"remote_machines_not_available\",\"message\":\"Your account can't connect computers yet.\"}}"
+        }
+      ]
+    },
+    {
+      "name": "a key with one changed letter in its signature",
+      "call": "POST /v1/remote-hosts/devices",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/devices",
+        "body": "{\"payload\":\"{\\\"accountId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"deviceKey\\\":\\\"8Lu-n5gtU_FSWmXt6ogt9GG-gmq84tLfh6hkSKlmV7I\\\",\\\"deviceName\\\":\\\"iPhone 17\\\",\\\"at\\\":1798902600000}\",\"keyId\":\"IdE-X3qGx6CPxNfm\",\"signature\":\"A7Q_r7gqf0fHFbNN_UVUdS08LhshFzCIPt1GcFrqsjJKiYh7QRc17XwQ8wMoJPf9RLGp-3Zaj4r2Hbdc_GpICA\"}"
+      },
+      "gets": [
+        {
+          "status": 403,
+          "body": "{\"error\":{\"code\":\"machine_proof_invalid\",\"message\":\"The key did not sign this request\"}}"
+        }
+      ]
+    },
+    {
+      "name": "a key that was signed for another purpose",
+      "call": "POST /v1/remote-hosts/devices",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/devices",
+        "body": "{\"payload\":\"{\\\"accountId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"deviceKey\\\":\\\"8Lu-n5gtU_FSWmXt6ogt9GG-gmq84tLfh6hkSKlmV7I\\\",\\\"deviceName\\\":\\\"iPhone 17\\\",\\\"at\\\":1798902600000}\",\"keyId\":\"IdE-X3qGx6CPxNfm\",\"signature\":\"6HTxX0JBDyTO1NZt6fvIuKu_QVxpRN3DUJkKTQsFhceN_xiU6Cufnds7vMKCVhEprOIPXi-BPp0lBAt3jC-dBg\"}"
+      },
+      "gets": [
+        {
+          "status": 403,
+          "body": "{\"error\":{\"code\":\"machine_proof_invalid\",\"message\":\"The key did not sign this request\"}}"
+        }
+      ]
+    },
+    {
+      "name": "a key with a time that is too old",
+      "call": "POST /v1/remote-hosts/devices",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/devices",
+        "body": "{\"payload\":\"{\\\"accountId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"deviceKey\\\":\\\"8Lu-n5gtU_FSWmXt6ogt9GG-gmq84tLfh6hkSKlmV7I\\\",\\\"deviceName\\\":\\\"iPhone 17\\\",\\\"at\\\":1798901940000}\",\"keyId\":\"IdE-X3qGx6CPxNfm\",\"signature\":\"8TMCMT-suIsxYGLf-0MIolnJ8IpatbIqPcbeddL3MDw-eT1LbKzVG7aWuklHU-mKsXIytxStyCjjOomJ523BCg\"}"
+      },
+      "gets": [
+        {
+          "status": 409,
+          "body": "{\"error\":{\"code\":\"machine_clock_wrong\",\"message\":\"The clock on this computer or device is wrong. Correct it, then try again.\"}}"
+        }
+      ]
+    },
+    {
+      "name": "a key, too often",
+      "call": "POST /v1/remote-hosts/devices",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/devices",
+        "body": "{\"payload\":\"{\\\"accountId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"deviceKey\\\":\\\"8Lu-n5gtU_FSWmXt6ogt9GG-gmq84tLfh6hkSKlmV7I\\\",\\\"deviceName\\\":\\\"iPhone 17\\\",\\\"at\\\":1798902600000}\",\"keyId\":\"IdE-X3qGx6CPxNfm\",\"signature\":\"v7Q_r7gqf0fHFbNN_UVUdS08LhshFzCIPt1GcFrqsjJKiYh7QRc17XwQ8wMoJPf9RLGp-3Zaj4r2Hbdc_GpICA\"}"
+      },
+      "gets": [
+        {
+          "status": 429,
+          "body": "{\"error\":{\"code\":\"rate_limited\",\"message\":\"Too many requests — slow down\"}}"
+        }
+      ]
+    },
+    {
+      "name": "Zeros has paused connections for everybody",
+      "call": "POST /v1/remote-hosts/devices",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/devices",
+        "body": "{\"payload\":\"{\\\"accountId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"deviceKey\\\":\\\"8Lu-n5gtU_FSWmXt6ogt9GG-gmq84tLfh6hkSKlmV7I\\\",\\\"deviceName\\\":\\\"iPhone 17\\\",\\\"at\\\":1798902600000}\",\"keyId\":\"IdE-X3qGx6CPxNfm\",\"signature\":\"v7Q_r7gqf0fHFbNN_UVUdS08LhshFzCIPt1GcFrqsjJKiYh7QRc17XwQ8wMoJPf9RLGp-3Zaj4r2Hbdc_GpICA\"}"
+      },
+      "gets": [
+        {
+          "status": 503,
+          "body": "{\"error\":{\"code\":\"remote-access-paused\",\"message\":\"Zeros has paused connections between computers. Nothing was removed.\"}}"
+        }
+      ]
+    },
+    {
+      "name": "an older Zeros, which doesn't know this message",
+      "call": "POST /v1/remote-hosts/devices",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/devices",
+        "body": "{\"payload\":\"{\\\"accountId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"deviceKey\\\":\\\"8Lu-n5gtU_FSWmXt6ogt9GG-gmq84tLfh6hkSKlmV7I\\\",\\\"deviceName\\\":\\\"iPhone 17\\\",\\\"at\\\":1798902600000}\",\"keyId\":\"IdE-X3qGx6CPxNfm\",\"signature\":\"v7Q_r7gqf0fHFbNN_UVUdS08LhshFzCIPt1GcFrqsjJKiYh7QRc17XwQ8wMoJPf9RLGp-3Zaj4r2Hbdc_GpICA\"}"
+      },
+      "gets": [
+        {
+          "status": 404,
+          "body": "{\"error\":{\"code\":\"not_found\",\"message\":\"Not found\"}}"
+        }
+      ]
+    },
+    {
+      "name": "a computer's list with a phone and a Mac that are signed in",
+      "call": "POST /v1/remote-hosts/directory",
+      "right": true,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/directory",
+        "body": "{\"payload\":\"{\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"nonce\\\":\\\"1jnv7CiI5Nn6cVgc12whsejzWb0KbntWSFLoj0UOkY8\\\",\\\"at\\\":1798902602000,\\\"formats\\\":{\\\"oldest\\\":1,\\\"newest\\\":4},\\\"keySequence\\\":1,\\\"after\\\":null}\",\"keyId\":\"8r38TmKoVeaaBF34\",\"signature\":\"uc1IO2bsl9YOlp1RAUaLrNxBvH5VgB_2tl8Bh9P22ZYIzi4MYYw765mmITNUslTCsd8j0DUThulcV0pZWZnbAg\"}"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"state\":\"directory\",\"directory\":{\"payload\":\"{\\\"format\\\":4,\\\"audience\\\":{\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"hostKey\\\":\\\"PNpfwp1Flt7ySJf0qrx0EmGyH51ImMJaLFU_SpL-g4I\\\"},\\\"revision\\\":1798902600123,\\\"nonce\\\":\\\"1jnv7CiI5Nn6cVgc12whsejzWb0KbntWSFLoj0UOkY8\\\",\\\"issuedAt\\\":1798902602000,\\\"maxAgeMs\\\":null,\\\"machine\\\":{\\\"machineId\\\":\\\"a1c4e7d2-58b3-4f96-8d0e-6b7f2a9c3e15\\\",\\\"kind\\\":\\\"personal\\\",\\\"ownerId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"trustedPeople\\\":false,\\\"offlineHistory\\\":\\\"allowed\\\"},\\\"projects\\\":[],\\\"members\\\":[{\\\"accountId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"name\\\":\\\"Sam Example\\\",\\\"role\\\":\\\"owner\\\",\\\"trusted\\\":false,\\\"fullTerminal\\\":false,\\\"git\\\":null,\\\"devices\\\":[\\\"Owi1KyE_uz3v-zpyVw3yjUiFfFYL-Pitqh92xUGV5lE\\\"],\\\"signedIn\\\":[{\\\"key\\\":\\\"8Lu-n5gtU_FSWmXt6ogt9GG-gmq84tLfh6hkSKlmV7I\\\",\\\"kind\\\":\\\"phone\\\"},{\\\"key\\\":\\\"HiJcTX7-zzYUtu04pSfQlaxgqDdxlvpFt005J_yi9kc\\\",\\\"kind\\\":\\\"mac\\\"}],\\\"projects\\\":[]}]}\",\"keyId\":\"ZAW1OpQL2djqWq9y\",\"signature\":\"rCOsO54A6ZAyxuf5s7HQqM51n3XQyJj9rC7Jeo7mZ80Udo0xnaOYAgJhOJ4MZMOqAxl9uivpZtlH59WKg-mxDA\"},\"keys\":[]}"
+        }
+      ]
+    },
+    {
+      "name": "the list of an older computer, which names only devices that came with a code",
+      "call": "POST /v1/remote-hosts/directory",
+      "right": true,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/directory",
+        "body": "{\"payload\":\"{\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"nonce\\\":\\\"0bq75B9s2pANVOVYLcKiZvAv0bkIdAIPcFcAo2umOlw\\\",\\\"at\\\":1798902602000,\\\"formats\\\":{\\\"oldest\\\":1,\\\"newest\\\":3},\\\"keySequence\\\":1,\\\"after\\\":null}\",\"keyId\":\"8r38TmKoVeaaBF34\",\"signature\":\"YvS924xWsIVSHFYuVA3eFPcWh6CQF_w0ivvwgaLxm5_Khum9Wc5SUiiF3jUZ2uuW1bSnCDeO33W9pvLJA1ZeDw\"}"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"state\":\"directory\",\"directory\":{\"payload\":\"{\\\"format\\\":3,\\\"audience\\\":{\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"hostKey\\\":\\\"PNpfwp1Flt7ySJf0qrx0EmGyH51ImMJaLFU_SpL-g4I\\\"},\\\"revision\\\":1798902600123,\\\"nonce\\\":\\\"0bq75B9s2pANVOVYLcKiZvAv0bkIdAIPcFcAo2umOlw\\\",\\\"issuedAt\\\":1798902602000,\\\"maxAgeMs\\\":null,\\\"machine\\\":{\\\"machineId\\\":\\\"a1c4e7d2-58b3-4f96-8d0e-6b7f2a9c3e15\\\",\\\"kind\\\":\\\"personal\\\",\\\"ownerId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"trustedPeople\\\":false,\\\"offlineHistory\\\":\\\"allowed\\\"},\\\"projects\\\":[],\\\"members\\\":[{\\\"accountId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"name\\\":\\\"Sam Example\\\",\\\"role\\\":\\\"owner\\\",\\\"trusted\\\":false,\\\"fullTerminal\\\":false,\\\"git\\\":null,\\\"devices\\\":[\\\"Owi1KyE_uz3v-zpyVw3yjUiFfFYL-Pitqh92xUGV5lE\\\"],\\\"projects\\\":[]}]}\",\"keyId\":\"ZAW1OpQL2djqWq9y\",\"signature\":\"KcLwM9aLlYD3UC6X6VCdUb70b78Be1qatKxw_yrl07W_8oTgphxH3pxyzQ4lgjiEkJZXD-sHyKySCwJ4IWQuAw\"},\"keys\":[]}"
+        }
+      ]
+    },
+    {
+      "name": "the computers, and which of them may be asked",
+      "call": "GET /v1/remote-hosts/machines?entry=1",
+      "right": true,
+      "sends": {
+        "method": "GET",
+        "path": "/v1/remote-hosts/machines?entry=1"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"machines\":[{\"machineId\":\"a1c4e7d2-58b3-4f96-8d0e-6b7f2a9c3e15\",\"kind\":\"personal\",\"organizationId\":null,\"name\":\"Office PC\",\"hostId\":\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\",\"profileId\":\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\",\"hostKey\":\"PNpfwp1Flt7ySJf0qrx0EmGyH51ImMJaLFU_SpL-g4I\",\"lastAnsweredAt\":\"2027-01-02T15:08:41.000Z\",\"offlineHistory\":\"allowed\",\"administer\":true,\"devices\":[\"Owi1KyE_uz3v-zpyVw3yjUiFfFYL-Pitqh92xUGV5lE\"],\"entry\":\"ready\"},{\"machineId\":\"00000000-0000-4000-8000-000000000001\",\"kind\":\"personal\",\"organizationId\":null,\"name\":\"studio-linux\",\"hostId\":\"00000000-0000-4000-9000-000000000001\",\"profileId\":\"00000000-0000-4000-a000-000000000001\",\"hostKey\":\"9Hk7aVGt2TuQiY46KuRZYtRNlC63qfBeRNBFZE6MmE4\",\"lastAnsweredAt\":\"2026-12-28T09:30:00.000Z\",\"offlineHistory\":\"allowed\",\"administer\":true,\"devices\":[],\"entry\":\"update-first\"},{\"machineId\":\"00000000-0000-4000-8000-000000000002\",\"kind\":\"organization\",\"organizationId\":\"00000000-0000-4000-b000-000000000001\",\"name\":\"build-server\",\"hostId\":\"00000000-0000-4000-9000-000000000002\",\"profileId\":\"00000000-0000-4000-a000-000000000002\",\"hostKey\":\"xtm8qLhs0bGqczzpmMz4x94x81c_729SuRxq--Y_ur4\",\"lastAnsweredAt\":\"2027-01-02T15:09:12.000Z\",\"offlineHistory\":\"prohibited\",\"administer\":false,\"devices\":[],\"entry\":\"ready\"},{\"machineId\":\"00000000-0000-4000-8000-000000000003\",\"kind\":\"organization\",\"organizationId\":\"00000000-0000-4000-b000-000000000001\",\"name\":\"render-server\",\"hostId\":\"00000000-0000-4000-9000-000000000003\",\"profileId\":\"00000000-0000-4000-a000-000000000003\",\"hostKey\":\"13hdlhC0y_aVVDgti-wCqMiuWqaPk6g8PZgbpUKZkbc\",\"lastAnsweredAt\":null,\"administer\":true,\"devices\":null}]}"
+        }
+      ]
+    },
+    {
+      "name": "the computers as an app gets them that doesn't ask for more",
+      "call": "GET /v1/remote-hosts/machines",
+      "right": true,
+      "sends": {
+        "method": "GET",
+        "path": "/v1/remote-hosts/machines"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"machines\":[{\"machineId\":\"a1c4e7d2-58b3-4f96-8d0e-6b7f2a9c3e15\",\"kind\":\"personal\",\"organizationId\":null,\"name\":\"Office PC\",\"hostId\":\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\",\"profileId\":\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\",\"hostKey\":\"PNpfwp1Flt7ySJf0qrx0EmGyH51ImMJaLFU_SpL-g4I\",\"lastAnsweredAt\":\"2027-01-02T15:08:41.000Z\",\"administer\":true,\"devices\":[\"Owi1KyE_uz3v-zpyVw3yjUiFfFYL-Pitqh92xUGV5lE\"]},{\"machineId\":\"00000000-0000-4000-8000-000000000001\",\"kind\":\"personal\",\"organizationId\":null,\"name\":\"studio-linux\",\"hostId\":\"00000000-0000-4000-9000-000000000001\",\"profileId\":\"00000000-0000-4000-a000-000000000001\",\"hostKey\":\"9Hk7aVGt2TuQiY46KuRZYtRNlC63qfBeRNBFZE6MmE4\",\"lastAnsweredAt\":\"2026-12-28T09:30:00.000Z\",\"administer\":true,\"devices\":[]},{\"machineId\":\"00000000-0000-4000-8000-000000000002\",\"kind\":\"organization\",\"organizationId\":\"00000000-0000-4000-b000-000000000001\",\"name\":\"build-server\",\"hostId\":\"00000000-0000-4000-9000-000000000002\",\"profileId\":\"00000000-0000-4000-a000-000000000002\",\"hostKey\":\"xtm8qLhs0bGqczzpmMz4x94x81c_729SuRxq--Y_ur4\",\"lastAnsweredAt\":\"2027-01-02T15:09:12.000Z\",\"administer\":false,\"devices\":[]},{\"machineId\":\"00000000-0000-4000-8000-000000000003\",\"kind\":\"organization\",\"organizationId\":\"00000000-0000-4000-b000-000000000001\",\"name\":\"render-server\",\"hostId\":\"00000000-0000-4000-9000-000000000003\",\"profileId\":\"00000000-0000-4000-a000-000000000003\",\"hostKey\":\"13hdlhC0y_aVVDgti-wCqMiuWqaPk6g8PZgbpUKZkbc\",\"lastAnsweredAt\":null,\"administer\":true,\"devices\":null}]}"
+        }
+      ]
+    },
+    {
+      "name": "the computers from an older Zeros, which doesn't know what was asked",
+      "call": "GET /v1/remote-hosts/machines?entry=1",
+      "right": true,
+      "sends": {
+        "method": "GET",
+        "path": "/v1/remote-hosts/machines?entry=1"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"machines\":[{\"machineId\":\"a1c4e7d2-58b3-4f96-8d0e-6b7f2a9c3e15\",\"kind\":\"personal\",\"organizationId\":null,\"name\":\"Office PC\",\"hostId\":\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\",\"profileId\":\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\",\"hostKey\":\"PNpfwp1Flt7ySJf0qrx0EmGyH51ImMJaLFU_SpL-g4I\",\"lastAnsweredAt\":\"2027-01-02T15:08:41.000Z\",\"administer\":true,\"devices\":[\"Owi1KyE_uz3v-zpyVw3yjUiFfFYL-Pitqh92xUGV5lE\"]},{\"machineId\":\"00000000-0000-4000-8000-000000000001\",\"kind\":\"personal\",\"organizationId\":null,\"name\":\"studio-linux\",\"hostId\":\"00000000-0000-4000-9000-000000000001\",\"profileId\":\"00000000-0000-4000-a000-000000000001\",\"hostKey\":\"9Hk7aVGt2TuQiY46KuRZYtRNlC63qfBeRNBFZE6MmE4\",\"lastAnsweredAt\":\"2026-12-28T09:30:00.000Z\",\"administer\":true,\"devices\":[]},{\"machineId\":\"00000000-0000-4000-8000-000000000002\",\"kind\":\"organization\",\"organizationId\":\"00000000-0000-4000-b000-000000000001\",\"name\":\"build-server\",\"hostId\":\"00000000-0000-4000-9000-000000000002\",\"profileId\":\"00000000-0000-4000-a000-000000000002\",\"hostKey\":\"xtm8qLhs0bGqczzpmMz4x94x81c_729SuRxq--Y_ur4\",\"lastAnsweredAt\":\"2027-01-02T15:09:12.000Z\",\"administer\":false,\"devices\":[]},{\"machineId\":\"00000000-0000-4000-8000-000000000003\",\"kind\":\"organization\",\"organizationId\":\"00000000-0000-4000-b000-000000000001\",\"name\":\"render-server\",\"hostId\":\"00000000-0000-4000-9000-000000000003\",\"profileId\":\"00000000-0000-4000-a000-000000000003\",\"hostKey\":\"13hdlhC0y_aVVDgti-wCqMiuWqaPk6g8PZgbpUKZkbc\",\"lastAnsweredAt\":null,\"administer\":true,\"devices\":null}]}"
+        }
+      ]
+    },
+    {
+      "name": "the first computer with another key than before",
+      "call": "GET /v1/remote-hosts/machines?entry=1",
+      "right": false,
+      "refuse": "pinned key",
+      "sends": {
+        "method": "GET",
+        "path": "/v1/remote-hosts/machines?entry=1"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"machines\":[{\"machineId\":\"a1c4e7d2-58b3-4f96-8d0e-6b7f2a9c3e15\",\"kind\":\"personal\",\"organizationId\":null,\"name\":\"Office PC\",\"hostId\":\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\",\"profileId\":\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\",\"hostKey\":\"6YbUGXpp2TqHae36QdQwzSyGxD6w-j9qgCl3XKsCb6M\",\"lastAnsweredAt\":\"2027-01-02T15:08:41.000Z\",\"offlineHistory\":\"allowed\",\"administer\":true,\"devices\":[\"Owi1KyE_uz3v-zpyVw3yjUiFfFYL-Pitqh92xUGV5lE\"],\"entry\":\"ready\"}]}"
+        }
+      ]
+    },
+    {
+      "name": "the question of a phone",
+      "call": "POST /v1/remote-hosts/machines/<machineId>/entry",
+      "right": true,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/machines/a1c4e7d2-58b3-4f96-8d0e-6b7f2a9c3e15/entry",
+        "body": "{\"payload\":\"{\\\"machineId\\\":\\\"a1c4e7d2-58b3-4f96-8d0e-6b7f2a9c3e15\\\",\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"accountId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"deviceKey\\\":\\\"8Lu-n5gtU_FSWmXt6ogt9GG-gmq84tLfh6hkSKlmV7I\\\",\\\"deviceName\\\":\\\"iPhone 17\\\",\\\"sealKey\\\":\\\"OqiCiwG5cjAqLw1aehVWA7kJnepoz3Tf4cKs0V4Xh2Q\\\",\\\"at\\\":1798902604000}\",\"keyId\":\"IdE-X3qGx6CPxNfm\",\"signature\":\"z1S9G39JcTN6S3213OGD5apDT0EQCXrdHqHWH2IT9fC6xqv0F0YOqziNnX0PU-Ik_vdHC-IMWZlqouQRITSZDQ\"}"
+      },
+      "gets": [
+        {
+          "status": 201,
+          "body": "{\"id\":\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\"}"
+        }
+      ]
+    },
+    {
+      "name": "the question of a Mac",
+      "call": "POST /v1/remote-hosts/machines/<machineId>/entry",
+      "right": true,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/machines/a1c4e7d2-58b3-4f96-8d0e-6b7f2a9c3e15/entry",
+        "body": "{\"payload\":\"{\\\"machineId\\\":\\\"a1c4e7d2-58b3-4f96-8d0e-6b7f2a9c3e15\\\",\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"accountId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"deviceKey\\\":\\\"HiJcTX7-zzYUtu04pSfQlaxgqDdxlvpFt005J_yi9kc\\\",\\\"deviceName\\\":\\\"MacBook Pro\\\",\\\"sealKey\\\":\\\"Ak_IUBXm_DJ6f764DMsOFU1nB2ORy34tTgWskI8gwnE\\\",\\\"at\\\":1798902604000}\",\"keyId\":\"lkAPhbJ2DDAeSbRI\",\"signature\":\"Ei5k35ROmLJpIdRTkDqMeiX7SoZ9y4TYKwYtIeyT4FCt82VIbOwqWE-_NRJIrkUgcEtKY-Iz6FkQswyksfWaDg\"}"
+      },
+      "gets": [
+        {
+          "status": 201,
+          "body": "{\"id\":\"Yq4vQcEt_Is8Ss3_YFzJUhbdPOSDhI_HSpezo1ROJZM\"}"
+        }
+      ]
+    },
+    {
+      "name": "a question whose `sealKey` leads to a secret of only zeros: the computer never answers it",
+      "call": "POST /v1/remote-hosts/machines/<machineId>/entry",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/machines/a1c4e7d2-58b3-4f96-8d0e-6b7f2a9c3e15/entry",
+        "body": "{\"payload\":\"{\\\"machineId\\\":\\\"a1c4e7d2-58b3-4f96-8d0e-6b7f2a9c3e15\\\",\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"accountId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"deviceKey\\\":\\\"8Lu-n5gtU_FSWmXt6ogt9GG-gmq84tLfh6hkSKlmV7I\\\",\\\"deviceName\\\":\\\"iPhone 17\\\",\\\"sealKey\\\":\\\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\\\",\\\"at\\\":1798902604000}\",\"keyId\":\"IdE-X3qGx6CPxNfm\",\"signature\":\"9e1-GJSyEjjd9omuOo2KRoZ1S6NcFs4mxVJuBDNP6BDqwVeDPAaHdnFHRo6MdDFGdUKLDxPR37F6Fg1gUx6KCw\"}"
+      },
+      "gets": [
+        {
+          "status": 201,
+          "body": "{\"id\":\"Fehg7OqiN4WEVE8c8bT-mMWSbY_S0vSvNBv2miu8FZQ\"}"
+        }
+      ]
+    },
+    {
+      "name": "a computer that has to be updated first",
+      "call": "POST /v1/remote-hosts/machines/<machineId>/entry",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/machines/a1c4e7d2-58b3-4f96-8d0e-6b7f2a9c3e15/entry",
+        "body": "{\"payload\":\"{\\\"machineId\\\":\\\"a1c4e7d2-58b3-4f96-8d0e-6b7f2a9c3e15\\\",\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"accountId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"deviceKey\\\":\\\"8Lu-n5gtU_FSWmXt6ogt9GG-gmq84tLfh6hkSKlmV7I\\\",\\\"deviceName\\\":\\\"iPhone 17\\\",\\\"sealKey\\\":\\\"OqiCiwG5cjAqLw1aehVWA7kJnepoz3Tf4cKs0V4Xh2Q\\\",\\\"at\\\":1798902604000}\",\"keyId\":\"IdE-X3qGx6CPxNfm\",\"signature\":\"z1S9G39JcTN6S3213OGD5apDT0EQCXrdHqHWH2IT9fC6xqv0F0YOqziNnX0PU-Ik_vdHC-IMWZlqouQRITSZDQ\"}"
+      },
+      "gets": [
+        {
+          "status": 409,
+          "body": "{\"error\":{\"code\":\"machine_update_required\",\"message\":\"Update Zeros on this computer\"}}"
+        }
+      ]
+    },
+    {
+      "name": "a question before the device gave its key, or after its sign-in ended",
+      "call": "POST /v1/remote-hosts/machines/<machineId>/entry",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/machines/a1c4e7d2-58b3-4f96-8d0e-6b7f2a9c3e15/entry",
+        "body": "{\"payload\":\"{\\\"machineId\\\":\\\"a1c4e7d2-58b3-4f96-8d0e-6b7f2a9c3e15\\\",\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"accountId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"deviceKey\\\":\\\"8Lu-n5gtU_FSWmXt6ogt9GG-gmq84tLfh6hkSKlmV7I\\\",\\\"deviceName\\\":\\\"iPhone 17\\\",\\\"sealKey\\\":\\\"OqiCiwG5cjAqLw1aehVWA7kJnepoz3Tf4cKs0V4Xh2Q\\\",\\\"at\\\":1798902604000}\",\"keyId\":\"IdE-X3qGx6CPxNfm\",\"signature\":\"z1S9G39JcTN6S3213OGD5apDT0EQCXrdHqHWH2IT9fC6xqv0F0YOqziNnX0PU-Ik_vdHC-IMWZlqouQRITSZDQ\"}"
+      },
+      "gets": [
+        {
+          "status": 409,
+          "body": "{\"error\":{\"code\":\"device_not_listed\",\"message\":\"This device gives its key first.\"}}"
+        }
+      ]
+    },
+    {
+      "name": "more than ten questions to one computer in an hour",
+      "call": "POST /v1/remote-hosts/machines/<machineId>/entry",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/machines/a1c4e7d2-58b3-4f96-8d0e-6b7f2a9c3e15/entry",
+        "body": "{\"payload\":\"{\\\"machineId\\\":\\\"a1c4e7d2-58b3-4f96-8d0e-6b7f2a9c3e15\\\",\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"accountId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"deviceKey\\\":\\\"8Lu-n5gtU_FSWmXt6ogt9GG-gmq84tLfh6hkSKlmV7I\\\",\\\"deviceName\\\":\\\"iPhone 17\\\",\\\"sealKey\\\":\\\"OqiCiwG5cjAqLw1aehVWA7kJnepoz3Tf4cKs0V4Xh2Q\\\",\\\"at\\\":1798902604000}\",\"keyId\":\"IdE-X3qGx6CPxNfm\",\"signature\":\"z1S9G39JcTN6S3213OGD5apDT0EQCXrdHqHWH2IT9fC6xqv0F0YOqziNnX0PU-Ik_vdHC-IMWZlqouQRITSZDQ\"}"
+      },
+      "gets": [
+        {
+          "status": 409,
+          "body": "{\"error\":{\"code\":\"entry_limit\",\"message\":\"Too many questions to this computer. Wait an hour.\"}}"
+        }
+      ]
+    },
+    {
+      "name": "a computer that isn't in the account any more",
+      "call": "POST /v1/remote-hosts/machines/<machineId>/entry",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/machines/a1c4e7d2-58b3-4f96-8d0e-6b7f2a9c3e15/entry",
+        "body": "{\"payload\":\"{\\\"machineId\\\":\\\"a1c4e7d2-58b3-4f96-8d0e-6b7f2a9c3e15\\\",\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"accountId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"deviceKey\\\":\\\"8Lu-n5gtU_FSWmXt6ogt9GG-gmq84tLfh6hkSKlmV7I\\\",\\\"deviceName\\\":\\\"iPhone 17\\\",\\\"sealKey\\\":\\\"OqiCiwG5cjAqLw1aehVWA7kJnepoz3Tf4cKs0V4Xh2Q\\\",\\\"at\\\":1798902604000}\",\"keyId\":\"IdE-X3qGx6CPxNfm\",\"signature\":\"z1S9G39JcTN6S3213OGD5apDT0EQCXrdHqHWH2IT9fC6xqv0F0YOqziNnX0PU-Ik_vdHC-IMWZlqouQRITSZDQ\"}"
+      },
+      "gets": [
+        {
+          "status": 404,
+          "body": "{\"error\":{\"code\":\"not_found\",\"message\":\"Computer not found\"}}"
+        }
+      ]
+    },
+    {
+      "name": "a question with one changed letter in its signature",
+      "call": "POST /v1/remote-hosts/machines/<machineId>/entry",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/machines/a1c4e7d2-58b3-4f96-8d0e-6b7f2a9c3e15/entry",
+        "body": "{\"payload\":\"{\\\"machineId\\\":\\\"a1c4e7d2-58b3-4f96-8d0e-6b7f2a9c3e15\\\",\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"accountId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"deviceKey\\\":\\\"8Lu-n5gtU_FSWmXt6ogt9GG-gmq84tLfh6hkSKlmV7I\\\",\\\"deviceName\\\":\\\"iPhone 17\\\",\\\"sealKey\\\":\\\"OqiCiwG5cjAqLw1aehVWA7kJnepoz3Tf4cKs0V4Xh2Q\\\",\\\"at\\\":1798902604000}\",\"keyId\":\"IdE-X3qGx6CPxNfm\",\"signature\":\"A1S9G39JcTN6S3213OGD5apDT0EQCXrdHqHWH2IT9fC6xqv0F0YOqziNnX0PU-Ik_vdHC-IMWZlqouQRITSZDQ\"}"
+      },
+      "gets": [
+        {
+          "status": 403,
+          "body": "{\"error\":{\"code\":\"machine_proof_invalid\",\"message\":\"The key did not sign this request\"}}"
+        }
+      ]
+    },
+    {
+      "name": "a question that was signed for another purpose",
+      "call": "POST /v1/remote-hosts/machines/<machineId>/entry",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/machines/a1c4e7d2-58b3-4f96-8d0e-6b7f2a9c3e15/entry",
+        "body": "{\"payload\":\"{\\\"machineId\\\":\\\"a1c4e7d2-58b3-4f96-8d0e-6b7f2a9c3e15\\\",\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"accountId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"deviceKey\\\":\\\"8Lu-n5gtU_FSWmXt6ogt9GG-gmq84tLfh6hkSKlmV7I\\\",\\\"deviceName\\\":\\\"iPhone 17\\\",\\\"sealKey\\\":\\\"OqiCiwG5cjAqLw1aehVWA7kJnepoz3Tf4cKs0V4Xh2Q\\\",\\\"at\\\":1798902604000}\",\"keyId\":\"IdE-X3qGx6CPxNfm\",\"signature\":\"xdRaq7NLK-1n3yB_-jsCjwWYSQcbBLNbAHWDfOgu8oNeS2xaY6CrFG3T5O2rIzwm5hjebzRHocFPVs239GdiCw\"}"
+      },
+      "gets": [
+        {
+          "status": 403,
+          "body": "{\"error\":{\"code\":\"machine_proof_invalid\",\"message\":\"The key did not sign this request\"}}"
+        }
+      ]
+    },
+    {
+      "name": "a question with a time that is too old",
+      "call": "POST /v1/remote-hosts/machines/<machineId>/entry",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/machines/a1c4e7d2-58b3-4f96-8d0e-6b7f2a9c3e15/entry",
+        "body": "{\"payload\":\"{\\\"machineId\\\":\\\"a1c4e7d2-58b3-4f96-8d0e-6b7f2a9c3e15\\\",\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"accountId\\\":\\\"3f0a6b52-7c1d-4e8a-9b30-5d2c8e1f4a60\\\",\\\"deviceKey\\\":\\\"8Lu-n5gtU_FSWmXt6ogt9GG-gmq84tLfh6hkSKlmV7I\\\",\\\"deviceName\\\":\\\"iPhone 17\\\",\\\"sealKey\\\":\\\"OqiCiwG5cjAqLw1aehVWA7kJnepoz3Tf4cKs0V4Xh2Q\\\",\\\"at\\\":1798901940000}\",\"keyId\":\"IdE-X3qGx6CPxNfm\",\"signature\":\"1Ahus-tsXnRd1LvLl3Adc12Mk7IE7livZzSuCth_uMGNJqFdWKCySDAu1XSCLOkJbHPqQ0oF3mzsXVT4lVYRAw\"}"
+      },
+      "gets": [
+        {
+          "status": 409,
+          "body": "{\"error\":{\"code\":\"machine_clock_wrong\",\"message\":\"The clock on this computer or device is wrong. Correct it, then try again.\"}}"
+        }
+      ]
+    },
+    {
+      "name": "no answer within 25 seconds",
+      "call": "POST /v1/remote-hosts/entry/answers",
+      "right": true,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/entry/answers",
+        "body": "{\"ids\":[\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\"]}"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"answers\":[],\"gone\":[]}"
+        }
+      ]
+    },
+    {
+      "name": "a question that is over",
+      "call": "POST /v1/remote-hosts/entry/answers",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/entry/answers",
+        "body": "{\"ids\":[\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\"]}"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"answers\":[],\"gone\":[\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\"]}"
+        }
+      ]
+    },
+    {
+      "name": "come in, to a phone",
+      "call": "POST /v1/remote-hosts/entry/answers",
+      "right": true,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/entry/answers",
+        "body": "{\"ids\":[\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\"]}"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"answers\":[{\"id\":\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\",\"answer\":{\"payload\":\"{\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"question\\\":\\\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\\\",\\\"answer\\\":{\\\"state\\\":\\\"entered\\\",\\\"sealed\\\":\\\"Gg3cl75Pr4TfbNWVB9bdK5zvWj8-4U81PtTcDeGD_C9Dte8yr73TNWiUwZPOyujxDwuOpby6YeTFRzaGLT8xPNT1vaZ2mZHfwnJ6PFz2tSUFjEuEA1gts6lfTgIcFXk0t4-6gh09xQMhK8QXBXiD7y4UOdgJYTRNEwUfhmWch2LsKBrnp93-PquM_7TVijSUlCXpvfqyaZ6B_O6swO7WsKCxO8XCDkdzWpGid547VeWJn53Bhy2oymF2r3KpQa3yJUFCkb08YMGQ2ihnYo70AAbGDXGMhP3b2SXlFTb-QXL3V3wqAK-OI8fKGbQiVvQVgWhnHqXRGMWHr-DxgC_m6h_0ro3b1rwf9xt5B7HwEXyg4RxrpoY1XshzUSikuXhACpsCZA2LKyjMabiwN8HSlyw8SdWsrdq6n_CgK5f5y2dtmVBM6WnrJaFUIcXAXM_Dk5LdtL8-GaBsvlb-e0qu9G4MAr37_bWy-crtkNvJO5kWB41RWu7xa7qwsi3FJrCNGfVRv3FKwqQO2i5KUuMHMm-TRkXKs2M7cDWKFVWb5fTtfXYS5Le5dlrE-V4ypRr_f9B-pCopPABdcp6PDq_FDOcrVNMKSwO_Da13zmdd1UleY_OPrVFOAlva8ORK9lV5qHU9k_SuFMYA4P38QhxaWOUWS2v3LAE3imV--HV-QauuI00zYzhFVSa5duegVWZ-xQtfagddmDlOgqIfTnGkrgKmmI22VkaiMiUQ1qGZdqj1NqNBYETuyLTyuv1ejJVs4Vbg9johALXMC8F5Kyv-HTK7ibddRZu5WUH9QOdCX4g2jH43qlzhc5gpfM3qbBLSdzTu1jETD8FtCnyCgXdjr0Amz0qtxzAnqBlJbeLT_Waj744v4_RDExUy14AC0AEF7AsQhecL09AVSvENBMKgjub72HEu3pP1t8jDYSt-haSaOqU8Vm5YAkuTgck44Mgp8UYwhRRmLsn4mSdfwrmMhLRzR6CX-yaQeoi4REqRqNv-kvphkQE4bQHHEHoG416DUzxJnRWt5H2EO5doFB3I1c4eif8xKMUU6oMcmuj3Oa_LnEl5zk2_PuUlFZYuW514mcbz66oRTC2K45E6nDNIDV80rShzTeSY_LzFSf7lH9l5qfVKojrzFQg-GmC8UpukJJItwMUK77ur_0szXBebTEeLG22TDFPpWUZ8iNNFv80AVjdc4wBnT2vZQlWzPeIzX5_wZ3rAewpqvRDOWf66B6h0Mq1ErUhh9cNzWH-dcVN5iYlSF2Xf2y55sbUXDb3DJpawq80-WGGONKTwcS05gKYXBFQBIc1y6IUaYC8bHpEKIr6JfxsHmrZoNZGGHRe9IrIf52e2CefxVs1oHwX3Dn2PM-M_84BmUur8Sz7ipKrK3WR_HVIAFv2wB6pyoLxzbJ20kY2FrMO9pDYfVIJPoR3UqgcKzHgOtOV6cI3btcGn7_-EzRdI8PETP6H4IB_mrtvCP8onRjszxQ\\\"}}\",\"keyId\":\"8r38TmKoVeaaBF34\",\"signature\":\"31GxjFfgi6v-jhP9V6CEIbTZzLxqaHyReIzNQl2kQE6zqB7dUnyCKoKca6-8SJPOpwovl3-bBOIk4HsaaAMwBQ\"}}],\"gone\":[]}"
+        }
+      ],
+      "inside": "{\"version\":4,\"environment\":\"production\",\"roomId\":\"TFq3672FqhtgR0l5wFNxLQ\",\"hostId\":\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\",\"profileId\":\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\",\"hostKey\":\"PNpfwp1Flt7ySJf0qrx0EmGyH51ImMJaLFU_SpL-g4I\",\"certificate\":{\"roomId\":\"TFq3672FqhtgR0l5wFNxLQ\",\"environment\":\"production\",\"generation\":1,\"relayKey\":\"7OOG8LpUdyP0F4LpNJ9mUGTjJB1KU3eFBmPam6ePFWw\",\"notBefore\":1798125000000,\"notAfter\":1808493000000,\"signature\":\"oQBmlB3RbfFTXsBsNpA_vOOnjT1fYEfV5xhVAoc34tSEYY6L2-_Le-kYYOojabI0GQ1KB3lEMqNh_O0zdov8Dw\"},\"controllerId\":\"e2b7c5a1-4d68-4093-8f1b-9c3a7e5d0f26\",\"session\":{\"roomId\":\"TFq3672FqhtgR0l5wFNxLQ\",\"passId\":\"bnO91YUT2YLa1BiGJPrwGQ\",\"scope\":\"session\",\"exp\":1799507400000,\"epoch\":1798729800000,\"signature\":\"wiCLoFLLKCMV3E0NW7SrVdu6YwH6hFI89c7eR_qSvm-Sv2fmhLCKFGU7kRD-tpVU9uYkG7_3x7vDUhxFubTuBA\"},\"reentry\":{\"roomId\":\"TFq3672FqhtgR0l5wFNxLQ\",\"passId\":\"or_HmtQjqXPCMwqRP6pRtA\",\"scope\":\"reentry\",\"exp\":1806678600000,\"epoch\":1798729800000,\"signature\":\"OLBl9ZldflYb7EzSKSQMExYLpVwRAnWk9iY6wWHpE7VmAPK-n3oC2BYPdFKWXSZOM72qK_OuMW4duc_NbrVWBQ\"}}"
+    },
+    {
+      "name": "nobody let this account in there yet, to a phone",
+      "call": "POST /v1/remote-hosts/entry/answers",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/entry/answers",
+        "body": "{\"ids\":[\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\"]}"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"answers\":[{\"id\":\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\",\"answer\":{\"payload\":\"{\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"question\\\":\\\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\\\",\\\"answer\\\":{\\\"state\\\":\\\"not-let-in\\\"}}\",\"keyId\":\"8r38TmKoVeaaBF34\",\"signature\":\"ryGO7fiYRljBm2oJ81U8RdS9vAUU_oYrTxAKYr_4iFXWbtPkPLlLuPieEFlbph6guKrWY0K8CcOIArioHjegAA\"}}],\"gone\":[]}"
+        }
+      ]
+    },
+    {
+      "name": "each new device needs a code there, to a phone",
+      "call": "POST /v1/remote-hosts/entry/answers",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/entry/answers",
+        "body": "{\"ids\":[\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\"]}"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"answers\":[{\"id\":\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\",\"answer\":{\"payload\":\"{\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"question\\\":\\\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\\\",\\\"answer\\\":{\\\"state\\\":\\\"asks-there\\\"}}\",\"keyId\":\"8r38TmKoVeaaBF34\",\"signature\":\"_H2JR70O83sh5DIJzngQeHAMjpUybzVOlX-cLD1Az9FWMQe01SOXwdrEgKgLFII6rdTrH0Ug1Etw5bxR8caABA\"}}],\"gone\":[]}"
+        }
+      ]
+    },
+    {
+      "name": "somebody ended this device's access there, to a phone",
+      "call": "POST /v1/remote-hosts/entry/answers",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/entry/answers",
+        "body": "{\"ids\":[\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\"]}"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"answers\":[{\"id\":\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\",\"answer\":{\"payload\":\"{\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"question\\\":\\\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\\\",\\\"answer\\\":{\\\"state\\\":\\\"removed-there\\\"}}\",\"keyId\":\"8r38TmKoVeaaBF34\",\"signature\":\"cyNcl-dqHnGCGYZ6hNRaKvTzWGJzU5rhQj0NdlfkTJ906iiW0nrhvxTOvRBAKzsHVbnLioLUkHyoPh31skYoAA\"}}],\"gone\":[]}"
+        }
+      ]
+    },
+    {
+      "name": "the computer's newest list doesn't name this device, to a phone",
+      "call": "POST /v1/remote-hosts/entry/answers",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/entry/answers",
+        "body": "{\"ids\":[\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\"]}"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"answers\":[{\"id\":\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\",\"answer\":{\"payload\":\"{\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"question\\\":\\\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\\\",\\\"answer\\\":{\\\"state\\\":\\\"not-listed\\\"}}\",\"keyId\":\"8r38TmKoVeaaBF34\",\"signature\":\"WtnLoVCJSq3mmc2GjuLo2IikWdFTu3XiAF0r1VbfEagQVvscnIzqtyYe-BccA1BXzRVQq_MkYijzYXgS-k9iDQ\"}}],\"gone\":[]}"
+        }
+      ]
+    },
+    {
+      "name": "no room for another device there, to a phone",
+      "call": "POST /v1/remote-hosts/entry/answers",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/entry/answers",
+        "body": "{\"ids\":[\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\"]}"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"answers\":[{\"id\":\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\",\"answer\":{\"payload\":\"{\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"question\\\":\\\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\\\",\\\"answer\\\":{\\\"state\\\":\\\"device-limit\\\"}}\",\"keyId\":\"8r38TmKoVeaaBF34\",\"signature\":\"QO88SOFEPSh5ZqDLfiUCXpAxrTTSZAM2zdTR_PTkSTSlvxD81F4mnP4m4LtNyp4Jdzf_ddwzVIRblWg78hOHBQ\"}}],\"gone\":[]}"
+        }
+      ]
+    },
+    {
+      "name": "come in, to a Mac",
+      "call": "POST /v1/remote-hosts/entry/answers",
+      "right": true,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/entry/answers",
+        "body": "{\"ids\":[\"Yq4vQcEt_Is8Ss3_YFzJUhbdPOSDhI_HSpezo1ROJZM\"]}"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"answers\":[{\"id\":\"Yq4vQcEt_Is8Ss3_YFzJUhbdPOSDhI_HSpezo1ROJZM\",\"answer\":{\"payload\":\"{\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"question\\\":\\\"Yq4vQcEt_Is8Ss3_YFzJUhbdPOSDhI_HSpezo1ROJZM\\\",\\\"answer\\\":{\\\"state\\\":\\\"entered\\\",\\\"sealed\\\":\\\"IASA0D1GPqj-aXS45Mro65MJRsC1xL1qqfFGBdfn9wo6XMRK5j7Z14BUdvkcFcyqxrLxJXa0cB3al24o5iq5tWPTJ0wwSXX-TfZE5fWsGUOdTHaHfX46ivPQA2NngvYbWtm9TUajkc3nNPi70z3jY224jhe9ecRWP80X0-MUofNCPNisdzNC8dXl_CMosBNqQxj_RJDOrTqNrEINQZ-PEU2wPkkkBbN3YmanRY4GYJ0EI1jrd4Q96VgY6x7uf6MnVpvGu2LrzDzh9J_1BZkn8BRWaQkiNH1RjRD94_kxJnsnjgSxIj-ObywhDWaESs9TGiAetPjf9tPfd7nRpoI6Ge-WREP1PNJuFxL707eRJNDiPsZGc9uPS_GTXARpgjQxylBJxUOdSa99edqFBVoTZH0mMXdDUAtztolCPGwNwUuk86IQIX17WXResiT4KHAJZdnEX-DrrKGsuOu5IwWO5gy4kjpETWxmEHkZVjFzUtKJJIG49mLifWuJ2R_DIfUW_QHYUcJYS4xO-Mftcho1MCKFWnwwuhFQu2aogZ5fHoCpFAV0GiTnzAkBJxbzdM5Fq5nUnjhIRYtJk2Xlg-O9utfniHigcAidnIKJkpnb_Lt-5IcVHgJJuMRw0770Oy6yD8NB4Jh0puD36556biJ8OGmfCzDg4VfsvQTW5oE6ebWwWSvPrLu8sRiZMMDHQ5eOq2AlZ2yMcs_N_d0tM8j8k0JGbesTvYmZ_u4J49NBROeK6Q2SqWliN40OdthqqvEbJHzTBg5wdZHhMH5Dkv0arNiJjdMH_rwlrBaPZJAlNo1XKeatIwnt3np74yIDUu12IIUpUoz_WzDb1fzoHrypupEeDoh22BUSfG-AaQnPATHr9DcL2XdxNCELupcXfjh8XJfkoSToN9v_0CZBVRJoi4_-j8ox0NAE7xwkghiNL7s1sEAZe3pote1qVueQv97WrZ6u6ZLIk3ekmFuJSd8wh51rRwJwIoxQ7PCYGpcpI8RhMP0R2g_6oFpSMWXPtp3mU5cAJyJaEq5RXTmqy4lFbHchMOKyZKy3DprmvF_5epFR124HV6clYK3uYOboND5BJR2XQUDR6ZKpN_qnOSkvmx2rqiBxeTc3rwLPTTuYk6ZI-dBalYAcNvgCN7ZJNUlnpg1k3RUtiAYImkTFb6n66E9nDOr_hzdReIAvpYVTKzrV1oxIlFgD7eIQqUIflzZ2OkcW1QOENCoK6zSYnOebbmw69yPZb1oqG3VCdTH5w4AdTlsyNLWSz74rBfgtUDbXfkNVybzgP5rZ5RRXjotS411tT_gr5DbE7uF_Ho1cNHcLk1D-7LYInr20-EWbs6F8AvlGpB-Q_DgfVwCeMNdyJuTy7FMj5EIfdhE53a-AoJQGNgSJFHR0VrXhMcOO6wlLZj98uwEIO3YuI1NtTPM4TKuL0cRh-nNDyQobdyfTAEkoTMlwfMQLtNpR4GCqc8k6xxVD57fv0-0CBQ\\\"}}\",\"keyId\":\"8r38TmKoVeaaBF34\",\"signature\":\"8fNmuXVzK8PPpdeTS9jOYbtul5qa8mEU3QvwG1z_Hyc5JTErSZLep40cKepCnzxGmPBQAG-9A-uq3cr3KxH0Ag\"}}],\"gone\":[]}"
+        }
+      ],
+      "inside": "{\"version\":4,\"environment\":\"production\",\"roomId\":\"TFq3672FqhtgR0l5wFNxLQ\",\"hostId\":\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\",\"profileId\":\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\",\"hostKey\":\"PNpfwp1Flt7ySJf0qrx0EmGyH51ImMJaLFU_SpL-g4I\",\"certificate\":{\"roomId\":\"TFq3672FqhtgR0l5wFNxLQ\",\"environment\":\"production\",\"generation\":1,\"relayKey\":\"7OOG8LpUdyP0F4LpNJ9mUGTjJB1KU3eFBmPam6ePFWw\",\"notBefore\":1798125000000,\"notAfter\":1808493000000,\"signature\":\"oQBmlB3RbfFTXsBsNpA_vOOnjT1fYEfV5xhVAoc34tSEYY6L2-_Le-kYYOojabI0GQ1KB3lEMqNh_O0zdov8Dw\"},\"controllerId\":\"0b9e6f34-72ad-4c15-a8d3-41f5c7e2960b\",\"session\":{\"roomId\":\"TFq3672FqhtgR0l5wFNxLQ\",\"passId\":\"SmmVBh8WPMauQzkNRnrxCg\",\"scope\":\"session\",\"exp\":1799507400000,\"epoch\":1798729800000,\"signature\":\"XccC8nNCZRzqKksVANAWYN_DkD1NMs-65LUyapPXSOZMuHmbZB4roaWVRahsNBRX7p_sX6Ede2GyIxwxSo8HCw\"},\"reentry\":{\"roomId\":\"TFq3672FqhtgR0l5wFNxLQ\",\"passId\":\"dH-trKuPRrE1J6mspsfkfw\",\"scope\":\"reentry\",\"exp\":1806678600000,\"epoch\":1798729800000,\"signature\":\"dtKtqZTenWFysZOPyO3MAnivR7VQOxIetUBtPG30D57-6evSGHcpqWEPu_RMXKr6o8siA7-0dXbhKLZIZGC2CQ\"}}"
+    },
+    {
+      "name": "nobody let this account in there yet, to a Mac",
+      "call": "POST /v1/remote-hosts/entry/answers",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/entry/answers",
+        "body": "{\"ids\":[\"Yq4vQcEt_Is8Ss3_YFzJUhbdPOSDhI_HSpezo1ROJZM\"]}"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"answers\":[{\"id\":\"Yq4vQcEt_Is8Ss3_YFzJUhbdPOSDhI_HSpezo1ROJZM\",\"answer\":{\"payload\":\"{\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"question\\\":\\\"Yq4vQcEt_Is8Ss3_YFzJUhbdPOSDhI_HSpezo1ROJZM\\\",\\\"answer\\\":{\\\"state\\\":\\\"not-let-in\\\"}}\",\"keyId\":\"8r38TmKoVeaaBF34\",\"signature\":\"gwq8Z4WyQgbwtcEO00pBO5_7zQqvoiJ52BK0WeBpNElHbd_I1v1KfPepvU7-ZJEuCv1_-TFzWAetkpYtgyiVDg\"}}],\"gone\":[]}"
+        }
+      ]
+    },
+    {
+      "name": "each new device needs a code there, to a Mac",
+      "call": "POST /v1/remote-hosts/entry/answers",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/entry/answers",
+        "body": "{\"ids\":[\"Yq4vQcEt_Is8Ss3_YFzJUhbdPOSDhI_HSpezo1ROJZM\"]}"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"answers\":[{\"id\":\"Yq4vQcEt_Is8Ss3_YFzJUhbdPOSDhI_HSpezo1ROJZM\",\"answer\":{\"payload\":\"{\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"question\\\":\\\"Yq4vQcEt_Is8Ss3_YFzJUhbdPOSDhI_HSpezo1ROJZM\\\",\\\"answer\\\":{\\\"state\\\":\\\"asks-there\\\"}}\",\"keyId\":\"8r38TmKoVeaaBF34\",\"signature\":\"ByvmydN5OVydOkkLvu_saTI-Ee--GJ0ujE3s7tBFYnaXXsY8X74AVm3_rQlMDqfp1j4VMNR0RtXp-a9GoN5VDQ\"}}],\"gone\":[]}"
+        }
+      ]
+    },
+    {
+      "name": "somebody ended this device's access there, to a Mac",
+      "call": "POST /v1/remote-hosts/entry/answers",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/entry/answers",
+        "body": "{\"ids\":[\"Yq4vQcEt_Is8Ss3_YFzJUhbdPOSDhI_HSpezo1ROJZM\"]}"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"answers\":[{\"id\":\"Yq4vQcEt_Is8Ss3_YFzJUhbdPOSDhI_HSpezo1ROJZM\",\"answer\":{\"payload\":\"{\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"question\\\":\\\"Yq4vQcEt_Is8Ss3_YFzJUhbdPOSDhI_HSpezo1ROJZM\\\",\\\"answer\\\":{\\\"state\\\":\\\"removed-there\\\"}}\",\"keyId\":\"8r38TmKoVeaaBF34\",\"signature\":\"X0qfpR3aTlTbmGEGTtPUfPA1noMi2ZF8PDCSzFBlcAywYo51uUfcEU364DShNVO3M60aaZCRIjXN0X0X4njxBg\"}}],\"gone\":[]}"
+        }
+      ]
+    },
+    {
+      "name": "the computer's newest list doesn't name this device, to a Mac",
+      "call": "POST /v1/remote-hosts/entry/answers",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/entry/answers",
+        "body": "{\"ids\":[\"Yq4vQcEt_Is8Ss3_YFzJUhbdPOSDhI_HSpezo1ROJZM\"]}"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"answers\":[{\"id\":\"Yq4vQcEt_Is8Ss3_YFzJUhbdPOSDhI_HSpezo1ROJZM\",\"answer\":{\"payload\":\"{\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"question\\\":\\\"Yq4vQcEt_Is8Ss3_YFzJUhbdPOSDhI_HSpezo1ROJZM\\\",\\\"answer\\\":{\\\"state\\\":\\\"not-listed\\\"}}\",\"keyId\":\"8r38TmKoVeaaBF34\",\"signature\":\"p27j00A6D0rbVn0cZlNvaGP38IaeHR7a161MGCk_rfhjmoM7bOdFYO8TTsDef7tlLjkY59mhOGau56Hq-jr5Cw\"}}],\"gone\":[]}"
+        }
+      ]
+    },
+    {
+      "name": "no room for another device there, to a Mac",
+      "call": "POST /v1/remote-hosts/entry/answers",
+      "right": false,
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/entry/answers",
+        "body": "{\"ids\":[\"Yq4vQcEt_Is8Ss3_YFzJUhbdPOSDhI_HSpezo1ROJZM\"]}"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"answers\":[{\"id\":\"Yq4vQcEt_Is8Ss3_YFzJUhbdPOSDhI_HSpezo1ROJZM\",\"answer\":{\"payload\":\"{\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"question\\\":\\\"Yq4vQcEt_Is8Ss3_YFzJUhbdPOSDhI_HSpezo1ROJZM\\\",\\\"answer\\\":{\\\"state\\\":\\\"device-limit\\\"}}\",\"keyId\":\"8r38TmKoVeaaBF34\",\"signature\":\"3HTbYdcH_mHAG5mwaUIk4HQiDjgxLnLp2Rz2j9hZEElh7g6HCvvcghhwTs3RFSpVrXvnPLj5mA05j-NsYnSgAw\"}}],\"gone\":[]}"
+        }
+      ]
+    },
+    {
+      "name": "an answer with one changed letter in its signature",
+      "call": "POST /v1/remote-hosts/entry/answers",
+      "right": false,
+      "refuse": "signature",
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/entry/answers",
+        "body": "{\"ids\":[\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\"]}"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"answers\":[{\"id\":\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\",\"answer\":{\"payload\":\"{\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"question\\\":\\\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\\\",\\\"answer\\\":{\\\"state\\\":\\\"entered\\\",\\\"sealed\\\":\\\"5l9gfBntk_9EZfQPtyalCU6Icd8CjbX9Dfaj8z2YumuP6bRKPjl_5QboEaf6HiD17fguF2CSaJs62TlNEfUR7vWIW-Pl-pVGgfCqbVNNcb_Tfa0dA54fDVQHKm0t2myBMLrJOJz2kRXzW2dl5P17PoKLIsWRKGvjCiAGNNgdoTg2AjtyNVM3hQOtYkWMmUCXNCeiHdVoM0dViIgYNrAPChypQog_3-jPNjA1R8fxGg53l8vLXIMJLZXDlBV-kFWvGSeHknPA0l3AuKtMtD51MomWACxEpdpLQZEXeHid4L98kZYVHAWs6aFsVgJRfqKczXDHqiBLj2UtxuLnLe87NRrdrCIigEFM4TUTBbCi6A0_Uc47_3GmPgWk0y_QCTygwAB1ZcckfHa3I0fTThzBgRnAqlrSBDsHw4u9cgGzQp_ToPlA8MNr8g-mu-H12pQsLRRUk0m2p9RRMjKyNetR3WE04xUOJ_KGxvrb_JX7yz7fR8pIDS_hod59yIoHbKWti3_KIsuD7eO_2cp34kn7EGbBLwb6mADCAdUtZ_IuNjfvw8Duex71yFLWV_Puahrut41fdKMokSfUJoaMykXWKHiAKIcM5q8Qc9nmxu5e5_m6SLnpNfh2EhFwHv4UsGDbwO3wSbAcpAI99UkAAUDPoIdPRkALs2Beo7wVdMmzy7PZIWNSF5vM-UpU71vN2_tCdwUPenakYpGJh9xoJojdMtbBSoG4LgP7xGLlvTJZoDAdnn7V16oTc5EToQPzciZT2nvo4yFOubwxLuz0XS1YuNYqgy12iS6XveJe2HM61shk41fOZfOzzNGO8pl1nmoQrmRPYbXF_diDH0iCzcRd9prp8pxea2UMbGZwfYkogcoBTsMgd1Y8yPyFvvGyQZvkCjBLMSmNrRaa1wYIAlBj65ez0YpR6H4iCYnJkIbljGGXNr-Q94c501rw9i_63Wmc0ePesp0ob-DhTbExBBZtLnHpcWRBFRj6YoDlU_MH3B8Qo_rgQnqC6cOkhqYbg0Ruq5Oex4sDMAnyxnUR7BmV5DMaO0bojEPeQ5Uo0TGLDmd5S4Z26LFMNatqV52WE1uikBwEM_7JBaTAxQnXnX8WgS64yGScS_T_wmMQB8dZOoM6Hi2nGZ2W7ka75zenrCdf3adiksuvJiw_y16KC40Za3L3FXLiI230fl7G3krKtGWfC9reKDzdbhGPUQJEEnzb5mq7AFNk9SZrpDuOQo8Di0H7p0o_WQDObMPhq7MPhopqKXRHZQ4l4wOe44F9O46B8pX_LEl4utmNKt5Hlpn9nkQGUlBO6dVtxE1zp6ynynfwh-ywVoLMoM623nWj5PTxjqL7mtx-KrtszZb6CSdlqnaW99CMc5I-rIRBCRvn6JUOk-2LjxlrPY7kzgEe4TBA3hqKOfUxoKCxeBIKYzytCIm4f_jF3HdCSOGemwUrvTTL99DvhQFIcbbGxp_AEWay5rYX0gobWkbpzg\\\"}}\",\"keyId\":\"8r38TmKoVeaaBF34\",\"signature\":\"Afc8hidSMZbUpAnRY20-flppH1B0bc4GQ4vlTA_hz9T0j4dOunc-3M4IonxblpnI8mrq2MYw-NoypNcNavVfBg\"}}],\"gone\":[]}"
+        }
+      ]
+    },
+    {
+      "name": "an answer that was signed for another purpose",
+      "call": "POST /v1/remote-hosts/entry/answers",
+      "right": false,
+      "refuse": "signature",
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/entry/answers",
+        "body": "{\"ids\":[\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\"]}"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"answers\":[{\"id\":\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\",\"answer\":{\"payload\":\"{\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"question\\\":\\\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\\\",\\\"answer\\\":{\\\"state\\\":\\\"entered\\\",\\\"sealed\\\":\\\"18u8xonUgzkJaboq17pwosxiR0rBnLc-V41Ta5BBTDu_OmLUlaLc7Hogrz1fZO5PuWgI2WrhpiX9k8PmwDaQVh7iPi2uudBXy99I5BsZ3_tUhrGlaZhLbws6wLLQUMxJac-aWqyuPhaQIG_3nyqWnPD9PdpjtTbud10__dgpBGIJIa1WdHcAeGn3YC5zgIkAF-dTy6qOhUiOj8GtYqXP0OlBZBFgiqMXiMQkH6IEL_GpMNelOlIoUtRcHXgLMOXG74K1AYT0047bT9kuT3IkX3xmGQW5G2kIfZ8cbja4eeygFBvW7ofpSCYs8afhc4txoUYyvdkbLjITVqRmDnWJszHQwqLeEzZw18bYK4Ic9Xe90_JoOBZDUTIf_RigJkC-jTZGJITV4U60ClJ5NzKnl5sirN5mfGEXC6_OjPIkLec1fa13AbVlZomtwwHgvuKNMI-MWoz5_SqFDbVve4T6Ry--_Dut2Al_vdBm28w6xEuSr2f7GaGqi5_FLRoZWJHg3DTjMzijEM_f8R-R5WkwPF5rRG0F58UTQ1rzyX2HpXqwa1NAiNF3a0uQnRUSVfN2jXH6fsKrliCWhVg4fLBdsF_Lz7fXLEWuANcf8Pg_cXsATkTt210wCKHq3kBaTfAYCy773M6aVY-nS77YfRzRImVjpK4vPPEkxcCqEOwJMQfxOcugMqmUv4qcqd1rI1Mhk4XtCtKCJGfPegXiM6WOeV0j0mtFs3nFD_lV7vU2cIDeS__6InUfO3nXEu0DR0-HshZ6Gqzrnl-810DFxi2--3mi8VPHkjaJl-LtNE34jps2vJUdUZIyB-3Vo6eewoacmSfL-yDArHuPqgoVLGP5qzSePcqZx42TTwNfkndT0X8dVFr1R1Ll2Kp9vXu4NOxRaBbekZuAEiAa95z80Nl9WEzUZC5c8fDob-UQF5oihHhNgfT2eDVPdGQIkLy2Gr7kaHAgoqffYtoi9CkouivvQiWgC2iMkpl5BP2BPdaEYkEcbG-5zBxF6Ph15Tzka0X4SEvaWMdL87O0V5kz05lsrNaGNRNSoAZzC4Cj6iOHeaYbSLwn51K0OlnBDiahEBbJkbn-Asse0yVuis4X0uuo19rRp3VaZ2u2SdESy2hrBB1IdMAToxJhHxEgFVfRO7Y2VBunC3Dr8113xidrVbXjXlwXkGFq49EcpaFl7W8Az8RwO6GRw0LwaGr9P0bV7MLL7u_FoXakhzkqPXEPhLFCbMDSQr_xalQhQ0ZrmJH142mBstJ6w_8_a41qNEzsNAMYUT7Zpnu8we_61-lx496Je6SPmSWNMUrkfbCOKWXnlUp4D7e1gJyScomT5TK66p-hRXDYMJTjuYAhAJPEWpgZPkWmxFKxtZfoGHPg9oqkkHNEbLZQNpwZqfwM5Iz8nTcfOcMq1LMzW9qFvBVgxwt3e82nzf0hHSocPnmORuLbBr421grC_iEO-iqnUZ2Boi51GeK3HuLkNn_RoQ\\\"}}\",\"keyId\":\"8r38TmKoVeaaBF34\",\"signature\":\"SGRQT4-CzzB2XjCt754Fi4Up_NQcXl085SPhFrvxgCWjLPzNR_QDtUkdz4XMjY39NwZjAzKsRoRcFxWAnX8mCQ\"}}],\"gone\":[]}"
+        }
+      ]
+    },
+    {
+      "name": "an answer of the same computer with another key than before",
+      "call": "POST /v1/remote-hosts/entry/answers",
+      "right": false,
+      "refuse": "signature",
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/entry/answers",
+        "body": "{\"ids\":[\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\"]}"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"answers\":[{\"id\":\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\",\"answer\":{\"payload\":\"{\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"question\\\":\\\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\\\",\\\"answer\\\":{\\\"state\\\":\\\"entered\\\",\\\"sealed\\\":\\\"SsG0M3Q0J_SlxoHPRe_yAFldiJKCc39RwYMGDpjtTQaMeAtpi8JL5q5b8fpibq8ToAyN5g40Y3Eg4Tgn9Qbd21Xd9saAlQ4hPSJGKNIWrVoVGE8-476IVBCK9qKuCLpbPGUkE09YOs0E4ANV5icO-QThcW5A4ZmOx1xT8dXBJahuMujwt2ZCAgTCELbLC0NtAZzEBZKrSH5F65yz5ZVJvJ3XB5zOr0DjJttrbhDJSo5xfo_oYLEw7r-_0sUuMRjw7VMtq5XrzeFP5YILBLsV152w5k4y9t9Eain9h-jdEmGEohr3mjc5HW8FPaNBrtORMIoXNF8lUkO74CB-OTr45dpvuzmMAvr_Az8wQ61pnADkgPTqanvopZ4_xGkbvgGs1TTNiNYcYEOkVCxNH7D8975RZ4leHU6SKZMJqF0rCYYn9iRaAJaF9zImb4uCsGwGSd5Db0Dsd6Gv2lIBdL03CX2HKUECly0y_gG9lbIbh8ww4Pb-QZGXcfFo1iq5MCwJlebOPeTTELjgRYHJUvK3PaEjBryRB_eMWbgp3s-vimde9i2bFP2Jv_0bJtVVevv0AfvIjyl_ZSnkz39i6jesO03PhH6dpVoJQDet0V8GKhjrlK94dvfGE4frInIY1TjS8C6jBuYXAt86ySMOnXDSFNc0TRek3nwcMRXpUWE4gF0TWhSM5RBluyprfBorSKG_eU_Y8q2v8JDmb6PcImXoNNWo_rsCU_V__QS03Jzr8e_0KsPoqHxpIbNElLhYh7qe8OHgByewmusDyjv2j6QoU-O24hMSdAR2DQIuCGiSfdXPrU5z1wn4b0vlNr617QJnu4wTjgrhibASZyfMu_tpl3y8TpFDHpvgfkdz9KRwLNqpbfmPn7leQ-6LX6txzF-p7tWMLkTdsiOtR0A472pvrQFZhAHXtOwr77HxrPZNWk4EtkyLGpAy07OAXBcq0kMjqQTaUy5_SzwfHP-0K0jtE9XWeNrWkDBOI65Qbkq8TBBftblxEaUwfXZ2jpk0z-FFZO6PdAi0Crk-ndnMOX4NfkqguZYgYpDbicgQh6Plfdrf7LlwEqYIn67GErfzeArSb7ArecDLb04jO6VwW4vJURn4d3NApT03LDp-lccacdeqmmdoxF0rwPWPVJMl6OrF97WbxTwW4-0lr6bVmnwiVKF0mxRtcuoW1aYma0NvzR5c4sqFMl59B4AP-NKiK_ZuqBK767ZaXTSJVLErqyijHQoYT9m1ZkYyQJYaoXNVsieoW5UXolvUw8VWgYtPrxemVLvjAja-Clc9o5t7tbgQMnI-n7WxyJI2OAwZ7dZcADAZtqKveTekN444kC5kTBuenXPqwW7LfpicPYS0isEVU-E8P_wIAy9bHeV2eGz7rJwklH8MN881PcFZF2pCv_HX8FTLkp7BZe9UKbr3u5k7nHZdeY3dAmfASjUZ508S6vYfjzTsnbekb_97ldcLxNPG8utVrc4KaKilyQ\\\"}}\",\"keyId\":\"iUyUWOFyZNwlhlTH\",\"signature\":\"1R0hZLq4zunFVW8FBlOG45oQ89WFzIXmhUQNhHfS0POCjXZvPBSfmbuuKzhGo1BTup2uNkOFHULCEwopvZD6Bg\"}}],\"gone\":[]}"
+        }
+      ]
+    },
+    {
+      "name": "an answer to another question",
+      "call": "POST /v1/remote-hosts/entry/answers",
+      "right": false,
+      "refuse": "question",
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/entry/answers",
+        "body": "{\"ids\":[\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\"]}"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"answers\":[{\"id\":\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\",\"answer\":{\"payload\":\"{\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"question\\\":\\\"ozCdCAdLp5GmY7g4Ahi00GIEiJa3BSVgk2RTbYb270s\\\",\\\"answer\\\":{\\\"state\\\":\\\"entered\\\",\\\"sealed\\\":\\\"mQBEpl_7z2Zc237QUpdj3zevaBy8wCQ1OWcvOEIdmQ_2PoB2LOuj1cOilda2m9cVF90AmtZ3VElvBcaYge1NrfdIhbMP0vziv3ltm5N6L5kEdqE5ajuqNW2t61lKjxMf0Zm7MEKw1yFoQMnQWgYLXOwF7gFAuRpgXUV-dNP8IQ1CeVwzZ1kGoO_Kcy2TQftu-lpNpUQJtVZg7VvlVg-RGA8UKcRLfLMpTawcYK3eaqq3M6YaWOU2s_7wQcsXmG6p14uRwY_rsaki48mVEgUIjfvHZQQTnz2FCcbPubCjXO9c9D6JnfaxjNu1DH3m_JvacA_ZWxjYqAFAx2i6C2jVlaAm6_whOJeM0gi7vNnPT__eI4rZy4EL5HEc7VS1Sr71ADG6zPu0ubebaCA-07TrkwrWtA5kokJlF7u9MxgTK50KhdnEAUucrT2AoXJXV7BdzwSajESIiDHF2y6W_lYaiAdwYT17hfn3zYA3cXXUYDGnNbWnKIPTiSkLKvAtw4uh6uLeUz7DVFI_p5T1XFHE5XDOA2B6EhQ3AfUt92yVPLlw8s88nfPjrR0OXOHfsntu5lodOVhsAazZC18eCkOS1Ebx1-u3Kp67R0fvLvEEa3jU9MuhqVg10jPHYsGBLRGwT7Nd9LG6VLen0JbyRdgKPvNVLvoj-Rid8O0qLRyMuj99lMQ9kTUiabrWGHkNX9ho_FwNb8LwMOTrUqf-kgLR_AAscPra68OlFOy6CAuOsEfAjQMr2veqHenXZGElHbwt_31bky6QXcUhcz5z8RihXlv77ATNs6GXCEWO24lcLAnMDoIzYmDMzqey2Lcj_X2D7NeFvZpq4pH8cusCFIOY9RcPUhZFeES1Z6ya3KuQhRjKRdPS11nRcE7hkMLorgh1xDl3SL-PkPu9ZWbDpRadAEwiU_6ucC3ny9n_WyMmA1njDnIiK0DU2lDH7Hq2eHU8nMc78r9X2Zk5JqhWDLQPFYGtT-qIRvLqDny10-73VM3InDET-880YHjrHE7yWk-dQaLBUvOYtUeAmgj84j08cVYkXXsI2YBb2TXLL9-HD_QYsOkVECZ7dso7_k5B0z8SCb_ZkXdAok8jqlyITN1QuYcEpVPWqYT1M4gzy4nTAmviKqwPd3x3dNfVOzsqJ_Sozc8VO-9lkujSY1a6JWp4wUZndXBvs5Wnzd7jSOO-xGrJSD51eJb7Lz3C3df8ThKkXg8kJoew08rjxrCOrAPwjuWyfOzeDMabkRWzUa9Vnp98KMFHulAGILY_avjQITtRT1mc5eK22AD-IbHsQZTTQ3zCskbTn6U5N6lub6faP1L9Kl6qWOV-gGOwj7Fv3wesiu01Ogp-FJVcKyRAUtphip31kAnr_-BE0j4akfFpszjxpSILpFgPeYIKMD9xT0vxi3F5Lo8oiF0Bg-voVXruw3bEIqoEeu6taDJayz5TIOlyL886-9PatQfbVb2ZTahLp9cMUnHsmKaLxA\\\"}}\",\"keyId\":\"8r38TmKoVeaaBF34\",\"signature\":\"7-Ob_o5MfrriYGB_w67vsvEa4AO7sO3vE97gqPq2tLdNziqg51UL_zbjTvhYWSCrDNMu14-AIjwLzE0mVIPwDQ\"}}],\"gone\":[]}"
+        }
+      ]
+    },
+    {
+      "name": "an answer of another computer",
+      "call": "POST /v1/remote-hosts/entry/answers",
+      "right": false,
+      "refuse": "question",
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/entry/answers",
+        "body": "{\"ids\":[\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\"]}"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"answers\":[{\"id\":\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\",\"answer\":{\"payload\":\"{\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"00000000-0000-4000-b000-000000000001\\\",\\\"question\\\":\\\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\\\",\\\"answer\\\":{\\\"state\\\":\\\"entered\\\",\\\"sealed\\\":\\\"6YjN44LNlNWvju0MG4Pp8d-K-7B928yAsUlmo4dsOSCmsVp8i8hHGYdv6WPCtTmRZd6wPXywuJffdJUdp0vatSER1Fka0oAZdgVfAyTqOPsOAk6Ct4xCNZPSRNP2DOFn1fh1kJODCAdGkxtQn8-yNOYpOy_Hlb-W8l3bkL2grHGB15B99YT-jTbIVxLnXW-amVI56LSZPvFOfGWJSLEC7VwCkWEIf5qLik7HmPc12opaZqZAR9nOg1Kv9VmcTLZN3SFa6kSpGTeMlWPblSt3Zo6K89FIyun4M2D0xRXB6x0YphXZ2ZfFSnuaHU2SUR9fqlKUmuF1aQ7YsC0Hd4dcawKwWGAsG2jc5VtQVPDP5cJjE9oTNcv0DfHeh6RvhHBGF2A7YcNvJI3sJWJFg5wfoR2C2HqjBgqI5YO6cAn8dE4gIR8jWBbwBnhMVKNUPTZaLuUZFjqCgISdj7WeMdj0XQjHI7WMSD9-5d8AwGRelsj_T4S1KZPGhXHcQDvFi77UXOA3HXmFNSg3eW22L9hGRc5gfbjW9HD4KT3v4pyddVaZ8ZXC0DcyDklhauCakwwA6IstTQCW83dylDAITqRf4htEaeP1fTGJ4JEXkxH612n4o0Xvp4wCfZpA4BytMuJlFVvDWJ_isHFvsLDXeTSX6gvx-wHnDKvU-I3ylYzTgmHshARWsvpGpavUqaSA_Ro_snjCNlFjhTvLYLQLmQynhzCRvv3WEKyqC1-O2udWq2BFs79S-b2iT-PVZ-DXDDjuLqsE9IUpz75OtRD5SuQAFSojufjVKjyrfLaW5obutuqsESfj9h50xa29O1wE6nYDN5hId7c7a1Zid9idYGcqD00Nekce2s9wTujajZx__R8oNOPfevgIN9tI3ec0tRDdFtyTMZJWhr3nRVdSdlUJoHWIWUt7FYVBuFUzAPqAlM8-UpA3Jf_J4gUfcWfw1Siy8xoKpf9FIoCYMZq-ei_gwEWLnWF8syUiQDiurqqdhU9Mwl3JjD3NRLZg4RuTcl25Z5rvQnp_2HQtgNeuGOYHfsJ0sY4dQ7B7gfB0xI53p85DL7Re7hUlT9Oqa4HHNYNeG7Uxw9iAn6jhYBz5NmXZsTiEBxVdHOsris05Zv-FUYxSqsojRczFvUBYGuV1IRzHJ5yFnBtkR-58fX58dQfnXjKSa8yZIaRsc9Iw1l8BXJKV5oRYsGGNG_y1gNpReP5SYKgLU-RalHqoFj5tEWU7nuhIrTEFxEUzcS8YOa2fye9Mw3cxncZ7xFFkDTH5k9XrUdsUhZERGaYwgPGT8xIKguoe9OTa-fRPrllmvZyunl9BWv94kr_6DoSpxUuFpZuNAgQGCR6HPkm3mxqOGjvo8QQCfHLvR1LlerNc4QK0rd2pUuY4R5Pw7njohYaP4arh1MNwfiEMh_TYRo7BTEWqR5ABmxsJ3gISY7hsNPxvLYf0MfJeM1Z9vUmS2vlWR5eD3ZXOY9pXXuJlgg\\\"}}\",\"keyId\":\"8r38TmKoVeaaBF34\",\"signature\":\"BrodRPYq-v8_J9MbVqgx2cWD-E0tAskm5hiRCcGMFJ0epBq4Lq_adIniqdRNkDCL8oB6xCVHIO6WK6FGbDQGBg\"}}],\"gone\":[]}"
+        }
+      ]
+    },
+    {
+      "name": "an answer that was sealed for another question",
+      "call": "POST /v1/remote-hosts/entry/answers",
+      "right": false,
+      "refuse": "sealed",
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/entry/answers",
+        "body": "{\"ids\":[\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\"]}"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"answers\":[{\"id\":\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\",\"answer\":{\"payload\":\"{\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"question\\\":\\\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\\\",\\\"answer\\\":{\\\"state\\\":\\\"entered\\\",\\\"sealed\\\":\\\"D4c_AidLhmwh32x9BDJ2mW8oVqVEt6VWpM0-u67xpTjieMVw15q8hhS8mlwT5qjJJa6_94uIAsUZ7ie8QQ_CDLnZsublHHdIOgGaseOqLrTSD5cPaOPJkbfISDz7r17NU3ri6-mqAKJ5STU6M2e0A_w3arbQfZ_8AUAfLzaxAWT2VFFde-zlmrL-ZIWX-h1AKR26PXXugTxuTjG-fi-0zzMqXFQHV-EjEW2l3mlFuNY1KDjrYZ7TwMqyIVCvSE6elUOLC1syum82Zu4eJNmrmeoj6d_DcnPykCndxyUJtzjh39DwuX22Zyszu0VrTuXloZtixUOJTj7xydxw1onZm8zpE3GBr9v9eTlA-h3Qb2DF_OcDk14rRVTNAy0Vk6_2eMAB7birvB-pFJHFw2UsjLU98_bJZVrEXgyipzNVuFlclv31_aoeZK81UVchOWARP1nAmrwaDDuYzGIcoFf2skqFEBDcWDv0OOQYMTiUahHxWS6SDCr0eHesw1LWSSOdg8YdUSu5IRkO2SFk-GgJGH8QkcjAg2-_pKs6N9bKUa_rjiCkiaey3jqC3imnAngzrt9IIjhfn3zZ1HF57857F6kof-VuOZnvanHOLAswEJdw_hNj3b0GeqUAAsyiqR_kDN1iWSwp2K56zZexv6WFh1Mf2EKq2EPwkaRdbsEZxJIlgo5PQrVNRwWr0E3qkkd3quheXfuYil9gg5AmpuPxyMnAMUjJ32I9JT9y_nC1Dq5dAdhA56GWdpNozqios75VYZXalt2WXPoqTf8vI5jsinVZmQZ09f7VcVdhxYwSulRXZAbe22OUlNF6S6eTnqCBkxlgD0-y-VDj9eUkTkyNrF4TN6L6hyiGjBGBGD0v31rUZpsDRNMA3jhQsywK3OsAE4Q64a3we_HlUdvL-MG10FMo9DNabxn2irwbt0Zjllu6WJ3fS6fiW57KlDyz4WdL8UHMvSJiC-3gv0VdhqcrscCM1uVDQ60chdKj9cgknDf94d_-vbmX_xjrXiWB-e2ssarSswKaRnk6tPqfh7XDMd3YQmhQS7w_OqJa6MwmAQ1EAQarpvJmerXiAAwIwrggeAPbOkuRiR_ckVUtdk5WX5nOAPKdrb6m4HdKFclyNPp3IJiQc7Khh1xfb7DnnR9JuOW1ipuBCvkfcvxAzsUkmyxXFecY8EIC-e2M5ZFXTMbMtg_WrblL179hq4F6b7ES2vP9sayMX3GSE-RbDSWS3hDgdRSn9NOtFaJqo41sgAD8yQehuDzKmqjSvHV8Wv362qJU-14sh8k_76p9VcjaO_164FhDrkkdPlsvAHMX5tNfnKFpczltnsfsoZ7bhRhjCFMupnJHzRzILRz2mQhZAhFxhyJ8JSYdA6swZWAmgHAJ_Tjxo8Q33hLdloZOwco1LtIrBsMPizNW-KiF4KPcpZCnMQ-qoVrYojwA3RCB9Zvt-3t8eYs54Tq4vH7n_A84Fjnsb7z7VGQzVg\\\"}}\",\"keyId\":\"8r38TmKoVeaaBF34\",\"signature\":\"wvBInfUXQffid3pCdgvUagzVnU4IiDzWsWLXoyfgo0oEbOHwnfX4FXvQ5mVlmiSGFm-8Ym24vQhrPS5GM9OgDw\"}}],\"gone\":[]}"
+        }
+      ]
+    },
+    {
+      "name": "an answer that was sealed for another key",
+      "call": "POST /v1/remote-hosts/entry/answers",
+      "right": false,
+      "refuse": "sealed",
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/entry/answers",
+        "body": "{\"ids\":[\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\"]}"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"answers\":[{\"id\":\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\",\"answer\":{\"payload\":\"{\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"question\\\":\\\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\\\",\\\"answer\\\":{\\\"state\\\":\\\"entered\\\",\\\"sealed\\\":\\\"PS8LovvzHUReqOYBGWiYkoXTI8yzTbzXXxrObq2NIw5R6miw_czn6L1BU7-ObdOG_rT8aBsDU5qs8OTgq29-NC9JAFkQNkBBrCLhA8RKW0Ea4ujWVCCsM4oHTkMagaf2t0ls7tIH0YyW5UnCwt9FIhkcb3axhnha5WZwFe33dPMuqzPkGYuOw0N_WWdDxVndR5fIdNsCjqn0qZoE2df65OnIjBJU6V-dyTVgRKj5Jx62qMhDPkmpn8GStXmawxp1-yieNMs7bVPRutp45ll4lBKs8hS3qJ66gLPv-gOsGg1eaqqm3ZQ6tiKboKR6wbQkqo5FheVtQtmOd9CCQqB4-BN35x2OS0ys3xdkOfGyfnhYbbBAZ-0f-k0TMF3eX-hrdTPoqQ_Fy7HaEG31loGsX_vpgm3s87rQoN_JTgbG3yiEngdJYUgHD1rTHUjhkC5T4OYELbzyfLvVqUm0L8w6zsOXFwelLhhrL68YfhR6ilPsu8poHiMu1w4P549jqeto7AobocGlAUBlHQ0pQPju-f6zTDFD-AxKrnOeTC78uYeyMW9-8R46sfGbJt6Ar-9hYLrHKkfGWGamyFqOitzw8C1p3ik_PD5E-msrhlnuKyzKtgt_K65K-MFSQ1EZV4aPGo3O6czcnChgkWNLJvYj9YbDTZm-II58ZjhneAka0pcnyGY-cVWob7BevHhLB2usEV98P75IoSFScTrcZ1id3pyTiJf2xbdZNisRpIctcNcVfafWG0kgTGFvdMBv8ik93urTnYjhP8-0WanAu7ERssz_cOf8Je8RWhwBX0OOD6CjemOrZVJLZX9q7TApW483uSIHQuyIA-hF9XMtLifZ4RBO1CVWmTGAVMAD1JatiBBDh6jJ4HbAU7ZjqI9boM1tYK3mWp3jFZG6BtGNlQtKas_ODeg3e5O8JZShiKyVg7ePa5tE9xMk_eBNRXsMBHY-D1L5MugpnWcKVyGKqGlJenrmRTQF7lGOA3QjXX0iF-4fMHQjVkMKyK2rPZAivPlbUUae3kdtj3UcxjjJCQOTsDjJEOJVvlXZm7XAWrvMwAP_-zmKtxW9W1SM-2qLYhXafmBcgvpSOr68gC3c7t3Bhb4DKx_p5m2A6GNm0uiec0DSzdwpRX-tAwWYcC-fhu4SS3hoM90XeuWzSYeCJXnQKE_gsDWC_pF1z4msaYkbbsfRothuWp7R7RchKYAXKPbzjLVlnoRL6CcM6bU94O8DEY_Eiiq8L-T-Tn77Fhk24mqa_Neo96cvxFfHmkVVWa9_3spV4wJlNv4DMKr4b1qc-Wp8TPtb-jyOEJ8QqEB6iYEtZhL-tOYo5wltG386fsuB7NCVLDKt8ZuBH-f5I5h0CMmhROhLyjkq0udKZBz-_ovQf_v5RzYGQoeufLQF5zbkNEHxEJZC2DwU-LMx4xGzOuE25VsBUFRCDlR_yStVRogNzxVPV_NSN9erVOkRdwXMP3HHRg0VbAGyhA\\\"}}\",\"keyId\":\"8r38TmKoVeaaBF34\",\"signature\":\"QTOZ6pmr8vmVQIVviS_592_7yiuQPSfLK0UUkXTim43QNQQigJZYeozVpEAKXY7hRi_fe4jxLulzPnzNarGMBw\"}}],\"gone\":[]}"
+        }
+      ]
+    },
+    {
+      "name": "an answer whose `once` leads to a secret of only zeros",
+      "call": "POST /v1/remote-hosts/entry/answers",
+      "right": false,
+      "refuse": "sealed",
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/entry/answers",
+        "body": "{\"ids\":[\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\"]}"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"answers\":[{\"id\":\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\",\"answer\":{\"payload\":\"{\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"question\\\":\\\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\\\",\\\"answer\\\":{\\\"state\\\":\\\"entered\\\",\\\"sealed\\\":\\\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD9DCMdX2ufWcWOZMlZCmRGFlxAca3rMyegw6ww6tQzFAu_MCU60FFdS4iJJSYNTBkKjMjgVfIHtN81r4avnxH4NJMe2PU73pmNBwfbJMZSRJAMNJNPp8z27-sZinx6fQjN3RgkXvXX5CVB9j96TQI6iBM7CUQD79rxTM_WtNXZx8ZEkNBJyvN1X8FiLOEzkrAbybPrZb70VGWR1zNle-PC-_zcwlOPAPpryvVIa8F0VhOObr8nNaB_eVvhs8NEYxH_sSfBGW0BnhTuZkr8jW9gp1YhYELRAMVZWyvL5eFz8-2jgP0tC-9HoNDAlzIyh5-5fvhdEBlIANtRadIH9oVPGSoa9rtCCN1Mu4g8ppZE_1o4Vd8PjRHpfa782DUWOsTZvFYv1O246m1lWTnus2buB4psIQlvATmMzKI08Tn6aaEzjKzmGu51mrN7lqxVYbRJDfGZKc3uXD0fMHG8UqGyY96AahOWhjdIt6qnql5UmU23FVYvVqbWNjdNSL0EsSpcGz2B60kLI5ixjZiVXmc4TG0vYmYC7Dq1-bIhSnLO2E8dlqiQDthgECOwaVtZzZMRLUaqBlkzkZKByDUJMqZ6H1lPsPh4Ph2zBW0sAS88tBWQkk6q1IrgqwK3bctcdco3T0BFt7ywa_5NwS6341jL1og8B_osIzVz-t3ACUNVteIe9mHYu5qvB9mAwmacTXz3buFWXaIaiBzEgQTgOo0z5DaCBzHhOgInfrI7uaiEbndjqrNmSx7kohGkKbookJWtYtm0ONaGINOnsHqQWBmO4FaOzYwu-4BTlTTEJluKq6_E01zfUPaQVNxM_-VivXN2q3WE5XfRqg6kXtdZZfQkHHABp35B96A9_yBvkTHc86JFZe-JFcYUR9zyTZrcjPdmXXtJe-uS9fILaevvyFhUAE-xHxoTrGxOxoA6F9OLSSKolKRdvC-lHtx9UkTQ33sPkTFK6ROWGC24ohIXU4t6CZIe1o90D6fCsvpvRz6LIT6Kca7Oja7rbP0-nak4MIYPOqZBJ0sJKPwSxteKgpNsQdrMhjxSslsUJQSVdmHrJCe_7GFcQLFX_6aU9MCvMRRZsMRiqVBogEXaDBZcWnWWO0g0oCu3gohwJAyEWr9cFDLBqsPFdhkz_WzQcIcZZ0OBCMc6yqfHGd-DsnFXYwR0RVd7lItgn9Oi97h5KmTxDZ4vKc8kBGSR0C5HnFOPltbvlCVWb0w8zi7Rlhi_W7pN0Om3tgoG5vqgrWXqb05lipuY37x5m8rziBpsLxpWu5iX1Zihsf2OchfJ464bjIvkbBIa8qYss16uuhnM-mEqKPO6rWE0C7p4NqkeBYvehl-apSBYCtm039DYpgltGu3T4EzTj_F7gzPKjcXT1YShQHCnEm_eiA2MYpxOZO_8MtvlzV_HSSYinAGnSfrjI2rGP2L8LG-UUjyQHA\\\"}}\",\"keyId\":\"8r38TmKoVeaaBF34\",\"signature\":\"rc6tVYJS4CfgyGrFCOUfllIi2jWUnQPb4VMeNDnQKc3_6mm6XhdSiZ4wV8YiKzHiRMlGG53y2jWgESQbR41fDA\"}}],\"gone\":[]}"
+        }
+      ]
+    },
+    {
+      "name": "an answer for another environment",
+      "call": "POST /v1/remote-hosts/entry/answers",
+      "right": false,
+      "refuse": "inside",
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/entry/answers",
+        "body": "{\"ids\":[\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\"]}"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"answers\":[{\"id\":\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\",\"answer\":{\"payload\":\"{\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"question\\\":\\\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\\\",\\\"answer\\\":{\\\"state\\\":\\\"entered\\\",\\\"sealed\\\":\\\"nBCziD16jQqZNFvbUGoqt3-x-1gps5eCTguU76yiiT4CPRnOJ6preucGQ0gbve_w9LEWh_BDtmXXs_9-v_vur3A-kPGWte2GiKqUk-tw5haUR1LyJUonoei526QZ1UrUJCCw5v1TT8S7SzxiJAOE7INDToF7pcOqsBw9JBD1jC7iBpbLamlkA45QrmI6XZlfaMsq-BbPlPuZWAnMs5bfexFLUxcMFWw9T6_qfVLOklca3p28hmFDNFavlqT6zcNYYpuWPWIRwUC8Tslfb6alpyGKtssMtLU4qgPhIKPWtOCxgWgoMiVKLrnOkfBgevNBDPbcL_0S_PJR5v-H8kUF1Dv8BLDzUTWrhfNBMtwe-s02Pz3AnWOFf4O4a9sMpH5fnkuNk8OVIuPQjMWBspPtIisyOnwtoJWsXjjpCmXdq_9Qox591ldk4zohfBI6Je8xy1uMSxnFEQcz6ZENrq60VD61k3VTq75vo2ljr3ERCRx5EUJjNB0zoN85qm2WA_zbo9NvBIJYXAZSZjmjWEPUzJQUBuuUkMAUQLnlpQoo2MbIUvf_hKmN33nbbrIlph47z207lm17b-8NIZrF_Kdt-Dneb0BHeop6i97uRyyYdHPWXu9TFbbIFE8ttPuybEkc5_YKpPKUZGOlZSIag1LXG-JJ17sQlnfX_5hDeqtSsL7qOijtEkjK6_wSYG9ZSn1uo3ksUw-yCVy8HT6o_ZOFayaYZXG9OnCxG-EI8Vj6c2e20_IgXjF8ABB1LCRHYDNbB1lcwhIIw7uMSaiEhe-xh2u9f8clWhneTrKiXAS6xOJssUongbNzBbjOI8cx3DxEJ8poL1SpSKPglYQxJmo5GF2cex7v27_iKnjKUJqg4CWsDv8INASHaZRi_Dh5_n_d4I4y_kOQeBfpZFjwL7yNk64_Ybbc3MrZ72ig5DUIxePO3XoW9I2x-xWyYYdDc2Zv10K_xcF7170wJAKsf8kEJBt6S2f4-HWZpdYE2tCjkSCm_sbYU-nd7wrjklyEsGgaey6rEwFCPJZvhRIRPawdV9BH3w2LiiBbxlqm__twaDKPij-PC7nDM1X_gPXPuCazel4lmdRofP4pH0TLZh7WQkdzrMMnacrY-WaDI8HzxPhGafn59kDkhxX3CyTXXaZ67_X6p_hWoz0cmkurF0ypXJG0LbDHxlD1w7idshRNze18M_OtmyGyodoN0saPBtFyfWmS7az-o9Lb6S4eavr6XtiwWslXiPGMJj6GiDOzGx3DAM6Lj6vuEGYyqhOUoxUOUnovMb1wiiQ8f_zP0qsJzkI8wnXy7SMVx7CNE9rpxCLa1AX86TBNH7yKsyi5i7cYCRLIdPOJw-kuqIuG6j1xiJG42DOO4AxzZvtHGDlrfOSEsEV4yKbbSF6fWtoOzSd5OehwvDdpM-Rh8H6SV9jY-c98_hCzJkakiaI4GFjdImt3U4yS3uoXsXVXBOY0B4XCWJ6Dn8D7Sg\\\"}}\",\"keyId\":\"8r38TmKoVeaaBF34\",\"signature\":\"6-7SKYplGsbgsxlSqOAQNHQGkTsU6Y6Hh0P_sLVBiFnSJRog1tSBP9sC4JHvO-RvQkVMWNWbTsNtyJ4tuNuHAw\"}}],\"gone\":[]}"
+        }
+      ]
+    },
+    {
+      "name": "an answer whose passes are over",
+      "call": "POST /v1/remote-hosts/entry/answers",
+      "right": false,
+      "refuse": "inside",
+      "sends": {
+        "method": "POST",
+        "path": "/v1/remote-hosts/entry/answers",
+        "body": "{\"ids\":[\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\"]}"
+      },
+      "gets": [
+        {
+          "status": 200,
+          "body": "{\"answers\":[{\"id\":\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\",\"answer\":{\"payload\":\"{\\\"hostId\\\":\\\"c9d2f4a8-1e37-4b65-9a7c-0f8e3b5d6a21\\\",\\\"profileId\\\":\\\"5e8b1d3f-9a46-4c70-b2e5-7d1f6c0a8b94\\\",\\\"question\\\":\\\"ZgejuFJ8bIqoyKkTA-ezTUYAUz1aA2pEDwbA-jXyC9A\\\",\\\"answer\\\":{\\\"state\\\":\\\"entered\\\",\\\"sealed\\\":\\\"_zH2jqKwv_hW2-DxQAd39BudKF_4hwIWdxeEWzqpQ1JmCZsrGhqNsBI1iIvxdOvw33V57zPFIn4tCzJ3J5HsPbKSUpekRws_GVYVWEo5BM9vNC7Kx7qNe3m8LANx7bW9xbvVeJKvGfgoc4PFG5OI7AR2eZtzSAVOXPqLfWEmluMpSqTvqoTHLTS14u5Jag80JqMevX2Gb0BwlD8u9n7oM8i5CIJA0U1eKEIm3EW2L72S2_Y0JOzgImGuU_ccBT2lqtwf4UHOvYdJl4fGbeqBNVVqWBIiymcK8LOMX3I6pbqKijq9XA8C37V2tA61pQEMVT7R5F_yn8X9DfA95Zsh0PMEO_cYQU5C-ggh14U6BzZRj4sDmAYxkuUI0Ah8BD26bd1Tr3VnmGpoBE9VXsFOPSNswOPMy2S-5Rofe7BnP7hJ2BanXMVOZH-nk25Eg9RtlCFkJzjBVVQPJZL0DSHlCA3jfDQn4zZp6m3Lej1RUpcYY36nD5gdgJ6ior72mE9Gm79i-wBLujkyGtMxn6qzz4eTZM9x2lmgOELwhvJtmX7v_oBsX0EVxF6UGPDPlTX8m3FEc-zcTQFsrgtae9QQRwLRKHeoCKGTQx85D0NuNTpnoHmTmun7-2LsR2ZAauI6l2oB0UjigOT6sXnnPYq3B0XdFp0yLmNEaUw5uqMXvbgXGp0x9srAU4nd9zMh-ZvB7QndPyrnxWPoqezXF2uYM9kHKxgIMipN-MHOspgmub9GqBBaYwvLo1LktNIlOyEZOBOl4faLTK9TUSS4tuIZHiPVvEn5yiNVdO7nQH06TWJtpju-6Te5f_aMOvoJqW0x01ggI6SxwkVlf_jB5gPlN2IJDm56IoBfaO-pQ60tAPSL1oKlj63bSOO_Cse9ioC8p3MAybOyKcQDBXtqFCN-J4iemjYweC0jCeHXHYFb4PkVfdVLzDSVUsknTkJOe8RWFd8XC2IO0pqqgccsfQQjRchdOzR0XdDhCsV_OgRYw-lojqRf8xZsi_6uBmXZTL8X9TW49WGWv0gqxn5UN0vS4Sjqv9koaYmDR5UBlhduFGgeUENrK7dF_N4KIRH7SC9G3l99ngogKvTTTB-Ct9jNNFmEZOXvy6CsAg9HRUakx_QxXC0nGHc1NfwTpds2dlFh4J5KiUb1R1eZJ6qk9oO0sqeSrysTcc_vZiYTrb5-fWbd-4_tohK2OXbK2EDUdY-14zcCfFwyR0W6NJt9kvRkDPi_L-KGwYzCkWx0QygDnNPGOvqOqQpUfgMnibvDdJfe_FcJ5Q5VmXyk_yWKYeQ-d_3N4RvLWjXOCqcDK718w-QmhQwobZXCIdnkwhexOPjdyRpsWzcusv7RNaDlOZC_LWXEvzpoS58jx-NJOtatMHkq8KfA1-E15WRDC8YYjbcsb75Evgoy1a5sMOID8BwOnWAX7bns7UnxUKaU7Jo5NbzKxK3mZihgrfGJ7EmpJhIXSnY1wnfqpMo3ZA\\\"}}\",\"keyId\":\"8r38TmKoVeaaBF34\",\"signature\":\"AgWGREJk5wD0J-UYqINixtf0WAizaKrr_1hqgmjffZxdgQT-JxjzaRrtlF_4wZqCQSn_x2_C6cHD6NV0qaIiDg\"}}],\"gone\":[]}"
+        }
+      ]
+    }
+  ]
+}

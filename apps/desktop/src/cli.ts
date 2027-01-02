@@ -11,6 +11,7 @@
 //
 // ──────────────────────────────────────────────────────────
 
+import { changeLifetime, lifetimeRequested, prepareSidecarStop, stopped, vaultReceipts } from "./engine/local-lifetime";
 import * as path from "node:path";
 import { machineCommand, withLastPreview } from "./cli-last-preview";
 import { installedDevProfile } from "../shared/installed-dev-profile";
@@ -79,6 +80,7 @@ async function runServe(
   const engine = new ZerosEngine({ root, port, portStart, portSpan, ownerBootId: owner.bootId });
 
   let stopping = false;
+  let confirm: (() => void) | undefined;
   const shutdown = async () => {
     if (stopping) return;
     stopping = true;
@@ -89,8 +91,10 @@ async function runServe(
     const clean = await Promise.race([
       engine.stop().then(async () => {
         const { sealZerosDbForRuntimeHandoff } = await import("./engine/db/database");
+        if (confirm) owner.verify();
         sealZerosDbForRuntimeHandoff();
         owner.release();
+        confirm?.();
         return true;
       }).catch(() => false),
       new Promise<boolean>(resolve => setTimeout(() => resolve(false), 12_000)),
@@ -101,6 +105,30 @@ async function runServe(
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
   process.on("SIGHUP", shutdown);
+
+  let watchLifetime: (() => void) | undefined;
+  if (lifetimeRequested() && process.env.ZEROS_CONTROL_FD === "3" && !process.stdin.isTTY) {
+    const { writeFileSync } = await import("node:fs");
+    const reply = (line: string) => writeFileSync(3, line);
+    const receipts = vaultReceipts(reply);
+    let draining = false;
+    const accept = (line: string) => {
+      if (draining) return receipts.accept(line);
+      if (line !== changeLifetime || stopping) return;
+      draining = true;
+      void prepareSidecarStop(engine, reply, () => {
+        confirm = () => reply(stopped);
+        void shutdown();
+      }, receipts.confirmed).catch(() => { draining = false; });
+    };
+    // Subscribe only after the engine has installed its stdin reader, so
+    // starting the stream cannot consume credentials ahead of that reader.
+    const { createInterface } = await import("node:readline");
+    watchLifetime = () => {
+      createInterface({ input: process.stdin }).on("line", accept);
+      reply('{"type":"engine.lifetimeReady"}\n');
+    };
+  }
 
   // A startup step that never settles — a dropped promise, a floating
   // rejection whose reason is not an Error — drains the event loop instead of
@@ -122,6 +150,7 @@ async function runServe(
   try {
     await engine.start();
     started = true;
+    watchLifetime?.();
     console.log("");
     console.log("  \x1b[2mPress Ctrl+C to stop.\x1b[0m");
     console.log("");
@@ -254,7 +283,7 @@ if (command === "mac-relay" && installedDevProfile() && process.connected) {
   const start = command === "engine"
     ? import("./engine/profile-launcher").then(({ runProfileCommand, resolveProfileRoot }) => runProfileCommand(args[1], {
         root: resolveProfileRoot(root, () => findProjectRoot(process.cwd())), port, portStart, portSpan,
-        allowUserFile: args.includes("--allow-user-file"),
+        allowUserFile: args.includes("--allow-user-file"), recoverBoot: getFlag("--owner-boot"),
       }))
     : runServe(process.cwd(), port, portStart, portSpan, root);
   void start.catch((reason: unknown) => {
