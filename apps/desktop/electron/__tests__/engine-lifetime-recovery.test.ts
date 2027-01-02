@@ -2,8 +2,15 @@ import fs from "node:fs";
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import { join, resolve } from "node:path";
+import Database from "better-sqlite3";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { MCP_VAULT_ACCOUNT } from "../../src/engine/agents/gateway/vault-persist";
+import { id, message } from "../../src/engine/host/__tests__/fixtures/prompt-writes";
+import { openMacLedger } from "../../src/engine/host/mac-ledger";
+import { promptQueueKey } from "../../src/engine/host/prompt-queue";
+import { SqlitePromptStore } from "../../src/engine/host/prompt-store";
+import { HostReceiptLedger } from "../../src/engine/host/receipt-ledger";
+import { claimProfile } from "../../src/engine/profile-owner";
 import { lifetimeChannel } from "../local-engine-lifetime";
 import { LifetimeDesktop } from "./lifetime-desktop";
 
@@ -131,6 +138,57 @@ describe.runIf(process.platform === "linux")("Local lifetime recovery", () => {
     expect(desktop.kinds).toEqual(["engine attach"]);
     expect(desktop.owner).toBeNull();
   }, 30_000);
+
+  it("keeps the messages that other devices left waiting, in both directions", async () => {
+    desktop.reset("1");
+    await window();
+    const key = Buffer.alloc(32, 7), account = id(60);
+    const messages = [message(1), message(2), message(3), { ...message(4), chatId: id(32) }]
+      .map((sent, index) => ({ ...sent, prompt: `First line ${index}\n\t“second” 😀  ` }));
+    const read = (db: Database.Database) => {
+      const store = new SqlitePromptStore(db), receipts = new HostReceiptLedger(db, id(50));
+      return {
+        chats: store.load(),
+        states: messages.map(({ sender }) => store.status(sender.operationId)),
+        receipts: messages.map(({ sender }) => receipts.get(sender.operationId)),
+      };
+    };
+    const open = async <T>(run: (ledger: ReturnType<typeof openMacLedger>) => T): Promise<T> => {
+      const owner = claimProfile(desktop.data, "service");
+      try {
+        const ledger = openMacLedger(desktop.data, account, key);
+        try { return run(ledger); } finally { ledger.close(); }
+      } finally { owner.release(); }
+    };
+    const { file, sent } = await open(ledger => {
+      const receipts = new HostReceiptLedger(ledger.db, ledger.bootId), store = new SqlitePromptStore(ledger.db);
+      const { hostId, profileId } = ledger.identity;
+      for (const { sender: { operationId, controllerId }, target } of messages) {
+        receipts.claim({ hostId, profileId, operationId, controllerId, payloadDigest: "a".repeat(64), target, state: "accepted", recordedAt: 1 });
+        receipts.settle(operationId, "succeeded", 2);
+      }
+      for (const chat of [messages.slice(0, 3), messages.slice(3)]) {
+        const { workspaceId, chatId, target } = chat[0]!;
+        store.save(promptQueueKey(chat[0]!), { workspaceId, chatId, target, waiting: chat },
+          chat.map(({ sender }) => ({ sender, state: "queued", turnId: null })));
+      }
+      return { file: ledger.db.name, sent: read(ledger.db) };
+    });
+    expect(sent.chats.map(({ waiting }) => waiting)).toEqual([messages.slice(0, 3), messages.slice(3)]);
+    expect(sent.states).toEqual(messages.map(({ sender }) => ({ sender, state: "queued", turnId: null })));
+    expect(sent.receipts.map(receipt => receipt?.state)).toEqual(messages.map(() => "succeeded"));
+    await sidecar.spawnEngine(root);
+    for (const [signal, mode] of [["SIGUSR2", "service"], ["SIGURG", "sidecar"]] as const) {
+      process.emit(signal);
+      await sidecar.spawnEngine(root);
+      expect(desktop.owner?.mode).toBe(mode);
+      const db = new Database(file, { readonly: true });
+      try { expect(read(db)).toEqual(sent); } finally { db.close(); }
+    }
+    sidecar.shutdown();
+    await vi.waitFor(() => expect(desktop.owner).toBeNull(), { timeout: 15_000 });
+    expect(await open(ledger => read(ledger.db))).toEqual(sent);
+  }, 60_000);
 
   describe("a switch that waits for work to end", () => {
     const folder = (name: string) => {
