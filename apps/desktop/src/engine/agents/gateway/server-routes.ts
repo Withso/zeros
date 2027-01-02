@@ -43,8 +43,11 @@ import {
   type Request as McpRequest,
   type Result,
 } from "@modelcontextprotocol/sdk/types.js";
+import type { SessionServerTools } from "@zeros/protocol/session-tools";
 import type { McpServerRegistration } from "../types";
+import { LimitedConnection } from "./allowed-tools";
 import type { McpSchemaDialect } from "./capability";
+import { TOOL_DISCOVERY_LIMITS } from "./list-tools";
 import { re2CompatibleTools } from "./re2-schema";
 import { limitMcpResponse, MAX_MCP_RESPONSE_BYTES } from "./response-limit";
 import { childProcessLauncher, McpProcessTransport, type McpProcessLauncher, type McpProcessSpec } from "./process-transport";
@@ -82,6 +85,8 @@ export interface McpRouteSpec {
   upstream: McpRouteUpstream;
   /** Tools turned Off: hidden from tools/list and refused on tools/call. */
   disabledTools?: readonly string[];
+  /** The only tools this chat may see and call. Absent: every tool. */
+  allowedTools?: SessionServerTools;
   /** Secret values (a command server's saved variables) to redact from what agents read. */
   redact?: readonly string[];
 }
@@ -103,6 +108,7 @@ interface Route {
 }
 interface Session {
   route: Route;
+  limit?: LimitedConnection;
   client: Client<McpRequest, Notification, Result>;
   /** What the agent said it can do, for a new upstream session (reopen). */
   capabilities: ClientCapabilities;
@@ -318,6 +324,7 @@ export class McpServerRoutes implements McpServerRouter {
     if (this.sessions.size + this.pending.size >= MAX_SESSIONS || route.sessions.size >= MAX_SESSIONS_PER_ROUTE) { res.writeHead(503).end(); return; }
     const session: Session = {
       route,
+      ...(route.spec.allowedTools && route.spec.allowedTools !== "all" ? { limit: new LimitedConnection(route.spec.allowedTools) } : {}),
       controller: new AbortController(),
       // The upstream sees the agent's own capabilities (elicitation, roots, sampling).
       client: new Client({ name: "zeros-gateway", version: "1.0.0" }, { capabilities: initialize.data.params.capabilities }),
@@ -394,7 +401,7 @@ export class McpServerRoutes implements McpServerRouter {
   /** The agent-facing server mirrors the upstream's capabilities and
    * instructions and forwards every request and notification both ways. */
   private mirror(session: Session, dialect: McpSchemaDialect | undefined): Server<McpRequest, Notification, Result> {
-    const { route, client } = session;
+    const { route, client, limit } = session;
     const forward = (request: McpRequest, extra: { signal: AbortSignal; sendNotification: (notification: never) => Promise<void> }, upstream: Client<McpRequest, Notification, Result>, timeout: number, token: string | number | undefined) =>
       upstream.request(request, ResultSchema, {
         signal: extra.signal, timeout, maxTotalTimeout: timeout,
@@ -405,7 +412,7 @@ export class McpServerRoutes implements McpServerRouter {
     const disabled = new Set(route.spec.disabledTools ?? []);
     // The upstream's own serverInfo (title, icons) reaches the agent unchanged.
     const server = new Server<McpRequest, Notification, Result>(client.getServerVersion() ?? { name: route.spec.name, version: "1.0.0" }, {
-      capabilities: client.getServerCapabilities() ?? {},
+      capabilities: limit ? limit.capabilities(client.getServerCapabilities() ?? {}) : client.getServerCapabilities() ?? {},
       instructions: this.redact(route, { instructions: client.getInstructions() }).instructions,
     });
     session.server = server;
@@ -413,6 +420,7 @@ export class McpServerRoutes implements McpServerRouter {
       if (route.removed) return removedAnswer(request);
       if (request.method === "tools/call" && disabled.has(String(request.params?.name)))
         throw new McpError(-32602, "This MCP tool is turned off in Zeros.");
+      if (limit && !limit.passes(request.method)) throw new McpError(-32601, "This chat may only use this server's tools.");
       const timeout = request.method === "tools/list" ? this.options.toolListTimeoutMs ?? TOOL_LIST_TIMEOUT_MS : this.options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
       // Keep the agent's own progress token: the SDK replaces it upstream, so
       // forward each update back under the token the agent chose.
@@ -422,20 +430,28 @@ export class McpServerRoutes implements McpServerRouter {
         // Added back after it was removed: a new upstream first.
         const upstream = session.detached ? await this.reopen(session) : session.client;
         if (!upstream) throw failed();
+        const ask = async (to: typeof upstream): Promise<Result> => {
+          const offered = limit?.listing();
+          const tool = String(request.params?.name);
+          if (limit && request.method === "tools/call" && !await limit.mayCall(tool, () => this.learnTools(limit, to, tool, extra.signal)))
+            throw new McpError(-32602, "This chat may not use this MCP tool.");
+          const answer = await forward(request, extra as never, to, timeout, token);
+          if (request.method !== "tools/list") return answer;
+          const list = this.usableTools(answer);
+          const tools = (offered ? offered(list.tools) : list.tools).filter((tool) => !disabled.has(tool.name));
+          return { ...list, tools: dialect === "re2" ? re2CompatibleTools(tools) as typeof tools : tools };
+        };
         try {
-          result = await forward(request, extra as never, upstream, timeout, token);
+          result = await ask(upstream);
         } catch (error) {
           // The server restarted since this chat connected (task 9, 1.8): a
           // new upstream session, then the request once more.
           if (!isLostMcpSession(error) || route.spec.upstream.transport === "stdio") throw error;
           const reopened = await this.reopen(session);
           if (!reopened) throw error;
-          result = await forward(request, extra as never, reopened, timeout, token);
+          result = await ask(reopened);
         }
-        if (request.method !== "tools/list") return this.redact(route, result);
-        const list = this.usableTools(result);
-        const tools = list.tools.filter((tool) => !disabled.has(tool.name));
-        return this.redact(route, { ...list, tools: dialect === "re2" ? re2CompatibleTools(tools) as typeof tools : tools });
+        return this.redact(route, result);
       } catch (error) {
         // Removed while the request ran.
         if (route.removed) return removedAnswer(request);
@@ -451,10 +467,13 @@ export class McpServerRoutes implements McpServerRouter {
   /** What the server sends the agent (elicitation, sampling, notifications)
    * is redacted like its results. */
   private relayUpstream(session: Session, client: Client<McpRequest, Notification, Result>, server: Server<McpRequest, Notification, Result>): void {
-    const { route } = session;
+    const { route, limit } = session;
     client.fallbackRequestHandler = async (request, extra) =>
       server.request(this.redact(route, request), ResultSchema, { signal: extra.signal, timeout: REQUEST_TIMEOUT_MS });
-    client.fallbackNotificationHandler = async (notification) => { await server.notification(this.redact(route, notification)).catch(() => {}); };
+    client.fallbackNotificationHandler = async (notification) => {
+      if (notification.method === "notifications/tools/list_changed") limit?.forget();
+      await server.notification(this.redact(route, notification)).catch(() => {});
+    };
   }
 
   /** A new upstream session for an HTTP or SSE server that lost the last one,
@@ -478,6 +497,7 @@ export class McpServerRoutes implements McpServerRouter {
         return null;
       }
       if (session.closed || session.client !== stale || !session.server || session.route.removed) { await client.close().catch(() => {}); return null; }
+      session.limit?.forget();
       this.relayUpstream(session, client, session.server);
       client.onclose = () => { if (session.client === client) void this.closeSession(session); };
       session.client = client;
@@ -489,6 +509,18 @@ export class McpServerRoutes implements McpServerRouter {
     })().finally(() => { session.reopening = undefined; });
     session.reopening = attempt;
     return attempt;
+  }
+
+  /** What a limited chat's server says about its tools, up to the one it was called with. */
+  private async learnTools(limit: LimitedConnection, client: Session["client"], tool: string, signal: AbortSignal): Promise<void> {
+    const offered = limit.listing(), timeout = this.options.toolListTimeoutMs ?? TOOL_LIST_TIMEOUT_MS;
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
+    for (let page = 0, cursor: string | undefined; page < TOOL_DISCOVERY_LIMITS.pages; page++) {
+      const list = this.usableTools(await client.request({ method: "tools/list", ...(cursor === undefined ? {} : { params: { cursor } }) }, ResultSchema, { signal: deadline, timeout }));
+      offered(list.tools);
+      if (list.nextCursor === undefined || limit.knows(tool)) return;
+      cursor = list.nextCursor;
+    }
   }
 
   /** One malformed tool leaves out that tool, not the server's whole list. */

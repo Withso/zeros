@@ -206,7 +206,7 @@ function started(server: ResolvedMcpRegistry["servers"][number], vault: OAuthVau
   return { ...rest, env: { ...rest.env, ...Object.fromEntries(Object.keys(envFromEnv).map((name) => [name, saved[name]])) } };
 }
 
-/** Credential keys move to the account by design; everything agents and gateways see stays the same. */
+/** Credential keys move to the account and servers get a row by design; everything agents and gateways see stays the same. */
 function withoutKeys(registry: ResolvedMcpRegistry, vault?: OAuthVault) {
   return {
     servers: registry.servers.map((server) => {
@@ -215,7 +215,7 @@ function withoutKeys(registry: ResolvedMcpRegistry, vault?: OAuthVault) {
       return rest;
     }),
     sources: registry.sources,
-    gatewayBackends: registry.gatewayBackends.map(({ credentialKey: _key, ...rest }) => rest),
+    gatewayBackends: registry.gatewayBackends.map(({ credentialKey: _key, serverId: _row, ...rest }) => rest),
     unavailable: registry.unavailable,
   };
 }

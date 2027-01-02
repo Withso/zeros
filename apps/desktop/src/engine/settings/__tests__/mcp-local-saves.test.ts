@@ -382,6 +382,13 @@ describe("tools set to Ask on a This computer server (B16)", () => {
       toolPermissions: { defaults: { write: "ask" }, tools: { list_issues: "ask" } } });
   });
 
+  it("names a server by its row for a session's list of tools, whether it has rules or not", () => {
+    const row = linear();
+    const plain = insertMcpServer({ name: "notes", transport: "http", url: "https://notes.example.test/mcp", auth: "header", headerName: "Authorization", source: "added" });
+    expect(resolveMcpServers().gatewayBackends.map(({ name, serverId }) => [name, serverId])).toEqual(
+      expect.arrayContaining([["linear", row.id], ["notes", plain.id]]));
+  });
+
   it("shows Customize its Ask and group rules in the control plane's form, and takes them back the same way", async () => {
     const row = linear();
     expect(entry("linear")).toMatchObject({ disabled_tools: ["delete_issue"],
