@@ -8,11 +8,13 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -21,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
 import build.zeros.android.assertAnswersInsideRoundCorners
+import build.zeros.android.assertInk
 import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.cloud.SampleSetup
@@ -30,6 +33,7 @@ import build.zeros.android.session.workspace.pictureWithDialogs
 import build.zeros.core.WireJson
 import build.zeros.core.home.AccountPlace
 import build.zeros.core.live.LiveState
+import build.zeros.design.ZerosColors
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -88,6 +92,7 @@ class AskFlowTest : AboveFlow() {
         }
         waitFor(hasText("Send answer"))
         picture("above-023", "clutter-006")
+        compose.onNodeWithContentDescription("Skip the question").captureToImage().assertInk(ZerosColors.fg3)
         if (app.fontScale != 2f) checkTargets(row("List Recommended"), row("Board"), row("Calendar"))
         row("List Recommended").assertIsSelected()
         if (app.fontScale != 2f) compose.assertAnswersInsideRoundCorners(row("Board"))
@@ -211,6 +216,7 @@ class AskFlowTest : AboveFlow() {
         compose.runOnIdle { app.cloud.ask(chat, WireJson.parseToJsonElement(request).jsonObject) }
         waitFor(hasText("Mobile"))
         picture("clutter-007")
+        compose.onNodeWithContentDescription("Skip the form").captureToImage().assertInk(ZerosColors.fg3)
         val note =
             compose.onNode(
                 hasSetTextAction() and SemanticsMatcher.expectValue(SemanticsProperties.HintText, "Note"),

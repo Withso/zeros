@@ -115,7 +115,7 @@ describe("untracked SVG in Changes", () => {
   it.each([
     ["empty", "", "Empty file", true],
     ["UTF-16", "<\0s\0v\0g\0", "Binary file changed", false],
-    ["oversized", "x".repeat(2_000_001), "This file is too large to display.", false],
+    ["oversized", "x".repeat(2_000_001), "This file is too big to show here.", false],
   ] as const)("handles %s SVG input", async (_kind, content, message, counted) => {
     const { file, card } = await load("/repo", content);
     expect(file?.lineCountsKnown).toBe(counted);
@@ -580,7 +580,7 @@ describe("Changes complete diff data", () => {
       "/repo",
       "patch",
     );
-    expect(value.message).toBe("This file is too large to display.");
+    expect(value.message).toBe("This file is too big to show here.");
     expect(value.fileDiff).toBeUndefined();
   });
 
@@ -605,7 +605,12 @@ describe("Changes complete diff data", () => {
       "GIT_COMMAND_FAILED",
       "Selected history is too large to display. Select a smaller range or an individual file.",
     ],
-  ])("says that the selected file's change is too large, without asking to select one (%s)", async (placement, code, message) => {
+    [
+      "Another computer",
+      "REMOTE_TOO_LARGE",
+      "This change is too large to show from another computer.",
+    ],
+  ])("says that the selected file is too big, without asking to select one (%s)", async (placement, code, message) => {
     const file: ChangedFile = {
       path: "long.txt",
       status: "modified",
@@ -615,7 +620,8 @@ describe("Changes complete diff data", () => {
       binary: false,
     };
     const query = {
-      workspaceId: placement === "Cloud" ? "cloud://org/workspace" : "workspace",
+      workspaceId: placement === "Cloud" ? "cloud://org/workspace"
+        : placement === "Another computer" ? "remote://33333333-3333-4333-8333-333333333333/44444444-4444-4444-8444-444444444444" : "workspace",
       path: file.path,
     };
     const error = Object.assign(new Error(message), { code });
@@ -628,7 +634,7 @@ describe("Changes complete diff data", () => {
       "/repo",
     );
 
-    expect(value).toEqual({ message: "This change is too large to show." });
+    expect(value).toEqual({ message: "This file is too big to show here." });
   });
 
   it("keeps unrelated lazy diff failures rejectable for retry", async () => {
@@ -679,7 +685,7 @@ describe("Changes complete diff data", () => {
         "/repo",
       );
 
-      expect(value.message).toBe("This file is too large to display.");
+      expect(value.message).toBe("This file is too big to show here.");
       expect(value.fileDiff).toBeUndefined();
     },
   );

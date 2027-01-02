@@ -265,7 +265,7 @@ public sealed interface ZerosMenuRole {
 
 /**
  * [content] stands before the text, a [note] below it in small letters and a [value] at the end. The place of the check
- * stays free in every row of a page that has checks. A row that [isDanger] is red.
+ * stays free in every other row of a page that has checks. A row that [isDanger] is red.
  */
 @Composable
 public fun ZerosMenuItem(
@@ -316,7 +316,8 @@ public fun ZerosMenuItem(
                     { MenuIcon(R.drawable.ic_chevron_right, ZerosColors.fg3) }
                 }
 
-                LocalHasChecks.current -> {
+                // A value stands at the end itself.
+                LocalHasChecks.current && value == null -> {
                     { Spacer(Modifier.size(18.dp)) }
                 }
 

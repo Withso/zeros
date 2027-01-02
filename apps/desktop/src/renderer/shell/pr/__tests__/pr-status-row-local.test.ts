@@ -20,7 +20,8 @@ vi.mock("../use-workspace-has-changes", () => ({ useWorkspaceHasChanges: (...arg
 vi.mock("../../../platform/use-cloud-github-pr", () => ({ useCloudGithubPrDocument: () => fixture.document }));
 vi.mock("../cloud-history-notice", () => ({ CloudHistoryNotice: fixture.notice }));
 vi.mock("../pr-status-island", () => ({ PrStatusIsland: ({ workspace }: { workspace: Workspace }) => React.createElement("span", null, `PR ${workspace.prNumber}`) }));
-vi.mock("../target-branch-select", () => ({ TargetBranchButton: ({ disabled, emptyBranch }: { disabled: boolean; emptyBranch?: string }) => React.createElement("button", { disabled }, emptyBranch ? `${emptyBranch} · empty` : "Target") }));
+vi.mock("../target-branch-select", () => ({ TargetBranchButton: ({ disabled, emptyBranch, noRemote }: { disabled: boolean; emptyBranch?: string; noRemote?: boolean }) =>
+  React.createElement("button", { disabled }, emptyBranch ? `${emptyBranch} · empty` : noRemote ? "Branch only" : "Target") }));
 vi.mock("../create-pr-button", () => ({ CreatePrButton: ({ disabled }: { disabled: boolean }) => React.createElement("button", { disabled }, "Create PR") }));
 
 beforeEach(() => { vi.clearAllMocks(); createBranchCatalogCache.clear(); fixture.ready = true; fixture.changes = true; fixture.document = undefined; empty.data = null; empty.fileCount = 0; empty.disabledReason = undefined; empty.publishing = false; });
@@ -29,10 +30,24 @@ const render = (overrides: Partial<Workspace> = {}, originUrl: string | null = "
   React.createElement(PrStatusRow, { workspace: { ...workspace, ...overrides }, originUrl, active: true }),
 );
 
-it.each([null, "", "https://gitlab.com/example/repo.git"])("keeps the local target branch without PR creation for remote %s", originUrl => {
-  for (const path of ["/local/worktree", "/organizations/example/worktree"]) {
-    const html = render({ path }, originUrl);
+const local = ["/local/worktree", "/organizations/example/worktree"];
+it("keeps the local target branch without PR creation for a remote that isn't GitHub", () => {
+  for (const path of local) {
+    const html = render({ path }, "https://gitlab.com/example/repo.git");
     expect(html).toContain("<button>Target</button>");
+    expect(html).not.toContain("Create PR");
+  }
+});
+
+it.each([null, ""])("names no target branch where the repository has no remote (%j)", originUrl => {
+  const repoRoot = "/repo";
+  for (const path of local) {
+    // Not before it is known either.
+    createBranchCatalogCache.clear();
+    expect(render({ path, repoRoot }, originUrl)).toContain("<button>Branch only</button>");
+    createBranchCatalogCache.setData(JSON.stringify([repoRoot, originUrl]), { effectiveRemote: "origin", remotes: [] as RepoBranchCatalog["remotes"] } as RepoBranchCatalog);
+    const html = render({ path, repoRoot }, originUrl);
+    expect(html).toContain("<button>Branch only</button>");
     expect(html).not.toContain("Create PR");
   }
 });
@@ -44,6 +59,7 @@ it("keeps PR creation for a configured GitHub remote without an origin", () => {
     remotes: [{ name: "upstream", url: "git@github.com:example/repo.git", isGitHub: true }],
   } as RepoBranchCatalog);
   expect(render({ repoRoot }, null)).toContain("Create PR");
+  expect(render({ repoRoot }, null)).toContain("<button>Target</button>");
 });
 
 it("keeps Local target/Create PR controls and disabled states without mounting cloud history", () => {

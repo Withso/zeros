@@ -1,10 +1,7 @@
 package build.zeros.session.newchat
 
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import build.zeros.core.above.DeskState
 import build.zeros.core.trouble.Trouble
 import build.zeros.session.R
@@ -33,7 +30,6 @@ internal fun DeskState.withRecovery(
         words = "",
         line = stringResource(R.string.chat_cannot_continue),
         running = false,
-        modifier = Modifier.padding(bottom = 6.dp),
         isError = true,
         button =
             WaitingButton(

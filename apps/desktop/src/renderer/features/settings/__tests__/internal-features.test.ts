@@ -106,6 +106,35 @@ describe("isInternalUser — the staff gate", () => {
       expect(store.isInternalFeatureActive("bots")).toBe(false);
     }
   });
+
+  it("keeps the new agent chat off for everybody until staff turn it on", async () => {
+    const backing = installLocalStorageStub();
+    signedInAs("developer");
+    let store = await freshStore();
+    expect(store.isInternalFeatureActive("agentChat")).toBe(false);
+    backing.set("zeros.internalFeatures", JSON.stringify({ bots: false }));
+    store = await freshStore();
+    expect(store.isInternalFeatureActive("agentChat")).toBe(false);
+
+    store.setInternalFeatureEnabled("agentChat", true);
+    expect(store.isInternalFeatureActive("agentChat")).toBe(true);
+    expect(store.isInternalFeatureActive("bots")).toBe(false);
+    expect(JSON.parse(backing.get("zeros.internalFeatures")!)).toEqual({ bots: false, agentChat: true });
+    store = await freshStore();
+    expect(store.isInternalFeatureActive("agentChat")).toBe(true);
+    for (const role of [null, "support_admin"] as const) {
+      signedInAs(role);
+      expect(store.isInternalFeatureActive("agentChat")).toBe(false);
+    }
+
+    signedInAs("developer");
+    for (const broken of ["not-json{{", JSON.stringify({ agentChat: "true" })]) {
+      backing.set("zeros.internalFeatures", broken);
+      store = await freshStore();
+      expect(store.isInternalFeatureActive("agentChat")).toBe(false);
+    }
+  });
+
   it("is true for owners and developers, not a legacy support capability", async () => {
     const store = await freshStore();
 
@@ -149,6 +178,32 @@ describe("internal feature flags", () => {
     backing.set("zeros.internalFeatures", "not-json{{");
     store = await freshStore();
     expect(store.isInternalFeatureEnabled("bots")).toBe(true);
+  });
+
+  it("reads a record with an unreadable flag as the sync does, and saves the next choice", async () => {
+    const backing = installLocalStorageStub();
+    backing.set("zeros.internalFeatures", JSON.stringify({ bots: "bad", agentChat: true, later: true }));
+    const store = await freshStore();
+    const preferences = await import("../../../platform/personal-preferences");
+    const shown = () => [store.isInternalFeatureEnabled("bots"), store.isInternalFeatureEnabled("agentChat")];
+    expect(shown()).toEqual([true, false]);
+    // What the store answers for the same record changes nothing.
+    preferences.acceptPersonalPreferences({ internal: { bots: "bad", agentChat: true } }, new Map());
+    expect(shown()).toEqual([true, false]);
+
+    backing.set("zeros.internalFeatures", JSON.stringify({ bots: "bad" }));
+    const reopened = await freshStore();
+    reopened.setInternalFeatureEnabled("agentChat", true);
+    const { preferencesToSend } = await import("../../../platform/personal-preferences");
+    expect(preferencesToSend().get("internal")?.value).toEqual({ agentChat: true });
+  });
+
+  it("keeps readable flags of other versions when one is changed", async () => {
+    const backing = installLocalStorageStub();
+    backing.set("zeros.internalFeatures", JSON.stringify({ later: true, bots: false }));
+    const store = await freshStore();
+    store.setInternalFeatureEnabled("agentChat", true);
+    expect(JSON.parse(backing.get("zeros.internalFeatures")!)).toEqual({ later: true, bots: false, agentChat: true });
   });
 
   it("retains defaults without granting access when localStorage is unavailable", async () => {

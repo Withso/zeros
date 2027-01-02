@@ -28,7 +28,7 @@
 
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
-import { File, FolderOpen, FolderTree, Search } from "lucide-react";
+import { File, FolderOpen, FolderTree, Search, X } from "lucide-react";
 
 import { useActiveWorkspace } from "@/renderer/state/use-active-workspace";
 import { useWorkspaceReviewStatus } from "@/renderer/features/code-review/use-workspace-review-status";
@@ -46,6 +46,7 @@ import { useRemoteComputerOffline, useRemoteOfflineLine } from "@/renderer/featu
 import { useGitRefreshKey } from "../../use-git-refresh-key";
 import { useOpenFileInWorkbench } from "../use-open-file";
 import { createFilesTab, type WorkbenchTab } from "../tab-model";
+import { markWorkbenchEditorClosing } from "./code-editor/editor-state";
 import { useFilesSidebarFraction } from "./files-sidebar-width";
 import { useSidebarResizeDrag } from "./use-sidebar-drag";
 import { useResizeHint } from "../../use-resize-hint";
@@ -306,6 +307,12 @@ const WorkspaceFilesTab = React.memo(function WorkspaceFilesTab({
     </div>
   );
 
+  // The Files tab gets its full list back; a file in a tab of its own takes that tab along.
+  const closeFile = () => {
+    markWorkbenchEditorClosing(tab.id);
+    dispatch({ type: "REMOVE_WORKBENCH_TAB", id: tab.id, scope });
+  };
+
   const sidebarPane = sidebarMode ? (
     <div
       ref={sidebarRef}
@@ -441,7 +448,16 @@ const WorkspaceFilesTab = React.memo(function WorkspaceFilesTab({
             fileReveal={tab.fileReveal}
             headerBorder
             denseHeader
-            headerTrailing={sidebarActions}
+            headerTrailing={
+              <>
+                <Tooltip label="Close file">
+                  <IconButton size="dense" label="Close file" onClick={closeFile}>
+                    <X />
+                  </IconButton>
+                </Tooltip>
+                {sidebarActions}
+              </>
+            }
             bodyTrailing={
               sidebarMode ? (
                 <>

@@ -170,6 +170,27 @@ runs the first Alpha sign-in on TestFlight: sign in separately in Safari and
 the app and verify both sessions keep working with distinct IDs. Builds sent
 beyond Arun’s devices must include live transport and minimum-version enforcement.
 
+### A test server on this Mac
+
+A Debug build started with `-zeros-test-server https://127.0.0.1:<port>` runs the real
+native account and live reads against that one server. No other address is taken, and
+with a wrong one the app stops instead of using a real server.
+`-zeros-test-code <code>` chooses who signs in: Continue skips the sign-in page and
+exchanges that code (default `test`).
+
+- The app keeps naming the Alpha hosts (`api.workos.com`, `api-alpha.zeros.build`), and
+  the server must name itself so too, for example in a relay address. Only the
+  connection goes to this Mac; `X-Forwarded-Host` says which host was meant.
+- The WorkOS application is `client_zeros_test_server`, also in the access token's
+  `client_id`.
+- The server needs TLS with a certificate for `IP:127.0.0.1` that the simulator
+  trusts: `xcrun simctl keychain booted add-root-cert <certificate>`.
+- The sign-in and saved copies lie in their own folder (`TestServer` in Application
+  Support) and outlast a launch. Delete the app to start afresh.
+- Pictures from the web are still loaded from their own addresses.
+
+`check_release_sign_in.py` fails if a release build contains the argument.
+
 ### Mobile cloud wire contracts
 
 The following sources are relative to `apps/control-plane/src/cloud/`. The app

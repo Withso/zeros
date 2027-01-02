@@ -138,6 +138,9 @@ final class AccountStreamConnection: StreamCoverage {
             request.setValue(self.config.header, forHTTPHeaderField: "X-Zeros-Client")
             request.setValue("Bearer " + access.bearer, forHTTPHeaderField: "Authorization")
             request.setValue(AccountStreamContract.subprotocol, forHTTPHeaderField: "Sec-WebSocket-Protocol")
+            #if DEBUG
+            request = TestServer.current?.reroute(request) ?? request
+            #endif
             let socket = self.session.webSocketTask(with: request)
             self.socket = socket
             self.connecting = false

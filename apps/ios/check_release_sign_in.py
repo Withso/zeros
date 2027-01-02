@@ -8,6 +8,7 @@ DEBUG_ONLY_MARKERS = (
     b"-fixture-account",
     b"-design-gallery",
     b"-scripted-sign-in",
+    b"-zeros-test-server",
     b"FixtureTransport",
     b"DesignGallery",
     b"NewWorkspace",
