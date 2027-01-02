@@ -30,6 +30,7 @@ import { filesIn, MODELS, realAgentComputer, RULE, type Keys, type RealAgent, ty
 import { agentWindow, command, type AgentWindow } from "./fixtures/real-agent-window";
 import { scriptedCursor } from "./fixtures/scripted-cursor-model";
 import { receiveSealed, sealedFor } from "./fixtures/sealed-keys.mjs";
+import { machineRow } from "./machine-clicks";
 
 vi.mock("node:fs", async original => (await import("./fixtures/portable-fs")).portableFs(await original()));
 
@@ -200,11 +201,11 @@ it.runIf(!!FOLDER).each(AGENTS)("%s works on another computer", async agent => {
 
     await step("connect", open);
     await step("1 found and signed in, with its version", async () => {
-      await button(/Online$/).click();
+      await machineRow(page, "Online").click();
       const group = page.locator("section").filter({ has: page.getByRole("heading", { name: "Agents", exact: true }) });
-      const row = group.getByText(agent === "cursor" ? /^Signed in/ : /^Signed in · \d/).first();
-      await row.waitFor({ timeout: 30_000 });
-      return results.version = (await row.innerText()).split(" · ")[1] ?? "part of the host";
+      await group.getByText("Signed in", { exact: true }).first().waitFor({ timeout: 30_000 });
+      const reply = await service.read(caller, hostId, "agents.list", undefined, {}) as { result?: { agents: { provider: string; runtime?: { version?: string } | null }[] } };
+      return results.version = reply.result?.agents.find(row => row.provider === agent)?.runtime?.version ?? "part of the host";
     });
     await step("2 a text answer", async () => {
       const listed = await create("Reply with one short word. Use no tool.");

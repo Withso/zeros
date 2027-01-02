@@ -15,9 +15,18 @@ const PAGE_SECTION_NAME_CLS = "text-fg1 text-3xxs leading-4 font-semibold";
  * only repeats the page section's is left out. */
 const PageSectionContext = React.createContext<string | null>(null);
 
-function useSectionTitle(title: React.ReactNode): React.ReactNode {
-  const pageSection = React.useContext(PageSectionContext);
+/** Inside a side drawer, whose own title is the h2, groups are its sections. */
+const DrawerContext = React.createContext(false);
+export const SettingsDrawerGroups = ({ children }: { children: React.ReactNode }) => <DrawerContext.Provider value>{children}</DrawerContext.Provider>;
+
+/** A drawer covers the right half of the page's cards: words end before it, and what stands at the right moves in front of it. */
+const BesideDrawerContext = React.createContext(false);
+export const SettingsBesideDrawer = BesideDrawerContext.Provider;
+
+function useSectionTitle(title: React.ReactNode, id?: string): React.ReactNode {
+  const pageSection = React.useContext(PageSectionContext), inDrawer = React.useContext(DrawerContext);
   if (!title) return null;
+  if (inDrawer) return <h3 id={id} className={cn(NAME_CLS, "m-0 flex min-h-6 items-center")}>{title}</h3>;
   if (pageSection === null) return <h2 className={cn(NAME_CLS, "m-0")}>{title}</h2>;
   if (typeof title === "string" && title.trim().toLowerCase() === pageSection.toLowerCase()) return null;
   return <h3 className={cn(NAME_CLS, "m-0")}>{title}</h3>;
@@ -113,15 +122,16 @@ export function SettingsGroup({
   className?: string;
   "aria-label"?: string;
 }) {
-  const heading = useSectionTitle(title);
+  const id = React.useId(), beside = React.useContext(BesideDrawerContext), titled = React.useContext(DrawerContext) && !!title && !ariaLabel;
+  const heading = useSectionTitle(title, id);
   const text = (heading || description) && (
-    <div className="flex min-w-0 flex-col gap-0.5 px-0.5">
+    <div className={cn("flex min-w-0 flex-col gap-0.5 px-0.5", beside && "max-w-1/2 pr-3")}>
       {heading}
-      {description && <p className={cn(HINT_CLS, "m-0")}>{description}</p>}
+      {description && <p className={cn(HINT_CLS, "m-0", beside && "truncate")}>{description}</p>}
     </div>
   );
   return (
-    <section ref={groupRef} aria-label={ariaLabel} className={cn("flex flex-col gap-2", className)}>
+    <section ref={groupRef} aria-label={ariaLabel} aria-labelledby={titled ? id : undefined} className={cn("flex flex-col gap-2", className)}>
       {action ? (
         <div className="flex items-start justify-between gap-4">
           {text || <span />}
@@ -170,7 +180,7 @@ export function SettingsRow({
   /** What doesn't fit beside the words goes below them. */
   wraps?: boolean;
 }) {
-  const labelCls = NAME_CLS;
+  const labelCls = NAME_CLS, beside = React.useContext(BesideDrawerContext);
   const text = (label || hint) && (
     <div className="flex min-w-0 flex-col gap-0.5">
       {label &&
@@ -181,7 +191,7 @@ export function SettingsRow({
         ) : (
           <span className={labelCls}>{label}</span>
         ))}
-      {hint && <span className={HINT_CLS}>{hint}</span>}
+      {hint && <span className={cn(HINT_CLS, beside && "truncate")}>{hint}</span>}
     </div>
   );
   return (
@@ -191,6 +201,7 @@ export function SettingsRow({
         "flex min-h-13 justify-between gap-4 py-2.5",
         align === "center" ? "items-center" : "items-start",
         wraps && "flex-wrap gap-y-2",
+        beside && "max-w-1/2 pr-3",
         className,
       )}
     >
@@ -214,6 +225,8 @@ export function SettingsLinkRow({
   hint,
   leading,
   action,
+  drawer,
+  rowRef,
   onClick,
   "aria-label": ariaLabel,
 }: {
@@ -221,18 +234,23 @@ export function SettingsLinkRow({
   hint?: React.ReactNode;
   leading?: React.ReactNode;
   action?: React.ReactNode;
+  /** It opens a drawer beside the list. `open`: that one is open now. */
+  drawer?: { open: boolean };
+  rowRef?: React.Ref<HTMLButtonElement>;
   onClick(): void;
   "aria-label"?: string;
 }) {
+  const beside = React.useContext(BesideDrawerContext);
   return (
     <div className="flex items-center gap-2">
-      <ListRow variant="settings" className="group/settings-link" aria-label={ariaLabel} onClick={onClick}>
+      <ListRow ref={rowRef} variant="settings" className="group/settings-link" aria-label={ariaLabel} selected={drawer?.open}
+        aria-haspopup={drawer && "dialog"} aria-expanded={drawer?.open} onClick={onClick}>
         {leading}
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className={cn("flex min-w-0 flex-1 flex-col gap-0.5", beside && "max-w-65")}>
           <span className={cn(NAME_CLS, "truncate")}>{label}</span>
-          {hint && <span className={cn(HINT_CLS, "group-hover/settings-link:text-fg2")}>{hint}</span>}
+          {hint && <span className={cn(HINT_CLS, "group-hover/settings-link:text-fg2 group-data-selected/settings-link:text-fg2", drawer && "truncate")}>{hint}</span>}
         </span>
-        {!action && <ChevronRight className="text-fg3 size-3.5 shrink-0" aria-hidden />}
+        {!action && <ChevronRight className="text-fg3 ml-auto size-3.5 shrink-0" aria-hidden />}
       </ListRow>
       {action && <div className="flex shrink-0 items-center gap-2">{action}</div>}
     </div>

@@ -5,12 +5,13 @@ import { existsSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import Database from "better-sqlite3";
 import { runningMacHosts } from "../../../src/engine/host/direct-registration";
 import { hostProfileLayout, hostStateDbFile } from "../../../src/engine/host/profile";
 import { MAC_REFUSALS } from "../../../shared/mac-access";
 import { packagedEngine, packagedWriter, showMachines } from "./installed-own-mac";
+import { chooseInDrawer, escaped } from "./machine-clicks";
 import { back, connector, exact, pasteInvitation, terminalInvite, until, visibleOnce } from "./own-mac-proof";
 import type { Handover } from "./relay-journey-handover";
 
@@ -257,7 +258,16 @@ export async function beRemoved({ data, app, files, stage, login, appPid, questi
 
 export async function removeOther({ page, files, stage, become, accounts, round }: Seat & { round: Round }) {
   let computer = "", now = 0;
-  const row = () => page.getByRole("button", exact(`More actions for ${computer}`)), rows = () => page.getByRole("button", { name: /^More actions for / });
+  /** Each computer in the list, by its name. */
+  const rows = () => page.locator('section[aria-label="Machines"] bdi'), row = () => rows().filter({ hasText: new RegExp(`^${escaped(computer)}$`) });
+  /** In its drawer, or in the menu of its row where it has none. */
+  const choose = async (machine: Locator, action: "Connect" | "Forget" | "Remove from account") => {
+    const opens = machine.locator("xpath=ancestor::button[@aria-haspopup='dialog']");
+    if (await opens.count()) return chooseInDrawer(page, opens, action);
+    await machine.locator("xpath=ancestor::*[.//button[starts-with(@aria-label, 'More actions for ')]][1]").getByRole("button", { name: /^More actions for / }).click({ timeout });
+    await page.getByRole("menuitem", { name: new RegExp(`^${action}`) }).click({ timeout });
+  };
+  const question = () => page.locator('[role="dialog"]:not([data-side-drawer])');
   const heard = async () => {
     const told = await files.take<Told>("shared.json", AbortSignal.timeout(20 * minutes));
     if (told.now === "failed") throw new Error(gaveUp);
@@ -280,7 +290,7 @@ export async function removeOther({ page, files, stage, become, accounts, round 
     return readAgain(tries - 1);
   };
   const listed = async (hint: string, ms: number) => {
-    await until(async () => { await machinesAgain(page); return await row().count() === 1 && await page.getByText(hint, { exact: true }).isVisible(); }, ms);
+    await until(async () => { await machinesAgain(page); return await row().count() === 1 && await page.getByText(new RegExp(`^${escaped(hint)}( · |$)`)).isVisible(); }, ms);
     if (await rows().count() !== 1) throw new Error("More than one row");
   };
   const add = async ({ line }: Told) => {
@@ -289,20 +299,18 @@ export async function removeOther({ page, files, stage, become, accounts, round 
     await approved(4 * minutes);
     await listed("Online", 90_000);
   };
-  const remove = async (menu = row()) => {
+  const remove = async (machine = row()) => {
     const before = await rows().count();
-    await menu.click({ timeout });
-    await page.getByRole("menuitem", exact("Remove from account")).click({ timeout });
-    const dialog = page.getByRole("dialog");
+    await choose(machine, "Remove from account");
+    const dialog = question();
     await dialog.getByRole("button", exact("Remove")).click({ timeout });
     await dialog.waitFor({ state: "hidden", timeout });
     if (await rows().count() !== before - 1 || await complains(page)) throw new Error("The row stayed");
   };
   /** Only on this computer: it stays in the account. */
   const forget = async () => {
-    await row().click({ timeout });
-    await page.getByRole("menuitem", exact("Forget")).click({ timeout });
-    const dialog = page.getByRole("dialog");
+    await choose(row(), "Forget");
+    const dialog = question();
     await dialog.getByRole("button", exact("Forget")).click({ timeout });
     await dialog.waitFor({ state: "hidden", timeout });
   };
@@ -364,8 +372,7 @@ export async function removeOther({ page, files, stage, become, accounts, round 
     } else if (round === "4") {
       const refused = async () => {
         await listed("Offline", minutes);
-        await row().click({ timeout });
-        await page.getByRole("menuitem", exact("Connect")).click({ timeout });
+        await choose(row(), "Connect");
         await page.getByText("This Mac’s access to that computer has ended. Add it again.", { exact: true }).waitFor({ timeout: 90_000 });
         await listed("Offline", minutes);
       };

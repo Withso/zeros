@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { expect } from "vitest";
+import { chooseInDrawer, machineRow } from "../machine-clicks";
 import { appWindow } from "./app-window";
 import { MODELS, type RealAgent, type RealAgentComputer } from "./real-agent-computer";
 
@@ -56,10 +57,9 @@ export async function agentWindow(computer: RealAgentComputer, { agent, planted,
     await connect();
   };
   const machines = async () => { await page.getByRole("button", { name: "Settings", exact: true }).last().click(); await page.getByText("Machines", { exact: true }).first().click(); await button("Add machine").waitFor(); };
-  const online = () => page.getByText("Online", { exact: true }).first();
+  const online = () => machineRow(page, "Online").first();
   const connect = async () => {
-    await button(/^More actions for studio/).click();
-    await page.getByRole("menuitem", { name: "Connect", exact: true }).click();
+    await chooseInDrawer(page, machineRow(page, "Offline"), "Connect");
     await online().waitFor({ timeout: 40_000 });
   };
   /** From Settings: a new workspace there with this agent and its first message. Returns whether its small model was offered. */

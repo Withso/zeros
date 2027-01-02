@@ -17,11 +17,11 @@ export interface MachineAgentView {
 
 /** `own`: only on their own computer can someone sign an agent in from here. `zeros`: how that is started there, where the computer said it. */
 export function machineAgentView({ provider, allowed, installed, runtime, signingIn, unavailable, ways, installable, installing, lastInstall, newer }: HostAgentRow, own: boolean, zeros?: string): MachineAgentView {
-  const version = runtime?.version ?? installed?.version, off = own && ways.length ? undefined : SIGN_IN_THERE;
+  const off = own && ways.length ? undefined : SIGN_IN_THERE;
   const is = (...reasons: HostAgentRow["unavailable"]) => reasons.some(reason => unavailable.includes(reason));
   /** Zeros installed it. */
   const managed = runtime?.source === "managed";
-  const signed = (words: string) => version ? `${words} · ${version}` : words;
+  const version = runtime?.version ?? installed?.version;
   /** Zeros runs no program that is there, but has one. Where nobody signs in from here, it can only be installed. */
   const bring = (line: string): MachineAgentView => {
     const failed = lastInstall && NOT_THERE[lastInstall.outcome];
@@ -42,9 +42,9 @@ export function machineAgentView({ provider, allowed, installed, runtime, signin
   }
   // No command there signs in to the Cursor that Zeros runs.
   if (is("signed-out")) return off && provider !== "cursor" ? { line: "Sign in on that computer", offers: null, ...(zeros && { command: `${zeros} agents login ${provider}` }) }
-    : { line: signed("Not signed in"), offers: "sign-in", off };
+    : { line: "Not signed in", offers: "sign-in", off };
   if (unavailable.length) return { line: "Couldn’t check this agent", offers: "retry" };
-  return { line: signed("Signed in"), offers: "menu", off, ...(newer && { newer }) };
+  return { line: "Signed in", offers: "menu", off, ...(newer && { newer }) };
 }
 
 /** How an installation ended, for the device that asked. `kept`: the version that stays in use. */

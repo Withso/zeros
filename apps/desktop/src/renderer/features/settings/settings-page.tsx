@@ -5,7 +5,10 @@ import {
   UNIFIED_PERSONAL_SECTIONS,
 } from "./settings-section-availability";
 import { CloudRetentionRule } from "./cloud-retention-rule";
-import { MachinesPanel, type OpenMachine } from "./machines-panel";
+import { MachinesPanel } from "./machines-panel";
+import type { MachineDrawerPlace } from "./machine-drawer";
+import { sideDrawerMode } from "../../shared/ui/primitives/side-drawer";
+import { useElementWidth } from "../../shared/ui/use-element-width";
 import { LocalStoragePanel } from "./local-storage-panel";
 import {
   cancelLocalStorageMeasurement,
@@ -246,7 +249,7 @@ type SectionDef = {
   icon: NavIcon;
   unifiedIcon?: NavIcon;
   navClassName?: string;
-  Panel: ComponentType<{ surfaceActive?: boolean; unified?: boolean; openCloudRepository?(repository: string): void; onNewProject?(): void; onConfigureIdentity?(): void; openMachine?: OpenMachine | null; onOpenMachine?(machine: OpenMachine | null): void }>;
+  Panel: ComponentType<{ surfaceActive?: boolean; unified?: boolean; openCloudRepository?(repository: string): void; onNewProject?(): void; onConfigureIdentity?(): void; openMachine?: string | null; onOpenMachine?(hostId: string | null): void; drawer?: MachineDrawerPlace | null }>;
 };
 
 function GithubNavIcon({ size }: { size?: number }) {
@@ -515,7 +518,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
   const { projects } = useOrganizationProjects();
   const [active, setActiveState] = useState<string>(() => loadInitialSection(owner, personal, unified));
   const [providerDirectory, showProviderDirectory] = useState<SectionId | null>(null);
-  const [openMachine, setOpenMachine] = useState<OpenMachine | null>(null);
+  const [openMachine, setOpenMachine] = useState<string | null>(null), [pageArea, setPageArea] = useState<HTMLDivElement | null>(null);
   const setActive = useCallback((next: string) => {
     showProviderDirectory(null);
     setActiveState(next);
@@ -771,6 +774,9 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
     : null;
   const detailScrollRef = useScrollMemoryRef(detailPage && `settings:${owner}:${detailPage}`, !activeSection);
 
+  const machinesShown = selection.scope === "user" && activeSection?.id === "machines";
+  const drawerMode = sideDrawerMode(useElementWidth(useMemo(() => ({ current: pageArea }), [pageArea]), { enabled: pageActive && machinesShown }));
+
   const handleBack = () => {
     if (!leaveSettingsInShellTab()) dispatch({ type: "RETURN_FROM_SETTINGS" });
   };
@@ -960,12 +966,13 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
         sidebarNav,
       )}
       <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
-        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <div ref={setPageArea} className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <div className="h-10 shrink-0" data-tauri-drag-region aria-hidden="true" />
           {/* Use native macOS overlay scrollbars; the padding keeps the column cap content-only. */}
           <div
             ref={detailScrollRef}
             className="min-h-0 flex-1 overflow-y-auto px-6"
+            {...(machinesShown && openMachine && drawerMode === "full" ? { inert: "" } : {})}
           >
             <div
               {...popoverBoundaryProps}
@@ -1058,8 +1065,6 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
                             </IconButton>
                             <h1 className={cn(PAGE_HEADING_CLS, "flex items-center gap-2")}><GithubIcon aria-hidden />GitHub</h1>
                           </div>
-                        ) : section.id === "machines" && openMachine ? (
-                          <h1 className={cn(PAGE_HEADING_CLS, "truncate")}>{openMachine.name}</h1>
                         ) : <h1 className={PAGE_HEADING_CLS}>{(unified && section.unifiedLabel) || section.label}</h1>}
                         {description && (
                           <p className="text-fg2 m-0 text-xs leading-4.5">{description}</p>
@@ -1076,7 +1081,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
                           onClick={() => showProviderDirectory(null)} />
                       </SettingsList>
                     ) : <Panel surfaceActive={pageActive && isActive} unified={unified} openCloudRepository={openCloudRepository}
-                      onConfigureIdentity={() => setActive(userSelection("integrations"))} openMachine={openMachine} onOpenMachine={setOpenMachine}
+                      onConfigureIdentity={() => setActive(userSelection("integrations"))} openMachine={openMachine} onOpenMachine={setOpenMachine} drawer={isActive && pageArea ? { area: pageArea, mode: drawerMode } : null}
                       onNewProject={canCreateProject ? () => setNewProject(true) : undefined} />}
                   </div>
                 );

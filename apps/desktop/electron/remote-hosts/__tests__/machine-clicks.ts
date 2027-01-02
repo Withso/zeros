@@ -11,6 +11,21 @@ export const CONTENT = /[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f
 export const GITHUB_ANSWER = /Zeros could not check your GitHub access/;
 export const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** A machine in Settings that has a drawer, by how it stands. What is new there can follow. */
+export const machineRow = (page: Page, state: "Online" | "Offline" | "No access") => page.locator('[aria-haspopup="dialog"]').filter({ hasText: new RegExp(`${state}( · .*)?$`) });
+/** Something in the drawer that this row opens. "Forget" and "Remove from account" ask first. After the others the list is read again. */
+export async function chooseInDrawer(page: Page, row: Locator, action: "Connect" | "Disconnect" | "Forget" | "Remove from account") {
+  const drawer = page.locator("[data-side-drawer]"), named = (name: string | RegExp) => ({ name, ...(typeof name === "string" && { exact: true }) });
+  await row.click();
+  if (action === "Forget" || action === "Remove from account") return drawer.getByRole("button", named(new RegExp(`^${action}: `))).click();
+  if (action === "Connect") await drawer.getByRole("button", named(action)).click();
+  else {
+    await drawer.locator("header").getByRole("button", named(/^More actions for /)).click();
+    await page.getByRole("menuitem", named(action)).click();
+  }
+  await drawer.getByRole("button", named("Close")).click();
+}
+
 export function machineClicks(page: Page) {
   const seen = (locator: Locator) => locator.filter({ visible: true }).last();
   const button = (name: string | RegExp) => page.getByRole("button", { name, ...(typeof name === "string" && { exact: true }) }).filter({ visible: true }).first();
@@ -18,8 +33,8 @@ export function machineClicks(page: Page) {
   const panel = (type: string) => seen(page.locator(`[data-workbench-frame=${type}]`));
   const chat = (text: string) => seen(page.locator("[data-checkpoint-id]").getByText(text, { exact: true }));
   const appears = (locator: Locator, timeout: number) => locator.waitFor({ timeout }).then(() => true, () => false);
-  /** One machine's line in Settings, by its own menu. */
-  const line = (machine: string) => page.getByRole("button", { name: `More actions for ${machine}`, exact: true }).locator("xpath=ancestor::*[contains(., 'Online') or contains(., 'Offline')][1]");
+  const line = (machine: string) => page.locator('[aria-haspopup="dialog"]').filter({ has: page.getByText(machine, { exact: true }) });
+  /** One that is added in its row has a menu there, and no drawer. */
   const unadded = (machine: string) => page.getByRole("button", { name: `More actions for ${machine}`, exact: true }).locator("xpath=ancestor::*[contains(., 'Not added on this Mac')][1]");
   const row = (machine: string, title: string) => page.getByRole("button", { name: `Open workspace ${title}, ${machine}`, exact: true });
   const leave = async () => { if (await button("Back").isVisible()) await button("Back").click(); };
@@ -42,11 +57,8 @@ export function machineClicks(page: Page) {
     /** Adds one's own computer from its row. */
     addOwn: (machine: string) => button(`Add ${machine}`).click(),
     added: (timeout: number) => page.getByRole("dialog").waitFor({ state: "hidden", timeout }),
-    async reads(machine: string, state: "Online" | "Offline" | "No access", timeout: number) { await line(machine).getByText(state, { exact: true }).waitFor({ timeout }); },
-    async choose(machine: string, action: "Connect" | "Disconnect" | "Forget") {
-      await page.getByRole("button", { name: `More actions for ${machine}`, exact: true }).click();
-      await page.getByRole("menuitem", { name: action, exact: true }).click();
-    },
+    async reads(machine: string, state: "Online" | "Offline" | "No access", timeout: number) { await line(machine).getByText(new RegExp(`^(This Mac · )?${state}( · |$)`)).waitFor({ timeout }); },
+    choose: (machine: string, action: "Connect" | "Disconnect" | "Forget") => chooseInDrawer(page, line(machine), action),
     /** Opens Create on that machine, under whichever owner lists it. */
     async createOn(machine: string, withAgent = true) {
       await leave();
@@ -78,7 +90,7 @@ export function machineClicks(page: Page) {
     },
     async send(text: string) {
       await seen(page.getByRole("textbox", { name: "Message" })).fill(text);
-      await button(/^(Send|Queue)/).click();
+      await button(/^(Send|Queue) message$/).click();
       await chat(text).waitFor({ timeout: 20_000 });
     },
     /** Returns what the agent wrote, as the diff shows it. */

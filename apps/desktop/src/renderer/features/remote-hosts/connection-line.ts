@@ -6,6 +6,7 @@ import { PAUSED_BY_ZEROS } from "./remote-chat-words";
 import type { RemoteMachine } from "./remote-workspaces-sync";
 import { useUpdatingVersion } from "./updating-computers";
 
+const AWAY = "Can’t be reached. It may be off or asleep.";
 export const NOT_ADDED = "Not added on this Mac";
 const REFUSED: Record<string, string> = {
   "ssh-key-changed": "This computer’s SSH key changed. Check that it’s the same computer, then add it again.",
@@ -40,7 +41,13 @@ export function useConnectionLine(machine: RemoteMachine | undefined, active: bo
   if (state === "relay-full") return REFUSED[state]!;
   if (cause === "update-required") return REMOTE_AUTHORITY_REFUSALS[cause];
   if (version) return `Updating to ${version}…`;
-  if (absent) return "Can’t be reached. It may be off or asleep." + (lastSeen == null ? "" : ` ${lastSeenText(lastSeen, false)}.`);
+  if (absent) return AWAY + (lastSeen == null ? "" : ` ${lastSeenText(lastSeen, false)}.`);
   if (cause === "relay-unavailable" || cause === "relay-disconnected") return "Zeros can’t be reached.";
   return null;
+}
+
+/** In the list of machines and in a machine's drawer: its state in a word and why. `away`: just off or asleep, and `seen` since when. */
+export function useMachineState(machine: RemoteMachine, active: boolean): { online: boolean; line: string | null; away: boolean; seen: string | null } {
+  const line = useConnectionLine(machine, active), away = !!line?.startsWith(AWAY);
+  return { online: !!(machine.connected || machine.recovering), line, away, seen: away && machine.lastSeen != null ? lastSeenText(machine.lastSeen, false) : null };
 }

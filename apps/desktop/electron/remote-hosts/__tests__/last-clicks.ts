@@ -6,15 +6,13 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import Database from "better-sqlite3";
-import { agentReleases } from "../../../src/engine/host/agent-releases";
-import { machineClicks } from "./machine-clicks";
+import { machineClicks, machineRow } from "./machine-clicks";
 import { showMachines } from "./installed-own-mac";
 import { exact, pasteInvitation, until } from "./own-mac-proof";
 import { CANCELLED, CLEAN, type Confirmed, type Handover, type Pasted } from "./relay-journey-handover";
 import { promptFor } from "./scripted-opencode-model";
 
 const timeout = 20_000, minutes = 60_000;
-export const CURSOR = agentReleases("cursor", "linux-x64")[0]!.version;
 /** What a computer without GitHub can't show. */
 export const NOT_AVAILABLE = ["the pull request's badge", "Create PR turned on", "a finished Push"] as const;
 type Picture = (name: string) => Promise<unknown>;
@@ -69,18 +67,20 @@ export async function archiveWithSubmodule({ page, data, root, chatId, stage, pi
   stage("archived");
 }
 
-/** Opens the page of the only machine in the list. */
+/** Opens the drawer of the only machine in the list. */
 async function installCursor(page: Page, files: Handover, opened: () => Promise<string | undefined>, stage: (step: string) => void, picture: Picture) {
-  const group = page.locator("section").filter({ has: page.getByRole("heading", exact("Agents")) }), dialog = page.getByRole("dialog");
-  const button = (name: string) => group.getByRole("button", exact(name)), done = page.getByText(/^Installed Cursor on /);
-  const installing = group.getByText(/^Installing… \d+%$/), signedOut = group.getByText(`Not signed in · ${CURSOR}`, { exact: true });
-  await page.getByRole("button", { name: /Online$/ }).click({ timeout });
+  const group = page.locator("section").filter({ has: page.getByRole("heading", exact("Agents")) });
+  /** The drawer, while the sign-in stands in it. */
+  const dialog = page.getByRole("dialog").filter({ has: page.getByRole("heading", { name: /^Sign in to / }) });
+  const button = (name: string) => group.getByRole("button", exact(name));
+  const installing = group.getByText(/^Installing… \d+%$/), signedOut = group.getByText("Cursor", { exact: true }).locator("xpath=following-sibling::*").getByText("Not signed in", { exact: true });
+  await machineRow(page, "Online").click({ timeout });
   await button("Install: Cursor").click({ timeout: 60_000 });
   await installing.waitFor({ timeout: 60_000 });
   stage("cursor-installing");
   await button("Cancel: Cursor").click({ timeout });
   await button("Install: Cursor").waitFor({ timeout });
-  if (await done.count()) throw new Error("It was installed all the same");
+  if (await dialog.count()) throw new Error("It was installed all the same");
   files.write(CANCELLED, {});
   await files.take(CLEAN, AbortSignal.timeout(4 * minutes));
   stage("cursor-cancelled");
@@ -88,20 +88,19 @@ async function installCursor(page: Page, files: Handover, opened: () => Promise<
   await button("Install: Cursor").click({ timeout });
   await button("Cancel: Cursor").waitFor({ timeout });
   const shown: number[] = [];
-  for (const end = Date.now() + 10 * minutes; !await done.count(); await page.waitForTimeout(100)) {
+  for (const end = Date.now() + 10 * minutes; !await dialog.count(); await page.waitForTimeout(100)) {
     if (Date.now() > end || await button("Install: Cursor").count()) throw new Error("It was not installed");
     const percent = /(\d+)%/.exec(await installing.textContent({ timeout: 100 }).catch(() => null) ?? "")?.[1];
     if (percent && Number(percent) !== shown.at(-1)) shown.push(Number(percent));
   }
   if (shown.length < 2 || shown.some((percent, at) => percent < (shown[at - 1] ?? 0))) throw new Error("The percentage did not only rise");
-  await signedOut.waitFor({ timeout });
   stage("cursor-installed");
 
-  await button("Sign in: Cursor").click({ timeout });
+  // Its sign-in follows by itself.
   await dialog.getByText(/^Sign in to Cursor on /).waitFor({ timeout });
-  await dialog.getByText("Continue with your Cursor account in your browser.", { exact: true }).waitFor({ timeout });
+  await dialog.getByText("Waiting for Cursor…", { exact: true }).waitFor({ timeout });
   if (await dialog.getByText(/ChatGPT/).count()) throw new Error("It asks for ChatGPT");
-  const open = dialog.getByRole("button", exact("Open Cursor"));
+  const open = dialog.getByRole("button", exact("Open browser"));
   await until(() => open.isEnabled(), minutes);
   await picture("cursor sign in");
   await open.click({ timeout });

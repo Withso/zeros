@@ -1,9 +1,9 @@
-import { useMemo } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import type { RemoteMachine, RemoteMachineDetail } from "@zeros/protocol/remote-machines";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import { CONTROL_PLANE_URL, controlPlane, ControlPlaneError, type TeamMember } from "../team/control-plane";
-import { getOrganizationStoreGeneration } from "../team/team-store";
+import { getOrganizationStoreGeneration, getTeamStoreState, subscribeOrganizationSnapshots } from "../team/team-store";
 import { useComputersActive } from "../remote-hosts/computers-gate";
 
 /** The organization store's generation moves with the account, so one account's answers never paint for another. */
@@ -55,6 +55,12 @@ function dropWhere(left: (row: RemoteMachine) => boolean) {
 export function useMachineOrganizations(active: boolean): ReadonlyMap<string, string | null> | null {
   const { data } = useRecoveringRead(machines, active && CONTROL_PLANE_URL ? keyed() : null, listMachines, { enabled: active, maxAgeMs: 30_000 });
   return useMemo(() => data ? new Map(data.map(row => [row.hostId, row.organizationId])) : null, [data]);
+}
+
+/** What an organization of this person is called. */
+export function useOrganizationName(organizationId: string | null | undefined): string | undefined {
+  const read = () => organizationId ? getTeamStoreState().me?.organizations?.find(({ id }) => id === organizationId)?.name : undefined;
+  return useSyncExternalStore(subscribeOrganizationSnapshots, read, read);
 }
 
 export function useMachineDetail(machineId: string, surfaceActive: boolean) {

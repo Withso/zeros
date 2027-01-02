@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { runningMacHosts } from "../../../src/engine/host/direct-registration";
 import { packagedEngine, packagedWriter, showMachines, visibleLocalChat } from "./installed-own-mac";
+import { machineRow } from "./machine-clicks";
 import { back, connector, exact, pasteInvitation, sameWriter, terminalInvite, until, visibleOnce, type Model } from "./own-mac-proof";
 import { pause, type Handover } from "./relay-journey-handover";
 
@@ -138,7 +139,7 @@ export async function useOtherMac({ page, files, stage }: { page: Page; files: H
   files.write("code.json", { code });
   stage("code");
   await approved(4 * minutes);
-  await page.getByText("Online", { exact: true }).waitFor({ timeout: 90_000 });
+  await machineRow(page, "Online").waitFor({ timeout: 90_000 });
   await back(page);
   stage("open");
   const row = page.locator(`[aria-label^="Open workspace "][aria-label$=${JSON.stringify(", " + computer)}]`).first();
