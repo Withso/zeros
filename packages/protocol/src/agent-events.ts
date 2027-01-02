@@ -1195,8 +1195,9 @@ export type QuestionOutcome =
   | { outcome: "answered"; answers: QuestionAnswer[] }
   | { outcome: "declined" }
   /** `unanswerable`: nobody could be shown the question, so asking again is no use.
-   *  `stopped`: the turn was stopped with the question open, so the agent doesn't go on. */
-  | { outcome: "dismissed"; unanswerable?: true; stopped?: true };
+   *  `stopped`: the turn was stopped with the question open, so the agent doesn't go on.
+   *  `timedOut`: nobody answered before it ran out. */
+  | { outcome: "dismissed"; unanswerable?: true; stopped?: true; timedOut?: true };
 
 export interface QuestionResponse {
   outcome: QuestionOutcome;

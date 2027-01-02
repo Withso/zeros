@@ -378,7 +378,7 @@ export interface CodexAppServerBootOptions {
   /** A pending user-input question settled WITHOUT a respondToUserInput
    *  call — timeout, server-side resolution, or dispose. Lets the adapter
    *  evict its own pending entry and tell the renderer to drop the card. */
-  onUserInputSettled?: (questionId: string) => void;
+  onUserInputSettled?: (questionId: string, timedOut?: true) => void;
   /** Execute an experimental client-defined tool advertised on thread/start. */
   onDynamicToolCall?: CodexHostRequestOptions["onDynamicToolCall"];
   /** External-host refresh for the explicit `chatgptAuthTokens` mode. */
@@ -892,7 +892,7 @@ export async function bootCodexAppServerRuntime(
           resolve(cancelResponse);
           // The renderer's card is still parked on this id — tell the adapter
           // so it evicts the pending entry and the UI drops the card.
-          opts.onUserInputSettled?.(questionId);
+          opts.onUserInputSettled?.(questionId, true);
         }, timeoutMs);
         timer.unref?.();
         pendingUserInputs.set(questionId, {

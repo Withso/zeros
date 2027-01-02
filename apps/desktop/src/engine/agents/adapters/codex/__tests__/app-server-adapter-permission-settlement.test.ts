@@ -552,6 +552,17 @@ describe("codex permission settlement receipts", () => {
       .toMatchObject({ rawOutput: { zerosQuestion: { outcome: "skipped", stopped: true } } });
   });
 
+  it.each([[true, { timedOut: true }], [undefined, {}]] as const)("keeps in the chat whether a question ran out (%s)", async (timedOut, said) => {
+    const { adapter, emit } = makeAdapter();
+    await adapter.newSession({ cwd: "/tmp/proj" });
+    raiseQuestion("question-late");
+    rt.bootOptions?.onUserInputSettled?.("question-late", timedOut);
+    const messages = emit.onSessionUpdate.mock.calls.reduce((current, [, event]) => applyUpdate(current, event), [] as AgentMessage[]);
+    const row = messages.find((message) => message.kind === "tool" && message.toolKind === "question");
+    expect(row?.kind === "tool" && row.rawOutput).toEqual({ zerosQuestion: { outcome: "skipped", ...said, asked: [expect.any(String)] } });
+    await adapter.dispose();
+  });
+
   it("releases stopped questions and approvals while Local still awaits every interrupt", async () => {
     const clocks = new LocalRuntimeClocks();
     const { adapter, emit } = makeAdapter(clocks);

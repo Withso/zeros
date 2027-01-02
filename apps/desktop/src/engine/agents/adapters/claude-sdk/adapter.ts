@@ -4025,6 +4025,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         const timer = setTimeout(() => {
           this.settleElicitation(state, questionId, {
             outcome: "dismissed",
+            timedOut: true,
           });
         }, PERMISSION_RESPONSE_TIMEOUT_MS);
         timer.unref?.();
@@ -4193,7 +4194,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       Date.now() + PERMISSION_RESPONSE_TIMEOUT_MS,
     );
     const timer = setTimeout(() => {
-      this.settleQuestion(state, questionId, { outcome: "dismissed" });
+      this.settleQuestion(state, questionId, { outcome: "dismissed", timedOut: true });
     }, PERMISSION_RESPONSE_TIMEOUT_MS);
     timer.unref?.();
     const pq: PendingQuestion = {

@@ -55,7 +55,8 @@ export function interactionRecord(value: SavedInteraction, response: Interaction
 
 export function interactionSettled(value: SavedInteraction, response: InteractionResponse, reason?: string): SessionNotification {
   if (value.kind === "question") {
-    const outcome = (response as QuestionResponse).outcome;
+    const given = (response as QuestionResponse).outcome;
+    const outcome = reason === INPUT_TIMEOUT && given.outcome === "dismissed" ? { ...given, timedOut: true as const } : given;
     return { sessionId: value.request.sessionId, update: { sessionUpdate: "tool_call_update", toolCallId: value.request.toolCallId ?? value.id,
       status: "completed", rawOutput: { zerosQuestion: { ...buildQuestionStamp(value.request, outcome), ...(reason ? { summary: reason } : {}) } } } };
   }

@@ -272,7 +272,7 @@ it("bounds a blocking input to 15 minutes and interrupts the turn with a durable
   expect(f.relay.bridge("AGENT_QUESTION_SETTLED")[0]?.frame).toMatchObject({ result: { reason: "expired" } });
   await until(async () => (await f.history()).inbox[0].state).toBe("cancelled");
   expect((await f.history()).rows.map((row: { payload: string }) => JSON.parse(row.payload))).toContainEqual(expect.objectContaining({
-    toolCallId: "ask-tool", rawOutput: { zerosQuestion: { outcome: "skipped", stopped: true, summary: "dismissed after 15 minutes without an answer" } },
+    toolCallId: "ask-tool", rawOutput: { zerosQuestion: { outcome: "skipped", stopped: true, timedOut: true, asked: [f.request.questions[0]!.prompt], summary: "dismissed after 15 minutes without an answer" } },
   }));
   expect(f.relay.frames.filter(frame => frame.t === "idle" && !frame.idle)).toHaveLength(busyReports);
 });
@@ -293,7 +293,7 @@ it("interrupts the turn before it lets go of its question when the person stops,
     expect.arrayContaining([expect.objectContaining({ questionId: "question", outcome: { outcome: "dismissed", stopped: true } })]));
   await f.answer();
   expect((await f.history()).rows.map((row: { payload: string }) => JSON.parse(row.payload))).toContainEqual(expect.objectContaining({
-    toolCallId: "ask-tool", rawOutput: { zerosQuestion: { outcome: "skipped", stopped: true, summary: "dismissed when the turn stopped" } },
+    toolCallId: "ask-tool", rawOutput: { zerosQuestion: { outcome: "skipped", stopped: true, asked: [f.request.questions[0]!.prompt], summary: "dismissed when the turn stopped" } },
   }));
   expect(f.driver.prompts).toHaveLength(1);
 });

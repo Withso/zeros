@@ -3017,8 +3017,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
             !session?.idleStop && this.handleApprovalSettled(session, permissionId),
           onUserInputRequest: (request) =>
             !session?.idleStop && this.handleUserInputRequest(session, request),
-          onUserInputSettled: (questionId) =>
-            !session?.idleStop && this.handleUserInputSettled(session, questionId),
+          onUserInputSettled: (questionId, timedOut) =>
+            !session?.idleStop && this.handleUserInputSettled(session, questionId, timedOut),
           onStderr: (line) => {
             this.ctx.emit.onAgentStderr(this.agentId, line);
           },
@@ -4501,8 +4501,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private handleUserInputSettled(
     session: CodexSession,
     questionId: string,
+    timedOut?: true,
   ): void {
-    this.settlePendingQuestion(session, questionId, { outcome: "dismissed" });
+    this.settlePendingQuestion(session, questionId, { outcome: "dismissed", ...(timedOut && { timedOut }) });
   }
 
   /** Post-settle bookkeeping shared by every settle path (answer, vendor-id

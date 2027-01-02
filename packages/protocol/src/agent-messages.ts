@@ -5,6 +5,7 @@
 
 import type { AgentHandoverOver } from "./agent-handover-result";
 import { moderationNotice } from "./codex-chat";
+import { MCP_OPTIONAL_OMIT_ID } from "./mcp-elicitation";
 import { parseProviderBinaryOverride } from "./provider-notice-policy";
 import type {
   AgentMessagePhase,
@@ -633,11 +634,33 @@ export interface QuestionRecordStamp {
   outcome: "answered" | "declined" | "skipped";
   /** The turn was stopped with the question open (skipped only). */
   stopped?: true;
+  /** Nobody answered before it ran out (skipped only). */
+  timedOut?: true;
   /** One-line flat summary of the answers (answered only). */
   summary?: string;
   /** Per-question answers so the expanded record can pair each question with
    *  what the user picked/typed (answered only). */
-  answers?: Array<{ prompt: string; value: string }>;
+  answers?: QuestionRecordAnswer[];
+  /** What was asked, one line for each question, when it wasn't answered: a form's fields by their own names. */
+  asked?: string[];
+  /** Set for an MCP server's form: who asked, and its message above the fields. */
+  form?: { server?: string; host?: string; message?: string };
+}
+
+/** `value` is all of it in one line, for clients that read nothing else. The rest says the same in its parts. */
+export interface QuestionRecordAnswer {
+  prompt: string;
+  value: string;
+  /** A form field's own name. `prompt` holds the form's whole text before it. */
+  label?: string;
+  /** The choices that were picked, by their labels. */
+  chosen?: string[];
+  /** What was typed. */
+  own?: string;
+  /** The question was left out. */
+  none?: true;
+  /** There is an answer, and it is a secret. It is nowhere in this record. */
+  hidden?: true;
 }
 
 /** Build the durable stamp for a settled question from its request + outcome.
@@ -646,26 +669,34 @@ export function buildQuestionStamp(
   request: import("./agent-events").QuestionRequest,
   outcome: import("./agent-events").QuestionOutcome,
 ): QuestionRecordStamp {
-  if (outcome.outcome === "declined") return { outcome: "declined" };
-  if (outcome.outcome !== "answered") return { outcome: "skipped", ...(outcome.stopped && { stopped: true }) };
+  const form = request.mcpForm && Object.keys(request.mcpForm).length > 0 ? { form: request.mcpForm } : {};
+  if (outcome.outcome !== "answered") {
+    const asked = { asked: request.questions.map((q) => q.mcpField?.label ?? q.prompt), ...form };
+    return outcome.outcome === "declined" ? { outcome: "declined", ...asked }
+      : { outcome: "skipped", ...(outcome.stopped && { stopped: true }), ...(outcome.timedOut && { timedOut: true }), ...asked };
+  }
   const byId = new Map(outcome.answers.map((a) => [a.questionId, a]));
   const answers = request.questions.map((q) => {
-    const a = byId.get(q.id);
+    const a = byId.get(q.id), selected = a?.selectedOptionIds ?? [], own = a?.freeText;
+    const field = q.mcpField ? { label: q.mcpField.label } : {};
+    const none = selected.every((id) => id === MCP_OPTIONAL_OMIT_ID) && own === undefined ? { none: true as const } : undefined;
     if (q.secret && a) {
-      return { prompt: q.prompt, value: "(secret answer hidden)" };
+      return { prompt: q.prompt, value: "(secret answer hidden)", ...field, ...(none ?? { hidden: true as const }) };
     }
-    const labels = (a?.selectedOptionIds ?? []).map(
+    const labels = selected.map(
       (id) => q.options.find((o) => o.id === id)?.label ?? id,
     );
-    if (a?.freeText !== undefined) {
-      labels.push(a.freeText.length > 0 ? a.freeText : "(empty string)");
-    }
-    return { prompt: q.prompt, value: labels.join(", ") || "(no answer)" };
+    const value = own === undefined ? labels : [...labels, own.length > 0 ? own : "(empty string)"];
+    return {
+      prompt: q.prompt, value: value.join(", ") || "(no answer)", ...field,
+      ...(none ?? { ...(labels.length > 0 && { chosen: labels }), ...(own !== undefined && { own }) }),
+    };
   });
   return {
     outcome: "answered",
     summary: answers.map((a) => a.value).join(" · "),
     answers,
+    ...form,
   };
 }
 

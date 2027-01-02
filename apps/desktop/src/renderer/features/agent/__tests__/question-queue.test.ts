@@ -5,6 +5,7 @@
 //   - applyBridgeAgentExit evicts a parked question EVEN for a streaming
 //     (activelyDriven) session — a dead session's card must not linger.
 
+import { buildMcpElicitationQuestion, MCP_OPTIONAL_OMIT_ID } from "@zeros/protocol/mcp-elicitation";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import {
@@ -242,7 +243,7 @@ describe("buildQuestionStamp", () => {
     });
     expect(stamp.outcome).toBe("answered");
     expect(stamp.answers).toEqual([
-      { prompt: "Pick one", value: "Redux, or jotai" },
+      { prompt: "Pick one", value: "Redux, or jotai", chosen: ["Redux"], own: "or jotai" },
     ]);
     expect(stamp.summary).toBe("Redux, or jotai");
   });
@@ -250,6 +251,7 @@ describe("buildQuestionStamp", () => {
   it("maps a dismissal to a skipped stamp", () => {
     expect(buildQuestionStamp(request, { outcome: "dismissed" })).toEqual({
       outcome: "skipped",
+      asked: ["Pick one"],
     });
   });
 
@@ -257,13 +259,50 @@ describe("buildQuestionStamp", () => {
     expect(buildQuestionStamp(request, { outcome: "dismissed", stopped: true })).toEqual({
       outcome: "skipped",
       stopped: true,
+      asked: ["Pick one"],
+    });
+    expect(buildQuestionStamp(request, { outcome: "dismissed", timedOut: true })).toEqual({
+      outcome: "skipped",
+      timedOut: true,
+      asked: ["Pick one"],
     });
   });
 
   it("retains an explicit decline as a distinct transcript outcome", () => {
     expect(buildQuestionStamp(request, { outcome: "declined" })).toEqual({
       outcome: "declined",
+      asked: ["Pick one"],
     });
+  });
+
+  it("keeps what was left out apart from an answer, and every choice that holds a comma whole", () => {
+    const several = { ...request, questions: [
+      { ...request.questions[0]!, id: "many", options: [{ id: "a", label: "Yes, always" }, { id: "b", label: "No" }] },
+      { ...request.questions[0]!, id: "open" },
+      { ...request.questions[0]!, id: "empty" },
+    ] };
+    expect(buildQuestionStamp(several, { outcome: "answered", answers: [
+      { questionId: "many", selectedOptionIds: ["a", "b"] }, { questionId: "empty", selectedOptionIds: [], freeText: "" },
+    ] })).toEqual({ outcome: "answered", summary: "Yes, always, No · (no answer) · (empty string)", answers: [
+      { prompt: "Pick one", value: "Yes, always, No", chosen: ["Yes, always", "No"] },
+      { prompt: "Pick one", value: "(no answer)", none: true },
+      { prompt: "Pick one", value: "(empty string)", own: "" },
+    ] });
+  });
+
+  it("names a form, who asked with it and its fields, whether it was filled in or not", () => {
+    const form = buildMcpElicitationQuestion({ sessionId: "s", questionId: "q", nativeRequestId: "n", serverUrl: "https://mcp.figma.com/mcp", request: {
+      serverName: "Figma", message: "Figma needs a file to open", requestedSchema: { type: "object", properties: {
+        file: { type: "string", title: "File" }, notify: { type: "boolean", title: "Notify" } }, required: ["file"] } } });
+    const asker = { server: "Figma", host: "figma.com", message: "Figma needs a file to open" };
+    expect(buildQuestionStamp(form, { outcome: "answered", answers: [
+      { questionId: form.questions[0]!.id, selectedOptionIds: [], freeText: "Roadmap" },
+      { questionId: form.questions[1]!.id, selectedOptionIds: [MCP_OPTIONAL_OMIT_ID] },
+    ] })).toEqual({ outcome: "answered", summary: "Roadmap · Skip (optional)", form: asker, answers: [
+      { prompt: form.questions[0]!.prompt, value: "Roadmap", label: "File", own: "Roadmap" },
+      { prompt: form.questions[1]!.prompt, value: "Skip (optional)", label: "Notify", none: true },
+    ] });
+    expect(buildQuestionStamp(form, { outcome: "declined" })).toEqual({ outcome: "declined", asked: ["File", "Notify"], form: asker });
   });
 
   it("never persists a secret answer in the transcript stamp", () => {
@@ -292,7 +331,7 @@ describe("buildQuestionStamp", () => {
 
     expect(JSON.stringify(stamp)).not.toContain("super-secret-value");
     expect(stamp.answers).toEqual([
-      { prompt: "API token", value: "(secret answer hidden)" },
+      { prompt: "API token", value: "(secret answer hidden)", hidden: true },
     ]);
   });
 });

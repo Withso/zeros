@@ -132,12 +132,14 @@ describe("Full access native questions", () => {
   });
 
   it("uses Local's existing 30-minute question timeout", async () => {
-    const t = await setup();
+    const t = await setup(), settled = vi.fn();
     try {
+      t.ctx.emit.onQuestionSettled = settled;
       vi.useFakeTimers();
       const pending = hook(t)(event(), "native-ask", { signal: new AbortController().signal });
       await vi.advanceTimersByTimeAsync(PERMISSION_RESPONSE_TIMEOUT_MS);
       await expect(pending).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+      expect(settled).toHaveBeenCalledExactlyOnceWith("claude", t.questions[0].id, t.session.sessionId, { outcome: "dismissed", timedOut: true });
     } finally { vi.useRealTimers(); await t.adapter.dispose(); await t.turn; }
   });
 
@@ -7280,7 +7282,7 @@ describe("ClaudeSdkAdapter AskUserQuestion", () => {
     expect(result.message).not.toMatch(/proceed|judgment/);
     expect(settles.map(({ outcome }) => outcome)).toEqual([{ outcome: "dismissed", stopped: true }]);
     expect(emitted.map(({ update }) => (update as { rawOutput?: { zerosQuestion?: object } }).rawOutput?.zerosQuestion).filter(Boolean))
-      .toEqual([{ outcome: "skipped", stopped: true }]);
+      .toEqual([{ outcome: "skipped", stopped: true, asked: QUESTION_INPUT.questions.map(({ question }) => question) }]);
     await expect(turn).resolves.toMatchObject({ stopReason: "cancelled" });
     await adapter.dispose();
   });

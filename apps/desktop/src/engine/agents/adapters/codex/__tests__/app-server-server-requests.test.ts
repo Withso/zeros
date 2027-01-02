@@ -707,10 +707,12 @@ describe("codex app-server initiated requests", () => {
     harness.proc = fake.proc;
     const requests: CodexUserInputRequest[] = [];
     const now = Date.now();
+    const settled = vi.fn(), timers = vi.spyOn(globalThis, "setTimeout");
     const runtime = await bootCodexAppServerRuntime({
       cwd: "/tmp/project",
       clientInfo: { name: "Zeros-test", version: "0.0.0" },
       onUserInputRequest: (request) => requests.push(request),
+      onUserInputSettled: settled,
     });
 
     fake.send({
@@ -729,6 +731,9 @@ describe("codex app-server initiated requests", () => {
     await vi.waitFor(() => expect(requests).toHaveLength(1));
     expect(requests[0].expiresAt).toBeGreaterThanOrEqual(now + 59_000);
     expect(requests[0].expiresAt).toBeLessThanOrEqual(Date.now() + 60_000);
+    // Only its own clock says that nobody answered in time.
+    (timers.mock.calls.find(([, ms]) => ms === 60_000)![0] as () => void)();
+    expect(settled).toHaveBeenCalledExactlyOnceWith(requests[0].questionId, true);
 
     await runtime.dispose();
   });
