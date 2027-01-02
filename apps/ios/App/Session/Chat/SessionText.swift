@@ -109,9 +109,10 @@ private struct SessionTextRuns {
     }
 
     /// Spaces that don't break. One of Geist Mono is 0.6 of its size wide, and several small ones don't make the line higher.
+    /// The narrow one: before a name longer than its line the usual one stays alone on a line of its own, without the name.
     private static func room(_ width: CGFloat, unit: CGFloat) -> AttributedString {
         let count = max(1, Int(width / 5))
-        var room = AttributedString(String(repeating: "\u{A0}", count: count))
+        var room = AttributedString(String(repeating: "\u{202F}", count: count))
         room.font = Font.custom("GeistMono-Regular", fixedSize: width * unit / CGFloat(count) / 0.6)
         return room
     }
