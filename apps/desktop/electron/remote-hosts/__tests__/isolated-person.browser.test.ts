@@ -44,6 +44,8 @@ interface Computer { ok: boolean; step: string; reason?: string; spaces: string;
 /** What an administrator clicks to say who may do what on a computer. */
 function people(page: Page) {
   const access = () => page.getByRole("button", { name: /^Access for / }).filter({ visible: true });
+  /** The question itself, and not the computer's drawer behind it. */
+  const question = page.locator('[role="dialog"]:not([data-side-drawer])');
   return {
     async open(machine: string) {
       const { openMachines, leave } = machineClicks(page);
@@ -54,12 +56,11 @@ function people(page: Page) {
     },
     async add(email: string) {
       await page.getByRole("button", { name: "Add person" }).click();
-      const dialog = page.getByRole("dialog");
-      await dialog.getByRole("combobox", { name: "Person" }).click();
+      await question.getByRole("combobox", { name: "Person" }).click();
       await page.getByRole("option").filter({ hasText: email }).click();
-      await dialog.getByText("Walk", { exact: true }).click();
-      await dialog.getByRole("button", { name: "Add", exact: true }).click();
-      await dialog.waitFor({ state: "hidden" });
+      await question.getByText("Walk", { exact: true }).click();
+      await question.getByRole("button", { name: "Add", exact: true }).click();
+      await question.waitFor({ state: "hidden" });
       await access().first().waitFor();
     },
     async set(level: string) {
@@ -70,8 +71,8 @@ function people(page: Page) {
     async remove() {
       await access().first().click();
       await page.getByRole("menuitem", { name: "Remove", exact: true }).click();
-      await page.getByRole("dialog").getByRole("button", { name: "Remove", exact: true }).click();
-      await page.getByRole("dialog").waitFor({ state: "hidden" });
+      await question.getByRole("button", { name: "Remove", exact: true }).click();
+      await question.waitFor({ state: "hidden" });
     },
   };
 }
