@@ -1,4 +1,4 @@
-import { appendFileSync } from "node:fs";
+import { recordRetry } from "../ci/test-retries.mjs";
 
 import {
   scenarioRegistry,
@@ -104,7 +104,7 @@ export async function runSmokeScenarios({
         crash = error;
       }
       const passed = !crash && !failedCheck && pageError === undefined;
-      if (passed && tries > 0) reportRetried(id, firstFailure);
+      if (tries > 0 && (passed || tries >= limit)) recordRetry(`UI smoke scenario ${id}`, passed, firstFailure);
       if (tries >= limit) { if (crash) throw crash; return; }
       if (passed) return;
       const first = crash ? String(crash?.message ?? crash).split("\n")[0]
@@ -112,12 +112,6 @@ export async function runSmokeScenarios({
       console.log(`ui-smoke-composer: retrying ${id} in a fresh page after: ${first}`);
       firstFailure ??= first;
     }
-  };
-  const reportRetried = (id, first) => {
-    console.log(`::warning::UI smoke scenario ${id} passed on retry; first failure: ${first}`);
-    if (process.env.GITHUB_STEP_SUMMARY)
-      appendFileSync(process.env.GITHUB_STEP_SUMMARY,
-        `- UI smoke scenario \`${id}\` passed only on retry; first failure: ${first.slice(0, 300)}\n`);
   };
 
   try {

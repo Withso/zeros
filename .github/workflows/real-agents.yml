@@ -55,8 +55,13 @@ jobs:
         # Not in the folder for temporary files: with an older Bubblewrap Codex runs no command from a home in there.
         run: |
           mkdir "$HOME/homes"
-          ZEROS_TEST_HOMES="$HOME/homes" bash scripts/ci/with-userns.sh pnpm exec vitest run --reporter=verbose apps/desktop/src/engine/agents/__tests__/rename-folder.test.ts \
+          ZEROS_TEST_HOMES="$HOME/homes" bash scripts/ci/with-userns.sh pnpm exec vitest run --reporter=verbose --reporter=./scripts/ci/vitest-retries.mjs apps/desktop/src/engine/agents/__tests__/rename-folder.test.ts \
             apps/desktop/src/engine/host/__tests__/{agent-install,agent-install-real,agent-steps-real,agent-waits-real,host-modes-real}.test.ts
+      - name: Upload test retries
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/upload-test-retries
+        with:
+          suffix: ${{ github.job }}-${{ strategy.job-index }}
 
   host:
     name: ${{ matrix.script }} on ${{ matrix.runner }}

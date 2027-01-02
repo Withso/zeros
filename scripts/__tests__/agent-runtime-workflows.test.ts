@@ -22,7 +22,7 @@ describe("runtime automation workflow boundaries", () => {
     expect(selection).toContain("git diff --quiet");
     for (const path of ["engine/host/", "engine/db/", "engine/transport/", "electron/remote-hosts/", "apps/relay/", "scripts/smoke-host-bun.mjs"])
       expect(selection).toContain(path);
-    expect(recovery.steps.at(-1).run).toBe("node scripts/smoke-host-bun.mjs");
+    expect(recovery.steps.at(-2).run).toBe("node scripts/smoke-host-bun.mjs");
   });
 
   it("installs and executes candidates only in a separate read-only job", () => {

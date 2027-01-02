@@ -36,6 +36,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Read and close paused terminals
         run: >-
-          pnpm exec vitest run --reporter=verbose
+          pnpm exec vitest run --reporter=verbose --reporter=./scripts/ci/vitest-retries.mjs
           apps/desktop/src/engine/host/__tests__/terminal.test.ts
           apps/desktop/src/engine/host/__tests__/windows-terminal.test.ts
+      - name: Upload test retries
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/upload-test-retries
+        with:
+          suffix: ${{ github.job }}

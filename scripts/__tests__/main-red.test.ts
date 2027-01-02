@@ -86,7 +86,6 @@ describe("main red alert", () => {
         return { number: 55 };
       }
       if (route.startsWith("/issues?state=open")) return issues.filter((issue) => issue.state !== "closed");
-      if (route.startsWith("/issues?state=all&creator=github-actions%5Bbot%5D&since=2026-12-18T")) return issues;
       if (route.startsWith("/actions/runs/7/jobs")) return { jobs };
       const log = /^\/actions\/jobs\/(\d+)\/logs$/.exec(route);
       if (log) return logs[Number(log[1])];
@@ -95,7 +94,7 @@ describe("main red alert", () => {
       throw new Error(`unexpected ${route}`);
     };
     const update = (patch: Record<string, unknown> = {}) =>
-      updateMainRed({ api, run: run({ run_attempt: 1, ...patch }), log: () => {}, now: () => Date.parse("2026-12-25T12:00:00Z") });
+      updateMainRed({ api, run: run({ run_attempt: 1, ...patch }), log: () => {} });
     return { update, writes, repeats: () => writes.filter(([, route]) => route === "/actions/runs/7/rerun-failed-jobs").length };
   }
 
@@ -145,19 +144,14 @@ describe("main red alert", () => {
     expect(writes).toEqual([["PATCH", "/issues/42", { body: `${issue.body}\n- \`a.test.ts > says no\` at [${RED_SHA.slice(0, 12)}](${URL})` }]]);
   });
 
-  it("opens an issue of its own for a test that failed twice within a week", async () => {
-    const before = (created_at: string) => ({ number: 41, state: "closed", created_at, title: `main is red at ${OLD_SHA.slice(0, 12)}`,
-      body: `Failed tests:\n- \`a.test.ts > says no\` at [${OLD_SHA.slice(0, 12)}](${URL})` });
-    const title = "Test failed on main again: a.test.ts > says no";
-    const jobs = [VITEST, TEST, GATE];
-    const again = world({ jobs, issues: [before("2026-12-20T00:00:00Z")] });
-    expect(await again.update()).toBe("opened");
-    expect(again.writes[0]).toEqual(["POST", "/issues", { title, body: expect.stringContaining(OLD_SHA.slice(0, 12)) }]);
-    for (const issues of [[before("2026-12-01T00:00:00Z")], [before("2026-12-20T00:00:00Z"), { number: 43, state: "open", created_at: "2026-12-21T00:00:00Z", title, body: "" }]]) {
-      const quiet = world({ jobs, issues });
-      await quiet.update();
-      expect(quiet.writes.some(([, , body]) => body?.title === title)).toBe(false);
-    }
+  it("only updates the main alert for a repeated test failure", async () => {
+    const previous = { number: 41, state: "closed", created_at: "2026-12-20T00:00:00Z",
+      title: `main is red at ${OLD_SHA.slice(0, 12)}`,
+      body: `Failed tests:\n- \`a.test.ts > says no\` at [${OLD_SHA.slice(0, 12)}](${URL})` };
+    const { update, writes } = world({ jobs: [VITEST, TEST, GATE], issues: [previous] });
+    expect(await update()).toBe("opened");
+    expect(writes.filter(([, route]) => route === "/issues").map(([, , body]) => body.title))
+      .toEqual([`main is red at ${RED_SHA.slice(0, 12)}`]);
   });
 
   it("reads a browser check's own name, and nothing from an empty log", () => {

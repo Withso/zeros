@@ -617,6 +617,8 @@ describe("UI smoke single retry in CI", () => {
     const lines: string[] = [];
     const log = vi.spyOn(console, "log").mockImplementation((line) => { lines.push(String(line)); });
     vi.stubEnv("GITHUB_STEP_SUMMARY", file);
+    vi.stubEnv("GITHUB_ACTIONS", "true");
+    vi.stubEnv("RUNNER_TEMP", path.dirname(file));
     try { await body(file, lines); } finally { log.mockRestore(); vi.unstubAllEnvs(); }
   };
 
@@ -667,6 +669,8 @@ describe("UI smoke single retry in CI", () => {
       expect(lines.some((line) => line.startsWith(`::warning::UI smoke scenario ${id} passed on retry`)))
         .toBe(passedOnRetry);
       expect(readFileSync(file, "utf8").includes(id)).toBe(passedOnRetry);
+      expect(JSON.parse(readFileSync(path.join(path.dirname(file), "test-retries.jsonl"), "utf8")))
+        .toEqual({ name: "UI smoke scenario " + id, outcome: passedOnRetry ? "passed" : "failed" });
     });
   });
 

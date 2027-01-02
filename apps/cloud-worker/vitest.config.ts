@@ -1,3 +1,4 @@
+import { retryOptions } from "../../scripts/ci/vitest-options.js";
 import { defineConfig } from "vitest/config";
 import { fileURLToPath } from "node:url";
 import { designEngineVitePlugin } from "./scripts/design-engine.mjs";
@@ -12,6 +13,7 @@ export default defineConfig({
     },
   },
   test: {
+    ...retryOptions,
     environment: "node",
     include: ["src/**/*.test.ts"],
     setupFiles: ["src/__tests__/own-processes.ts"],

@@ -59,3 +59,8 @@ jobs:
           apps/desktop/src/engine/host/__tests__/windows-installation.test.ts
           scripts/__tests__/exchange-files.test.ts
           scripts/__tests__/windows-start-file.test.ts
+      - name: Upload test retries
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/upload-test-retries
+        with:
+          suffix: ${{ github.job }}
