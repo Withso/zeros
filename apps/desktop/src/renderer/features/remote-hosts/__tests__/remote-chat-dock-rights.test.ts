@@ -15,6 +15,7 @@ vi.mock("../handout-approval", () => ({ useHandoutAsks: () => false }));
 vi.mock("../../../platform/team-sharing-state", async original => ({ ...await original<object>(), useMyUserId: () => "acct_me" }));
 vi.mock("../../../shared/ui/primitives/tooltip", async original => ({ ...await original<object>(),
   Tooltip: ({ label, children }: { label?: string; children: ReactElement }) => label ? cloneElement(children, { "data-reason": label } as object) : children }));
+import { noSpaceOn } from "../../../platform/bridge/remote-unavailable";
 import { RemoteChatDrafts } from "../../../platform/bridge/remote-chat-drafts";
 import { newRemoteChat } from "../../../state/remote-new-chats";
 import { RemoteChatDock } from "../remote-chat-dock";
@@ -171,4 +172,41 @@ it.each<[string, object, string | null, boolean]>([
   view = { ...view, waitsForOthers: true };
   await draw();
   expect(open()).toBeUndefined();
+});
+
+const OUT = { signIn: "signed-out", unavailable: ["signed-out"] }, GENERIC = "That didn’t work. Try again.";
+it.each<[string, { agent?: string; row?: object; problem?: string; organizationId?: string; choice?: object }, string, "Open Settings" | "Retry"]>([
+  ["Claude isn't signed in", { row: OUT, problem: "agent-unavailable" }, "Sign Claude in on studio first.", "Open Settings"],
+  ["Codex isn't", { agent: "codex", row: OUT, problem: "agent-unavailable" }, "Sign Codex in on studio first.", "Open Settings"],
+  ["OpenCode isn't", { agent: "opencode", row: OUT, problem: "agent-unavailable" }, "Sign OpenCode in on studio first.", "Open Settings"],
+  ["nobody knows its model yet", { row: OUT, problem: "agent-unavailable", choice: undefined }, "Sign Claude in on studio first.", "Open Settings"],
+  // The app was started again since, and only the message was kept.
+  ["nobody knows why any more", { row: OUT }, "Sign Claude in on studio first.", "Open Settings"],
+  ["it isn't theirs to sign in", { row: OUT, problem: "agent-unavailable", organizationId: "org" }, "Sign Claude in on studio first.", "Retry"],
+  ["it was signed in meanwhile", { problem: "agent-unavailable" }, GENERIC, "Retry"],
+  ["something else was in its way", { row: OUT, problem: "no-space" }, noSpaceOn("studio"), "Retry"],
+])("says what a message that came back needs: %s", async (_, { agent: provider = "claude", row = {}, problem, organizationId = null, ...change }, words, offers) => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  h.machines = [{ hostId: HOST, name: "studio", organizationId, connected: true }];
+  h.settings.mockClear();
+  const target = { hostId: HOST, workspaceId: WORKSPACE }, chatId = remoteScopedId(target, CHAT), refresh = vi.fn(async () => {}), act_ = vi.fn(async () => {});
+  const view = { messages: [], failed: [{ operationId: "op-1", text: "Then add the currency column." }], ...(problem && { problem }), paused: null, pausedHere: false, turnId: null, choice: { modeId: null, modelId: null }, ...change };
+  const list = { agents: [{ provider, allowed: true, runtime: { source: "installed", version: "1.0.0", supported: true }, signIn: "signed-in", unavailable: [], ...row }], checkedAt: 1 };
+  h.bridge = {
+    takesFiles: () => false, readTakesFiles: async () => false, host: () => ({ name: "studio", organizationId, grant: { repositories: { web: ["read", "run-agent"] } } }), connected: () => true,
+    rows: { subscribe: () => () => {}, view: () => [{ ...target, repository: { repositoryId: "web", name: "web" } }] },
+    queues: { drafts: new RemoteChatDrafts(async () => ({ text: null })), subscribe: () => () => {}, view: () => view, choice: () => undefined, act: act_ }, agentLists: { subscribe: () => () => {}, view: () => list, answered: () => true, refresh },
+  };
+  const parent = document.body.appendChild(document.createElement("div")), root = createRoot(parent);
+  onTestFinished(() => { act(() => root.unmount()); parent.remove(); h.machines = []; });
+  await act(async () => root.render(createElement(RemoteChatDock, { surfaceActive: true, chat: { id: chatId, folder: remoteWorkspaceKey(target), agentId: provider, title: "Menu" } as never })));
+  const card = parent.querySelector("[data-turn-failure-card]")!, buttons = [...card.querySelectorAll("button")].map(button => button.getAttribute("aria-label") ?? button.textContent);
+  expect(card.querySelector("[role=status]")?.textContent).toBe(words);
+  expect(card.textContent).toContain("Then add the currency column.");
+  expect(buttons.slice(1)).toEqual(["Copy", "Edit", "Remove", offers]);
+  await act(async () => ([...card.querySelectorAll("button")].at(-1)!).click());
+  expect([h.settings.mock.calls, act_.mock.calls.length > 0]).toEqual(offers === "Retry" ? [[], true] : [[[HOST, provider]], false]);
+  // Its list can be from before somebody signed it in or out.
+  expect(refresh.mock.calls.length > 0).toBe(problem !== "no-space");
 });

@@ -1,8 +1,7 @@
 package build.zeros.home
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -48,6 +47,7 @@ import build.zeros.core.home.HomeRow
 import build.zeros.core.home.HomeView
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosType
+import build.zeros.design.zerosMenuButton
 import java.time.ZonedDateTime
 import build.zeros.design.R as DesignR
 
@@ -181,8 +181,10 @@ private fun GroupHeading(
     Row(
         modifier
             .fillMaxWidth()
-            .clickable(
+            .combinedClickable(
                 onClickLabel = stringResource(if (isFolded) R.string.home_unfold else R.string.home_fold),
+                onLongClickLabel = action?.title,
+                onLongClick = action?.open,
                 role = Role.Button,
                 onClick = onFold,
             ).clearAndSetSemantics {
@@ -210,7 +212,10 @@ private fun GroupHeading(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = name,
-                modifier = Modifier.weight(1f, fill = false).projectButton(action, onFold),
+                modifier =
+                    Modifier
+                        .weight(1f, fill = false)
+                        .then(if (action == null) Modifier else Modifier.zerosMenuButton(action.anchor)),
                 color = ZerosColors.fg2,
                 overflow = TextOverflow.Ellipsis,
                 maxLines = 1,
