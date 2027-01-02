@@ -640,4 +640,26 @@ extension RemoteHistoryTests {
         #expect(fields(latest, 0)["text"] == "updated")
         #expect(await pages.calls.count == 4)
     }
+
+    @Test(arguments: [false, true])
+    func aFailedCatchUpDoesNotHideWhatIsMissing(explicitly: Bool) async throws {
+        let full = window(["a", "b", "c"])
+        let pages = Pages([window(["a"]), "refused", full])
+        let history = RemoteHistory(try source(.linux, pages))
+        let before = try await history.newest()
+        let marker: CloudJSONValue = ["kind": "deferred", "workspaceId": .string(F.workspace),
+                                      "chatId": .string(F.chat), "turnId": .string(F.turn)]
+        await #expect(throws: RemoteError.directoryExpired) { try await history.receive(marker, from: F.scope(), sequence: 1, at: 101) }
+        let kept = try await history.snapshot()
+        #expect(kept == before)
+        if explicitly { _ = try await history.newest() }
+        else { try await history.receive(F.text("c"), from: F.scope(), sequence: 2, at: 102) }
+        let latest = try await history.snapshot()
+        #expect(fields(latest, 0)["text"] == "abc")
+        #expect(await pages.calls.count == 3)
+        try await history.receive(F.text("d"), from: F.scope(), sequence: 3, at: 103)
+        let live = try await history.snapshot()
+        #expect(fields(live, 0)["text"] == "abcd")
+        #expect(await pages.calls.count == 3)
+    }
 }

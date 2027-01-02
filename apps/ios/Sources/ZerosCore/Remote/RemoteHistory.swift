@@ -14,6 +14,8 @@ actor RemoteHistory {
     private var newestLimit = 200
     private var refreshing = false
     private var waiting: [(RemoteFields, Int)]?
+    /// The window lacks something the computer sent, so nothing can follow it before a read.
+    private var behind = false
     /// The latest place the computer told of that no read has reached.
     private var told: String?
     /// One reader at a time follows what is told. A new page replaces it.
@@ -40,7 +42,7 @@ actor RemoteHistory {
             try await refreshStored(limit: limit)
             try await changed()
         } else {
-            if waiting != nil { try await catchUp(deferred: false, limit: limit) }
+            if waiting != nil || behind { try await catchUp(deferred: false, limit: limit) }
             else { try await refreshWindow(limit) }
         }
         return try snapshot()
@@ -131,7 +133,7 @@ actor RemoteHistory {
                 lastSequence = sequence
                 return
             }
-            let appended = try window.append(event, at: time)
+            let appended = try !behind && window.append(event, at: time)
             lastSequence = sequence
             if appended { revision += 1 }
             else { try await catchUp(deferred: event["kind"] == "deferred") }
@@ -193,18 +195,23 @@ actor RemoteHistory {
 
     private func catchUp(deferred: Bool, limit: Int = 200) async throws {
         let prior = window.lastSequence
+        behind = true
         for attempt in 0..<3 {
             let owner = epoch + 1
             waiting = []
             defer { if epoch == owner { waiting = nil } }
             try await refreshWindow(limit)
-            guard let events = waiting, !events.isEmpty else { return }
+            guard let events = waiting, !events.isEmpty else {
+                behind = false
+                return
+            }
             // A deferred batch occupies at least one slot. If more arrived, only
             // another authoritative read can tell which identical chunks overlap.
             if attempt == 0, deferred, window.lastSequence == prior + 1 {
                 var next = window
                 if try events.allSatisfy({ try next.append($0.0, at: $0.1) }) {
                     window = next
+                    behind = false
                     revision += 1
                     return
                 }
