@@ -46,6 +46,7 @@ const originalOrder = [
   "simulator-tab",
   "chat-redraws",
   "chat-asks",
+  "chat-switch",
   "live-answer",
   "resting-words",
   "context-gauge",

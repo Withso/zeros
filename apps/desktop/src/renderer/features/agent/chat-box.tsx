@@ -11,7 +11,8 @@ import type { ComposerEditorApi } from "./composer-editor";
 import type { composerSubmitState } from "./composer-submit-action";
 import type { ComposerTools } from "./composer-tools";
 import type { ContextGaugeProps } from "./context-gauge";
-import { QueuedMessagesCard, type QueuedMessagesCardProps } from "./queued-messages-card";
+import { QueuedMessagesCard } from "./queued-messages";
+import type { QueuedMessagesCardProps } from "./queued-messages-card";
 
 type ComposerSubmit = ReturnType<typeof composerSubmitState>;
 

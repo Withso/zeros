@@ -119,6 +119,7 @@ export const scenarioRegistry = [
   fresh("simulator-tab", "simulator-tab", "runSimulatorTabSmoke", 900, 760),
   fresh("chat-redraws", "chat-redraws", "runChatRedrawsSmoke", 2000, 1000),
   fresh("chat-asks", "chat-asks", "runChatAsksSmoke", 1100, 800),
+  fresh("chat-switch", "chat-switch", "runChatSwitchSmoke", 2000, 900),
   fresh("live-answer", "live-answer", "runLiveAnswerSmoke", 2000, 900),
   fresh("resting-words", "resting-words", "runRestingWordsSmoke", 1280, 800),
   fresh("context-gauge", "context-gauge", "runContextGaugeSmoke"),

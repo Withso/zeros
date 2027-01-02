@@ -99,8 +99,7 @@ import {
   type ComposerSegment,
   type ComposerSerialized,
 } from "./composer-editor";
-import { ChatBox } from "./chat-box";
-import { ChatTurns } from "./chat-turns";
+import { ChatAsks, ChatBeside, ChatBox, ChatHeader, ChatTurns } from "./chat-places";
 import { useKeptQueuedEdit } from "./queued-edits";
 import { useQueuedEdit, useQueueRows, type QueueActions } from "./use-queued-edit";
 import { openBackgroundCommand } from "../../shell/workbench/open-background-command";
@@ -110,7 +109,6 @@ import { chatAttachmentName, deliverReply, formatReply, replyMessage, replySendB
 import { stageChatText } from "./chat-selection-popup";
 import { agentActivity, chatAgentActivity } from "./agent-activity";
 import { backgroundBlocksPrompt } from "./background-task-state";
-import { ChatAsks } from "./chat-asks";
 import { useComposerKeyboard, useStopTurnKeys } from "./use-composer-keyboard";
 import { askPillAgentName } from "./ask-pill-label";
 import {
@@ -124,7 +122,6 @@ import {
   nextNativeConfirmation,
   respondToNativeConfirmation,
 } from "../agent-control/native-confirmation";
-import { ChatBeside } from "./chat-beside";
 import { readPlan, isPlanReviewRequest } from "./renderers/plan-body";
 import { workOver } from "./renderers/handover-presentation";
 import { readParkedCloudPlan } from "./cloud-plan-review";
@@ -307,7 +304,6 @@ import {
   type TranscriptTurnTail,
 } from "./transcript-turn";
 import { shareMap, shareMessageBuckets, shareSet } from "./transcript-stability";
-import { ChatHeader } from "./chat-header";
 import { AgentSessionOptions } from "./agent-session-options";
 import { isSessionPlanMode, sessionComposerOptions } from "./session-config-options";
 import { useLatestCallback } from "@/renderer/shared/lib/use-latest-callback";
