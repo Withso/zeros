@@ -8,6 +8,7 @@ import { useComposerEditor, type ComposerEditorApi, type ComposerInitialContent 
 import { messageToEditorContent } from "../composer-editor/reconstruct";
 import { toMessageSegments } from "../composer-editor/serialize";
 import type { SuggestionStore } from "../composer-editor/suggestion";
+import { useChatNotes, useShowsNotes } from "../next/around/chat-notes";
 import { clearMentionFilesCache } from "../mention-files-cache";
 import { listWorkspaceMentionPaths } from "../../../platform/git";
 import { attachIssue } from "../../../shell/dispatcher/create-issue";
@@ -31,8 +32,9 @@ const seed = (text: string): ComposerInitialContent => ({
   json: { type: "doc", content: [{ type: "paragraph", content: text ? [{ type: "text", text }] : [] }] },
   attachments: [],
 });
-function Composer({ cwd }: { cwd: string }) {
+function Composer({ cwd, chatId }: { cwd: string; chatId?: string }) {
   api = useComposerEditor({
+    chatId,
     agentId: null, agentName: null, agentSupportsImage: true, modelId: null, cwd,
     originUrl: null, availableCommands: [], placeholder: "Message", onSubmit: submit, onUserInsert: userInsert,
     discoverSkills: false, stageIntoContextGraph: false,
@@ -354,5 +356,25 @@ describe.each(["/personal/a", "cloud://11111111-1111-4111-8111-111111111111/2222
     expect(api.serialize()?.displayText).toBe("typed pasted");
     act(() => { ed.commands.undo(); });
     expect(api.serialize()?.displayText).toBe("typed");
+  });
+});
+
+describe("a file no agent takes", () => {
+  const zip = () => new File(["x"], "app.zip", { type: "application/zip" }), note = () => new File(["my file"], "notes.md", { type: "text/markdown" });
+  const chips = () => JSON.stringify(api.editor!.getJSON());
+  it("stays in the box with its reason in today's chat", async () => {
+    await render("/personal/a");
+    await act(async () => { await api.insertFiles([zip()]); });
+    expect(chips()).toContain("app.zip");
+  });
+  it("is said above the box of the new chat, and only the others come into it", async () => {
+    function Shown() { useShowsNotes("c1", true, true); said = useChatNotes("c1", "above"); return createElement(Composer, { cwd: "/personal/a", chatId: "c1" }); }
+    let said: readonly { title: string; more?: string }[] = [];
+    await act(async () => root.render(createElement(Shown)));
+    await act(async () => { await api.insertFiles([zip(), note()]); });
+    expect(said).toMatchObject([{ title: "app.zip not attached", more: "Archives and programs aren’t supported" }]);
+    expect([chips().includes("app.zip"), chips().includes("notes.md"), chips().includes("draft")]).toEqual([false, true, true]);
+    await act(async () => { await api.insertFiles([zip()]); });
+    expect([chips().includes("app.zip"), chips().includes("notes.md")]).toEqual([false, true]);
   });
 });

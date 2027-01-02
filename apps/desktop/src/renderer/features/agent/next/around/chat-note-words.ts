@@ -88,17 +88,23 @@ export const tooLong = (chip: Attached, remove?: () => void): ChatNote => ({
 });
 /** They hold the message back, so it is still in the box. */
 export function heldBack(files: readonly Attached[], remove?: () => void): ChatNote {
-  const [first] = files, size = sizeIn(first?.reason);
+  const [first] = files, several = files.length > 1, size = sizeOf(files), name = shortName(first?.name ?? "");
+  const more = several ? `${files.length} files ${files.every(({ reason }) => sizeIn(reason)) ? "are too large" : "can’t be attached"}` : size ? `${name} ${size.replace("Larger", "larger")}` : `${name} can’t be attached`;
   return {
-    id: "send", red: true, title: "Not sent", more: files.length > 1 ? `${files.length} files are too large` : `${shortName(first?.name ?? "")} ${size ? size.replace("Larger", "larger") : "is too large"}`,
-    ...(files.length > 1 || !size ? { details: files.map(({ name, reason }) => (reason ? `${name}: ${reason}` : name)).join("\n") } : {}),
-    ...(remove && { main: { label: files.length > 1 ? "Remove them" : "Remove", run: remove } }), over: (now) => now.empty,
+    id: "send", red: true, title: "Not sent", more, ...(several || !size ? { details: reasonsOf(files) } : {}),
+    ...(remove && { main: { label: several ? "Remove them" : "Remove", run: remove } }), over: (now) => now.empty,
   };
 }
-export const notAttached = (name: string, reason: string | undefined): ChatNote => {
-  const size = sizeIn(reason);
-  return { id: `file:${name}`, red: true, title: `${shortName(name)} not attached`, ...(size ? { more: size } : reason ? { details: reason } : {}), closes: true };
-};
+export function notAttached(files: readonly Attached[]): ChatNote {
+  const [first] = files, one = files.length === 1, size = sizeOf(files), kind = files.every(({ reason }) => /^Archives,/.test(reason ?? "")) ? "Archives and programs aren’t supported" : undefined;
+  return {
+    id: one ? `file:${first!.name}` : "files", red: true, title: one ? `${shortName(first!.name)} not attached` : `${files.length} files not attached`, more: size ?? kind,
+    ...(one && (size || kind || !first!.reason) ? {} : { details: size || kind ? files.map(({ name }) => name).join("\n") : reasonsOf(files) }), closes: true,
+  };
+}
+const reasonsOf = (files: readonly Attached[]) => files.map(({ name, reason }) => (reason ? `${name}: ${reason}` : name)).join("\n");
+/** The one size that none of them may have. */
+const sizeOf = (files: readonly Attached[]) => { const size = sizeIn(files[0]?.reason); return files.every(({ reason }) => sizeIn(reason) === size) ? size : undefined; };
 export const chatNotAttached = (what: "Chat" | "Plan", error: unknown, again: NoteAct["run"]): ChatNote => ({ id: "attach", red: true, title: `${what} not attached`, ...reasonOf(error), main: { label: "Try again", run: again }, closes: true });
 export const NO_ANSWERS = (all: NoteAct["run"]): ChatNote => ({ id: "attach", sign: MessageSquareText, title: "No answers yet", main: { label: "Attach all of it", run: all } });
 export const NOTHING_THERE: ChatNote = { id: "attach", sign: MessageSquareText, title: "That chat is empty", closes: true };

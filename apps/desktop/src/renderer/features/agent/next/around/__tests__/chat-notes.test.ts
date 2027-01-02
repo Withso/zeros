@@ -168,9 +168,16 @@ describe("the words", () => {
     expect(remove).toHaveBeenCalledOnce();
   });
   it("says the size a file may have", () => {
-    expect(notes.notAttached("summary.png", "Image larger than 20 MB — won't be sent")).toMatchObject({ title: "summary.png not attached", more: "Larger than 20 MB" });
+    expect(notes.notAttached([{ name: "summary.png", reason: "Image larger than 20 MB — won't be sent" }])).toMatchObject({ title: "summary.png not attached", more: "Larger than 20 MB" });
     expect(notes.heldBack([{ name: "summary.png", reason: "Image larger than 20 MB — won't be sent" }])).toMatchObject({ title: "Not sent", more: "summary.png larger than 20 MB" });
-    expect(notes.heldBack([{ name: "a.png", reason: "too big" }, { name: "b.png" }])).toMatchObject({ more: "2 files are too large", details: "a.png: too big\nb.png" });
+    expect(notes.heldBack([{ name: "a.png", reason: "too big" }, { name: "b.png" }])).toMatchObject({ more: "2 files can’t be attached", details: "a.png: too big\nb.png" });
+  });
+  it("never calls a file too large when it is something else", () => {
+    const zip = { name: "app.zip", reason: "Archives, installers, disk images, and compiled executables aren't supported" }, large = { name: "a.mov", reason: "File exceeds the 500 MB attachment limit" };
+    expect(notes.heldBack([zip])).toMatchObject({ more: "app.zip can’t be attached", details: `app.zip: ${zip.reason}` });
+    expect(notes.heldBack([large, { ...large, name: "b.mov" }])).toMatchObject({ more: "2 files are too large" });
+    expect(notes.notAttached([zip])).toMatchObject({ title: "app.zip not attached", more: "Archives and programs aren’t supported" });
+    expect(notes.notAttached([large, zip])).toMatchObject({ title: "2 files not attached", more: undefined, details: `a.mov: ${large.reason}\napp.zip: ${zip.reason}` });
   });
   it("keeps what was chosen before in sight", () => {
     expect(notes.optionNotChanged("Permissions", "Auto", new Error("x"), () => {})).toMatchObject({ title: "Permissions not changed", more: "Still Auto", details: "x" });

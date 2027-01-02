@@ -5,7 +5,7 @@
 // the sent bubble.
 
 import * as notes from "../next/around/chat-note-words";
-import { sayInChat } from "../next/around/chat-notes";
+import { sayInChat, showsNotes } from "../next/around/chat-notes";
 import {
   useCallback,
   useEffect,
@@ -1191,9 +1191,13 @@ export function useComposerEditor(
       const mayFocus = options?.focus === false ? () => false : captureDeferredFocus(ed.view.dom);
       const v = optsRef.current;
       const picked = Array.from(files ?? []);
-      const atts = await filesToAttachments(picked, { ...attachmentOptions(v), pasted: options?.pasted });
-      if (atts.length === 0) return;
+      const read = await filesToAttachments(picked, { ...attachmentOptions(v), pasted: options?.pasted });
       if (editorRef.current !== ed || ed.isDestroyed || optsRef.current.cwd !== v.cwd) return;
+      // No agent takes them. The new chat says so at once, and they don't hold the message back later.
+      const refused = showsNotes(v.chatId) ? read.filter((a) => a.validation && !a.validation.ok) : [];
+      if (refused.length > 0) sayInChat(v.chatId, notes.notAttached(refused.map((a) => ({ name: a.name, reason: a.validation?.reason }))));
+      const atts = refused.length > 0 ? read.filter((a) => !refused.includes(a)) : read;
+      if (atts.length === 0) return;
       for (const a of atts) {
         attachmentMapRef.current.set(a.id, a);
       }
@@ -1247,7 +1251,7 @@ export function useComposerEditor(
       const read = await readFolderFiles(folder.entry).catch(() => null);
       if (optsRef.current.cwd !== cwd) return;
       if (!read?.files.length) {
-        sayInChat(optsRef.current.chatId, { ...notes.notAttached(folder.name, undefined), more: read ? "It has no files" : "Its files can’t be read" },
+        sayInChat(optsRef.current.chatId, { ...notes.notAttached([{ name: folder.name }]), more: read ? "It has no files" : "Its files can’t be read" },
           () => toast.error(`Couldn't attach ${folder.name}`, { description: read ? "It has no files to attach." : "Its files couldn't be read." }));
         continue;
       }
