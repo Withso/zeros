@@ -35,8 +35,8 @@ export interface Chat {
   pane: HTMLElement;
 }
 
-/** `holds`: an answer stays on its way until `chat.settle()`, as in a cloud workspace. */
-export function createChat({ holds = false, focused = true, visible = true }: { holds?: boolean; focused?: boolean; visible?: boolean } = {}): Chat & { settle: () => Promise<void>; focus: (on: boolean) => void; isVisible: (on: boolean) => void; off: () => Promise<void> } {
+/** `holds`: an answer stays on its way until `chat.settle()`, as in a cloud workspace. `asks`: what stands around the box in place of permissions. */
+export function createChat({ holds = false, focused = true, visible = true, asks }: { holds?: boolean; focused?: boolean; visible?: boolean; asks?: (chat: Chat) => ReactNode } = {}): Chat & { settle: () => Promise<void>; focus: (on: boolean) => void; isVisible: (on: boolean) => void; off: () => Promise<void> } {
   const pane = document.body.appendChild(document.createElement("div")), root: Root = createRoot(pane), onWay: (() => void)[] = [];
   pane.dataset.paneRoot = "";
   pane.dataset.paneFocused = String(focused);
@@ -52,7 +52,7 @@ export function createChat({ holds = false, focused = true, visible = true }: { 
     });
     const own = useAskDeskBox(desk, box, () => keep()), keep = () => { chat.draft = own.serialize()?.displayText.trim() ?? ""; };
     Object.assign(chat, { box, desk });
-    const asks: ReactNode = on && first && createElement(PermissionAsk, {
+    const around: ReactNode = asks ? asks(chat) : on && first && createElement(PermissionAsk, {
       key: first.id, agent: "Claude", onSay: text => chat.said.push(text),
       asked: {
         request: request(first), permissionId: first.id, chatId: "chat", cwd: "/repo", waiting: waiting.length,
@@ -63,7 +63,7 @@ export function createChat({ holds = false, focused = true, visible = true }: { 
         },
       },
     });
-    return createElement(AskDeskContext.Provider, { value: desk }, createElement(FrameProvider, null, asks, createElement(FrameHost, { isWriting: desk.isWriting, children: createElement(Fragment, null, box.editorContent) })));
+    return createElement(AskDeskContext.Provider, { value: desk }, createElement(FrameProvider, null, around, createElement(FrameHost, { isWriting: desk.isWriting, children: createElement(Fragment, null, box.editorContent) })));
   }
   chat.show = async (waiting = chat.waiting) => { chat.waiting = waiting; await act(async () => root.render(createElement(TooltipProvider, null, createElement(View, { waiting })))); };
   return Object.assign(chat, {

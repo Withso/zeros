@@ -27,7 +27,7 @@ const keepAnswered = (next: readonly LocalCommandApprovalView[]) => {
   if (gone.length) answered = [...answered, ...gone].slice(-ANSWERED_KEPT);
 };
 let opened: string | null = null;
-const deciding = new Set<string>();
+let deciding: ReadonlySet<string> = new Set();
 const listeners = new Set<() => void>();
 const changed = () => { for (const listener of listeners) listener(); };
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
@@ -38,7 +38,7 @@ export function startLocalCommandApprovals(): void {
   if (started || !isElectron()) return;
   const accept = (next: readonly LocalCommandApprovalView[]) => {
     keepAnswered(next); approvals = next;
-    for (const id of [...deciding]) if (!next.some(approval => approval.requestId === id)) deciding.delete(id);
+    deciding = new Set([...deciding].filter(id => next.some(approval => approval.requestId === id)));
     if (opened && !next.some(approval => approval.requestId === opened)) opened = null;
     changed();
   };
@@ -53,7 +53,7 @@ export function startLocalCommandApprovals(): void {
     return () => { for (const stop of stops) stop(); };
   });
 }
-export function resetLocalCommandApprovalsForTests(next: readonly LocalCommandApprovalView[] = []): void { approvals = next; elsewhere = []; answered = []; opened = null; deciding.clear(); started = undefined; changed(); }
+export function resetLocalCommandApprovalsForTests(next: readonly LocalCommandApprovalView[] = []): void { approvals = next; elsewhere = []; answered = []; opened = null; deciding = new Set(); started = undefined; changed(); }
 export function acceptLocalCommandApprovalsForTests(next: readonly LocalCommandApprovalView[]): void { keepAnswered(next); approvals = next; changed(); }
 
 const approvalsSnapshot = () => approvals;
@@ -67,14 +67,17 @@ export function acceptLocalCommandsElsewhereForTests(next: readonly LocalCommand
 const openedSnapshot = () => opened;
 export function useOpenedLocalCommand(): string | null { return useSyncExternalStore(subscribe, openedSnapshot, openedSnapshot); }
 export function isDecidingLocalCommand(requestId: string): boolean { return deciding.has(requestId); }
+const decidingSnapshot = () => deciding;
+/** The approvals whose answer is on its way to main. */
+export function useDecidingLocalCommands(): ReadonlySet<string> { return useSyncExternalStore(subscribe, decidingSnapshot, decidingSnapshot); }
 
 // Main can accept a decision only for a pending request it owns.
 export async function decideLocalCommand(requestId: string, decision: LocalCommandDecision): Promise<void> {
   refuseRemoteValues(requestId);
   if (deciding.has(requestId)) return;
-  deciding.add(requestId); changed();
+  deciding = new Set(deciding).add(requestId); changed();
   try { await nativeInvoke("local_commands_decide", { requestId, decision }); }
-  catch (error) { deciding.delete(requestId); changed(); throw error; }
+  catch (error) { deciding = new Set([...deciding].filter(id => id !== requestId)); changed(); throw error; }
 }
 // Use an OS notification when the approval's workspace is not open here.
 export function notifyLocalCommand(requestId: string): void { void nativeInvoke("local_commands_notify", { requestId }).catch(() => {}); }

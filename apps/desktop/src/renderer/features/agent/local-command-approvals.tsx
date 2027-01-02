@@ -2,7 +2,7 @@ import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { shownText } from "../../../../shared/machine-text";
 import { cloudScopedId } from "../../platform/bridge/cloud-workspace-key";
 import {
-  decideLocalCommand, isDecidingLocalCommand, notifyLocalCommand, startLocalCommandApprovals, useLocalCommandApprovals, useOpenedLocalCommand,
+  decideLocalCommand, notifyLocalCommand, startLocalCommandApprovals, useDecidingLocalCommands, useLocalCommandApprovals, useOpenedLocalCommand,
   type LocalCommandApprovalView, type LocalCommandDecision,
 } from "../../platform/local-commands";
 import { workspaceNumberName } from "../../shared/lib/workspace-name";
@@ -70,10 +70,10 @@ export interface PlaceCommandsAsked {
   agentName?: string;
   onSay?: (text: string) => void;
 }
-function askedFor(raised: LocalCommandApprovalView): PlaceCommandsAsked["asked"][number] {
+function askedFor(raised: LocalCommandApprovalView, deciding: ReadonlySet<string>): PlaceCommandsAsked["asked"][number] {
   const approval = shownRequest(raised);
   return {
-    deciding: isDecidingLocalCommand(approval.requestId), decide: decision => decideLocalCommand(approval.requestId, decision), lost: lost(approval),
+    deciding: deciding.has(approval.requestId), decide: decision => decideLocalCommand(approval.requestId, decision), lost: lost(approval),
     request: { requestId: approval.requestId, macName: approval.macName, workspaceName: joined({ name: approval.workspaceName, title: approval.workspaceTitle }),
       chatTitle: approval.chatTitle || "Untitled chat", command: approval.command, timeoutMs: approval.timeoutMs,
       ...(approval.cwd ? { cwd: approval.cwd } : {}), ...(approval.description ? { description: approval.description } : {}), ...(approval.reason ? { reason: approval.reason } : {}),
@@ -91,21 +91,21 @@ const InCorner = twoSides<PlaceCommandsAsked>(
 
 /** In a chat's dock: this chat's approvals, while the chat is the visible one. */
 export function LocalCommandChatApprovals({ chatId, active, ...chat }: { chatId: string | undefined; active: boolean; agentName?: string; onSay?: (text: string) => void }) {
-  const approvals = useLocalCommandApprovals();
+  const approvals = useLocalCommandApprovals(), deciding = useDecidingLocalCommands();
   useEffect(() => (active && chatId ? claimChat(chatId) : undefined), [active, chatId]);
   const mine = useMemo(() => active && chatId ? approvals.filter(approval => approvalChatId(approval) === chatId) : [], [approvals, active, chatId]);
-  return mine.length ? <InChat where="chat" chatId={chatId} asked={mine.map(askedFor)} {...chat} /> : null;
+  return mine.length ? <InChat where="chat" chatId={chatId} asked={mine.map(approval => askedFor(approval, deciding))} {...chat} /> : null;
 }
 
 /** App-wide: approvals whose chat is not on screen, so a request never waits unseen.
  * Their workspace is not open here, so main is also asked for a notification. */
 export function LocalCommandApprovalHost() {
   useEffect(() => { startLocalCommandApprovals(); }, []);
-  const approvals = useLocalCommandApprovals(), visible = useVisibleChats(), opened = useOpenedLocalCommand();
+  const approvals = useLocalCommandApprovals(), deciding = useDecidingLocalCommands(), visible = useVisibleChats(), opened = useOpenedLocalCommand();
   const orphans = approvals.filter(approval => { const chat = approvalChatId(approval); return !chat || !visible.has(chat); });
   const orphanIds = orphans.map(approval => approval.requestId).join(",");
   useEffect(() => { for (const id of orphanIds ? orphanIds.split(",") : []) notifyLocalCommand(id); }, [orphanIds]);
   if (!orphans.length) return null;
   const ordered = opened ? [...orphans].sort((a, b) => Number(b.requestId === opened) - Number(a.requestId === opened)) : orphans;
-  return <InCorner where="corner" asked={ordered.map(askedFor)} />;
+  return <InCorner where="corner" asked={ordered.map(approval => askedFor(approval, deciding))} />;
 }
