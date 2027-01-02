@@ -1918,6 +1918,7 @@ function ExperimentalPanel() {
 // Internal flags are staff-gated and stored separately by app channel.
 function InternalPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
   const [bots, setBots] = useInternalFeature("bots");
+  const [agentChat, setAgentChat] = useInternalFeature("agentChat");
   return (
     <div className="flex flex-col gap-8">
       <SettingsGroup>
@@ -1930,6 +1931,16 @@ function InternalPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
             checked={bots}
             onCheckedChange={setBots}
             aria-label="Show Bots"
+          />
+        </SettingsRow>
+        <SettingsRow
+          label="New agent chat"
+          hint="Try the new look of chats."
+        >
+          <Switch
+            checked={agentChat}
+            onCheckedChange={setAgentChat}
+            aria-label="Use the new agent chat"
           />
         </SettingsRow>
       </SettingsGroup>
