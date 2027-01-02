@@ -494,3 +494,17 @@ extension RemoteRecordingTests {
         #expect(replay.count == 1)
     }
 }
+
+extension RemoteRecordingTests {
+    @Test(arguments: [RemoteHostKind.linux, .windows])
+    func theRecordedApprovalKeepsItsChoices(_ kind: RemoteHostKind) throws {
+        let recording = try Recording(kind)
+        let event = try #require(recording.examples.flatMap(\.gets).compactMap { $0["event"] }.first { $0["kind"] == "permission" && $0["options"] != nil })
+        let prompt = try RemotePrompt(scope: recording.scope, identity: recording.identity, event: event)
+        let shown = try #require(prompt.approval)
+        #expect(shown.options == [.init(id: "once", name: "Yes", kind: .allowOnce), .init(id: "chat", name: "Allow this command for this chat", kind: .allowAlways),
+                                  .init(id: "no", name: "No", kind: .rejectOnce)])
+        #expect(shown.call.title == "Bash" && shown.detail == "npm test" && shown.isCommand && !shown.remembers)
+        guard case .option("chat") = try prompt.answer(shown.options[1]) else { Issue.record("Another choice"); return }
+    }
+}
