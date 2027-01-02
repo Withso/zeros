@@ -263,14 +263,18 @@ struct SessionCardFit<Words: View, Buttons: View>: View {
     }
 }
 
-/// Words that are whole at every text size: past a third of the screen over the keyboard they scroll.
+/// Words that are whole at every text size: past a third of the screen over the keyboard they scroll, on a small iPhone
+/// sooner, so that the card ends under the title.
 struct SessionLargeWords<Words: View>: View {
+    /// What else the card holds from top to bottom, at the largest size.
+    var rest: CGFloat = 0
     @ViewBuilder let words: Words
+    @Environment(\.sessionSmallCardRoom) private var room
 
     var body: some View {
         ScrollView { words }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(maxHeight: 150).fixedSize(horizontal: false, vertical: true)
+            .frame(maxHeight: room > 0 ? min(150, max(60, room - rest)) : 150).fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -292,7 +296,7 @@ struct SessionSmallCard<Words: View, Action: View>: View {
         SessionCard(radius: SessionCardMetrics.smallRadius,
                     padding: EdgeInsets(top: 11, leading: 16, bottom: 11, trailing: 11)) {
             layout {
-                if typeSize.isAccessibilitySize { SessionLargeWords { lines } } else { lines }
+                if typeSize.isAccessibilitySize { SessionLargeWords(rest: 96) { lines } } else { lines }
                 button
             }
         }

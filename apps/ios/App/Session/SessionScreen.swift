@@ -23,6 +23,7 @@ struct SessionScreen: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var heightClass
     @State private var cardRoom: CGFloat = 0
+    @State private var fieldHeight: CGFloat = 0
 
     init(store: ChatStore, scope: OrganizationStores, showStatus: @escaping () -> Void,
          select: @escaping (ChatCacheKey) -> Void, focused: Bool = false) {
@@ -55,7 +56,7 @@ struct SessionScreen: View {
 
     var body: some View {
         @Bindable var model = model
-        let needsRoom = typeSize.isAccessibilitySize || heightClass == .compact
+        let needsRoom = needsRoom
         // One view around whatever the chat shows. Without it all that follows belongs to each of its states, and the message
         // field is made again, without its keyboard, when the chat was read.
         ZStack { SessionTimeline(model: model) }
@@ -136,6 +137,8 @@ struct SessionScreen: View {
         Task { await model.workspaces.loadAgentOptions(model.workspace, again: true) }
     }
 
+    private var needsRoom: Bool { typeSize.isAccessibilitySize || heightClass == .compact }
+
     private var bottom: some View {
         let showsField = model.canWrite && !model.desk.blocksWriting
         let gap = showsField && !model.field.voice.active ? model.field.gap(safeBottom) : BottomGap.of(safeBottom)
@@ -143,9 +146,14 @@ struct SessionScreen: View {
             // The field takes the whole height while it is large.
             if !showsField || !model.field.isFull {
                 SessionDock(model: model)
+                    .environment(\.sessionSmallCardRoom, cardRoom == 0 ? 0
+                        : max(1, cardRoom - fieldHeight - gap - SessionMetrics.dockGap - SessionDock.cardGap))
                     .environment(\.sessionLoaderMoves, model.movesQueueLoader)
             }
-            if showsField { SessionComposer(model: model) }
+            if showsField {
+                SessionComposer(model: model)
+                    .onGeometryChange(for: CGFloat.self) { [needsRoom] in needsRoom ? $0.size.height : 0 } action: { fieldHeight = $0 }
+            }
         }
         .padding(.horizontal, model.fieldIsOpen ? SessionMetrics.dockMarginWriting : SessionMetrics.dockMargin)
         .padding(.top, model.field.isFull ? SessionField.edge : SessionMetrics.dockGap)

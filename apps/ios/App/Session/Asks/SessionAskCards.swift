@@ -90,12 +90,19 @@ struct SessionAskCards: SessionDockCard {
 }
 
 private struct SessionCardRoomKey: EnvironmentKey { static let defaultValue: CGFloat = 0 }
+private struct SessionSmallCardRoomKey: EnvironmentKey { static let defaultValue: CGFloat = 0 }
 
 extension EnvironmentValues {
     /// The chat's height between its bar and the screen's end, at the largest text sizes and on a phone on its side only.
     var sessionCardRoom: CGFloat {
         get { self[SessionCardRoomKey.self] }
         set { self[SessionCardRoomKey.self] = newValue }
+    }
+
+    /// What of it a small card has between the bar and the message field.
+    var sessionSmallCardRoom: CGFloat {
+        get { self[SessionSmallCardRoomKey.self] }
+        set { self[SessionSmallCardRoomKey.self] = newValue }
     }
 }
 

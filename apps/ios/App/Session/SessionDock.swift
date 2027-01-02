@@ -80,6 +80,9 @@ struct SessionDock: View {
     @Environment(\.verticalSizeClass) private var heightClass
     @Environment(\.sessionCardRoom) private var room
 
+    /// From a card to the message field.
+    static let cardGap: CGFloat = 12
+
     /// On a phone on its side the keyboard leaves room for the message field only. The cards come back when it goes.
     private var hasRoom: Bool { heightClass != .compact || !model.fieldFocused || room == 0 || room > 160 }
 
@@ -140,7 +143,7 @@ struct SessionDock: View {
                     .transition(.opacity)
             }
         }
-        .padding(.bottom, plan.items.isEmpty || !hasRoom ? 0 : pills ? 10 : 12)
+        .padding(.bottom, plan.items.isEmpty || !hasRoom ? 0 : pills ? 10 : Self.cardGap)
         .animation(reduced ? nil : .snappy(duration: 0.25), value: plan)
         .animation(reduced ? nil : .snappy(duration: 0.25), value: managing)
         .animation(reduced ? nil : .snappy(duration: 0.25), value: hasRoom)
