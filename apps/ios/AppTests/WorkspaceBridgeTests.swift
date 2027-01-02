@@ -121,6 +121,19 @@ struct WorkspaceBridgeTests {
         #expect(await news.next() == nil)
     }
 
+    /// A start that failed can be tried again, also from the Mac: whoever listens hears of it, and a request is told.
+    @Test func aListenerOutlivesAFailedStart() async throws {
+        let line = TestLine(), clock = TestPause()
+        line.refuses = CloudRefusal(status: 409, code: "workspace_unavailable")
+        let bridge = WorkspaceBridge(pause: clock.wait) { try await line.open() }
+        var news = await bridge.news().makeAsyncIterator()
+        #expect(await news.next() == .disconnected(asleep: true))
+        line.refuses = nil
+        await clock.end(.seconds(1))
+        #expect(await news.next() == .connected)
+        await bridge.close()
+    }
+
     @Test func losingAccessEndsEverything() async throws {
         let line = TestLine(), bridge = WorkspaceBridge { try await line.open() }
         let file = Task { try await bridge.request("file.read", [:], timeout: .seconds(30)) }

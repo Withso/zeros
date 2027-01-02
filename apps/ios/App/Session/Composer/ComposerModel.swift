@@ -1034,6 +1034,7 @@ final class ComposerModel {
     }
 
     func retryFiles() async {
+        listen()
         await uploads.workspaceAwake()
         await uploads.connectionReturned()
     }
@@ -1077,6 +1078,9 @@ final class ComposerModel {
                 await self.uploads.connectionReturned()
                 await self.uploads.workspaceAwake()
             }
+            // The bridge was refused and ended the news: the next retry listens again.
+            guard !Task.isCancelled else { return }
+            self?.listening = nil
         }
     }
 }

@@ -50,18 +50,19 @@ struct NewSessionStartHandoff {
         // Older receipts can have the request alone. Use the immutable create response for
         // the provisioned branch, even if a detail read has already replaced the list row.
         let checkouts = row.repositories ?? created.repositories
-        let names = checkouts?.map(\.repository) ?? [created.repository]
+        let names = receipt.picked.map(\.name)
         let choices = receipt.starts ?? names.map { name in
             let key = NewSessionStart.Scope(organizationID: request.organizationId, projectID: request.projectId, repository: name)
             return NewSessionStartSelection(start: .init(scope: key, selected: nil), defaultBranch: nil)
         }
-        guard !choices.isEmpty, choices.map({ $0.scope.repository.lowercased() }) == names.map({ $0.lowercased() }),
+        guard receipt.isHeld(by: row, created: created) == true,
+              choices.map({ $0.scope.repository.lowercased() }) == names.map({ $0.lowercased() }),
               request.repositories != nil || request.repository.lowercased() == created.repository.lowercased() else {
             throw WorkspaceRequestFailure.unavailable
         }
-        for item in choices {
+        for (index, item) in choices.enumerated() {
             let name = item.scope.repository
-            let initial = checkouts?.first { $0.repository.caseInsensitiveCompare(name) == .orderedSame }
+            let initial = checkouts.flatMap { $0.indices.contains(index) ? $0[index] : nil }
             let base = initial?.baseBranch ?? created.baseBranch
             let specified = request.repositories?.first { $0.repository == name }?.baseBranch ?? request.baseBranch
             guard specified == nil || specified == base, item.scope.organizationID == request.organizationId,
@@ -75,11 +76,11 @@ struct NewSessionStartHandoff {
             guard var target = receipt.targets?[name] ?? NewSessionStartTarget(key: identity, start: pick,
                                                                                defaultBranch: nil, verifyingBase: true),
                   target.key == identity, target.target == desired else { throw WorkspaceRequestFailure.unavailable }
-            try await apply(&target, item: item)
+            try await apply(&target, item: item, at: index)
         }
     }
 
-    private func apply(_ target: inout NewSessionStartTarget, item: NewSessionStartSelection) async throws {
+    private func apply(_ target: inout NewSessionStartTarget, item: NewSessionStartSelection, at index: Int) async throws {
         let identity = target.key
         switch target.next(for: identity, ready: true) {
         case .complete: break
@@ -132,7 +133,8 @@ struct NewSessionStartHandoff {
             guard authorized else { throw CancellationError() }
             await scope.workspaces.refresh(workspace)
             if let row = scope.workspaces.document(workspace),
-               let saved = SavedChangeCounts.Comparison(row).checkout(of: item.scope.repository),
+               let saved = SavedChangeCounts.Comparison(row)
+                   .checkout(of: row.repositories.flatMap { $0.indices.contains(index) ? $0[index].repository : nil }),
                saved.branch == identity.branch, saved.baseBranch == target.target { return }
             if attempt < 11 { try await Task.sleep(for: .milliseconds(500)) }
         }

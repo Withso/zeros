@@ -200,6 +200,19 @@ import ZerosCore
         }
     }
 
+    /// An archived repository and one behind its organization's single sign-on are refused under codes of their own.
+    @Test(arguments: ["github_repository_unavailable", "github_sso_required"])
+    func aRepositoryGitHubWithholdsBlocksItsProject(_ code: String) async throws {
+        let scope = try await launch("many")
+        let projects = scope.newWorkspace.projects
+        let mobile = try #require(projects.rows?.first { $0.name == "Mobile" })
+        projects.choose(mobile)
+        await projects.waitForAccess()
+        try #require(!projects.blocked)
+        projects.refused(CloudRefusal(status: 403, code: code, repository: "example/mobile-api"), for: mobile)
+        #expect(projects.access(mobile) == .denied("example/mobile-api") && projects.blocked)
+    }
+
     @Test func changedMembershipInvalidatesDenialBranchAndOldCallbacks() async throws {
         let scope = try await launch("denied")
         let projects = scope.newWorkspace.projects

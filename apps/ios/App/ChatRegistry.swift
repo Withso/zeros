@@ -714,6 +714,14 @@ final class ChatRegistry {
         }
     }
 
+    /// The stream was away, so no receipt told the other open chats what became of their messages.
+    func resynced(besides shown: ChatStore?) {
+        for entry in entries.values {
+            guard let store = entry.store, store !== shown else { continue }
+            Task { await store.sender.receiptsChanged() }
+        }
+    }
+
     func connectivity(online: Bool) {
         connection.network(online: online)
         for entry in entries.values {

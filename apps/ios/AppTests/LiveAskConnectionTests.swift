@@ -44,6 +44,22 @@ struct LiveAskConnectionTests {
         await run.value
         #expect(socket.closed && connection.session == nil)
     }
+
+    /// Stopped or not started for now: it can be started again, also from the Mac, while this phone shows the chat.
+    @Test(.timeLimit(.minutes(1)), arguments: ["cloud_workspace_not_running", "workspace_unavailable"])
+    func aWorkspaceStartedAgainIsHeardAgain(_ code: String) async throws {
+        let script = BridgeScript()
+        await script.refuseOnce(code)
+        let connection = LiveAskConnection(transport: script, now: { Date(timeIntervalSince1970: 1) }, uuid: { UUID() })
+        var ended = false
+        let run = Task { await connection.run(Self.key, agentId: "claude"); ended = true }
+        while await script.opened == 0, !ended { try await Task.sleep(for: .milliseconds(20)) }
+        try #require(!ended)
+        await script.socket(0).greeted()
+        #expect(connection.session?.ready == true)
+        run.cancel()
+        await run.value
+    }
 }
 
 /// A socket that says it is ready, and nothing more. Closing it ends the wait, unless the test
@@ -130,7 +146,12 @@ private actor BridgeScript: ShellTransport {
         return await withCheckedContinuation { opening[index, default: []].append($0) }
     }
 
-    func openBridge(_ key: ChatCacheKey.Workspace) -> any BridgeSocket {
+    var opened: Int { sockets.count }
+    private var refusal: CloudRefusal?
+    func refuseOnce(_ code: String) { refusal = CloudRefusal(status: 409, code: code) }
+
+    func openBridge(_ key: ChatCacheKey.Workspace) throws -> any BridgeSocket {
+        if let refusal { self.refusal = nil; throw refusal }
         let socket = HeldSocket()
         sockets.append(socket)
         opening.removeValue(forKey: sockets.count - 1)?.forEach { $0.resume(returning: socket) }

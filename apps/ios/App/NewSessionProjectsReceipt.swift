@@ -59,6 +59,35 @@ nonisolated struct NewSessionProjectReceipt: Codable, Sendable {
         return next
     }
 
+    /// The repositories that were picked, in the project's order.
+    var picked: [(name: String, number: String?)] {
+        if let project { return project.repositories.map { ($0.repository, $0.repositoryId) } }
+        if let starts, !starts.isEmpty { return starts.map { ($0.scope.repository, $0.scope.repositoryID) } }
+        return (intent.request.map { $0.repositories?.map(\.repository) ?? [$0.repository] } ?? []).map { ($0, nil) }
+    }
+
+    /// Whether the workspace holds exactly those. A project keeps the name a repository had when it joined, so one renamed
+    /// on GitHub since has another name here. The answer to the create still has the picked name of the first; of the
+    /// others only GitHub's number tells, and nil says that it isn't there yet.
+    func isHeld(by row: CloudWorkspaceDocument, created: CloudWorkspaceDocument) -> Bool? {
+        func same(_ one: String, _ other: String) -> Bool { one.caseInsensitiveCompare(other) == .orderedSame }
+        let picked = picked
+        let held = row.repositories?.map { ($0.repository, $0.github?.repositoryId) } ?? [(row.repository, row.github?.repositoryId)]
+        guard !picked.isEmpty, picked.count == held.count else { return false }
+        var certain = true
+        for (index, (name, number)) in held.enumerated() where !same(name, picked[index].name) {
+            if let number, let expected = picked[index].number {
+                guard number == expected else { return false }
+            } else if picked.contains(where: { same($0.name, name) }) {
+                return false
+            } else if index > 0 || !same(created.repository, picked[index].name) {
+                guard picked[index].number != nil else { return false }
+                certain = false
+            }
+        }
+        return certain ? true : nil
+    }
+
     func matches(_ project: CloudProject) -> Bool {
         guard let request = intent.request else { return false }
         if let id = request.projectId { return id == project.id }

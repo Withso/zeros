@@ -240,6 +240,52 @@ struct SendTests {
         #expect(unread.card(inChat: false) == .unconfirmed)
     }
 
+    /// The read that settles a lost answer needs no tap: the connection that comes back, or the account stream, asks again.
+    @Test(arguments: [true, false], [true, false])
+    func aLostAnswerIsSettledOnceTheServerAnswersAgain(_ arrived: Bool, _ byStream: Bool) async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        await transport.failReads(true)
+        await transport.answer(.lost, butSave: arrived)
+        let sender = sender(transport, journal: journal)
+        try await sender.send("hello", options: SendOptions())
+        try await waitUntil { sender.queue.entries.first?.state == .unconfirmed && !sender.confirming }
+        if byStream { await sender.receiptsChanged() } else { await sender.connectivityReturned() }
+        #expect(sender.queue.entries.first?.state == .unconfirmed && !sender.confirming)
+
+        await transport.failReads(false)
+        if byStream { await sender.receiptsChanged() } else { await sender.connectivityReturned() }
+        #expect(sender.queue.delivered?.text == (arrived ? "hello" : nil))
+        #expect(sender.queue.entries.first?.reason == (arrived ? nil : "not_received"))
+        #expect(await transport.posts.count == 1)
+    }
+
+    /// Another message's receipt says nothing of one whose request may still be on its way.
+    @Test func aReceiptDoesNotSettleARequestThatMayStillLand() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        await transport.answer(.lost)
+        let sender = sender(transport, journal: journal, settleDelay: .seconds(600))
+        try await sender.send("hello", options: SendOptions())
+        try await waitUntil { sender.queue.entries.first?.state == .unconfirmed }
+        await sender.receiptsChanged()
+        #expect(sender.queue.entries.first?.state == .unconfirmed && sender.confirming)
+    }
+
+    @Test func aLostStopIsSettledByTheAccountStream() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        let sender = sender(transport, journal: journal)
+        try await sender.send("hello", options: SendOptions())
+        try await waitUntil { sender.queue.delivered != nil }
+        await transport.loseStops()
+        await sender.stopTurn()
+        try #require(sender.stop == .unconfirmed(throughEpoch: "0"))
+        await sender.receiptsChanged()
+        #expect(sender.stop == .idle)
+        #expect(await transport.stopAttempts == 1)
+    }
+
     /// From the moment an answer is lost the message shows as sending, also while that is saved: nothing shows it as
     /// unconfirmed, here or on the New workspace screen, before the read that settles it fails.
     @Test func aLostAnswerShowsAsSendingWhileItIsSaved() async throws {

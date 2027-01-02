@@ -240,6 +240,10 @@ actor FixtureTransport: ShellTransport {
 
     private var starts = NewSessionStartFixture()
     var startCheckouts: [String: [String: StartFixtureCheckout]] = [:]
+    /// Repositories renamed on GitHub since they joined their project: a workspace's detail has the new name, and GitHub's
+    /// number once its checkout is reported.
+    private var renames: [String: (name: String, number: String?)] = [:]
+    func rename(_ repository: String, to name: String, number: String?) { renames[repository] = (name, number) }
     private(set) var startAttempts: [(CloudWorkspaceCreateRequest, String)] = []
     private var branchAnswer: (@Sendable () async throws -> [CloudSourceBranches.Branch])?
 
@@ -290,6 +294,10 @@ actor FixtureTransport: ShellTransport {
         if projectScenario == "missingAtSubmit" || (projectScenario == "retryMissing" && startAttempts.count == 2) {
             throw CloudRefusal(status: 404, code: "repository_branch_not_found",
                                repository: request.repository, branch: request.baseBranch)
+        }
+        // Pro or the seat ends between the page's last look at the organization and the tap.
+        if let code = ["freeAtSubmit": "pro_required", "holdAtSubmit": "organization_member_on_hold"][projectScenario ?? ""] {
+            throw CloudRefusal(status: 403, code: code)
         }
         try starts.check(request)
         if projectScenario == "many", request.repositories?.last?.baseBranch == "missing-api" {
@@ -580,7 +588,21 @@ actor FixtureTransport: ShellTransport {
                 row["repositories"] = repositories
             }
         }
+        if startCheckouts[key.workspaceID] != nil, !renames.isEmpty {
+            row = renamed(row)
+            if let repositories = row["repositories"] as? [[String: Any]] { row["repositories"] = repositories.map(renamed) }
+        }
         return try decode(["workspace": row])
+    }
+
+    private func renamed(_ source: [String: Any]) -> [String: Any] {
+        guard let old = source["repository"] as? String, let new = renames[old] else { return source }
+        var source = source
+        source["repository"] = new.name
+        var github = source["github"] as? [String: Any]
+        github?["repositoryId"] = new.number
+        source["github"] = new.number == nil ? nil : github
+        return source
     }
 
     func repositories(_ owner: OrganizationKey) throws -> RepositoryListing {
