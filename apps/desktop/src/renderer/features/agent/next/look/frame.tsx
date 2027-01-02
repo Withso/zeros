@@ -150,6 +150,9 @@ export const Grey = ({ children, red }: { children: ReactNode; red?: boolean }) 
   <p className={cn("m-0 text-xs leading-4.5 wrap-anywhere", red ? "text-red-text" : "text-fg2", INSET)}>{children}</p>
 );
 
+/** Fields to write in, one below the other. Their edges start where the text of the box starts. */
+export const Fields = ({ className, ...props }: ComponentProps<"div">) => <div className={cn("flex min-w-0 flex-col gap-1.5", INSET, className)} {...props} />;
+
 /** The answers stand close together, 28px each. */
 export const Choices = ({ className, ...props }: ComponentProps<"div">) => <div className={cn("flex min-w-0 flex-col", className)} {...props} />;
 /** An answer as a row. */
