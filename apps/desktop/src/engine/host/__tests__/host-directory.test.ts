@@ -811,6 +811,33 @@ it("answers a device that doesn't speak of people only that it must update", asy
 });
 
 describe("a host that can't ask", () => {
+  it("renews on the ordinary retry after losing the connection twice without sleeping", async () => {
+    vi.useFakeTimers();
+    const attempts: number[] = [], answers: number[] = [];
+    let online = true;
+    const requests = new DirectoryRequests({
+      look() {}, save() {}, pause() {}, question: () => ({}) as never,
+      take() { answers.push(performance.now()); return { ok: true, changed: true, fresh: true }; },
+    }, async () => {
+      attempts.push(performance.now());
+      if (!online) throw new Error("offline");
+      return {};
+    });
+    try {
+      requests.start();
+      await vi.advanceTimersByTimeAsync(0);
+      online = false;
+      await vi.advanceTimersToNextTimerAsync();
+      const lost = performance.now();
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(attempts).toEqual([0, lost, lost + 3_000]);
+      online = true;
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(attempts).toEqual([0, lost, lost + 3_000, lost + 12_000]);
+      expect(answers).toEqual([0, lost + 12_000]);
+    } finally { await requests.stop(); vi.useRealTimers(); }
+  });
+
   it("is over its limit at its first check after sleeping, ends its turns, and goes on with the next answer", async () => {
     const host = await enrolledHost();
     await answered(host);

@@ -279,6 +279,41 @@ it("admits from the owning window's invitation and restores the Relay connection
   expect(await service.connect(owner, HOST)).toMatchObject({ ok: true });
 });
 
+// Keep the order of the final frame and the carrier's close, without logging a frame or a pass.
+function traceRevocation(mine: Awaited<ReturnType<typeof relayFixture>>, controllerId: string, service: import("../service").RemoteHostsService) {
+  const started = performance.now(), events: string[] = [];
+  const note = (event: string) => events.push(`${Math.round(performance.now() - started)}ms ${event}`);
+  const wire = [...mine.ingress["admitted"]].find(([, id]) => id === controllerId)?.[0];
+  const session = service["sessions"].get(HOST);
+  if (!wire || !session) return { events: ["no live relay session"], restore() {} };
+  void session["link"].connection.ended.then(end => {
+    note(`device connection ended (${end.kind === "relay-notice" ? end.code : end.kind})`);
+  });
+
+  const sign = replies.signReply, send = wire.sink.send.bind(wire.sink);
+  const ws = mine.connector["ws"], forward = ws.send.bind(ws);
+  let last: Uint8Array | undefined;
+  const signed = vi.spyOn(replies, "signReply").mockImplementation((...args) => {
+    const reply = sign(...args);
+    if (reply.body.type === "access-ended") note("host signed access-ended");
+    return reply;
+  });
+  // On end the host drops pending data. Its only remaining control data record is the signed reply.
+  const sent = vi.spyOn(wire.sink, "send").mockImplementation(packet => {
+    send(packet);
+    if (wire.writableEnded && packet[1] === 1 && packet[2] === 1) {
+      last = packet;
+      note("host sent reply to connector");
+    }
+  });
+  const forwarded = vi.spyOn(ws, "send").mockImplementation((data, ...args) => {
+    forward(data, ...args);
+    if (last && Buffer.isBuffer(data) && data.equals(last)) note("connector sent reply to relay");
+  });
+  wire.once("close", () => note("host stream closed"));
+  return { events, restore() { signed.mockRestore(); sent.mockRestore(); forwarded.mockRestore(); } };
+}
+
 it("adds a computer again only in place of an entry whose access that same computer ended", async () => {
   const [mine, stranger] = [await relayFixture(false, { sharedTurns: true }), await relayFixture()];
   const { internalController } = await import("../internal-controller");
@@ -325,11 +360,16 @@ it("adds a computer again only in place of an entry whose access that same compu
 
   const [{ controllerId }] = mine.h.controllers.list();
   expect(await service.connect(owner, HOST)).toMatchObject({ ok: true });
-  mine.h.controllers.revoke(controllerId);
-  await expect.poll(() => ({
-    states: rows().map(row => row.state),
-    reading: controller.status(HOST).reading,
-  }), { timeout: 10_000 }).toEqual({ states: ["access-revoked"], reading: { state: "access-revoked" } });
+  const trace = traceRevocation(mine, controllerId, service);
+  try {
+    mine.h.controllers.revoke(controllerId);
+    await expect.poll(() => ({
+      states: rows().map(row => row.state),
+      reading: controller.status(HOST).reading,
+    }), { timeout: 10_000 }).toEqual({ states: ["access-revoked"], reading: { state: "access-revoked" } });
+  } catch (cause) {
+    throw new Error(`Revocation: ${trace.events.join(" → ")}`, { cause });
+  } finally { trace.restore(); }
   expect(await add(stranger)).toMatchObject(already);
   expect(rows()).toMatchObject([{ pairing: first[0]!.pairing, state: "access-revoked" }]);
 
