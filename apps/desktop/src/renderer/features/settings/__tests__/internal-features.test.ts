@@ -106,6 +106,35 @@ describe("isInternalUser — the staff gate", () => {
       expect(store.isInternalFeatureActive("bots")).toBe(false);
     }
   });
+
+  it("keeps the new agent chat off for everybody until staff turn it on", async () => {
+    const backing = installLocalStorageStub();
+    signedInAs("developer");
+    let store = await freshStore();
+    expect(store.isInternalFeatureActive("agentChat")).toBe(false);
+    backing.set("zeros.internalFeatures", JSON.stringify({ bots: false }));
+    store = await freshStore();
+    expect(store.isInternalFeatureActive("agentChat")).toBe(false);
+
+    store.setInternalFeatureEnabled("agentChat", true);
+    expect(store.isInternalFeatureActive("agentChat")).toBe(true);
+    expect(store.isInternalFeatureActive("bots")).toBe(false);
+    expect(JSON.parse(backing.get("zeros.internalFeatures")!)).toEqual({ bots: false, agentChat: true });
+    store = await freshStore();
+    expect(store.isInternalFeatureActive("agentChat")).toBe(true);
+    for (const role of [null, "support_admin"] as const) {
+      signedInAs(role);
+      expect(store.isInternalFeatureActive("agentChat")).toBe(false);
+    }
+
+    signedInAs("developer");
+    for (const broken of ["not-json{{", JSON.stringify({ agentChat: "true" })]) {
+      backing.set("zeros.internalFeatures", broken);
+      store = await freshStore();
+      expect(store.isInternalFeatureActive("agentChat")).toBe(false);
+    }
+  });
+
   it("is true for owners and developers, not a legacy support capability", async () => {
     const store = await freshStore();
 
