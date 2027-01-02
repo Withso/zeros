@@ -678,3 +678,61 @@ extension RemoteHistoryTests {
         #expect(fields(snapshot, 1)["turnSummary"] == nil)
     }
 }
+
+/// What a Mac says while a turn runs. Its stored history holds the content.
+extension RemoteHistoryTests {
+    private func turnEvent(_ fields: RemoteFields) -> CloudJSONValue {
+        .object(fields.merging(["workspaceId": .string(F.workspace), "chatId": .string(F.chat), "turnId": .string(F.turn)]) { $1 })
+    }
+
+    @Test func aMacsTurnEventsLeaveTheContentToItsHistory() async throws {
+        let unanswered: CloudJSONValue = ["sessionUpdate": "tool_call", "toolCallId": .string(F.host), "title": "Nobody answered", "kind": "other", "status": "failed"]
+        let pages = Pages([page([row(1, "old")], cursor: "a"), changes([row(1, "updated")])])
+        let history = RemoteHistory(try source(.mac, pages))
+        let before = try await history.newest()
+        let events = [turnEvent(["kind": "update", "update": unanswered]), turnEvent(["kind": "text", "text": "words"]), turnEvent(["kind": "deferred"]),
+                      turnEvent(["kind": "refused", "capability": "edit", "reason": "capability-not-granted"])]
+        for (index, event) in events.enumerated() { try await history.receive(event, from: F.scope(), sequence: index + 1, at: 1) }
+        #expect(try await history.snapshot() == before)
+        #expect(await pages.calls.count == 1)
+        let broken = [turnEvent(["kind": "update", "update": ["sessionUpdate": "tool_call", "toolCallId": "a", "title": "", "extra": true]]),
+                      turnEvent(["kind": "text"]), turnEvent(["kind": "refused"]), turnEvent(["kind": "deferred", "text": ""]), turnEvent(["kind": "other"])]
+        for event in broken { await #expect(throws: RemoteError.invalid) { try await history.receive(event, from: F.scope(), sequence: 9, at: 1) } }
+        try await history.receive(F.notice("b"), from: F.scope(), sequence: 9, at: 1)
+        #expect(fields(try await history.snapshot(), 0)["text"] == "updated")
+    }
+
+    @Test func anInterruptedTurnOnAMacIsReadAgain() async throws {
+        let clock = TestTime()
+        guard case .object(var opening) = row(1, "go", user: true), case .object(var message) = opening["message"] else { throw RemoteError.invalid }
+        let before = CloudJSONValue.object(opening)
+        message["interruption"] = "restart"
+        opening["message"] = .object(message)
+        let pages = Pages([page([before], cursor: "a"), "refused", page([.object(opening)], cursor: "a")])
+        let history = RemoteHistory(try source(.mac, pages), now: { clock.now }, sleep: { clock.advance($0) })
+        _ = try await history.newest()
+        try await history.receive(turnEvent(["kind": "done", "stopReason": "end_turn"]), from: F.scope(), sequence: 1, at: 1)
+        #expect(await pages.calls.count == 1)
+        let end = turnEvent(["kind": "done", "stopReason": "interrupted", "interruption": "restart"])
+        await #expect(throws: RemoteError.directoryExpired) { try await history.receive(end, from: F.scope(), sequence: 2, at: 1) }
+        try await history.receive(F.text(""), from: F.scope(), sequence: 3, at: 1)
+        #expect(fields(try await history.snapshot(), 0)["turnSummary"]?["status"] == "failed")
+        #expect(clock.now == .seconds(1))
+        try await history.receive(F.text(""), from: F.scope(), sequence: 4, at: 1)
+        #expect(await pages.calls.count == 3)
+    }
+
+    @Test(arguments: [RemoteHostKind.linux, .mac])
+    func anyNumberOfMessagesCanWait(_ kind: RemoteHostKind) async throws {
+        let history = RemoteHistory(try source(kind, Pages([])))
+        let ids = (0..<40).map { "00000000-0000-4000-8000-0000000001" + String($0 + 10) }
+        func message(_ id: String, _ state: String) -> CloudJSONValue {
+            ["kind": "message", "workspaceId": .string(F.workspace), "chatId": .string(F.chat), "turnId": .null, "operationId": .string(id), "text": "x", "state": .string(state),
+             "sender": ["accountId": .null, "controllerId": .string(F.host), "operationId": .string(id), "name": .null]]
+        }
+        for (index, id) in ids.enumerated() { try await history.receive(message(id, "queued"), from: F.scope(), sequence: index, at: 1) }
+        #expect(await history.queued == ids)
+        try await history.receive(message(ids[0], "dropped"), from: F.scope(), sequence: 40, at: 1)
+        #expect(await history.queued == Array(ids.dropFirst()))
+    }
+}

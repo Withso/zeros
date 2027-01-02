@@ -17,6 +17,8 @@ actor RemoteHistory {
     private var refreshing = false
     /// The latest place the computer told of that no read has reached.
     private var told: String?
+    /// Something changed without a place of its own, so only a page has it.
+    private var unplaced = false
     /// One reader at a time follows what is told. A new page replaces it.
     private var reader = 0
     private var following = false
@@ -71,8 +73,15 @@ actor RemoteHistory {
         refreshing = true
         stored.endPaging()
         defer { if epoch == started { refreshing = false } }
-        let value = try await read(.history, ["limit": .integer(Int64(limit))])
-        try stored.read(value, older: false)
+        let owed = unplaced
+        unplaced = false
+        do {
+            let value = try await read(.history, ["limit": .integer(Int64(limit))])
+            try stored.read(value, older: false)
+        } catch {
+            unplaced = unplaced || owed
+            throw error
+        }
         newestLimit = limit
         revision += 1
     }
@@ -201,10 +210,7 @@ actor RemoteHistory {
             try fields.one("state", "queued dropped")
             guard fields["turnId"] == .null else { throw RemoteError.invalid }
             if fields["state"] == "dropped" { queued.removeAll { $0 == id } }
-            else if !queued.contains(id) {
-                guard queued.count < 32 else { throw RemoteError.invalid }
-                queued.append(id)
-            }
+            else if !queued.contains(id) { queued.append(id) }
         case "queue":
             guard source.capabilities.authority else { throw RemoteError.unavailable }
             let fields = try value.fields("kind workspaceId chatId paused")
@@ -228,9 +234,17 @@ actor RemoteHistory {
             _ = try fields.text("stopReason", max: 64)
             if fields["interruption"] != nil { _ = try fields.text("interruption", max: 32) }
             if turn == runningTurn { runningTurn = nil }
+            // A Mac keeps the reason apart from its stored changes, so it tells of none.
+            if usesStoredHistory, fields["interruption"] != nil { unplaced = true }
             return usesStoredHistory
-        case "text" where usesStoredHistory && value["text"] == "":
-            runningTurn = try value.fields("kind workspaceId chatId turnId text").id("turnId")
+        // A Mac says itself when what it stored of a turn changed.
+        case "text", "update", "refused":
+            guard usesStoredHistory else { return false }
+            let event = try RemoteWindow.Entry(live: value, at: 0)
+            if event.kind == "text" { runningTurn = event.turn }
+        case "deferred":
+            guard usesStoredHistory else { return false }
+            try checkDeferred(value)
         default: return false
         }
         return true
@@ -349,8 +363,8 @@ actor RemoteHistory {
         following = true
         let own = reader
         defer { if reader == own { following = false } }
-        while let cursor = stored.cursor, let told, told != cursor {
-            let notice = self.told
+        while let cursor = stored.cursor, unplaced || (told ?? cursor) != cursor {
+            let notice = told
             if let deadline = nextChange, deadline > now() {
                 try await sleep(deadline - now())
                 guard reader == own else { throw RemoteError.stale }
@@ -358,13 +372,13 @@ actor RemoteHistory {
             }
             nextChange = now() + .seconds(1)
             do {
-                try await changes()
+                if unplaced { try await refreshStored(limit: newestLimit) } else { try await changes() }
             } catch {
                 // Only what was told meanwhile gets a read of its own.
-                guard reader == own, self.told != notice else { throw error }
+                guard reader == own, told != notice else { throw error }
                 continue
             }
-            if self.told == notice { self.told = nil }
+            if told == notice { told = nil }
         }
     }
 
