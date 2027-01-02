@@ -32,7 +32,7 @@ struct SessionTimeline: View {
         }
         // Both change by themselves: what didn't load is tried again when you come back, and when the network does.
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active, state == .failed || state == .offline { retry() }
+            if phase == .active, state == .failed || state == .offline || model.isBehind { retry() }
         }
         .onChange(of: store.sender.pathOnline) { _, online in
             if online, state != .gone { retry() }

@@ -95,8 +95,9 @@ struct SessionTimelineTests {
                 #"{"id":"chat","agentId":"claude","historyCache":{"revision":\#(messages),"messageCount":\#(messages)}}"#.utf8))
         }
         let listing = Listing()
+        let server = SessionTestServer()
         func chat() -> ChatStore {
-            ChatStore(key: SessionTestServer.key, cache: SessionTestJournal(), transport: SessionTestServer(), metadata: { _ in listing.summary })
+            ChatStore(key: SessionTestServer.key, cache: SessionTestJournal(), transport: server, metadata: { _ in listing.summary })
         }
 
         let new = chat(), model = SessionModel(store: new, scope: scope)
@@ -109,6 +110,12 @@ struct SessionTimelineTests {
             listing.summary = try summary(messages)
             #expect(SessionTimelineState.current(model) == .chat, "listed with \(messages) messages")
         }
+        #expect(!model.isBehind)
+        // Its first page doesn't come: the message stays, and the line under the title says that there is more.
+        await server.loseNextOpening()
+        await new.open()
+        #expect(new.transcript.missed && new.transcript.value == nil)
+        #expect(SessionTimelineState.current(model) == .chat && model.isBehind)
 
         // In an older chat the message waits for what stands above it.
         let old = chat(), older = SessionModel(store: old, scope: scope)
@@ -116,6 +123,9 @@ struct SessionTimelineTests {
         await old.sender.posting?.value
         #expect(!SessionOutgoing.messages(older).isEmpty)
         #expect(SessionTimelineState.current(older) == .loading)
+        await server.loseNextOpening()
+        await old.open()
+        #expect(SessionTimelineState.current(older) == .failed && !older.isBehind, "The page says it itself")
     }
 
     @MainActor private final class Listing { var summary: CloudChatSummary? }

@@ -1318,6 +1318,7 @@ final class ChatSender {
         guard let entry = queue.entries.first(where: { $0.id == id }), entry.spent else { return id }
         let fresh = uuid().uuidString.lowercased()
         guard let body = Self.renamed(entry.body, fresh, at: now()), queue.renew(id, as: fresh, body: body) else { return nil }
+        if opening == id { opening = fresh }
         return fresh
     }
 

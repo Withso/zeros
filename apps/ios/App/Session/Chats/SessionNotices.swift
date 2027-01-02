@@ -42,8 +42,10 @@ extension SessionModel {
         if case .unavailableInThisVersion = workspaces.detail(workspace)?.value { true } else { false }
     }
 
-    /// The saved chat is on screen and the server didn't answer for what is new. A page further up that didn't come
-    /// says so in its own words.
-    var isBehind: Bool { store.transcript.value != nil && store.missedLatest }
+    /// The saved chat is on screen, or only the message that began it, and the server didn't answer for what is new. A
+    /// page further up that didn't come says so in its own words.
+    var isBehind: Bool {
+        store.missedLatest && (store.transcript.value != nil || SessionTimelineState.current(self) == .chat)
+    }
     var canPullToRetry: Bool { notice?.id == SessionNotices.stale }
 }
