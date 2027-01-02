@@ -1886,3 +1886,31 @@ extension DeviceKeyTests {
         #expect(!connection.active)
     }
 }
+
+extension DeviceKeyTests {
+    @Test(arguments: [true, false])
+    func removesOrphanAfterInterruptedSignOut(restart: Bool) async throws {
+        let h = Harness(), storage = DeviceStorage()
+        let keys = DeviceKeyStore(storage: storage)
+        let session = h.actor(keys: keys)
+        try await h.login(session)
+        let signer = try await session.deviceSigner()
+        storage.block(true)
+        h.vault.interruptNextWrite()
+        await #expect(throws: AuthFailure.storage) { _ = try await session.signOut(.current) }
+        #expect(h.vault.empty)
+        #expect(!storage.empty)
+        storage.block(false)
+        if restart {
+            let restored = try await h.actor(keys: keys).restore()
+            #expect(restored == nil)
+        } else {
+            _ = try await session.signOut(.current)
+        }
+        #expect(storage.empty)
+        #expect(h.vault.empty)
+        #expect(await !signer.current())
+        #expect(await h.script.grants == 1)
+        #expect(await h.script.revokes == 1)
+    }
+}

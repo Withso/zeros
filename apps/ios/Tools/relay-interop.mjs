@@ -103,7 +103,8 @@ async function run(mode) {
   rejects(() => admission.verify(hello, now));
   const grant = { grantEpoch: 8, repositories: { "a/b": ["edit"], "Z": ["read"], "12": ["terminal"], "2": ["read"] } };
   if (mode === "badGrant") grant.expiresAt = now + 1;
-  const until = mode.startsWith("grant") ? now + 1000 : undefined;
+  const atExpiry = mode.startsWith("endAfterExpiry");
+  const until = mode.startsWith("grant") || atExpiry ? now + 1000 : undefined;
   if (until) grant.expiresAt = until;
   const reentry = { ...passes.issue("reentry", now, until) };
   if (mode === "wrongRoom") reentry.roomId = toBase64(randomBytes(16));
@@ -126,7 +127,8 @@ async function run(mode) {
     send(stream.next());
     if (mode === "staleBulk") return;
     const transcript = mode === "endAfterStale" ? verified.transcript + " " : verified.transcript;
-    const end = signReply(host, transcript, { type: "access-ended", reason: "revoked" });
+    const end = signReply(host, transcript, { type: "access-ended", reason: atExpiry ? "expired" : "revoked" });
+    if (mode === "endAfterExpiryTampered") end.body.reason = "revoked";
     if (mode === "endAfterMalformed") delete end.signature;
     if (mode === "endAfterWrongLane") {
       stream.queue("bulk", frame(json(end)));
@@ -172,6 +174,7 @@ const modes = ["exchange", "refresh", "ended", "lateNoise", "lateChallenge", "la
   "wrongPin", "expired", "downgrade", "badSignature", "badGrant", "wrongRoom", "wrongEpoch", "stale",
   "lostIntro", "staleHello", "lostHello", "staleWelcome", "staleQueue", "staleSend", "staleRead", "staleBulk",
   "grantSend", "grantRead", "endAfterWelcome", "endAfterStale", "endAfterMalformed", "endAfterWrongLane",
+  "endAfterExpiry", "endAfterExpiryTampered", "endAfterExpiryClosed", "endAfterExpiryStale",
   "replayDevice", "replayHost", "malformedDevice", "malformedHost", "oversizedDevice", "oversizedHost"];
 let passed = 0;
 try {

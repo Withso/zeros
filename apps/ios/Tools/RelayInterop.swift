@@ -138,7 +138,15 @@ private func run(_ mode: String) async throws {
             try await stream.queue(.control, control)
             _ = try await stream.receive(packet())
             let end = try packet()
-            if mode == "endAfterWrongLane" {
+            if mode.hasPrefix("endAfterExpiry") { wall += 1000 }
+            if mode == "endAfterExpiryStale" { await signing.invalidate() }
+            if mode == "endAfterExpiryClosed" { try await rejects { _ = try await stream.next() } }
+            if mode == "endAfterExpiry" {
+                do {
+                    _ = try await stream.receive(end)
+                    throw RelayError.invalid
+                } catch RelayAccessEnd.expired {}
+            } else if mode == "endAfterWrongLane" {
                 _ = try await stream.takeBulk()
                 _ = try await stream.receive(end)
                 try await rejects { _ = try await stream.takeBulk() }

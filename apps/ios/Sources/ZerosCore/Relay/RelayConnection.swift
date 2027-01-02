@@ -40,8 +40,9 @@ final class RelayConnection: RelayPrivate {
         return stream.active
     }
 
-    private func authorize() async throws {
-        guard active, await signer.current(), active, !Task.isCancelled else {
+    private func authorize(receiving: Bool = false) async throws {
+        guard stream.active, await signer.current(), stream.active, !Task.isCancelled,
+              receiving || !expired() else {
             stream.abort()
             throw RelayError.invalid
         }
@@ -58,8 +59,16 @@ final class RelayConnection: RelayPrivate {
     }
 
     func receive(_ packet: Data) async throws -> Data? {
-        try await authorize()
-        return try deliver(stream.receive(packet), lane: .control)
+        try await authorize(receiving: true)
+        let frame = try stream.receive(packet)
+        // The host can send its signed end at the same instant the grant expires.
+        if expired() {
+            defer { stream.abort() }
+            guard let frame else { throw RelayError.invalid }
+            let envelope = try RelayObject(Data(frame.dropFirst(4)))
+            throw try RelayAccessEnd.verify(envelope, host: host, transcript: transcript)
+        }
+        return try deliver(frame, lane: .control)
     }
 
     func takeBulk() async throws -> Data? {
@@ -74,7 +83,7 @@ final class RelayConnection: RelayPrivate {
             if lane == .control && (object.fields["body"] != nil || object.fields["signature"] != nil) {
                 throw try RelayAccessEnd.verify(object, host: host, transcript: transcript)
             }
-            try requireRelay(object.text("type") != "access-ended")
+            try requireRelay(!expired() && object.text("type") != "access-ended")
             return frame
         } catch {
             stream.abort()

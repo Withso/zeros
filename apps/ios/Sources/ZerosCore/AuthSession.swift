@@ -271,14 +271,15 @@ public actor AuthSession {
         if let terminal { throw terminal }
         guard !transitioning else { throw AuthFailure.busy }
         if let current { return current.me }
-        guard let saved = try vault.read() else { return nil }
+        let recordAtLaunch = try vault.read()
+        if keys != nil { try retryDeviceRemoval(recordAtLaunch) }
+        guard let saved = recordAtLaunch else { return nil }
         // A sign-out the server didn't hear is sent at each launch until the server answers, so "other devices sign
         // out when you're online" holds. It goes once the launch is done, so a server slow to answer never holds the
         // app at its opening screen, and it never restores a login.
         defer { sendOwedSignOutsLater() }
         transitioning = true
         defer { transitioning = false }
-        if keys != nil { try retryDeviceRemoval(saved) }
         for owner in saved.cleanup {
             try await cache.purge(owner)
         }
@@ -903,8 +904,8 @@ public actor AuthSession {
         // A refresh on its way can find the session already ended. Nothing is left to send the sign-out with then, so
         // only this device's holds: one of every session wasn't heard.
         guard var bound = try active() else {
+            if keys != nil { try retryDeviceRemoval(stored) }
             if keys != nil, let stored, !stored.cleanup.isEmpty {
-                try retryDeviceRemoval(stored)
                 for owner in stored.cleanup { try await cache.purge(owner) }
                 try changeVault { $0.cleanup.subtract(stored.cleanup) }
             }
@@ -957,11 +958,11 @@ public actor AuthSession {
         }
     }
 
-    private func retryDeviceRemoval(_ record: AuthRecord) throws {
-        if record.active == nil, !record.cleanup.isEmpty {
-            do { try keys?.remove() }
-            catch { throw AuthFailure.storage }
-        }
+    private func retryDeviceRemoval(_ record: AuthRecord?) throws {
+        // An interrupted sign-out can leave the device item without even a cleanup marker.
+        guard record?.active?.deviceBinding == nil else { return }
+        do { try keys?.remove() }
+        catch { throw AuthFailure.storage }
     }
 
     private func forget(_ bound: BoundRefresh, pending: AuthScope?) async throws {
