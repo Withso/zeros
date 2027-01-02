@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { EyeOff, MessageCircleQuestionMark, Text, TriangleAlert } from "lucide-react";
 import { isCloudWorkspace } from "../../../../platform/bridge/cloud-workspace-key";
 import type { ChatTurnsProps } from "../../chat-turns";
 import { useStatusNoteOf } from "../../chat-status-note";
 import { InFrame, Notice, Said, useFrame } from "../look";
+import { NotesSaid } from "./chat-notes-view";
 import { TurnEnding } from "./turn-ending";
+import { usePress } from "./use-press";
 
 const SECOND = 1_000;
 /** Whole seconds until then, and none any more once it is there. */
@@ -46,6 +48,7 @@ export function ChatEnd({ chatId, chat, session, interactive, transcriptReadOnly
         agentId={session.agentId ?? chat?.agentId} active={surfaceActive} reads={!interactive || transcriptReadOnly}
         onRetry={preparation.onRetry && (async () => { await preparation.onRetry!(); })} onStartNewSession={preparation.onStartNewSession} onChooseModel={preparation.onChooseModel} />
     )}
+    {chatId && <NotesSaid chatId={chatId} />}
     {chatId && <StatusLine chatId={chatId} />}
   </>);
 }
@@ -53,19 +56,11 @@ const NONE: [] = [];
 
 /** Stop didn't work, or nobody knows whether it did. Until that is known, it counts as running. */
 function StillRunning({ stop }: { stop?: () => Promise<void> | void }) {
-  const { hasBox } = useFrame(), [busy, setBusy] = useState(false), running = useRef(false);
-  const again = async () => {
-    if (running.current) return;
-    running.current = true;
-    setBusy(true);
-    try { await stop!(); }
-    catch { /* The same notice stays, because it still runs. */ }
-    finally { running.current = false; setBusy(false); }
-  };
+  const { hasBox } = useFrame(), { press, busy } = usePress(() => stop?.());
   if (!hasBox || !stop) return <Said red>Still running</Said>;
   return (
     <InFrame id="still-running" rank="wrong" button={{ say: "Still running", sign: TriangleAlert }}>
-      {() => <Notice red title="Still running" main={{ label: "Stop again", busy, onClick: () => void again() }} />}
+      {() => <Notice red title="Still running" main={{ label: "Stop again", busy, onClick: press }} />}
     </InFrame>
   );
 }

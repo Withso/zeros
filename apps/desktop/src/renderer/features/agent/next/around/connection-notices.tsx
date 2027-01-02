@@ -1,8 +1,8 @@
-import { useRef, useState } from "react";
 import { Unplug } from "lucide-react";
 import { McpChatLogo } from "../../mcp-chat-logo";
 import type { McpChatToast } from "../../mcp-chat-toasts-model";
 import { InFrame, Notice } from "../look";
+import { usePress } from "./use-press";
 
 /** What a connection needs, in a few words, and the one thing that helps. */
 export function connectionWords({ reason, serverName: name, source }: Pick<McpChatToast, "reason" | "serverName" | "source">): { title: string; more?: string; main?: string; failed?: string } {
@@ -29,22 +29,13 @@ export function ConnectionNotices({ toasts, canAct, onAction, onDismiss }: {
 }
 
 function ConnectionNotice({ toast, canAct, onAction, onDismiss }: { toast: McpChatToast; canAct: boolean; onAction: (toast: McpChatToast) => Promise<void>; onDismiss: (toast: McpChatToast) => void }) {
-  const [busy, setBusy] = useState(false), [why, setWhy] = useState<string | null>(null), running = useRef(false);
+  const { press, busy, why } = usePress(() => onAction(toast));
   const { title, more, main, failed } = connectionWords(toast), broke = why !== null;
-  const press = async () => {
-    if (running.current) return;
-    running.current = true;
-    setWhy(null);
-    const turning = setTimeout(() => setBusy(true), 150);
-    try { await onAction(toast); }
-    catch (error) { setWhy(error instanceof Error && error.message ? error.message : "Try again."); }
-    finally { clearTimeout(turning); running.current = false; setBusy(false); }
-  };
   return (
     <InFrame id={`connection:${toast.key}`} rank="information" button={{ say: title, sign: Unplug }}>
       {() => (
         <Notice icon={broke ? undefined : <McpChatLogo name={toast.serverName} />} red={broke} title={broke ? failed ?? title : title} more={broke ? undefined : more} details={why ?? undefined}
-          main={main && canAct ? { label: broke ? "Try again" : main, busy, onClick: () => void press() } : undefined} onClose={() => onDismiss(toast)} />
+          main={main && canAct ? { label: broke ? "Try again" : main, busy, onClick: press } : undefined} onClose={() => onDismiss(toast)} />
       )}
     </InFrame>
   );
