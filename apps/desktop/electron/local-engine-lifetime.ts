@@ -80,6 +80,7 @@ export function lifetimeChannel(child: Child, sidecar = false) {
   let pending = false;
   let confirmed = false;
   let draining = false;
+  let answer: Promise<Outcome> | undefined;
   let receive: ((outcome: Outcome) => void) | undefined;
   const opened = performance.now();
   return {
@@ -87,6 +88,8 @@ export function lifetimeChannel(child: Child, sidecar = false) {
     get pending() { return pending; },
     /** The engine has said that it is idle and stops. */
     get draining() { return draining; },
+    /** Resolves once the last question is answered or timed out. */
+    get answer() { return answer; },
     vault: sidecar ? { receipt: undefined as string | undefined } : undefined,
     accept(line: string) {
       if (line === '{"type":"engine.lifetimeReady"}') ready = true;
@@ -103,7 +106,7 @@ export function lifetimeChannel(child: Child, sidecar = false) {
         return Promise.resolve("lost");
       // The window's own engine can be in use a moment before it listens here.
       if (!ready) return Promise.resolve(sidecar && performance.now() - opened < 30_000 ? "busy" : "lost");
-      return new Promise(resolve => {
+      answer = new Promise(resolve => {
         const closed = (code: number | null) => finish(confirmed && code === 0 ? "stopped" : draining ? "failed" : "lost");
         const finish = (result: Outcome) => {
           clearTimeout(timer);
@@ -121,6 +124,7 @@ export function lifetimeChannel(child: Child, sidecar = false) {
         pending = true;
         if (!waitOnly && !draining && !confirmed) child.stdin?.write('{"type":"host.changeLifetime"}\n');
       });
+      return answer;
     },
   };
 }

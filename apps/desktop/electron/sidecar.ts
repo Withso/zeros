@@ -1286,25 +1286,30 @@ function trackSpawn(projectRoot: string, next: Promise<number>): Promise<number>
  * ends only the one that this window verified, never one that followed it. */
 function restartEngine(root: string): Promise<number> {
   if (pendingSpawn && pendingSpawnRoot === root) return pendingSpawn;
-  const afterSwitch = (attempt: Promise<number | null>) => attempt.then(port => port ?? restartEngine(root));
+  // The switch takes its own turn for the next start, so nobody may wait for it inside one.
+  const join = async () => {
+    const port = await (switching ?? changeLocalLifetime()) ?? currentPort();
+    if (port === null) throw new Error("Local engine unavailable");
+    return port;
+  };
   // An engine that said that it stops leaves the next start to the switch.
-  if (replacing() || control?.draining) return afterSwitch(switching ?? changeLocalLifetime());
+  if (replacing() || control?.draining) return join();
   const boot = verifiedBoot;
-  let refused = false;
   return trackSpawn(root, enqueueEngineSpawn(async () => {
-    if (state.shuttingDown) throw new Error("Local engine unavailable");
     // A start that came first may have replaced it already.
-    if (boot && verifiedBoot === boot) await stopProfileOwner(boot).catch((error: unknown) => {
-      refused = true;
-      throw error;
-    });
+    const current = boot && verifiedBoot === boot;
+    // A service refuses to stop while it answers a switch. No other question can begin during this turn.
+    if (current) await control?.answer;
+    if (state.shuttingDown) throw new Error("Local engine unavailable");
+    if (current) {
+      if (control?.draining) throw new EngineReplacementCancelledError();
+      await stopProfileOwner(boot);
+    }
     return spawnEngineWithRecovery(root, engineSpawnBarrier, boot ? undefined : () => !replacing());
-  })).catch((error: unknown) => {
-    if (error instanceof EngineReplacementCancelledError) return switching ? afterSwitch(switching) : restartEngine(root);
-    // A service takes one request at a time. It may have refused this one while it answered the switch.
-    if (refused && switching) return afterSwitch(switching.catch(() => { throw error; }));
+  }).catch((error: unknown) => {
+    if (error instanceof EngineReplacementCancelledError) return join();
     throw error;
-  });
+  }));
 }
 
 /** Start on the channel base, publish only after an external exact-identity

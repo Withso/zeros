@@ -74,6 +74,8 @@ describe.runIf(process.platform === "linux")("Local lifetime recovery", () => {
     desktop.reset(control);
     desktop.store.commit({ independent: true, root: desktop.directory });
     await window();
+    // Loaded now, so that a restart takes its turn at once.
+    await import("../ipc/commands/app");
     await sidecar.spawnEngine(root);
     return desktop.owner!.bootId;
   };
@@ -107,7 +109,6 @@ describe.runIf(process.platform === "linux")("Local lifetime recovery", () => {
     desktop = new LifetimeDesktop();
     host.home = desktop.directory;
     host.launch.mockImplementation((args: string[]) => desktop.start(args));
-    host.stop.mockImplementation(async (args: string[]) => await desktop.command(...args) === 0 ? null : new Error("Not stopped"));
     host.hardware.mockReturnValue('"IOPlatformUUID" = "' + desktop.hardware + '"');
     await desktop.build();
   }, 30_000);
@@ -116,7 +117,7 @@ describe.runIf(process.platform === "linux")("Local lifetime recovery", () => {
     refresh = vi.fn();
     warnings = [];
     host.emit.mockClear();
-    host.stop.mockClear();
+    host.stop.mockReset().mockImplementation(async (args: string[]) => await desktop.command(...args) === 0 ? null : new Error("Not stopped"));
     host.encrypt.mockReset().mockImplementation((value: string) => Buffer.from(value));
     vi.spyOn(process, "cwd").mockReturnValue(desktop.directory);
     vi.spyOn(console, "warn").mockImplementation((...line: unknown[]) => { warnings.push(line.join(" ")); });
@@ -679,41 +680,131 @@ describe.runIf(process.platform === "linux")("Local lifetime recovery", () => {
       expect(host.stop).toHaveBeenCalledOnce();
     }, 60_000);
 
-    it("restarts it while it has not answered a switch, and keeps the request", async () => {
-      const boot = await attached("1");
+    it("restarts it once its answer to a switch is overdue, and keeps the request", async () => {
+      let boot = await attached("1");
+      const restarted = async () => {
+        let port: number | undefined;
+        restart().then(started => { port = started as number; }, () => {});
+        if (!host.stop.mock.calls.length) await passUntil(() => host.stop.mock.calls.length > 0);
+        await vi.waitFor(() => expect(port).toBe(sidecar.currentPort()), { timeout: 20_000 });
+        expect(desktop.owner).toMatchObject({ mode: "service" });
+        expect(desktop.owner!.bootId).not.toBe(boot);
+        boot = desktop.owner!.bootId;
+      };
       desktop.work();
       desktop.onAsk = () => false;
+      fake();
       process.emit("SIGURG");
       await vi.waitFor(() => expect(desktop.latest.asked).toHaveLength(1));
       desktop.onAsk = () => {};
-      await restart();
-      const second = desktop.owner!;
-      expect(second).toMatchObject({ mode: "service" });
-      expect(second.bootId).not.toBe(boot);
-      await restart();
-      expect(desktop.owner).toMatchObject({ mode: "service" });
-      expect(desktop.owner!.bootId).not.toBe(second.bootId);
+      await restarted();
+      await restarted();
+      expect(host.stop).toHaveBeenCalledTimes(2);
       expect(desktop.kinds).toEqual(["engine attach", "engine attach", "engine attach"]);
       desktop.finish();
-      await vi.waitFor(() => expect(desktop.owner?.mode).toBe("sidecar"), { timeout: 20_000 });
+      await ownEngine();
     }, 60_000);
 
-    it("restarts it after it refused because it was answering a switch", async () => {
+    /** A service that was asked to end and has not answered yet. Until then it refuses everything else. */
+    const asked = async () => {
       const boot = await attached("1");
-      desktop.work();
       desktop.onAsk = () => false;
       process.emit("SIGURG");
       await vi.waitFor(() => expect(desktop.latest.asked).toHaveLength(1));
       desktop.onAsk = () => {};
-      host.stop.mockImplementationOnce(async () => {
+      let answering = true;
+      host.stop.mockImplementationOnce(async (args: string[]) =>
+        !answering && await desktop.command(...args) === 0 ? null : new Error("Not stopped"));
+      return { boot, answer: () => {
+        answering = false;
         desktop.latest.child.stdin!.write(changeLifetime + "\n");
-        return new Error("Not stopped");
-      });
-      await restart();
-      expect(host.stop).toHaveBeenCalledTimes(2);
+      } };
+    };
+    /** Everything that needs no answer from the service has happened. */
+    const settle = async () => { for (let turn = 0; turn < 50; turn++) await new Promise(resolve => setImmediate(resolve)); };
+
+    it("stops it once for restarts that arrive while it answers a switch", async () => {
+      const { boot, answer } = await asked();
+      desktop.work();
+      const restarts = Promise.allSettled([restart(), restart()]);
+      await settle();
+      answer();
+      const results = await restarts, port = sidecar.currentPort();
+      expect(results).toEqual([{ status: "fulfilled", value: port }, { status: "fulfilled", value: port }]);
+      expect(host.stop).toHaveBeenCalledOnce();
       expect(desktop.owner).toMatchObject({ mode: "service" });
       expect(desktop.owner!.bootId).not.toBe(boot);
       expect(desktop.kinds).toEqual(["engine attach", "engine attach"]);
+    }, 60_000);
+
+    it("restarts it also when the switch is taken back before its answer", async () => {
+      const { boot, answer } = await asked();
+      desktop.work();
+      const restarted = restart();
+      await settle();
+      process.emit("SIGUSR2");
+      answer();
+      expect(await restarted).toBe(sidecar.currentPort());
+      expect(desktop.owner!.bootId).not.toBe(boot);
+      expect(host.stop).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(desktop.store.read()).toMatchObject({ independent: true }), { timeout: 15_000 });
+      expect(desktop.kinds).toEqual(["engine attach", "engine attach"]);
+    }, 60_000);
+
+    it("leaves the next start to the switch when it answers that it stops", async () => {
+      const { answer } = await asked();
+      const restarts = Promise.all([restart(), restart()]);
+      await settle();
+      answer();
+      const [first, second] = await restarts;
+      expect([first, second]).toEqual([sidecar.currentPort(), sidecar.currentPort()]);
+      expect(desktop.owner?.mode).toBe("sidecar");
+      expect(desktop.kinds).toEqual(["engine attach", "serve"]);
+      expect(host.stop).not.toHaveBeenCalled();
+    }, 60_000);
+
+    it("reports a refused stop, and never repeats it while the switch asks on", async () => {
+      const boot = await attached("1");
+      desktop.work();
+      fake();
+      process.emit("SIGURG");
+      await vi.waitFor(() => expect(desktop.latest.busy).toBeGreaterThan(0), { timeout: 15_000 });
+      host.encrypt.mockImplementation(() => { throw new Error("No storage"); });
+      await ask("mcp.gateway.setHeaderSecret", { url: "https://mcp.invalid/one", headerName: "X-Fixture", value: "kept" });
+      const stop = host.stop.getMockImplementation()!;
+      host.stop.mockImplementation(async (args: string[]) => {
+        const refused = await stop(args);
+        // Long enough for the next question to become due.
+        await vi.advanceTimersByTimeAsync(1_500);
+        return refused;
+      });
+      let refused: Error | undefined;
+      restart().catch((error: Error) => { refused = error; });
+      await vi.waitFor(() => expect(refused || host.stop.mock.calls.length > 1).toBeTruthy(), { timeout: 20_000 });
+      expect(refused?.message).toBe("The engine did not confirm that it stopped.");
+      host.encrypt.mockImplementation((value: string) => Buffer.from(value));
+      const { busy } = desktop.latest;
+      await vi.waitFor(() => expect(desktop.latest.busy).toBeGreaterThan(busy + 1), { timeout: 20_000 });
+      expect(host.stop).toHaveBeenCalledOnce();
+      expect(desktop.owner!.bootId).toBe(boot);
+      expect(desktop.kinds).toEqual(["engine attach"]);
+      desktop.finish();
+      await ownEngine();
+    }, 60_000);
+
+    it("keeps running when the app quits before it answered", async () => {
+      const { boot } = await asked();
+      desktop.work();
+      const refused = expect(restart()).rejects.toThrow();
+      await settle();
+      const { child } = desktop.latest;
+      sidecar.shutdown();
+      if (child.exitCode === null && child.signalCode === null) await once(child, "exit");
+      await refused;
+      await settle();
+      expect(host.stop).not.toHaveBeenCalled();
+      expect(desktop.owner!.bootId).toBe(boot);
+      expect(desktop.kinds).toEqual(["engine attach"]);
     }, 60_000);
 
     it("stays attached when it answers neither a switch nor a restart", async () => {
