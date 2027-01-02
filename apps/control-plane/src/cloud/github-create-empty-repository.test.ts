@@ -12,10 +12,15 @@ afterEach(() => vi.restoreAllMocks());
 describe("Cloud Create GitHub branch resolution", () => {
   const entry = { repository: "example/empty-repo", repositoryId: "42", baseBranch: "main" };
 
-  function fixture(branches: unknown[], sha?: string) {
+  function fixture(branches: unknown[], sha?: string, renamed?: string) {
     const assertCurrent = vi.fn(async () => {});
-    const fetch = vi.fn(async (url: string | URL | Request) => {
+    const fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
       const path = new URL(String(url)).pathname;
+      if (renamed && path === `/repositories/42/branches/${renamed}`) {
+        if (init?.redirect !== "manual") throw new TypeError("fetch failed");
+        return Response.json({ message: "Moved Permanently" }, { status: 301,
+          headers: { location: "https://api.example.test/repositories/42/branches/trunk" } });
+      }
       if (path === "/repositories/42/branches") return Response.json(branches);
       if (path === "/repositories/42/branches/main" && sha) return Response.json({ commit: { sha } });
       return Response.json({}, { status: 404 });
@@ -46,6 +51,14 @@ describe("Cloud Create GitHub branch resolution", () => {
       status: 404, code: "repository_branch_not_found", details: { repository: entry.repository, branch: entry.baseBranch },
     } satisfies Pick<HttpError, "status" | "code" | "details">);
     await expect(services.remoteHead("org", "user", entry.repository, entry.baseBranch, entry.repositoryId, true)).resolves.toBeNull();
+  });
+
+  it("names a renamed branch as missing instead of GitHub as unavailable", async () => {
+    const { services } = fixture([{ name: "trunk" }], undefined, "main");
+    await expect(services.projectAccess("org", "user", [entry], true)).rejects.toMatchObject({
+      status: 404, code: "repository_branch_not_found", details: { repository: entry.repository, branch: entry.baseBranch },
+    } satisfies Pick<HttpError, "status" | "code" | "details">);
+    await expect(services.remoteHead("org", "user", entry.repository, entry.baseBranch, entry.repositoryId)).resolves.toBeNull();
   });
 
   it("uses only the branch read for a verified project repository with an existing explicit base", async () => {
