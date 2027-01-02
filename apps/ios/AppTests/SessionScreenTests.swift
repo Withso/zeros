@@ -46,6 +46,98 @@ struct SessionScreenTests {
         #expect(field.isFirstResponder && field.window != nil)
     }
 
+    @Observable final class Opening {
+        var chat: ChatStore?
+        var late = false
+    }
+
+    private struct OpeningPage: View {
+        let opening: Opening
+        let scope: OrganizationStores
+
+        var body: some View {
+            NavigationStack {
+                if let chat = opening.chat {
+                    SessionScreen(store: chat, scope: scope, showStatus: {}, select: { _ in })
+                } else {
+                    // What SessionOpener shows while it finds the chat.
+                    SessionSkeleton(delay: .zero).frame(maxWidth: .infinity, maxHeight: .infinity).background(ZerosColor.canvas)
+                }
+            }
+        }
+    }
+
+    /// An old chat opens in two steps, its list and then its messages. The grey lines of the first once went away until the
+    /// phone had looked for saved messages, and then came back.
+    @Test func theLoadingLinesStayFromTheListToTheMessages() async throws {
+        let sample = try #require(SessionSample.asks("asks-91"))
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "22222222-2222-4222-8222-222222222222")
+        let scope = OrganizationStores(key: owner, generation: UUID(),
+                                       transport: SessionSampleTransport(sample, base: FixtureTransport()),
+                                       cache: GRDBChatCache.inMemory(), isPersonal: false, now: Date.init)
+        let organization = try await FixtureTransport().identity(for: owner.account).organizations[0]
+        scope.organization = { organization }
+        let workspace = owner.workspace(SessionSampleTransport.workspaceID)
+        await scope.workspaces.openWorkspace(workspace)
+        let store = try #require(scope.chats.store(for: ChatCacheKey(workspace: workspace, chatID: SessionSample.chatID)))
+        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene), opening = Opening()
+        window.overrideUserInterfaceStyle = .dark
+        window.rootViewController = UIHostingController(rootView: OpeningPage(opening: opening, scope: scope))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        try await sessionWait { (try? Self.lines(in: window)) ?? 0 > 8 }
+        // Nobody has asked this chat's store to read yet, as in the moment before the saved copy is looked at.
+        opening.chat = store
+        for _ in 0..<12 {
+            try await Task.sleep(for: .milliseconds(25))
+            #expect(try Self.lines(in: window) > 8, "The lines went away")
+        }
+        #expect(store.metadata != nil && store.transcript.value == nil)
+    }
+
+    /// Nothing of this workspace is on the phone yet: its page once slid in empty and stood so for half a second.
+    @Test func aWorkspaceNeverOpenedShowsItsLoadingLinesAtOnce() async throws {
+        let sample = try #require(SessionSample.asks("asks-91"))
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "22222222-2222-4222-8222-222222222222")
+        let scope = OrganizationStores(key: owner, generation: UUID(),
+                                       transport: SessionSampleTransport(sample, base: FixtureTransport()),
+                                       cache: GRDBChatCache.inMemory(), isPersonal: false, now: Date.init)
+        let workspace = owner.workspace(SessionSampleTransport.workspaceID)
+        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene), clock = Opening()
+        window.overrideUserInterfaceStyle = .dark
+        window.rootViewController = UIHostingController(rootView: NavigationStack {
+            SessionOpener(scope: scope, key: workspace, open: { _, _ in })
+        })
+        // Runs beside the page's own wait, so a slow machine holds both up.
+        let half = Task { try await Task.sleep(for: .milliseconds(500)); clock.late = true }
+        defer { half.cancel(); window.isHidden = true }
+        window.makeKeyAndVisible()
+        try await sessionWait { (try? Self.lines(in: window)) ?? 0 > 8 || clock.late }
+        #expect(!clock.late, "The page stood empty for half a second")
+    }
+
+    /// How much lighter than the ground the lightest point of the chat's middle is.
+    private static func lines(in window: UIWindow) throws -> Int {
+        window.layoutIfNeeded()
+        CATransaction.flush()
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let picture = UIGraphicsImageRenderer(size: window.bounds.size, format: format).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        let middle = CGRect(x: 0, y: 180, width: window.bounds.width, height: 220)
+        let part = try #require(picture.cgImage?.cropping(to: middle))
+        var greys = [UInt8](repeating: 0, count: part.width * part.height)
+        greys.withUnsafeMutableBytes { bytes in
+            CGContext(data: bytes.baseAddress, width: part.width, height: part.height, bitsPerComponent: 8, bytesPerRow: part.width,
+                      space: CGColorSpace(name: CGColorSpace.genericGrayGamma2_2)!, bitmapInfo: CGImageAlphaInfo.none.rawValue)?
+                .draw(part, in: CGRect(x: 0, y: 0, width: part.width, height: part.height))
+        }
+        return Int(greys.max() ?? 0) - Int(greys.min() ?? 0)
+    }
+
     /// Dispatch the editor's registered Return action through UIKit with the real session picker open.
     @Test func oneReturnChoosesTheProviderCommandWithoutSending() async throws {
         let sample = SessionSample(messages: SessionSample.finished, answers: ["skills.list": ["skills": []]])

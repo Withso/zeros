@@ -13,8 +13,8 @@ struct SessionTimeline: View {
         let state = SessionTimelineState.current(model)
         Group {
             switch state {
-            case .loading:
-                if store.needsHistory || store.metadata == nil { SessionSkeleton() } else { Color.clear }
+            // Also until the phone has looked for a saved copy. The lines of the screen before would blink otherwise.
+            case .loading: SessionSkeleton()
             case .failed: QuietScreen(line: "Couldn’t load this chat", button: "Try again", busy: isReading) { retry() }
             case .offline: QuietScreen(line: "You’re offline", button: "Try again", busy: isReading) { retry() }
             case .gone: SessionGone { dismiss() }

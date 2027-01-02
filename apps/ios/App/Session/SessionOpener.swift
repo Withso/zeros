@@ -88,7 +88,8 @@ struct SessionOpener: View {
                     QuietScreen(line: quiet)
                 }
             } else {
-                SessionSkeleton()
+                // Two requests are still to come, so the lines slide in with the page. A saved chat is found sooner than this.
+                SessionSkeleton(delay: .milliseconds(150))
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
