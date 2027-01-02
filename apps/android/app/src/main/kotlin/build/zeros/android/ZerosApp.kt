@@ -1,5 +1,6 @@
 package build.zeros.android
 
+import android.annotation.SuppressLint
 import android.app.Application
 import android.app.UiModeManager
 import build.zeros.android.share.ShareIn
@@ -34,12 +35,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.supervisorScope
 
-/** What lives as long as the app runs. */
-class ZerosApp : Application() {
+/** What lives as long as the app runs. Debug builds register a class that extends it, to reach a test server. */
+@SuppressLint("Registered")
+open class ZerosApp : Application() {
     val config = AuthConfig(Channel.Alpha, BuildConfig.VERSION_NAME, BuildConfig.AUTH_CLIENT_ID)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val transport by lazy { OkHttpTransport() }
+    protected open val transport: OkHttpTransport by lazy { OkHttpTransport() }
     private val accounts by lazy { AccountStore(this) }
     internal val delivery by lazy { DeliveryWork(this, accounts) }
 

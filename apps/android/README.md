@@ -42,6 +42,26 @@ warning, add `-PshowWarnings` to print it.
 (the oldest version the app supports) and Android 17 (the version it is built for). It keeps the pictures the tests take
 for 14 days.
 
+### With a test server
+
+A debug build can use a test server on your computer instead of Alpha. No such server is part of this repository yet.
+Each emulator or phone signs in as a person of its own, so two of them show two people side by side. `-s` names one when
+several are connected:
+
+```sh
+adb -s emulator-5554 reverse tcp:8790 tcp:8790
+adb -s emulator-5554 shell am start -n build.zeros.android.alpha/build.zeros.android.TestServerActivity \
+  --es server http://127.0.0.1:8790 --es person ada
+```
+
+Without `--es server` the app goes back to Alpha. Both ways the last sign-in ends first. `adb reverse` is needed because
+Android 17 keeps apps from `10.0.2.2` and the local network without a permission that this app doesn't ask for.
+
+The server takes every request of the app over plain HTTP. The `Host` header still says whom it was meant for:
+`api-alpha.zeros.build`, `api.workos.com`, or `app-alpha.zeros.build` for the sign-in page. That page, `/auth/android`,
+gets the `person` too and answers at once with a redirect to the app's callback. All of this lives in `app/src/debug`, so
+a release build has none of it.
+
 ## Google Play
 
 **Android Alpha for Google Play** (`.github/workflows/android-play.yml`) runs after every change of this folder on `main`,
