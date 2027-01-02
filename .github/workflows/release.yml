@@ -246,7 +246,7 @@ jobs:
         with:
           # Bun compiles the shipped engine sidecar. Pinned so a new release is a
           # reviewed change; the monthly github actions PR bumps it.
-          bun-version: 1.4.5
+          bun-version: 1.5.0
 
       - name: Apply the cloud channel pause
         run: node scripts/release/channel-policy.mjs --github-env
