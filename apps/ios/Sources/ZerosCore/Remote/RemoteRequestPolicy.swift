@@ -31,7 +31,6 @@ struct RemoteCapabilities: Sendable {
     init(kind: RemoteHostKind, catalog: CloudJSONValue) throws {
         self.kind = kind
         let rows = try catalog.fields("operations").list("operations", max: 256)
-        let supported = kind == .mac ? ["chats.history", "chats.historyChanges"] : ["messages.window"]
         var seen = Set<String>(), available = [String: Int]()
         for row in rows {
             let offered = row["state"] == "available"
@@ -41,7 +40,7 @@ struct RemoteCapabilities: Sendable {
             guard seen.insert(name).inserted else { throw RemoteError.invalid }
             if offered {
                 guard item["receipt"] == nil || item["receipt"] == "none" else { throw RemoteError.invalid }
-                if supported.contains(name) { available[name] = revision }
+                if RemoteOperation(rawValue: name)?.supported(on: kind) == true { available[name] = revision }
             } else {
                 guard item["state"] == "unavailable" else { throw RemoteError.invalid }
                 try item.one("reason", "not-in-this-version not-set-up not-on-this-placement")
@@ -50,68 +49,77 @@ struct RemoteCapabilities: Sendable {
         revisions = available
     }
 
-    func offers(_ name: String, revision: Int = 1) -> Bool { (revisions[name] ?? 0) >= revision }
+    func offers(_ name: String, revision: Int = 1) -> Bool { revision > 0 && (revisions[name] ?? 0) >= revision }
 }
 
-enum RemoteRequest: Sendable {
-    case window(before: Int?)
-    case history(beforeMsgID: String?)
-    case changes(since: String)
-}
+enum RemoteLane: String, Sendable { case control, bulk }
 
 struct RemoteCall: Sendable {
+    enum Kind: String, Sendable { case read, operate, answer }
+
+    let id = UUID().uuidString.lowercased()
     let scope: RemoteScope
+    let type: Kind
     let operation: String
     let params: RemoteFields
 
-    fileprivate init(_ request: RemoteRequest, scope: RemoteScope) throws {
+    var lane: RemoteLane { type == .answer || (type == .operate && operation == "AGENT_CANCEL") ? .control : .bulk }
+
+    fileprivate init(scope: RemoteScope, request: RemoteRequest) throws {
+        let chat = request.params["chatId"] ?? request.params["chat"]?["chatId"]
+        guard chat == nil || chat == .string(scope.chatID) else { throw RemoteError.stale }
         self.scope = scope
-        var params: RemoteFields = ["chatId": .string(scope.chatID)]
-        switch request {
-        case .window(let before):
-            operation = "messages.window"
-            params["limit"] = 200
-            if let before {
-                guard (1...remoteMaxInt).contains(before) else { throw RemoteError.invalid }
-                params["before"] = .integer(Int64(before))
-            }
-        case .history(let before):
-            operation = "chats.history"
-            params["limit"] = 200
-            if let before {
-                guard (1...1024).contains(before.utf16.count) else { throw RemoteError.invalid }
-                params["beforeMsgId"] = .string(before)
-            }
-        case .changes(let since):
-            operation = "chats.historyChanges"
-            params["since"] = .string(since)
-            _ = try params.cursor("since")
-        }
-        self.params = params
+        type = request.operation.type
+        operation = request.operation.rawValue
+        params = request.params
+    }
+
+    fileprivate init(prompt: RemotePrompt, response: CloudJSONValue) {
+        scope = prompt.scope
+        type = .answer
+        operation = "answer"
+        params = ["answer": prompt.target, "response": response]
     }
 }
 
 struct RemoteReply: Sendable {
     let scope: RemoteScope
-    let result: CloudJSONValue
+    let lane: RemoteLane
+    let frame: CloudJSONValue
+
+    init(scope: RemoteScope, lane: RemoteLane, frame: CloudJSONValue) {
+        self.scope = scope
+        self.lane = lane
+        self.frame = frame
+    }
 
     init(_ call: RemoteCall, result: CloudJSONValue) {
-        scope = call.scope
-        self.result = result
+        self.init(scope: call.scope, lane: call.lane, frame: [
+            "type": "result", "id": .string(call.id), "result": ["ok": true, "result": result]
+        ])
     }
 }
 
 actor RemoteRequestPolicy {
     let scope: RemoteScope
-    let capabilities: RemoteCapabilities
+    nonisolated let capabilities: RemoteCapabilities
     private let current: @Sendable () -> Bool
     private let send: @Sendable (RemoteCall) async throws -> RemoteReply
+    private let identity: RemoteIdentity?
+    private let now: @Sendable () -> Int
+    private var urgent = Set<String>()
+    private var prompts = [String: RemotePrompt]()
+    private var epochs = [String: Int]()
+    private var sequence = -1
 
     init(scope: RemoteScope, capabilities: RemoteCapabilities, current: @escaping @Sendable () -> Bool,
+         identity: RemoteIdentity? = nil, now: @escaping @Sendable () -> Int = { Int(Date().timeIntervalSince1970 * 1000) },
          send: @escaping @Sendable (RemoteCall) async throws -> RemoteReply) {
         self.scope = scope
         self.capabilities = capabilities
         self.current = current
+        self.identity = identity
+        self.now = now
         self.send = send
     }
 
@@ -120,12 +128,77 @@ actor RemoteRequestPolicy {
     }
 
     func request(_ request: RemoteRequest) async throws -> CloudJSONValue {
-        let call = try RemoteCall(request, scope: scope)
-        guard capabilities.offers(call.operation) else { throw RemoteError.unavailable }
+        let call = try RemoteCall(scope: scope, request: request)
+        guard capabilities.offers(call.operation, revision: request.revision),
+              request.params["attachments"] == nil || capabilities.offers("chats.attach") else { throw RemoteError.unavailable }
+        return try await exchange(call)
+    }
+
+    // Each awaiting call owns one result. Control has a separate bound across answers and cancellations.
+    private func exchange(_ call: RemoteCall) async throws -> CloudJSONValue {
         try check()
-        let reply = try await send(call)
+        if call.lane == .control {
+            guard urgent.count < 256, urgent.insert(call.id).inserted else { throw RemoteError.unavailable }
+        }
+        defer { urgent.remove(call.id) }
+        let reply: RemoteReply
+        do { reply = try await send(call) } catch { throw RemoteError.unavailable }
+        try check()
+        let frame = try reply.frame.fields("type id result")
+        guard reply.scope == scope, reply.lane == call.lane, frame["type"] == "result", frame["id"] == .string(call.id),
+              let body = frame["result"] else { throw RemoteError.invalid }
+        let answer = try body.fields("ok result replayed")
+        guard answer["ok"] == true, answer["replayed"] == nil || answer["replayed"] == true else { throw RemoteError.unavailable }
+        return answer["result"] ?? .null
+    }
+
+    func receive(_ reply: RemoteReply) throws -> RemotePush {
         try check()
         guard reply.scope == scope else { throw RemoteError.stale }
-        return reply.result
+        if reply.lane == .control {
+            guard reply.frame == ["type": "prompt-pending"] else { throw RemoteError.invalid }
+            return .promptPending
+        }
+        guard let identity, let type = reply.frame["type"]?.string else { throw RemoteError.invalid }
+        if let pushed = RemotePush.Other(rawValue: type) { return .other(pushed) }
+        guard type == "event" else { throw RemoteError.invalid }
+        let frame = try reply.frame.fields("type cursor event")
+        guard let cursor = frame["cursor"], let event = frame["event"],
+              event["workspaceId"] == .string(scope.workspaceID), event["chatId"] == .string(scope.chatID) else {
+            throw RemoteError.stale
+        }
+        let next = try identity.sequence(cursor, hostID: scope.hostID)
+        guard next > sequence else { throw RemoteError.stale }
+        let pushed: RemotePush
+        switch event["kind"] {
+        case "permission", "question":
+            let prompt = try RemotePrompt(scope: scope, identity: identity, event: event)
+            guard prompt.resolverEpoch > (epochs[prompt.id] ?? 0), prompt.expiresAt > now() else { throw RemoteError.stale }
+            epochs[prompt.id] = prompt.resolverEpoch
+            prompts[prompt.id] = prompt
+            pushed = .prompt(prompt)
+        case "done":
+            let turn = try event.fields("kind workspaceId chatId turnId stopReason interruption").id("turnId")
+            prompts = prompts.filter { $0.value.turnID != turn }
+            pushed = .event(event, sequence: next)
+        case "message", "history", "text", "update", "refused", "deferred", "queue", "rewound":
+            pushed = .event(event, sequence: next)
+        default: throw RemoteError.invalid
+        }
+        sequence = next
+        return pushed
+    }
+
+    func answer(_ shown: RemotePrompt, _ response: RemoteAnswer) async throws -> Bool {
+        try check()
+        guard capabilities.offers("AGENT_PROMPT"), let pending = prompts[shown.id], pending == shown,
+              pending.expiresAt > now() else { throw RemoteError.stale }
+        let call = try RemoteCall(prompt: pending, response: pending.validate(response))
+        guard urgent.count < 256 else { throw RemoteError.unavailable }
+        // A second tap or an uncertain completion cannot issue a second answer.
+        prompts.removeValue(forKey: pending.id)
+        let fields = try await exchange(call).fields("answered")
+        guard let answered = fields["answered"]?.bool else { throw RemoteError.invalid }
+        return answered
     }
 }

@@ -1,0 +1,301 @@
+import Foundation
+import Testing
+@testable import ZerosCore
+
+private actor Outbox {
+    var calls = [RemoteCall]()
+    private var waiting = [CheckedContinuation<Void, Never>]()
+    private var block = false
+
+    func hold() { block = true }
+    func release() {
+        block = false
+        for item in waiting { item.resume() }
+        waiting.removeAll()
+    }
+
+    func send(_ call: RemoteCall) async -> RemoteReply {
+        calls.append(call)
+        if block && call.lane == .control { await withCheckedContinuation { waiting.append($0) } }
+        return RemoteReply(call, result: ["answered": true])
+    }
+}
+
+struct RemoteRequestPolicyTests {
+    private typealias F = HistoryFixture
+    private let common = ["workspace.list", "workspace.get", "chats.list", "chats.queue", "chats.attachments", "chats.attachment",
+                          "git.status", "git.changeCounts", "git.changeLineCounts", "git.diff", "chats.upsert", "chats.attach",
+                          "chats.detach", "AGENT_PROMPT", "AGENT_CANCEL", "AGENT_UNQUEUE", "AGENT_RESUME_QUEUE"]
+    private let window = ["messages.window", "messages.search", "chats.agent", "agents.list", "AGENT_STEER"]
+    private let stored = ["chats.history", "chats.historyChanges"]
+    private let denied = ["messages.windowOlder", "workspace.create", "chats.rename", "chats.delete", "chats.rewind",
+                          "git.push", "git.commit", "checkout.read", "command.run", "AGENT_SET_MODE", "PTY_LIST",
+                          "session.operations", "answer", "AGENT_PERMISSION", "unknown", "messages.Window"]
+    private var all: [String] { common + window + stored + denied }
+
+    private func policy(_ kind: RemoteHostKind, _ outbox: Outbox, catalog: CloudJSONValue? = nil,
+                        grant: Int = 1, now: Int = 100) throws -> RemoteRequestPolicy {
+        let identity = try RemoteIdentity(profileID: F.workspace, controllerID: F.turn, grantEpoch: grant, bootID: F.chat)
+        return try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(kind: kind, catalog: catalog ?? F.catalog(all)),
+                                       current: { true }, identity: identity, now: { now }) { await outbox.send($0) }
+    }
+
+    private func requests() throws -> [CloudJSONValue] {
+        let url = try #require(Bundle.module.url(forResource: "remote-requests", withExtension: "json", subdirectory: "Fixtures"))
+        return try JSONDecoder().decode([CloudJSONValue].self, from: Data(contentsOf: url))
+    }
+
+    @Test(arguments: [RemoteHostKind.linux, .windows, .mac])
+    func exactIntersectionAndHostParameters(_ kind: RemoteHostKind) async throws {
+        let expected = Set(common + (kind == .mac ? stored : window))
+        let sink = Outbox()
+        let source = try policy(kind, sink)
+        let rows = try requests()
+        #expect(Set(RemoteOperation.allCases.map(\.rawValue)) == Set(common + window + stored))
+        #expect(Set(rows.compactMap { $0["operation"]?.string }) == Set(common + window + stored))
+        for name in all { #expect(source.capabilities.offers(name) == expected.contains(name)) }
+        for item in rows {
+            guard let name = item["operation"]?.string, let params = item["params"] else { throw RemoteError.invalid }
+            let request = try RemoteRequest(operation: name, params: params)
+            if expected.contains(name) {
+                _ = try await source.request(request)
+                let sent = await sink.calls.last
+                #expect(sent?.operation == name)
+                #expect(sent?.lane.rawValue == item["lane"]?.string)
+                #expect(sent?.type.rawValue == item["type"]?.string)
+                let same = sent.map { CloudJSONValue.object($0.params) == params }
+                #expect(same == true)
+            } else {
+                await #expect(throws: RemoteError.self) { _ = try await source.request(request) }
+            }
+        }
+        #expect(await sink.calls.count == expected.count)
+    }
+
+    @Test func unknownNestedExtraAndUnadvertisedNeverReachSink() async throws {
+        let sink = Outbox()
+        let source = try policy(.linux, sink)
+        for name in denied {
+            await #expect(throws: RemoteError.self) { _ = try await source.request(.init(operation: name, params: [:])) }
+        }
+        for row in try requests() {
+            guard let name = row["operation"]?.string, case .object(var input) = row["params"] else { throw RemoteError.invalid }
+            input["extra"] = true
+            await #expect(throws: RemoteError.self) { _ = try await source.request(.init(operation: name, params: .object(input))) }
+        }
+        let chat = CloudJSONValue.string(F.chat)
+        let invalid: [(String, CloudJSONValue)] = [
+            ("chats.upsert", ["chat": ["chatId": chat, "branch": "main"]]),
+            ("chats.upsert", ["chatId": chat, "title": "title"]),
+            ("chats.upsert", ["chat": ["chatId": chat, "agentId": "other"]]),
+            ("chats.upsert", ["chat": ["chatId": chat, "title": ["role": "user"]]]),
+            ("chats.upsert", ["chat": ["chatId": .string(F.turn)]]),
+            ("chats.upsert", ["chat": ["chatId": "bad"]]),
+            ("chats.queue", ["chatId": chat, "whole": .string(F.turn)]),
+            ("AGENT_PROMPT", ["chatId": chat, "prompt": "go", "modeId": "bypass"]),
+            ("AGENT_CANCEL", ["chatId": .string(F.turn), "turnId": .string(F.turn)]),
+            ("messages.window", ["chatId": chat, "before": 0]),
+            ("messages.search", ["query": " "]),
+            ("git.diff", ["path": "../changes"]),
+            ("chats.attachments", ["operationIds": [chat, chat]])
+        ]
+        for (name, params) in invalid {
+            await #expect(throws: RemoteError.self) { _ = try await source.request(.init(operation: name, params: params)) }
+        }
+        let missing = try policy(.linux, sink, catalog: ["operations": [
+            ["operation": "messages.window", "revision": 1, "state": "unavailable", "reason": "not-set-up"]
+        ]])
+        await #expect(throws: RemoteError.self) { _ = try await RemoteHistory(missing).newest() }
+        await #expect(throws: RemoteError.self) { _ = try await missing.request(.init(operation: "workspace.list", params: [:])) }
+        #expect(throws: RemoteError.self) { _ = try F.scope(hostID: "host") }
+        #expect(throws: RemoteError.self) { _ = try policy(.linux, sink, catalog: F.catalog(["git.diff", "git.diff"])) }
+        #expect(await sink.calls.isEmpty)
+    }
+
+    @Test func resultMustMatchIDScopeAndLaneBeforeDecodingHistory() async throws {
+        for fault in 0...3 {
+            let source = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(kind: .linux, catalog: F.catalog(all)),
+                                                 current: { true }) { call in
+                RemoteReply(scope: try F.scope(hostID: fault == 0 ? F.turn : F.host), lane: fault == 1 ? .control : .bulk,
+                            frame: ["type": "result", "id": .string(fault == 2 ? "unknown" : call.id),
+                                    "result": ["ok": .bool(fault != 3), "result": try F.read("start")]])
+            }
+            await #expect(throws: RemoteError.self) { _ = try await RemoteHistory(source).newest() }
+        }
+    }
+
+    @Test func urgentLimitDoesNotConsumeBulkCapacity() async throws {
+        let sink = Outbox(), source = try policy(.linux, sink)
+        await sink.hold()
+        let cancel = try RemoteRequest(operation: "AGENT_CANCEL", params: ["chatId": .string(F.chat), "turnId": .string(F.turn)])
+        let calls = (0..<256).map { _ in Task { try await source.request(cancel) } }
+        while await sink.calls.count < 256 { await Task.yield() }
+        await #expect(throws: RemoteError.self) { _ = try await source.request(cancel) }
+        _ = try await source.request(.init(operation: "git.status", params: [:]))
+        #expect(await sink.calls.count == 257)
+        await sink.release()
+        for call in calls { _ = try await call.value }
+        _ = try await source.request(cancel)
+        #expect(await Set(sink.calls.map(\.id)).count == 258)
+    }
+}
+
+extension RemoteRequestPolicyTests {
+    private func pushed(_ event: CloudJSONValue, sequence: Int = 1, grant: Int = 1) throws -> RemoteReply {
+        try RemoteReply(scope: F.scope(), lane: .bulk, frame: [
+            "type": "event", "cursor": ["profileId": .string(F.workspace), "controllerId": .string(F.turn),
+                "bootId": .string(F.chat), "hostId": .string(F.host), "grantEpoch": .integer(Int64(grant)), "sequence": .integer(Int64(sequence))],
+            "event": event
+        ])
+    }
+
+    private func prompt(_ epoch: Int = 1, question: Bool = false, turn: String = F.turn) -> CloudJSONValue {
+        var event: RemoteFields = ["kind": question ? "question" : "permission", "workspaceId": .string(F.workspace),
+            "chatId": .string(F.chat), "turnId": .string(turn), "requestId": .string(F.host),
+            "resolverEpoch": .integer(Int64(epoch)), "expiresAt": 200]
+        if question {
+            event["prompt"] = "Pick"
+            event["questions"] = [["prompt": "Pick", "choices": [["label": "A"], ["label": "B"]], "several": false, "other": false]]
+        } else {
+            event["title"] = "Run"
+            event["options"] = [["kind": "allow_once", "name": "Allow", "optionId": "yes"],
+                                ["kind": "reject_once", "name": "Deny", "optionId": "no"],
+                                ["kind": "allow_always", "name": "Always", "optionId": "keep"]]
+        }
+        return .object(event)
+    }
+
+    private func shown(_ source: RemoteRequestPolicy, _ event: CloudJSONValue, sequence: Int = 1, grant: Int = 1) async throws -> RemotePrompt {
+        guard case .prompt(let prompt) = try await source.receive(pushed(event, sequence: sequence, grant: grant)) else {
+            throw RemoteError.invalid
+        }
+        return prompt
+    }
+
+    @Test func promptPendingIsEmptyAndOnlyBulkCarriesPushes() async throws {
+        let sink = Outbox(), source = try policy(.linux, sink)
+        let scope = try F.scope()
+        let hint: CloudJSONValue = ["type": "prompt-pending"]
+        _ = try await source.receive(.init(scope: scope, lane: .control, frame: hint))
+        let invalid: [CloudJSONValue] = [hint, ["type": "prompt-pending", "event": prompt()], ["type": "unknown"],
+                                        ["type": "result", "id": "lost"], ["type": "event"]]
+        for value in invalid {
+            await #expect(throws: RemoteError.self) { _ = try await source.receive(.init(scope: scope, lane: .bulk, frame: value)) }
+        }
+        await #expect(throws: RemoteError.self) {
+            _ = try await source.receive(.init(scope: scope, lane: .control, frame: invalid[1]))
+        }
+        for type in ["grant", "access", "handout", "preview"] {
+            let frame: CloudJSONValue = ["type": .string(type)]
+            _ = try await source.receive(.init(scope: scope, lane: .bulk, frame: frame))
+            await #expect(throws: RemoteError.self) { _ = try await source.receive(.init(scope: scope, lane: .control, frame: frame)) }
+        }
+        let event = try pushed(F.text("go"))
+        await #expect(throws: RemoteError.self) { _ = try await source.receive(.init(scope: scope, lane: .control, frame: event.frame)) }
+        _ = try await source.receive(event)
+        await #expect(throws: RemoteError.self) { _ = try await source.receive(event) }
+        #expect(await sink.calls.isEmpty)
+    }
+
+    @Test func onlyTheCurrentPromptAndOnceOptionsCanBeAnswered() async throws {
+        let sink = Outbox(), source = try policy(.mac, sink)
+        let stale = try await shown(source, prompt())
+        let current = try await shown(source, prompt(2), sequence: 2)
+        let other = try await shown(policy(.mac, sink, grant: 2), prompt(2), grant: 2)
+        let turn = try await shown(policy(.mac, sink), prompt(2, turn: F.chat))
+        for item in [other, stale, turn] {
+            await #expect(throws: RemoteError.self) { _ = try await source.answer(item, .option("yes")) }
+        }
+        for response: RemoteAnswer in [.option("keep"), .option("made-up"), .text("x"), .answers([]), .decision(.allow)] {
+            await #expect(throws: RemoteError.self) { _ = try await source.answer(current, response) }
+        }
+        await #expect(throws: RemoteError.self) { _ = try await source.receive(pushed(prompt(3), sequence: 3, grant: 2)) }
+        #expect(await sink.calls.isEmpty)
+        _ = try await source.answer(current, .option("yes"))
+        await #expect(throws: RemoteError.self) { _ = try await source.answer(current, .option("no")) }
+        let next = try await shown(source, prompt(3), sequence: 3)
+        _ = try await source.answer(next, .option("no"))
+        let calls = await sink.calls
+        #expect(calls.count == 2)
+        #expect(calls.allSatisfy { $0.lane == .control && $0.type == .answer })
+        #expect(calls.first?.params["answer"]?["resolverEpoch"] == 2)
+        #expect(calls.first?.params["response"]?["optionId"] == "yes")
+    }
+
+    @Test func questionsBindChoicesKindDeadlineAndGrant() async throws {
+        let sink = Outbox(), source = try policy(.linux, sink)
+        let question = try await shown(source, prompt(question: true))
+        let invalid: [RemoteAnswer] = [.text("other"), .option("yes"), .decision(.deny), .answers([]),
+            .answers([.init(choices: [0], text: "other")]), .answers([.init(choices: [0, 1])]),
+            .answers([.init(choices: [0, 0])]), .answers([.init(choices: [2])])]
+        for answer in invalid { await #expect(throws: RemoteError.self) { _ = try await source.answer(question, answer) } }
+        for blocked in [try policy(.linux, sink, now: 200), try policy(.linux, sink, catalog: F.catalog(["chats.agent"]))] {
+            await #expect(throws: RemoteError.self) {
+                let pending = try await shown(blocked, prompt())
+                _ = try await blocked.answer(pending, .option("yes"))
+            }
+        }
+        #expect(await sink.calls.isEmpty)
+        _ = try await source.answer(question, .answers([.init(choices: [1])]))
+        #expect(await sink.calls.first?.lane == .control)
+    }
+}
+
+extension RemoteRequestPolicyTests {
+    @Test func anAnswerCannotBorrowAnotherLaneOrSurviveTheTurn() async throws {
+        let sink = Outbox()
+        let identity = try RemoteIdentity(profileID: F.workspace, controllerID: F.turn, grantEpoch: 1, bootID: F.chat)
+        let policy = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(kind: .linux, catalog: F.catalog(all)),
+                                             current: { true }, identity: identity, now: { 100 }) { call in
+            let sent = await sink.send(call)
+            return RemoteReply(scope: sent.scope, lane: .bulk, frame: sent.frame)
+        }
+        let first = try await shown(policy, prompt())
+        await #expect(throws: RemoteError.self) { _ = try await policy.answer(first, .option("no")) }
+        await #expect(throws: RemoteError.self) { _ = try await policy.answer(first, .option("no")) }
+        let second = try await shown(policy, prompt(2), sequence: 2)
+        _ = try await policy.receive(pushed(["kind": "done", "workspaceId": .string(F.workspace), "chatId": .string(F.chat),
+                                             "turnId": .string(F.turn), "stopReason": "end_turn"], sequence: 3))
+        await #expect(throws: RemoteError.self) { _ = try await policy.answer(second, .option("yes")) }
+        #expect(await sink.calls.count == 1)
+    }
+
+    @Test func aBulkEventAndAWindowShareOneBoundSource() async throws {
+        let identity = try RemoteIdentity(profileID: F.workspace, controllerID: F.turn, grantEpoch: 1, bootID: F.chat)
+        let policy = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(kind: .windows, catalog: F.catalog(all)),
+                                             current: { true }, identity: identity) { call in
+            try RemoteReply(call, result: F.read("start"))
+        }
+        let history = RemoteHistory(policy)
+        _ = try await history.newest()
+        guard case .event(let value, let sequence) = try await policy.receive(pushed(F.text("go"))) else { throw RemoteError.invalid }
+        try await history.receive(value, from: F.scope(), sequence: sequence, at: 111)
+        let live = try await history.snapshot()
+        let row = try #require(live.rows[1])
+        let words = try JSONDecoder().decode(CloudJSONValue.self, from: Data(row.payload.utf8))["text"]
+        #expect(words == "Looking at the workspace.go")
+    }
+
+    @Test func revisionsAndTargetsAreCheckedBeforeDelivery() async throws {
+        let sink = Outbox()
+        let source = try policy(.mac, sink, catalog: ["operations": [
+            ["operation": "git.diff", "state": "available", "revision": 2],
+            ["operation": "AGENT_PROMPT", "state": "available", "revision": 6],
+            ["operation": "chats.queue", "state": "available", "revision": 4]
+        ]])
+        for path in ["../file", ".git/config", "AUX.cmd", "/file", "dir//file", "dir/file:extra"] {
+            await #expect(throws: RemoteError.self) { _ = try await source.request(.init(operation: "git.diff", params: ["path": .string(path)])) }
+        }
+        await #expect(throws: RemoteError.self) {
+            _ = try await source.request(.init(operation: "AGENT_PROMPT", params: ["chatId": .string(F.chat), "prompt": "",
+                                                                                  "attachments": [.string(F.turn)]]))
+        }
+        await #expect(throws: RemoteError.self) {
+            _ = try await source.request(.init(operation: "chats.queue", params: ["chatId": .string(F.chat), "whole": .string(F.turn)]))
+        }
+        #expect(await sink.calls.isEmpty)
+        _ = try await source.request(.init(operation: "git.diff", params: ["path": "dir/file"]))
+        _ = try await source.request(.init(operation: "chats.queue", params: ["chatId": .string(F.chat), "includeReason": true]))
+        #expect(await sink.calls.count == 2)
+    }
+}

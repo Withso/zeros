@@ -1,0 +1,201 @@
+[
+  {
+    "operation": "workspace.list",
+    "type": "read",
+    "lane": "bulk",
+    "params": {}
+  },
+  {
+    "operation": "workspace.get",
+    "type": "read",
+    "lane": "bulk",
+    "params": {}
+  },
+  {
+    "operation": "chats.list",
+    "type": "read",
+    "lane": "bulk",
+    "params": {}
+  },
+  {
+    "operation": "chats.queue",
+    "type": "read",
+    "lane": "bulk",
+    "params": {
+      "chatId": "00000000-0000-4000-8000-000000000003"
+    }
+  },
+  {
+    "operation": "chats.attachments",
+    "type": "read",
+    "lane": "bulk",
+    "params": {
+      "operationIds": [
+        "00000000-0000-4000-8000-000000000005"
+      ]
+    }
+  },
+  {
+    "operation": "chats.attachment",
+    "type": "read",
+    "lane": "bulk",
+    "params": {
+      "attachmentId": "00000000-0000-4000-8000-000000000006",
+      "offset": 0,
+      "maxBytes": 100
+    }
+  },
+  {
+    "operation": "git.status",
+    "type": "read",
+    "lane": "bulk",
+    "params": {}
+  },
+  {
+    "operation": "git.changeCounts",
+    "type": "read",
+    "lane": "bulk",
+    "params": {}
+  },
+  {
+    "operation": "git.changeLineCounts",
+    "type": "read",
+    "lane": "bulk",
+    "params": {}
+  },
+  {
+    "operation": "git.diff",
+    "type": "read",
+    "lane": "bulk",
+    "params": {}
+  },
+  {
+    "operation": "chats.upsert",
+    "type": "operate",
+    "lane": "bulk",
+    "params": {
+      "chat": {
+        "chatId": "00000000-0000-4000-8000-000000000003",
+        "title": "First",
+        "agentId": "codex"
+      }
+    }
+  },
+  {
+    "operation": "chats.attach",
+    "type": "operate",
+    "lane": "bulk",
+    "params": {
+      "attachmentId": "00000000-0000-4000-8000-000000000006",
+      "name": "notes.txt",
+      "mimeType": "text/plain",
+      "size": 1,
+      "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+      "offset": 0,
+      "encoding": "base64",
+      "base64": ""
+    }
+  },
+  {
+    "operation": "chats.detach",
+    "type": "operate",
+    "lane": "bulk",
+    "params": {
+      "attachmentId": "00000000-0000-4000-8000-000000000006"
+    }
+  },
+  {
+    "operation": "AGENT_PROMPT",
+    "type": "operate",
+    "lane": "bulk",
+    "params": {
+      "chatId": "00000000-0000-4000-8000-000000000003",
+      "prompt": "Go on"
+    }
+  },
+  {
+    "operation": "AGENT_CANCEL",
+    "type": "operate",
+    "lane": "control",
+    "params": {
+      "chatId": "00000000-0000-4000-8000-000000000003",
+      "turnId": "00000000-0000-4000-8000-000000000004"
+    }
+  },
+  {
+    "operation": "AGENT_UNQUEUE",
+    "type": "operate",
+    "lane": "bulk",
+    "params": {
+      "chatId": "00000000-0000-4000-8000-000000000003",
+      "operationId": "00000000-0000-4000-8000-000000000005"
+    }
+  },
+  {
+    "operation": "AGENT_RESUME_QUEUE",
+    "type": "operate",
+    "lane": "bulk",
+    "params": {
+      "chatId": "00000000-0000-4000-8000-000000000003"
+    }
+  },
+  {
+    "operation": "messages.window",
+    "type": "read",
+    "lane": "bulk",
+    "params": {
+      "chatId": "00000000-0000-4000-8000-000000000003",
+      "limit": 200
+    }
+  },
+  {
+    "operation": "messages.search",
+    "type": "read",
+    "lane": "bulk",
+    "params": {
+      "query": "needle"
+    }
+  },
+  {
+    "operation": "chats.agent",
+    "type": "read",
+    "lane": "bulk",
+    "params": {
+      "chatId": "00000000-0000-4000-8000-000000000003"
+    }
+  },
+  {
+    "operation": "agents.list",
+    "type": "read",
+    "lane": "bulk",
+    "params": {}
+  },
+  {
+    "operation": "AGENT_STEER",
+    "type": "operate",
+    "lane": "bulk",
+    "params": {
+      "chatId": "00000000-0000-4000-8000-000000000003",
+      "prompt": "Again",
+      "turnId": "00000000-0000-4000-8000-000000000004"
+    }
+  },
+  {
+    "operation": "chats.history",
+    "type": "read",
+    "lane": "bulk",
+    "params": {
+      "chatId": "00000000-0000-4000-8000-000000000003",
+      "limit": 200
+    }
+  },
+  {
+    "operation": "chats.historyChanges",
+    "type": "read",
+    "lane": "bulk",
+    "params": {
+      "chatId": "00000000-0000-4000-8000-000000000003",
+      "since": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  }
+]
