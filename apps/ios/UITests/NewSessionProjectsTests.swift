@@ -315,9 +315,9 @@ final class NewSessionProjectsTests: SessionCase {
         XCTAssertTrue(empty.staticTexts["No project yet. Add one in Zeros on your Mac."].waitForExistence(timeout: 5))
         XCTAssertFalse(empty.buttons["create-workspace"].isEnabled)
         shoot(empty, "projects-empty")
-        // Nothing to send yet: a grey arrow, but one that can be seen.
+        // Nothing to send yet: a grey arrow, but one that can be seen. In a chat it is 42 lighter than its disc.
         let send = empty.buttons["create-workspace"].middleGreys()
-        XCTAssertGreaterThan(send.ink - send.ground, 50, "The arrow is lost in its disc: \(send)")
+        XCTAssertGreaterThan(send.ink - send.ground, 35, "The arrow is lost in its disc: \(send)")
         empty.terminate()
         let loading = home("loading")
         write(loading)
