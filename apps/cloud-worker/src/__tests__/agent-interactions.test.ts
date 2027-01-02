@@ -275,19 +275,27 @@ it.each(["declined", "accept"])("keeps what a connected tool is called with only
   await f.relay.request(CLIENT_B, browserFrame("AGENT_LOAD_SESSION", { chatId: "chat", agentId: "codex", sessionId: f.executionId, executionId: f.executionId, cwd: config.workspace.checkoutPath }));
   for (const shown of [delivered(f, CLIENT_A)[0], delivered(f, CLIENT_B).at(-1)])
     expect(shown?.questions[0]?.approvalArguments).toEqual([{ name: "Title", value: "Dates" }, { name: "note", value: "only while open" }]);
+  // As after a restart: a copy, because opening the store settles what is still asked.
   const copies = async () => {
-    const saved = await SessionStore.open(f.directory, WORKSPACE_KEY), mirrored = new FakeRelay(); mirrored.connected = true;
-    const mirror = new HistoryMirror(saved, mirrored);
+    const folder = await mkdtemp(join(tmpdir(), "zeros-input-")), mirrored = new FakeRelay(); mirrored.connected = true;
+    cleanups.push(() => rm(folder, { recursive: true, force: true }));
+    await cp(join(f.directory, "sessions"), folder, { recursive: true });
+    const mirror = new HistoryMirror(await SessionStore.open(folder, (await f.history()).workspaceKey), mirrored);
     try { mirror.connect(); await mirror.flush(); } finally { await mirror.dispose(); }
-    return JSON.stringify([await f.history(), mirrored.frames, f.relay.frames.filter(frame => frame.t === "history"), f.relay.bridge("AGENT_SESSION_UPDATE")]);
+    const rows = [mirrored, f.relay].map(relay => relay.frames.flatMap(frame => frame.t === "history" ? frame.messages?.rows ?? [] : [])
+      .filter(row => row.kind === "tool").at(-1));
+    return { rows, text: JSON.stringify([await f.history(), mirrored.frames, f.relay.frames.filter(frame => frame.t === "history"), f.relay.bridge("AGENT_SESSION_UPDATE")]) };
   };
-  expect(await copies()).not.toMatch(/only while open|approvalArguments/);
+  const check = async () => {
+    const { rows, text } = await copies();
+    for (const row of rows) expect(JSON.stringify(row)).toContain("Title: Dates\\\\n… 1 more");
+    expect(text).not.toMatch(/only while open|approvalArguments/);
+  };
+  await check();
   await f.answer({ questionId: "q", response: { outcome: answer === "declined" ? { outcome: "declined" }
     : { outcome: "answered", answers: [{ questionId: request.questions[0].id, selectedOptionIds: [answer] }] } } });
   await pending;
-  const after = await copies();
-  expect(after).toContain("Title: Dates\\\\n… 1 more");
-  expect(after).not.toMatch(/only while open|approvalArguments/);
+  await check();
   f.driver.complete();
 });
 

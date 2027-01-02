@@ -679,9 +679,7 @@ function codexMcpToolApprovalDetails(meta: Record<string, unknown>): string[] {
   const lines = (list: ApprovalArgument[]) =>
     list.flatMap(({ name, value }) => {
       const rendered = displayApprovalParam(value);
-      return rendered
-        ? [`${truncateText(name, MAX_MCP_FIELD_KEY_CHARS)}: ${rendered}`]
-        : [];
+      return rendered ? [`${name}: ${rendered}`] : [];
     });
   const display = lines(named);
   const params = (
@@ -689,12 +687,9 @@ function codexMcpToolApprovalDetails(meta: Record<string, unknown>): string[] {
       ? display
       : lines(rest.sort((left, right) => left.name.localeCompare(right.name)))
   ).slice(0, MAX_APPROVAL_PARAM_ROWS);
-  if (params.length === 0) return details;
   const left = named.length + rest.length - params.length;
-  return [
-    ...details,
-    [...params, ...(left > 0 ? [`… ${left} more`] : [])].join("\n"),
-  ];
+  if (left > 0) params.push(`… ${left} more`);
+  return params.length > 0 ? [...details, params.join("\n")] : details;
 }
 
 type ApprovalArgument = NonNullable<QuestionSpec["approvalArguments"]>[number];

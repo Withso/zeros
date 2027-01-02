@@ -406,6 +406,11 @@ describe("Codex MCP elicitation mapping", () => {
     expect(shown.approvalArgumentsLeft).toBeUndefined();
     // A field that is being cleared is one of them.
     expect(ask({ tool_params: { title: "", team: "ledger", a: 1, b: 2, c: 3 } }).prompt).toMatch(/\n\na: 1\nb: 2\nc: 3\n… 2 more$/);
+    expect(ask({ tool_params: { title: "", note: "  " } }).prompt).toMatch(/\n\n… 2 more$/);
+    expect(ask({}).prompt).not.toContain("more");
+    // A name is saved whole: two of them can differ only at their end.
+    const name = "n".repeat(300);
+    expect(ask({ tool_params: { [`${name}1`]: 1, [`${name}2`]: 2 } }).prompt).toContain(`${name}1: 1\n${name}2: 2`);
     // Only the same value under the same name is left out the second time.
     const twice = ask({ tool_params: { Title: "Old", team: "ledger", id: 7 }, tool_params_display: [
       { display_name: "Title", value: "New" }, { name: "team", display_name: "Team", value: "Ledger team" }, { name: "id", value: 7 },
