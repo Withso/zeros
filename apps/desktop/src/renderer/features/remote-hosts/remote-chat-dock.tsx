@@ -29,6 +29,8 @@ import type { ComposerAttachment } from "../agent/composer-attachments";
 import { useComposerEditor, type ComposerSerialized } from "../agent/composer-editor";
 import { textFileAttachment } from "../agent/composer-editor/attachment-io";
 import { appendComposerContent } from "../agent/harness-switch";
+import { AskDeskContext, boxSend, boxWords, createAskDesk, useAskDeskBox, useAskDeskView } from "../agent/next/asks/ask-desk";
+import { textToDoc } from "../agent/composer-editor/serialize";
 import { composerCardDock, composerOwnsFocus } from "../agent/composer-focus";
 import { ModelPill, PermissionToggle } from "../agent/composer-pills";
 import { FOLLOW_UP_COMPOSER_PLACEHOLDER } from "../agent/composer-placeholder";
@@ -45,10 +47,11 @@ import type { AgentTextMessage } from "../agent/use-agent-session";
 import { useAttachFilesShortcut } from "../agent/use-attach-files-shortcut";
 import { useComposerKeyboard, useStopTurnKeys } from "../agent/use-composer-keyboard";
 import { useQueuedEdit, useQueueRows, type QueueActions } from "../agent/use-queued-edit";
+import { useInternalFeatureActive } from "../settings/internal-features";
 import { useSendKeyNames } from "../settings/send-key";
 import { useMayRunAgents } from "./adds-to-chat";
 import { agentForNewChat, startChoice, startRemoteChat, readyAgents } from "./new-remote-chat";
-import { useHandoutAsks } from "./handout-approval";
+import { useHandoutAsks } from "./handouts";
 import { agentNeedsHelp, configuredModel, currentRemoteMode, type ModelChange, noAgentReady, offeredAgents, offeredCatalog, pickedModel, sentChoice, shownModel, signInFirst, useAgentsAskedAgain, useOwnModels, useRemoteAgents, waitsForAgent } from "./offered-agents";
 import { RemoteApprovals, useAskedPlan, useRemoteAsk } from "./remote-approvals";
 import { useRemoteBoxDeliveries } from "./remote-box-deliveries";
@@ -186,31 +189,34 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   const cycle = useRef<(() => boolean) | null>(null), submitRef = useRef(NOTHING), draftRef = useRef(NOTHING), recallRef = useRef<PromptRecall | null>(null);
   /** The chat was left while its message goes, and is opened again. */
   const [before] = useState(() => boxInHand(chatId));
-  const composer = useComposerEditor({
+  // What is asked here takes the box while it is open. Below, `composer` is the person's own draft, wherever it stands then.
+  const [askDesk] = useState(createAskDesk), deskView = useAskDeskView(askDesk), boxAsk = deskView.asked, nextLook = useInternalFeatureActive("agentChat");
+  const editorApi = useComposerEditor({
     agentId: provider, agentName: null, agentSupportsImage: false, modelId: null, cwd: chat.folder, originUrl: null, availableCommands: there.commands, offersCommand: there.offersCommand,
     attachmentImagesActive: surfaceActive, ...remoteBox(takesFiles),
     // A waiting message may still name what is taken out of it here. Saving it settles that.
     onAttachmentsRemoved: files => { if (!editingRef.current) for (const file of files) takeAway(chat.folder, messageFile(file).attachmentId, chatId); },
-    placeholder: started ? FOLLOW_UP_COMPOSER_PLACEHOLDER : "What do you want to work on?",
+    placeholder: boxWords(deskView) ?? (started ? FOLLOW_UP_COMPOSER_PLACEHOLDER : "What do you want to work on?"),
     onSubmit: () => submitRef.current(),
-    onSlashCommand: name => !editingRef.current && name === "compact" && compactInstead(),
-    onOpenRow: () => keysRef.current.openRow(),
-    onEscape: () => keysRef.current.escape(),
-    onModEnter: () => keysRef.current.modEnter(),
-    onArrowUp: () => keysRef.current.arrowUp() || !!recallRef.current?.older(),
-    onArrowDown: () => keysRef.current.arrowDown() || !!recallRef.current?.newer(),
-    onDeleteKey: () => keysRef.current.deleteKey(),
-    onMoveUp: () => keysRef.current.move(-1),
-    onMoveDown: () => keysRef.current.move(1),
-    onCopy: () => keysRef.current.copy(),
+    onSlashCommand: name => !askDesk.owns() && !editingRef.current && name === "compact" && compactInstead(),
+    onOpenRow: () => !askDesk.owns() && keysRef.current.openRow(),
+    onEscape: () => !askDesk.owns() && keysRef.current.escape(),
+    onModEnter: () => !askDesk.owns() && keysRef.current.modEnter(),
+    onArrowUp: () => !askDesk.owns() && (keysRef.current.arrowUp() || !!recallRef.current?.older()),
+    onArrowDown: () => !askDesk.owns() && (keysRef.current.arrowDown() || !!recallRef.current?.newer()),
+    onDeleteKey: () => !askDesk.owns() && keysRef.current.deleteKey(),
+    onMoveUp: () => !askDesk.owns() && keysRef.current.move(-1),
+    onMoveDown: () => !askDesk.owns() && keysRef.current.move(1),
+    onCopy: () => !askDesk.owns() && keysRef.current.copy(),
     onShiftTab: () => cycle.current?.() ?? false,
     onChange: () => {
-      if (editingRef.current) return;
+      if (askDesk.typed() || editingRef.current) return;
       if (selectedRef.current) setSelectedId(null);
       draftRef.current();
     },
     initialContent: useRef(before ?? boxContent(queues?.drafts.get(chatId)?.text ?? "", queues?.drafts.get(chatId)?.files)).current,
   });
+  const ownDraft = useAskDeskBox(askDesk, editorApi, () => { if (!editingRef.current) draftRef.current(); }), composer = { ...editorApi, ...ownDraft };
   /** The chat's draft as this box had it last. */
   const mine = useRef<RemoteDraft | undefined>(undefined);
   /** What an earlier start left came while a waiting message is in the box. */
@@ -271,6 +277,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   useEffect(() => { void recallSources(bridge?.attachments, parseRemoteWorkspaceKey(chat.folder), [...messages, ...failed].flatMap(message => message.files ?? [])); }, [bridge, chat.folder, failed, messages]);
 
   const ask = useRemoteAsk(chatId), plan = useAskedPlan(chat, ask.prompt);
+  useEffect(() => { if (surfaceActive && connected) askDesk.strays(chatId); }, [askDesk, chatId, connected, surfaceActive]);
   const clear = () => { composer.clear(); draftRef.current(); };
   /** A plan that waits is answered first, as on this Mac: a message refuses it, and "Approve" takes along what is written. */
   const submit = async (decision: "allow" | "deny" = "deny") => {
@@ -308,6 +315,13 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
       });
     }, box);
   };
+  /** What was said with a No, as a message of its own. Where the agent takes one while it works, it gets this one at once. */
+  const say = useLatestCallback(async (text: string) => {
+    const operationId = crypto.randomUUID();
+    if (!queues || !await attempt(() => queues.act(chatId, { do: "save", operationId, text, ...(choice && sentChoice(agent, choice)) }))) return askDesk.back({ json: textToDoc(text), attachments: [] });
+    const now = queues.view(chatId);
+    if (now?.turnId && now.can?.includes("steer") && now.messages.some(message => message.operationId === operationId && message.state === "waiting")) await attempt(() => queues.act(chatId, { do: "steer", operationId, turnId: now.turnId! }), { notOwned: AGENT_WROTE });
+  });
   /** "Send immediately" of a reply to words in the chat. It waits for what the agent asked first, as on this Mac. */
   const reply = async (quote: string, words: string): Promise<boolean> => {
     if (!queues) return toast.info(CONNECTING), false;
@@ -317,7 +331,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     if (!remotePromptFits(text)) return toast.error(TOO_LONG), false;
     return dispatchMessage(text, attachQuote ? [textFileAttachment(chatAttachmentName("selection"), quote, undefined, true)] : [], "deny");
   };
-  useRemoteBoxDeliveries({ chatId, composer, open: surfaceActive && mayRun, takesFiles, reply });
+  useRemoteBoxDeliveries({ chatId, composer: editorApi, open: surfaceActive && mayRun, takesFiles, reply });
   /** The message that its computer keeps back while it's changed here, all of it. */
   const kept = useRef<({ id: string } & WholeMessage) | null>(null);
   const queue: QueueActions = {
@@ -373,12 +387,12 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     lost: written => void toast.info(refusalText("superseded"), written ? { description: "Your changes are still in the box." } : undefined),
   };
   const edit = useQueuedEdit({ state: rowsState, queue, editor: composer, interactive: surfaceActive, onDraft: draftBack, onLeave: NOTHING, onOtherSend: () => void submit() });
-  submitRef.current = () => { if (!edit.enter()) void submit(); };
+  submitRef.current = () => { if (!askDesk.submit() && !edit.enter()) void submit(); };
   recallRef.current = usePromptRecall({
     editor: composer, interactive: surfaceActive,
     prompts: () => {
       const slot = useSessionsStore.getState().sessions[chatId];
-      if (!slot || editingRef.current) return [];
+      if (!slot || editingRef.current || askDesk.owns()) return [];
       return ownPrompts(presentLeadingPrompt(slot.messages, slot.leadingPrompt), message => {
         const { sender, text } = message as RemotePrompt;
         return (!sender?.accountId || sender.accountId === me) && !isButtonRequest(text);
@@ -419,7 +433,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   const activeChatId = useActiveChatId(), collapsed = usePaneComposerCollapsed(paneId) && surfaceActive;
   const handoutAsks = useHandoutAsks(chatId);
   const { concealed, cardHoldsKeyboard } = composerCardDock({
-    interactive: surfaceActive, permissionCardActive: (ask.prompt?.kind === "permission" && plan === null) || handoutAsks, blockingQuestionActive: ask.prompt?.kind === "question",
+    interactive: surfaceActive, permissionCardActive: ((ask.prompt?.kind === "permission" && plan === null) || handoutAsks) && !nextLook, blockingQuestionActive: ask.prompt?.kind === "question", inFrame: boxAsk,
   });
   useComposerKeyboard({
     chatId, activeChatId, surfaceActive, interactive: surfaceActive, composerConcealed: concealed, cardHoldsKeyboard, askCollapsed: collapsed, canvasComposerSlot: null,
@@ -438,6 +452,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   const blocked = !isNew ? undefined : !connected ? firstWaits(host, machine) : agents && !agent && bridge?.agentLists.answered(hostId) ? noAgentReady(agents.agents, host, manages) : undefined;
   const sendKey = useSendKeyNames();
   const send = composerSendButton({ ...submitState, followUpBehaviorOverride: undefined }, {
+    asked: boxSend(deskView),
     preparing: starting, failed: false, held: false, empty: composer.isEmpty, canSend: !composer.isEmpty && !(isNew && connected && !agent), canSave: !composer.isEmpty,
   });
   // What the box is answered with holds still: a part is drawn again only when what it shows is another.
@@ -489,8 +504,9 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
       steeringSupported streaming={false} active={surfaceActive} agentName="" onSettings={signIn ? openAgent : undefined}
     />
   ), [copiedId, mayRun, onCopyReturned, onEditAgain, onForget, onSendAgain, openAgent, problem, returned, returnedCollapsed, signIn, surfaceActive]);
+  const agentName = askPillAgentName(provider || null, null), onSay = useLatestCallback((text: string) => void say(text));
   const onNote = useLatestCallback(() => void submit("allow")), noted = plan !== null && editingId === null && !composer.isEmpty;
-  const asks = useMemo(() => <RemoteApprovals plan={plan} onNote={noted ? onNote : undefined} stop={canStop ? stop : undefined} chatId={chatId} surfaceActive={surfaceActive} ask={ask} />, [ask, canStop, chatId, noted, onNote, plan, stop, surfaceActive]);
+  const asks = useMemo(() => <RemoteApprovals plan={plan} agentName={provider ? agentName : undefined} onSay={onSay} onNote={noted ? onNote : undefined} stop={canStop ? stop : undefined} chatId={chatId} surfaceActive={surfaceActive} ask={ask} />, [agentName, ask, canStop, chatId, noted, onNote, onSay, plan, provider, stop, surfaceActive]);
   const held = !connected || starting;
   const offered = useMemo(() => agent && offeredAgents(isNew ? ready : [agent]), [agent, isNew, ready]);
   const catalog = useMemo(() => offeredCatalog(offered?.find(row => row.id === agent?.provider)?.models ?? []), [agent, offered]);
@@ -511,18 +527,18 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     ),
   }), [asks, beside, connected, host, mayRun, onAttachFiles, onFiles, pills, queueCard, stop, takesFiles, there.context]);
   return (
-    <TooltipProvider>
+    <AskDeskContext.Provider value={askDesk}><TooltipProvider>
       <div data-remote-chat-dock="" className="w-full min-w-0 shrink-0">
         <ChatBox
           composerDockRef={dockRef} composerCardRef={cardRef} surfaceActive={surfaceActive} interactive={surfaceActive} composerConcealed={concealed}
-          ask={{ collapsed, agent: askPillAgentName(agent?.provider ?? agentId, null), onActivate: activate, buttonRef: askPillRef, labelRef: askLabelRef }}
+          ask={{ collapsed, agent: agentName, onActivate: activate, buttonRef: askPillRef, labelRef: askLabelRef }}
           canvasComposerSlot={null} onBringBack={NOTHING} composerGuarded={guarded}
           composerEditorContent={composer.editorContent} composerSuggestionPopup={composer.suggestionPopup} dragActive={composer.dragActive} dragHandlers={composer.dragHandlers}
-          composerSubmit={submitState} submitComposer={() => void submit()} saveQueuedEdit={edit.saveQueuedEdit}
-          edit={editingId ? { onCancel: () => edit.exitQueuedEdit(), canSave: !composer.isEmpty } : undefined}
+          composerSubmit={boxAsk ? { primary: "send", stop: submitState.stop } : submitState} submitComposer={() => { if (!askDesk.submit()) void submit(); }} asked={boxAsk?.asked} isWriting={() => askDesk.isWriting() || !!editingRef.current} saveQueuedEdit={edit.saveQueuedEdit}
+          edit={editingId && !boxAsk ? { onCancel: () => edit.exitQueuedEdit(), canSave: !composer.isEmpty } : undefined}
           send={{ ...send, blocked }} sendKey={sendKey} place={place}
         />
       </div>
-    </TooltipProvider>
+    </TooltipProvider></AskDeskContext.Provider>
   );
 }

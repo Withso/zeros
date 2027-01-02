@@ -14,7 +14,7 @@ import { editChat } from "../../state/cloud-chat-edits";
 import { composerDraftHasPayload } from "../../state/composer-draft-payload";
 import { MAX_PARKED_TURNS, newParkedTurnId } from "../../state/parked-turns";
 import { commandRuns } from "../command-runs/runs";
-import { useHandoutAsks } from "../remote-hosts/handout-approval";
+import { useHandoutAsks } from "../remote-hosts/handouts";
 import { getFollowUpBehavior, type FollowUpBehavior } from "../settings/follow-up-behavior";
 import { notifyAgentSendFailure } from "./agent-send-failure-toast";
 // AgentChat keeps no message state of its own: everything it renders comes
@@ -3841,7 +3841,7 @@ function AgentChatBody({
   const blockingQuestionActive = questionCardActive && pendingQuestion?.request.blocking === true;
   const { concealed: composerConcealed, cardHoldsKeyboard } = composerCardDock({
     interactive,
-    permissionCardActive: permissionCardActive && !nextLook || asksForComputer,
+    permissionCardActive: (permissionCardActive || asksForComputer) && !nextLook,
     blockingQuestionActive,
     inFrame: boxAsk,
   });

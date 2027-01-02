@@ -7,6 +7,7 @@ import type { RemoteQueueView } from "../../../platform/bridge/remote-chat-queue
 import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../../../platform/bridge/remote-host-bridge";
 import { mainFiles } from "../../../harnesses/main-files";
 import { setRemoteRouter } from "../../../platform/bridge/remote-router";
+import { FrameProvider } from "../../agent/next/look";
 import { useSessionsStore } from "../../agent/sessions-store";
 import { RemoteChatDock } from "../remote-chat-dock";
 import { clickLater } from "../../agent/__tests__/after-the-wait";
@@ -40,7 +41,7 @@ export async function openDock({ agentId = "claude", commands = {}, queue = {} }
   const parent = document.body.appendChild(document.createElement("div")), root = createRoot(parent);
   Object.assign(parent.dataset, { paneRoot: "", paneFocused: "true" });
   const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
-  const draw = () => act(async () => root.render(createElement(RemoteChatDock, { surfaceActive: true, chat: { id: DOCK_CHAT, folder: remoteWorkspaceKey(target), agentId, title: "Menu" } as never })));
+  const draw = () => act(async () => root.render(createElement(FrameProvider, null, createElement(RemoteChatDock, { surfaceActive: true, chat: { id: DOCK_CHAT, folder: remoteWorkspaceKey(target), agentId, title: "Menu" } as never }))));
   await draw();
   await settle();
   const editor = () => (parent.querySelector("[role=textbox]") as unknown as { editor: Editor }).editor;

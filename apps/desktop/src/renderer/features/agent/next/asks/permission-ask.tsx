@@ -19,10 +19,13 @@ function respond({ request, chatId, onRecordPolicy, onRespond }: PermissionAsked
 }
 const card = ({ permissionId, request, cwd, native, chatId }: PermissionAsked) => ({ id: askId(chatId ?? "", "permission", permissionId ?? request.toolCall.toolCallId), view: permissionView(request, { cwd, native }), answers: permissionAnswers(request) });
 
+/** Its computer can't be reached: what the box says. */
+export const OFFLINE = "Offline";
+
 /** What the agent wants to do, in the frame around the box. */
 export function PermissionAsk({ asked, agent, onSay }: { asked: PermissionAsked; agent: string; /** Sends a text once this request is gone. */ onSay: (text: string) => void }) {
   const { request, expiryStops, disabledReason, from, waiting = 1 } = asked;
-  return <YesAsk {...card(asked)} agent={agent} from={from} count={waiting > 1 ? `1 of ${waiting}` : undefined} runsOut={{ at: request.expiresAt, verb: expiryStops ? "Stops" : "Denies" }} closed={disabledReason}
+  return <YesAsk {...card(asked)} agent={agent} from={from} count={waiting > 1 ? `1 of ${waiting}` : undefined} runsOut={{ at: request.expiresAt, verb: expiryStops ? "Stops" : "Denies" }} closed={disabledReason && OFFLINE}
     onAnswer={(answer, text, taken) => respond(asked, answer, () => { taken(); if (text) onSay(text); })} />;
 }
 

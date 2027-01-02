@@ -1,4 +1,6 @@
 import { chatApprovalName } from "@zeros/protocol/agent-approvals";
+import { GO_ON, GO_ON_NOT } from "../../../../../../shared/agent-handover";
+import { shownText } from "../../../../../../shared/machine-text";
 import type { PermissionOption, RequestPermissionRequest } from "../../../../platform/bridge/agent-events";
 import { providerRejectOption } from "../../permission-card";
 import { curly, isGrave } from "./ask-view";
@@ -50,6 +52,13 @@ export const placeCommandAnswers = (always: boolean): Answers => ({
   startsOnNo: false,
   rows: [{ id: "deny", name: "Deny", no: true }, { id: "yes", name: "Yes", no: false }, ...(always ? [{ id: "always", name: "Yes always", no: false }] : [])],
 });
+
+/** Work for another place, as permission-card.tsx has it: No is chosen. `always`: the project that can be allowed for good. */
+export const handoverAnswers = (always?: string): Answers => ({
+  startsOnNo: true,
+  rows: [{ id: "allow", name: "Approve once", no: false }, ...(always ? [{ id: "always", name: `Always allow in ${shownText(always)}`, no: false }] : []), { id: "deny", name: "No", no: true }],
+});
+export const GO_ON_ANSWERS: Answers = { startsOnNo: true, rows: [{ id: "allow", name: GO_ON, no: false }, { id: "deny", name: GO_ON_NOT, no: true }] };
 
 const HINTS: Record<AnswerKey, Hint> = { once: "↵", lasts: "⌘↵", project: "⇧⌘↵", no: "⌫" };
 

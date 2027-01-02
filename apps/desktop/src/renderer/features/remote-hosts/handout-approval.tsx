@@ -1,28 +1,27 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { AGENT_PROVIDERS, type AgentProviderId } from "@zeros/protocol/agent-providers";
-import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { RequestPermissionRequest, RequestPermissionResponse } from "@/renderer/platform/bridge/agent-events";
-import { parseCloudScopedId } from "@/renderer/platform/bridge/cloud-workspace-key";
-import { activeRemoteHostBridge, watchRemotePrompts } from "@/renderer/platform/bridge/remote-host-bridge";
-import { useWorkspaceStore } from "@/renderer/state/store";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { GO_ON, GO_ON_NOT, goOnQuestion, handoverQuestion } from "../../../../shared/agent-handover";
 import type { HandoutCard, HandoutGoOn } from "../../../../shared/agent-handout";
-import { catalogNameForModel } from "../agent/model-catalog";
+import { HandoutAsk } from "../agent/next/asks/handout-ask";
 import { PermissionCard } from "../agent/permission-card";
+import { twoSides } from "../agent/two-sides";
+import { handoverOf, isCard, pressHandout, useChatName, useHandout } from "./handouts";
+
+export interface HandoutAsked {
+  chatId: string;
+  active: boolean;
+  disabledReason?: string;
+  agentName?: string;
+  /** Sends a text once the request is gone. */
+  onSay?: (text: string) => void;
+}
 
 const ALLOW = "allow", ALWAYS = "always", DENY = "deny";
 
-/** What the computer that runs it calls a model, else Zeros' own name for exactly this ID. A short word stays as it came: which
- * model it would be there, nobody here knows. */
-function modelName({ to }: HandoutCard["draft"], provider: string, id: string): string | undefined {
-  const there = to.kind === "new-chat" && to.at.at === "computer" ? activeRemoteHostBridge()?.agentLists?.view(to.at.computerId)?.agents.find(row => row.provider === provider)?.models : undefined;
-  return there?.find(model => model.id === id)?.name ?? catalogNameForModel(provider, id);
-}
-
 /** The words that a chat on this Mac has for the same question. */
 function handoutRequest(chatId: string, card: HandoutCard, chat: string | null): RequestPermissionRequest {
-  const { title, text, details, always } = handoverQuestion({ ...card, mode: card.draft.from.mode, chat }, id => AGENT_PROVIDERS[id as AgentProviderId]?.name ?? id, (provider, id) => modelName(card.draft, provider, id));
+  const { title, text, details, always } = handoverQuestion(...handoverOf(card, chat));
   return {
     sessionId: chatId, nativeRequestId: card.askId, allowLocalPolicies: false, requiresExplicitApproval: true, approveOnce: true,
     title, text, contextItems: details, toolCall: { toolCallId: card.askId, title, kind: "other" },
@@ -39,24 +38,6 @@ function goOnRequest(chatId: string, { askId, times }: HandoutGoOn): RequestPerm
     title, toolCall: { toolCallId: askId, title, kind: "other" }, options: [{ optionId: ALLOW, name: GO_ON, kind: "allow_once" }, { optionId: DENY, name: GO_ON_NOT, kind: "reject_once" }] };
 }
 
-/** What this app itself knows the other chat as. One that began since it connected is only in that computer's list, which is asked once. */
-function useChatName(card: HandoutCard | null): string | null {
-  const chat = card?.draft.to.kind === "chat" ? card.draft.to.chat : null, [read, setRead] = useState<{ chatId: string; title: string | null }>();
-  const inCloud = useWorkspaceStore(state => chat?.at !== "cloud" ? null : state.chats.find(row => {
-    const at = parseCloudScopedId(row.id);
-    return at?.workspaceId === chat.workspaceId && at.id === chat.chatId;
-  })?.title || null);
-  const there = chat?.at === "computer" ? remoteWorkspaceKey({ hostId: chat.computerId, workspaceId: chat.workspaceId }) : null, chatId = chat?.chatId ?? "";
-  const known = there && activeRemoteHostBridge()?.content(chat!.at === "computer" ? chat!.computerId : "")?.workspaces[chat!.workspaceId]?.chats.find(row => row.chatId === chatId)?.title || null;
-  useEffect(() => {
-    if (!there || known) return;
-    let shown = true;
-    void activeRemoteHostBridge()?.chats(there).then(chats => { if (shown) setRead({ chatId, title: chats.find(row => row.chatId === chatId)?.title || null }); }, () => {});
-    return () => { shown = false; };
-  }, [there, chatId, known]);
-  return inCloud ?? known ?? (read?.chatId === chatId ? read.title : null);
-}
-
 /** Why the computer didn't take their answer, and what helps. */
 const REFUSED: Record<NonNullable<HandoutCard["refused"]>, (computer: string) => string> = {
   document: computer => `The question on ${computer} was a different one. Read it again, then answer.`,
@@ -67,26 +48,15 @@ const REFUSED: Record<NonNullable<HandoutCard["refused"]>, (computer: string) =>
 /** Said once for each question, however often its chat is opened. */
 const said = new Set<string>();
 
-/** Whether one of these questions waits in this chat for an answer that can be given here. */
-export function useHandoutAsks(chatId: string | null | undefined): boolean {
-  const now = () => {
-    const bridge = activeRemoteHostBridge(), card = chatId ? bridge?.handout(chatId) : null;
-    return card ? card.refused !== "app" : !!chatId && !!bridge?.goOn(chatId);
-  };
-  return useSyncExternalStore(watchRemotePrompts, now, now);
-}
-
-/** Asks the person whether an agent in this chat may hand work to another of their computers, and whether agents may go on without
- * them, one question at a time. */
-export function HandoutApproval({ chatId, active, disabledReason }: { chatId: string; active: boolean; disabledReason?: string }) {
+function HandoutCards({ chatId, active, disabledReason }: HandoutAsked) {
   const [sending, setSending] = useState<ReadonlySet<string>>(new Set());
-  const now = () => activeRemoteHostBridge()?.handout(chatId) ?? activeRemoteHostBridge()?.goOn(chatId) ?? null, asked = useSyncExternalStore(watchRemotePrompts, now, now);
+  const asked = useHandout(chatId);
   // The next one waits until this one is settled.
-  const waits = asked && !sending.has(asked.askId) ? asked : null, card = waits && "draft" in waits ? waits : null;
+  const waits = asked && !sending.has(asked.askId) ? asked : null, card = waits && isCard(waits) ? waits : null;
   const press = useCallback(async (asked: HandoutCard | HandoutGoOn, chosen: string | null) => {
     const { askId } = asked;
     setSending(current => new Set(current).add(askId));
-    const pressed = await activeRemoteHostBridge()?.pressHandout(askId, chosen === ALLOW || chosen === ALWAYS, chosen === ALWAYS) ?? "again";
+    const pressed = await pressHandout(askId, chosen === ALLOW || chosen === ALWAYS, chosen === ALWAYS);
     if (pressed === "over") toast.info("That request is no longer waiting.", { id: `remote-answer-${askId}` });
     if (pressed === "paused") toast.error("Couldn't send your answer", { description: "Zeros has paused connections between computers. Try again later.", id: `remote-answer-${askId}` });
     if (pressed !== "again") return;
@@ -99,9 +69,13 @@ export function HandoutApproval({ chatId, active, disabledReason }: { chatId: st
     said.add(refusedId);
     toast.error("Your answer didn't count", { description: refused, id: `remote-answer-${refusedId}` });
   }, [active, refused, refusedId]);
-  const named = useChatName(active ? card : null), request = useMemo(() => waits && ("draft" in waits ? handoutRequest(chatId, waits, named) : goOnRequest(chatId, waits)), [chatId, waits, named]);
+  const named = useChatName(active ? card : null), request = useMemo(() => waits && (isCard(waits) ? handoutRequest(chatId, waits, named) : goOnRequest(chatId, waits)), [chatId, waits, named]);
   // A hidden chat's card would still hear the keyboard.
   if (!active || !waits || !request) return null;
   return <PermissionCard key={waits.askId} permissionId={waits.askId} request={request} disabledReason={disabledReason ?? (card?.refused === "app" ? refused : undefined)}
     onRespond={({ outcome }: RequestPermissionResponse) => void press(waits, outcome.outcome === "selected" ? outcome.optionId : null)} />;
 }
+
+/** Asks the person whether an agent in this chat may hand work to another of their computers, and whether agents may go on without
+ * them, one question at a time. */
+export const HandoutApproval = twoSides<HandoutAsked>(HandoutCards, HandoutAsk);

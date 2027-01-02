@@ -11,7 +11,7 @@ vi.mock("../../../platform/bridge/remote-router", () => ({ onRemoteRouterChange:
 vi.mock("../remote-approvals", () => ({ RemoteApprovals: () => null, useAskedPlan: () => null, useRemoteAsk: () => ({ prompt: null }) }));
 vi.mock("../remote-workspaces-sync", async original => ({ ...await original<object>(), useRemoteMachines: () => h.machines }));
 vi.mock("../../settings/settings-navigation", async original => ({ ...await original<object>(), requestMachineSettings: h.settings }));
-vi.mock("../handout-approval", () => ({ useHandoutAsks: () => false }));
+vi.mock("../handouts", () => ({ useHandoutAsks: () => false }));
 vi.mock("../../../platform/team-sharing-state", async original => ({ ...await original<object>(), useMyUserId: () => "acct_me" }));
 vi.mock("../../../shared/ui/primitives/tooltip", async original => ({ ...await original<object>(),
   Tooltip: ({ label, children }: { label?: string; children: ReactElement }) => label ? cloneElement(children, { "data-reason": label } as object) : children }));

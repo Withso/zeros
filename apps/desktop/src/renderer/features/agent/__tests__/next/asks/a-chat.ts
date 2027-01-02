@@ -80,7 +80,7 @@ export function startClock() {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   Element.prototype.scrollIntoView ??= () => {};
   (globalThis.CSS ??= {} as typeof CSS).escape ??= text => text.replace(/["\\]/g, "\\$&");
-  Object.defineProperties(Range.prototype, { getClientRects: { configurable: true, value: () => [] }, getBoundingClientRect: { configurable: true, value: () => new DOMRect() } });
+  Object.defineProperties(Range.prototype, { getClientRects: { configurable: true, writable: true, value: () => [] }, getBoundingClientRect: { configurable: true, writable: true, value: () => new DOMRect() } });
   clock += 60_000;
   vi.spyOn(performance, "now").mockImplementation(() => clock);
 }

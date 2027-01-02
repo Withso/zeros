@@ -11,7 +11,7 @@ export function NextChatAsks({ chatId, surfaceActive, agentName, onSay, permissi
     <>
       {permission && <PermissionAsk key={permission.permissionId ?? permission.request.toolCall.toolCallId} asked={permission} agent={agentName} onSay={onSay} />}
       <LocalCommandChatApprovals chatId={chatId} active={surfaceActive} agentName={agentName} onSay={onSay} />
-      {handouts && <HandoutApproval {...handouts} />}
+      {handouts && <HandoutApproval {...handouts} agentName={agentName} onSay={onSay} />}
       {question && <QuestionCard key={question.id} {...question.card} />}
       {codexPlan && <PlanReviewCard {...codexPlan} />}
       {claudePlan && <PlanReviewCard {...claudePlan} />}

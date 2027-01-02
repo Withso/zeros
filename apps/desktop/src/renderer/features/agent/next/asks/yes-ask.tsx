@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { cn } from "@/renderer/shared/ui";
 import { Kbd } from "@/renderer/shared/ui/primitives/kbd";
 import { Tooltip } from "@/renderer/shared/ui/primitives/tooltip";
@@ -44,7 +44,7 @@ const NEVER: RunsOut = { at: undefined, verb: "Stops" };
 
 /** The answers by key. They count where nothing else has the keyboard: on the card, on the page, and in the empty box. */
 function useAnswerKeys({ root, live, answers, sends, arming, desk, id, answer }: {
-  root: React.RefObject<HTMLElement>; live: boolean; answers: Answers; sends: "enter" | "mod-enter"; arming: ReturnType<typeof useCardArming>; desk: AskDesk | null; id: string; answer: (answer: Answer) => void;
+  root: React.RefObject<HTMLElement>; live: boolean; answers: Answers; sends: "enter" | "mod-enter"; arming: Arming; desk: AskDesk | null; id: string; answer: (answer: Answer) => void;
 }) {
   const latest = useRef({ answers, sends, answer, id });
   latest.current = { answers, sends, answer, id };
@@ -91,14 +91,19 @@ function Said({ children, text }: { children: ReactNode; text: string }) {
   return <Tooltip label={text} open={cut ? undefined : false}>{words}</Tooltip>;
 }
 
-/** The card itself, in the frame or where there is none. */
-export function YesCard({ view, answers, live = true, open = true, fold, written = null, desk = null, id, count, clock, from, red, closed, sending, answer }: Omit<YesAskProps, "agent" | "runsOut" | "onAnswer"> & {
-  open?: boolean; fold?: () => void; written?: Written; desk?: AskDesk | null; clock?: ReactNode; answer: (answer: Answer) => void;
-}) {
+type Arming = ReturnType<typeof useCardArming>;
+/** Whatever can be read on it. A card that keeps its id and asks for something else, or asks again, is a new one too. */
+const useAskArming = ({ id, view, answers, red, open = true }: Pick<CardProps, "id" | "view" | "answers" | "red" | "open">) => useCardArming(open && JSON.stringify([id, view, answers, red]));
+
+type CardProps = Omit<YesAskProps, "agent" | "runsOut" | "onAnswer"> & {
+  open?: boolean; fold?: () => void; clock?: ReactNode; answer: (answer: Answer) => void;
+};
+/** Where there is no box. */
+export const YesCard = (card: CardProps) => <Drawn {...card} arming={useAskArming(card)} />;
+
+function Drawn({ view, answers, live = true, open = true, fold, written = null, desk = null, id, count, clock, from, red, closed, sending, answer, arming }: CardProps & { arming: Arming; written?: Written; desk?: AskDesk | null }) {
   const root = useRef<HTMLDivElement>(null), [details, setDetails] = useState(false), sends = useSendKey() === "enter" ? "enter" : "mod-enter";
-  // Whatever can be read on it. A card that keeps its id and asks for something else is a new one too.
-  const asks = JSON.stringify([id, view, answers]), off = !!closed || sending !== undefined;
-  const arming = useCardArming(open && asks), wrote = useRef(written);
+  const off = !!closed || sending !== undefined, wrote = useRef(written);
   // The box was emptied letter by letter, and the hand is still on that key.
   useLayoutEffect(() => { if (wrote.current && !written) arming.tooEarly(LETTER); wrote.current = written; }, [arming, written]);
   const give = (row: Answer) => { if (!off) answer(row); };
@@ -134,9 +139,9 @@ export function YesAsk({ agent, runsOut = NEVER, onAnswer, ...card }: YesAskProp
   );
 }
 
-function Framed({ placeholder, no, sendable, onAnswer, ...card }: Omit<Parameters<typeof YesCard>[0], "answer" | "written" | "desk"> & { placeholder: string; no: Answer | undefined; sendable: boolean; onAnswer: YesAskProps["onAnswer"] }) {
-  const { id, open = true } = card;
+function Framed({ placeholder, no, sendable, onAnswer, ...card }: Omit<CardProps, "answer"> & { placeholder: string; no: Answer | undefined; sendable: boolean; onAnswer: YesAskProps["onAnswer"] }) {
+  const { id, open = true } = card, arming = useAskArming(card);
   const { written, desk } = useBoxAsk(id, open ? { placeholder, asked: "text", closed: !sendable || !no, send: { label: no ? `${no.name} with your text` : "Send", ready: sendable && !!no } } : null,
-    (text, taken) => { if (text && no && sendable) onAnswer(no, text, taken); });
-  return <YesCard {...card} written={written} desk={desk} answer={row => onAnswer(row, "", () => {})} />;
+    (text, taken, press) => arming.click(() => { if (text && no && sendable) onAnswer(no, text, taken); })(press as ReactMouseEvent));
+  return <Drawn {...card} arming={arming} written={written} desk={desk} answer={row => onAnswer(row, "", () => {})} />;
 }

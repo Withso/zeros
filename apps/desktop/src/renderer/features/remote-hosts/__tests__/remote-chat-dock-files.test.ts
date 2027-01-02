@@ -9,7 +9,7 @@ const h = vi.hoisted(() => ({ bridge: null as unknown, listeners: new Set<() => 
 vi.mock("../../../platform/bridge/remote-host-bridge", () => ({ activeRemoteHostBridge: () => h.bridge }));
 vi.mock("../../../platform/bridge/remote-router", () => ({ onRemoteRouterChange: (listener: () => void) => { h.listeners.add(listener); return () => h.listeners.delete(listener); } }));
 vi.mock("../remote-approvals", () => ({ RemoteApprovals: () => null, useAskedPlan: () => h.asks.plan, useRemoteAsk: () => ({ prompt: h.asks.prompt, answer: async (_prompt: unknown, answer: unknown) => { h.asks.answered.push(answer); return true; } }) }));
-vi.mock("../handout-approval", () => ({ useHandoutAsks: () => false }));
+vi.mock("../handouts", () => ({ useHandoutAsks: () => false }));
 vi.mock("../../../shared/ui/primitives/elements", async original => {
   const say = (text: string) => { h.said.push(text); };
   return { ...await original<object>(), toast: Object.assign(say, { info: say, error: say, success: say, warning: say }) };

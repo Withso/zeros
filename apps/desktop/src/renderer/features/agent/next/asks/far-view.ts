@@ -1,4 +1,5 @@
 import { remoteSomeFilesText, type RemotePublishRequest } from "@zeros/protocol/remote-github";
+import type { HandoverParts } from "../../../../../../shared/agent-handover";
 import { MACHINE_SYSTEMS, shownText } from "../../../../../../shared/machine-text";
 import { formatCommandTimeout, type LocalCommandApproval } from "../../local-command-card";
 import { askCommand, askFile, askValues, bare, claudeTool, counted, gateIn, grants, joined, rightsView, said, scopeOf, toolTitle, type AskThing, type AskView } from "./ask-view";
@@ -81,3 +82,18 @@ export function placeCommandView(request: LocalCommandApproval, from?: string): 
     details: details.flatMap(([name, value]) => value?.trim() ? [[name, said(value.trim())!] as [string, string]] : []),
   };
 }
+
+const AFTER: Record<NonNullable<HandoverParts["goesOn"]>, string> = { here: "This chat goes on by itself", computer: "This chat goes on by itself, while Zeros is open here", cloud: "This chat goes on by itself, and wakes its workspace" };
+/** Work for an agent in another place. That nobody is asked there stands on the card itself. */
+export function handoverView({ computer, cloud, text, repository, chat, start, owner, alone, goesOn }: HandoverParts): AskView {
+  const there = cloud ? "Cloud" : shownText(computer), agent = start && shownText(start.agent);
+  const details: [string, string | null | undefined | false][] = [["Effort", start?.effort], ["Model", start && start.model === null && "The default one"], ["Starts from", start?.from], ["Organization", owner],
+    ["Sign-in", cloud ? agent ? `Your ${agent} one in Cloud` : "Yours in Cloud" : `The ${agent ? `${agent} ` : ""}one on ${there}`], ["After that", goesOn && AFTER[goesOn]]];
+  return {
+    title: `Hand this to ${there}?`, thing: { kind: "text", text: shownText(text, true) },
+    line: joined([start ? `${shownText(start.model ?? start.agent)} · ${start.workspace} workspace${repository ? ` in ${shownText(repository)}` : ""}` : chat?.name ? `In the chat “${shownText(chat.name)}”` : "In an earlier chat", alone && "works without asking"]),
+    details: details.flatMap(([name, value]) => value ? [[name, shownText(value)] as [string, string]] : []),
+  };
+}
+/** Whether agents may go on here by themselves. */
+export const goOnView = (times: number): AskView => ({ title: "Keep passing work on?", thing: null, line: `${times} times without you`, details: [] });

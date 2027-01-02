@@ -10,11 +10,14 @@ import type { RemotePrompt } from "@/renderer/platform/bridge/remote-transcripts
 import { GithubDeclined, panelFailure } from "@/renderer/platform/bridge/remote-unavailable";
 import { expectRemotePullRequest } from "../../shell/pr/remote-pull-request";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
+import { FarAsk } from "../agent/next/asks/far-ask";
+import { sayOver } from "../agent/next/asks/say-over";
 import { PermissionCard } from "../agent/permission-card";
 import { PlanReviewCard } from "../agent/plan-review-card";
 import { QuestionCard } from "../agent/question-card";
 import { readPlan } from "../agent/renderers/plan-body";
 import { useSessionsStore } from "../agent/sessions-store";
+import { twoSides } from "../agent/two-sides";
 import type { ChatThread } from "../../state/store";
 import { HandoutApproval } from "./handout-approval";
 import { NOT_CONNECTED } from "./remote-chat-words";
@@ -93,6 +96,23 @@ function questionReply(prompt: Extract<RemoteHostPromptView, { kind: "question" 
   return { answers: outcome.answers.map(({ selectedOptionIds, freeText }) => ({ choices: selectedOptionIds.map(Number), ...(freeText?.trim() && { text: freeText }) })) };
 }
 
+/** What became of an answer. `why`: that computer's reason, when it couldn't open a pull request. */
+export type AnswerBecame = "taken" | "over" | "again" | "offline" | "declined" | { why: string };
+type RemoteResponse = { decision: "allow" | "deny" } | { optionId: string } | ReturnType<typeof questionReply>;
+async function sendAnswer(target: NonNullable<ReturnType<typeof parseRemoteScopedId>>, asked: RemoteHostPromptView, response: RemoteResponse): Promise<AnswerBecame> {
+  const { requestId, resolverEpoch, turnId, kind, workspaceId } = asked, { hostId } = target, publishes = asked.kind === "permission" && !!asked.publish;
+  const result = await activeRemoteHostBridge()?.answer(hostId, { destination: { hostId, workspaceId }, requestId, resolverEpoch, turnId, kind } as never, response).catch(() => undefined);
+  if (!result) return "offline";
+  if (result.ok) {
+    if (publishes && "decision" in response && response.decision === "allow") expectRemotePullRequest(remoteWorkspaceKey(target));
+    return "taken";
+  }
+  if (OVER.has(result.reason ?? "")) return "over";
+  if (!publishes) return "again";
+  const failure = panelFailure(result.reason ?? "");
+  return failure instanceof GithubDeclined ? "declined" : { why: failure.message };
+}
+
 const hasNoteField = (asked: RemoteHostPromptView) =>
   asked.kind === "question" && asked.questions?.some(question => question.other && question.choices.length);
 
@@ -106,9 +126,9 @@ export function useRemoteAsk(chatId: string) {
   const prompt = target && Object.values(prompts).find(asked => asked.workspaceId === target.workspaceId && asked.chatId === target.id && !sending.has(asked.requestId));
 
   /** Says whether that computer took it. Everything else is said here. */
-  const answer = useCallback(async (asked: RemoteHostPromptView, response: { decision: "allow" | "deny" } | { optionId: string } | ReturnType<typeof questionReply>): Promise<boolean> => {
+  const answer = useCallback(async (asked: RemoteHostPromptView, response: RemoteResponse): Promise<boolean> => {
     if (!target) return false;
-    const { requestId, resolverEpoch, turnId, kind, workspaceId } = asked, { hostId } = target;
+    const { requestId } = asked;
     if (pendingNote === requestId) return false;
     const again = (description: string) => {
       showAgain(requestId);
@@ -127,27 +147,29 @@ export function useRemoteAsk(chatId: string) {
     const hide = () => setSending(current => new Set(current).add(requestId));
     if (keepDraft) setPendingNote(requestId);
     else hide();
-    const bridge = activeRemoteHostBridge();
-    return (bridge ? bridge.answer(hostId, { destination: { hostId, workspaceId }, requestId, resolverEpoch, turnId, kind } as never, response) : Promise.reject(new Error("off"))).then(result => {
-      if (result.ok) {
+    return sendAnswer(target, asked, response).then(became => {
+      if (became === "taken") {
         if (keepDraft) hide();
-        if (asked.kind === "permission" && asked.publish && "decision" in response && response.decision === "allow") expectRemotePullRequest(remoteWorkspaceKey(target));
         return true;
       }
       // Whatever became of it is in the chat, from the host itself.
-      if (OVER.has(result.reason ?? "")) toast.info("That request is no longer waiting.", { id: `remote-answer-${requestId}` });
-      else if (asked.kind === "permission" && asked.publish) {
-        const failure = panelFailure(result.reason ?? "");
-        // Declined in the question about GitHub: the card is back, and says enough.
-        if (failure instanceof GithubDeclined) showAgain(requestId);
-        else again(failure.message);
-      }
-      else again("The other computer couldn't confirm your answer. Try again.");
+      if (became === "over") toast.info("That request is no longer waiting.", { id: `remote-answer-${requestId}` });
+      // Declined in the question about GitHub: the card is back, and says enough.
+      else if (became === "declined") showAgain(requestId);
+      else again(became === "offline" ? NOT_CONNECTED : became === "again" ? "The other computer couldn't confirm your answer. Try again." : became.why);
       return false;
-    }, () => again(NOT_CONNECTED)).finally(() => {
+    }).finally(() => {
       if (keepDraft) setPendingNote(current => current === requestId ? undefined : current);
     });
   }, [pendingNote, showAgain, target]);
+  /** The same for a card that stays until it's settled, and says by itself what went wrong. */
+  const give = useCallback(async (asked: RemoteHostPromptView, response: RemoteResponse): Promise<AnswerBecame> => {
+    if (!target) return "offline";
+    const became = await sendAnswer(target, asked, response);
+    if (became === "taken" || became === "over") setSending(current => new Set(current).add(asked.requestId));
+    if (became === "over") sayOver(asked.requestId);
+    return became;
+  }, [target]);
   const stopAt = useCallback(async (asked: RemoteHostPromptView, stop: () => Promise<boolean>) => {
     const { requestId } = asked;
     if (pendingNote === requestId) return;
@@ -161,11 +183,32 @@ export function useRemoteAsk(chatId: string) {
     setSending(current => new Set(current).add(requestId));
     if (!await stop()) showAgain(requestId);
   }, [pendingNote, showAgain]);
-  return useMemo(() => ({ prompt, answer, stopAt, pendingNote }), [prompt, answer, stopAt, pendingNote]);
+  const waiting = !target || prompt?.kind !== "permission" ? 1 : Object.values(prompts).filter(({ kind, workspaceId, chatId, requestId }) => kind === "permission" && workspaceId === target.workspaceId && chatId === target.id && !sending.has(requestId)).length;
+  return useMemo(() => ({ prompt, waiting, answer, give, stopAt, pendingNote }), [prompt, waiting, answer, give, stopAt, pendingNote]);
 }
 
+type PermissionPrompt = Extract<RemoteHostPromptView, { kind: "permission" }>;
+export interface FarPermissionAsked {
+  chatId: string;
+  prompt: PermissionPrompt;
+  request: RequestPermissionRequest;
+  /** How many wait, this one included. */
+  waiting: number;
+  disabledReason?: string;
+  agentName: string;
+  /** Sends a text once the request is gone. */
+  onSay: (text: string) => void;
+  answer: ReturnType<typeof useRemoteAsk>["answer"];
+  give: ReturnType<typeof useRemoteAsk>["give"];
+}
+const PermissionToday = ({ prompt, request, disabledReason, answer }: FarPermissionAsked) => (
+  <PermissionCard permissionId={prompt.requestId} compactCommand request={request} expiryStops={!prompt.publish} disabledReason={disabledReason} onRespond={({ outcome }: RequestPermissionResponse) => void
+    answer(prompt, prompt.options && outcome.outcome === "selected" ? { optionId: outcome.optionId } : { decision: outcome.outcome === "selected" && outcome.optionId === ALLOW ? "allow" : "deny" })} />
+);
+const PermissionThere = twoSides(PermissionToday, FarAsk);
+
 /** `onNote`: approves the plan and takes along what is written in the message box. `stop`: the box's own Stop, while it has one; says whether it worked. */
-export function RemoteApprovals({ chatId, surfaceActive, plan, onNote, stop, ask: { prompt, answer, stopAt, pendingNote } }: { chatId: string; surfaceActive: boolean; plan: string | null; onNote?: () => void; stop?: () => Promise<boolean>; ask: ReturnType<typeof useRemoteAsk> }) {
+export function RemoteApprovals({ chatId, surfaceActive, agentName = "the agent", plan, onNote, onSay = () => {}, stop, ask: { prompt, waiting, answer, give, stopAt, pendingNote } }: { chatId: string; surfaceActive: boolean; agentName?: string; plan: string | null; onNote?: () => void; onSay?: (text: string) => void; stop?: () => Promise<boolean>; ask: ReturnType<typeof useRemoteAsk> }) {
   const target = useMemo(() => parseRemoteScopedId(chatId), [chatId]);
   const permission = prompt?.kind === "permission" ? prompt : null, question = prompt?.kind === "question" ? prompt : null;
   const stops = useStopsUnanswered(chatId, prompt?.turnId), expiresAt = stops ? permission?.expiresAt : undefined;
@@ -176,12 +219,11 @@ export function RemoteApprovals({ chatId, surfaceActive, plan, onNote, stop, ask
   const card = !surfaceActive ? null : permission && plan !== null ? (
     <PlanReviewCard key={permission.requestId} planText={plan} expiresAt={expiresAt} withNote={!!onNote} onApprove={onNote ?? (() => void answer(permission, { decision: "allow" }))} onReject={() => void answer(permission, { decision: "deny" })} />
   ) : permission && permissionRequest ? (
-    <PermissionCard key={permission.requestId} permissionId={permission.requestId} compactCommand request={permissionRequest} expiryStops={!permission.publish} disabledReason={disabledReason} onRespond={({ outcome }: RequestPermissionResponse) => void
-      answer(permission, permission.options && outcome.outcome === "selected" ? { optionId: outcome.optionId } : { decision: outcome.outcome === "selected" && outcome.optionId === ALLOW ? "allow" : "deny" })} />
+    <PermissionThere key={permission.requestId} chatId={chatId} prompt={permission} request={permissionRequest} waiting={waiting} disabledReason={disabledReason} agentName={agentName} onSay={onSay} answer={answer} give={give} />
   ) : question && questionCard ? (
     <div className="contents" {...(pendingNote === question.requestId ? { inert: "" } : {})}>
       <QuestionCard key={question.requestId} request={questionCard} expiryStops={stops} disabledReason={disabledReason} onStop={stop && (() => void stopAt(question, stop))} onRespond={(response: QuestionResponse) => void answer(question, questionReply(question, response))} />
     </div>
   ) : null;
-  return <>{card}<HandoutApproval chatId={chatId} active={surfaceActive && !card} disabledReason={disabledReason} /></>;
+  return <>{card}<HandoutApproval chatId={chatId} active={surfaceActive && !card} disabledReason={disabledReason} agentName={agentName} onSay={onSay} /></>;
 }

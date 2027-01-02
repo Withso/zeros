@@ -18,13 +18,15 @@ export interface BoxAsk {
   holdsKeyboard?: boolean;
   send: { label: string; ready: boolean; icon?: "next" };
 }
+/** What made the box send: a click has its number in a row, a key has 0 (card-arming.ts). */
+export interface SendPress { detail: number }
 /** Answers with what is written. It stays in the box until `taken` is called, which may be never. */
-export type TakeText = (text: string, taken: () => void) => void;
+export type TakeText = (text: string, taken: () => void, press: SendPress) => void;
 /** "files": something is there, and none of it is a text. */
 export type Written = "text" | "files" | null;
 export interface AskDeskView { asked: (BoxAsk & { id: string }) | null; written: Written; /** The chat's own draft waits for its box. */ aside: boolean }
 
-type DeskEditor = Pick<ComposerEditorApi, "serialize" | "serializeContent" | "setContent" | "clear" | "followSent" | "unfollowSent" | "takeOutSent"> & { editor: Editor | null };
+type DeskEditor = Pick<ComposerEditorApi, "serialize" | "serializeContent" | "setContent" | "clear" | "followSent" | "sentBox" | "unfollowSent" | "takeOutSent"> & { editor: Editor | null };
 const EMPTY: ComposerInitialContent = { json: null, attachments: [] };
 const NOTHING: AskDeskView = { asked: null, written: null, aside: false };
 
@@ -67,6 +69,7 @@ export function createAskDesk() {
   let going: ComposerInitialContent | null = null;
   /** Somebody wrote what stands in the box now. Not: it was put there. */
   let wrote = false;
+  let press: SendPress = { detail: 0 };
 
   const show = (next: Partial<AskDeskView>) => {
     const now = { ...view, ...next };
@@ -146,6 +149,8 @@ export function createAskDesk() {
       return !!box && box.dom.contains(box.dom.ownerDocument.activeElement) && (box.composing || wrote && !editor!.editor!.isEmpty);
     },
 
+    /** Every press in the window, before it does anything. */
+    pressed(event: MouseEvent | KeyboardEvent) { press = { detail: event.type === "click" ? event.detail : 0 }; },
     /** Enter or Send. False: the box is the chat's. */
     submit(): boolean {
       if (owner === null || !editor) return false;
@@ -159,18 +164,20 @@ export function createAskDesk() {
         if (aside && owner !== id) aside = without(aside, words, files);
         else if (box && (owner === id || owner === null)) { put(without(box, words, files), owner === null); if (owner === null) onDraft(); }
         readWritten();
-      });
+      }, press);
       return true;
     },
 
     /** The chat's own draft, wherever it stands. `composer` is the box as it is. */
-    draft({ serialize, serializeContent, setContent, clear, followSent, unfollowSent, takeOutSent }: DeskEditor) {
+    draft({ serialize, serializeContent, setContent, clear, followSent, sentBox, unfollowSent, takeOutSent }: DeskEditor) {
       const change = (content: ComposerInitialContent | null) => { aside = content; changed = true; readWritten(); };
       return {
         serialize: (): ComposerSerialized | null => owner === null ? serialize() : aside && serializeContent(aside),
         setContent(...[content, options]: Parameters<DeskEditor["setContent"]>) { if (owner === null) setContent(content, options); else change(content.json || content.attachments.length ? content : null); },
         clear() { if (owner === null) clear(); else change(null); },
         followSent(...from: Parameters<DeskEditor["followSent"]>) { going = owner === null ? null : aside; if (owner === null) followSent(...from); },
+        /** For the box that is opened next in this chat. */
+        sentBox(): ReturnType<DeskEditor["sentBox"]> { const box = sentBox(); return box && owner !== null && changed ? { ...(aside ?? EMPTY), sent: box.sent } : box; },
         unfollowSent() { going = null; unfollowSent(); },
         /** Its message went out, maybe while it waits here. */
         takeOutSent(): ReturnType<DeskEditor["takeOutSent"]> {
@@ -208,7 +215,7 @@ export const useAskDeskView = (desk: AskDesk | null): AskDeskView => useSyncExte
 export function useBoxAsk(id: string, ask: BoxAsk | null, take: TakeText): { written: Written; desk: AskDesk | null } {
   const desk = useContext(AskDeskContext), view = useAskDeskView(desk), latest = useRef(take);
   latest.current = take;
-  useLayoutEffect(() => desk?.put(id, ask, (text, taken) => latest.current(text, taken)));
+  useLayoutEffect(() => desk?.put(id, ask, (text, taken, press) => latest.current(text, taken, press)));
   useLayoutEffect(() => () => desk?.drop(id), [desk, id]);
   return { written: view.asked?.id === id ? view.written : null, desk };
 }
@@ -225,9 +232,14 @@ export function useAskDeskBox(desk: AskDesk, composer: DeskEditor & { isEmpty: b
   latest.current = onDraft;
   useLayoutEffect(() => { desk.connect(composer, () => latest.current()); });
   useLayoutEffect(() => { if (ready) desk.settle(); }, [desk, id, ready]);
-  useLayoutEffect(() => () => desk.disconnect(), [desk]);
-  const { editor, serialize, serializeContent, setContent, clear, followSent, unfollowSent, takeOutSent } = composer;
-  const draft = useMemo(() => desk.draft({ editor, serialize, serializeContent, setContent, clear, followSent, unfollowSent, takeOutSent }),
-    [desk, editor, serialize, serializeContent, setContent, clear, followSent, unfollowSent, takeOutSent]);
-  return { ...draft, isEmpty: desk.owns() ? !view.aside : composer.isEmpty };
+  useLayoutEffect(() => {
+    window.addEventListener("click", desk.pressed, true);
+    window.addEventListener("keydown", desk.pressed, true);
+    return () => { window.removeEventListener("click", desk.pressed, true); window.removeEventListener("keydown", desk.pressed, true); desk.disconnect(); };
+  }, [desk]);
+  const { editor, serialize, serializeContent, setContent, clear, followSent, sentBox, unfollowSent, takeOutSent } = composer;
+  const draft = useMemo(() => desk.draft({ editor, serialize, serializeContent, setContent, clear, followSent, sentBox, unfollowSent, takeOutSent }),
+    [desk, editor, serialize, serializeContent, setContent, clear, followSent, sentBox, unfollowSent, takeOutSent]);
+  const isEmpty = desk.owns() ? !view.aside : composer.isEmpty;
+  return useMemo(() => ({ ...draft, isEmpty }), [draft, isEmpty]);
 }
