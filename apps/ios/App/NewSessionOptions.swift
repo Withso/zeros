@@ -13,7 +13,6 @@ struct NewSessionOptions: View {
     let pickProject: () -> Void
     let pickBranch: () -> Void
     let choose: (ComposerAgentMenu.Choice) -> Void
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         if projects.rows?.isEmpty == true {
@@ -36,26 +35,18 @@ struct NewSessionOptions: View {
     }
 
     private func word(_ value: String, detail: String? = nil) -> some View {
-        let detail = detail.map { detail in
+        var text = AttributedString(value)
+        if let detail {
+            text += AttributedString(" · ")
             var last = AttributedString(detail)
             if missing { last.foregroundColor = ZerosColor.deletionText }
-            return AttributedString(" · ") + last
+            text += last
         }
         return HStack(spacing: 11) {
             Image("lucide-sliders-horizontal").font(.system(size: 20))
                 .rotationEffect(.degrees(90)).accessibilityHidden(true)
-            if typeSize.isAccessibilitySize {
-                Text(AttributedString(value) + (detail ?? "")).lineLimit(1).minimumScaleFactor(0.5)
-            } else {
-                // A long name ends in dots at its full size, and leaves the branch its half of the line.
-                HStack(spacing: 0) {
-                    Text(verbatim: value)
-                    if let detail { Text(detail) }
-                }
-                .lineLimit(1)
-            }
+            Text(text).font(.body).lineLimit(1).minimumScaleFactor(0.5)
         }
-        .font(.body)
         .padding(.horizontal, 4).frame(minHeight: 44).contentShape(.rect)
     }
 }

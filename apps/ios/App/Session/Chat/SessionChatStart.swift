@@ -12,13 +12,9 @@ struct SessionChatStart: View {
         VStack(spacing: 2) {
             if let time = began.time { Text(verbatim: SessionWhen().dated(time)) }
             if typeSize.isAccessibilitySize {
-                names(began, dot: false)
+                names(began)
             } else {
-                // Names too long for one line stand below each other, as at the large sizes.
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 6) { names(began, dot: true) }
-                    VStack(spacing: 2) { names(began, dot: false) }
-                }
+                HStack(spacing: 6) { names(began) }
             }
         }
         .boardFont(14)
@@ -30,9 +26,9 @@ struct SessionChatStart: View {
         .accessibilityIdentifier("chat-start")
     }
 
-    @ViewBuilder private func names(_ began: Began, dot: Bool) -> some View {
+    @ViewBuilder private func names(_ began: Began) -> some View {
         if let agent = began.agent { Text(verbatim: agent) }
-        if dot, began.agent != nil, began.model != nil {
+        if began.agent != nil, began.model != nil, !typeSize.isAccessibilitySize {
             // A drawn dot: the glyph's few pixels fail the contrast check at any colour.
             Circle().fill(ZerosColor.quiet).frame(width: 3, height: 3).accessibilityHidden(true)
         }

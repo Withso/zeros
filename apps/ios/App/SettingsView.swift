@@ -112,8 +112,6 @@ private struct SettingsValueRow<Accessory: View>: View {
             }
             accessory()
         }
-        // A long value takes more lines: they keep their distance from the hairlines.
-        .padding(.vertical, 12)
         .frame(minHeight: 52).contentShape(.rect)
     }
 }

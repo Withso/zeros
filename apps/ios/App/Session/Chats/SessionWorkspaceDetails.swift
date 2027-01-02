@@ -147,7 +147,7 @@ private struct SessionFactRow: View {
             Text(title).foregroundStyle(ZerosColor.ink)
         }
         .font(.body)
-        .padding(.vertical, 12).frame(minHeight: 50).contentShape(.rect)
+        .frame(minHeight: 50).contentShape(.rect)
     }
 }
 
