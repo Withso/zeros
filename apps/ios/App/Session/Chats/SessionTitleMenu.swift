@@ -47,7 +47,7 @@ struct SessionTitleMenu: View {
         if model.store.startNotice != nil, model.row?.title == nil {
             return (String(localized: "New workspace"), repository, "")
         }
-        let isNew = SessionTimelineState.current(model) == .empty && model.store.sender.queue.entries.isEmpty
+        let isNew = SessionTimelineState.current(model) == .empty && model.desk.messages.isEmpty
         if title(model).isEmpty || isNew { return (chat, title(model), repository) }
         return (title(model), repository, model.isAsleep && !model.isArchived ? String(localized: "Asleep") : chat)
     }
