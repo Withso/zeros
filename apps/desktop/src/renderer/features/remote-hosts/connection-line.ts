@@ -1,8 +1,7 @@
 import { REMOTE_AUTHORITY_REFUSALS, type RemoteAuthorityRefusal } from "@zeros/protocol/remote-authority";
-import { useEffect, useReducer } from "react";
 import { isMacPlatform } from "../../platform/mac";
-import { useDocumentActive } from "../../state/use-document-active";
 import { lastSeenText } from "../settings/machine-text";
+import { useLastSeenTick } from "../settings/use-last-seen-tick";
 import { PAUSED_BY_ZEROS } from "./remote-chat-words";
 import type { RemoteMachine } from "./remote-workspaces-sync";
 import { useUpdatingVersion } from "./updating-computers";
@@ -22,17 +21,11 @@ export const connectRefusal = (reason = "", own = false) => own && reason === "n
 export function useConnectionLine(machine: RemoteMachine | undefined, active: boolean): string | null {
   const version = useUpdatingVersion(machine?.hostId ?? "");
   const absent = machine?.cause === "relay-host-offline" || machine?.cause === "relay-host-stale";
-  const ticking = useDocumentActive(active && absent && !machine?.expired && machine?.lastSeen != null);
-  const [, tick] = useReducer(n => n + 1, 0);
-  useEffect(() => {
-    if (!ticking) return;
-    const timer = setInterval(tick, 60_000);
-    return () => clearInterval(timer);
-  }, [ticking]);
+  useLastSeenTick([machine?.lastSeen], active && absent && !machine?.expired);
 
   if (!machine) return null;
   const { state, cause, lastSeen, retryAt } = machine;
-  if (machine.takenOff) return NOT_ADDED;
+  if (machine.takenOff) return machine.endedBy ? "Ended this Mac’s access" : NOT_ADDED;
   if (machine.noAccess) return "No access";
   if (state === "access-revoked" || state === "access-expired") return ENDED;
   if (state === "device-key-changed" || state === "ssh-key-changed") return REFUSED[state]!;

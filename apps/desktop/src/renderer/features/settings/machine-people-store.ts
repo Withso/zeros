@@ -37,16 +37,18 @@ export function useOwnMachines(surfaceActive: boolean) {
   const { data, error, refresh } = useRecoveringRead(machines, active ? keyed() : null, listMachines,
     { enabled: surfaceActive, maxAgeMs: 30_000 });
   const own = useMemo(() => (active && data || []).filter(row => row.administer && row.kind === "personal"), [active, data]);
-  return { own, failed: active && !data && !!error, refresh };
+  return { own, known: !active || !!data || !!error, failed: active && !data && !!error, refresh };
 }
 
 /** This Mac just added a computer, which the list may not have yet. */
 export const machineAdded = () => machines.invalidate(keyed());
 
 /** Leaves the list at once, as it has left the account. */
-export function dropMachine(machineId: string) {
+export const dropMachine = (machineId: string) => dropWhere(row => row.machineId === machineId);
+export const dropHost = (hostId: string) => dropWhere(row => row.hostId === hostId);
+function dropWhere(left: (row: RemoteMachine) => boolean) {
   const key = keyed(), listed = machines.getSnapshot(key).data;
-  if (listed) machines.setData(key, listed.filter(row => row.machineId !== machineId));
+  if (listed) machines.setData(key, listed.filter(row => !left(row)));
 }
 
 /** The organization of each enrolled computer this account may use. Null while Zeros hasn't said. */

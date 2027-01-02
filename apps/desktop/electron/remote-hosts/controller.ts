@@ -99,7 +99,7 @@ import { logHungUp, type HungUp } from "./connection-log";
 import { ControllerIdentityError, type ControllerProfile, type PairingKeys } from "./controller-identity";
 import { LOCAL_LABEL, selectedSsh, PairedHostStoreError, type PairedHost, type PairedHostStore, type PendingPairing } from "./paired-hosts";
 import { isPushed } from "./pushed-frames";
-import { ListedPairings, OverdueList, PairingList, ReconnectList } from "./reconnect-list";
+import { EndingList, ListedPairings, OverdueList, PairingList, ReconnectList } from "./reconnect-list";
 import {
   forgetSshHostPin, recordSshHostPin,
   type SshCarrierEvidence, type SshCarrierTarget, type SshHostPin,
@@ -894,6 +894,7 @@ export class RemoteHostController {
   readonly noAccess: PairingList;
   readonly takenOff: PairingList;
   readonly addedAgain: PairingList;
+  readonly endings: EndingList;
 
   constructor(private readonly deps: RemoteControllerDeps) {
     this.github = new GithubAgreements(deps.profile.root, deps.confirmGithub);
@@ -903,6 +904,7 @@ export class RemoteHostController {
     this.noAccess = new PairingList(deps.profile.root, "no-access.json");
     this.takenOff = new PairingList(deps.profile.root, "taken-off.json");
     this.addedAgain = new PairingList(deps.profile.root, "added-again.json");
+    this.endings = new EndingList(deps.profile.root);
     this.now = deps.now ?? Date.now;
     this.timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }

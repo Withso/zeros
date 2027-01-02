@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { TooltipProvider } from "../../../shared/ui/primitives";
 import { toast } from "../../../shared/ui/primitives/elements";
 import { ControlPlaneError } from "../../team/control-plane";
@@ -43,6 +43,16 @@ it("lists the person's paired computers and removes one after the question", asy
   expect(zeros.request.mock.calls.at(-1)).toMatchObject([`/v1/cloud-v2/machines/${box.machineId}`, {}, { method: "DELETE" }]);
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(document.body.textContent).toBe("Used by Cloud chatsTowerWindows · Last seen 1 minute ago");
+});
+
+it("counts on since a computer was last seen", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  machines = [{ ...tower, lastSeenAt: new Date(Date.now() - 119_000).toISOString() }];
+  await show();
+  expect(document.body.textContent).toContain("Last seen 1 minute ago");
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(document.body.textContent).toContain("Last seen 2 minutes ago");
 });
 
 it("keeps the row and says so when removing fails, and takes one that is gone already as removed", async () => {

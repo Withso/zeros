@@ -64,7 +64,7 @@ import { installRemoteHostsLocalFixture, remoteHostsFeature, remoteHostsSshIdent
 import { sshKeyFingerprint } from "../../../remote-hosts/ssh-enrollment";
 import { testHostKey } from "../../../remote-hosts/__tests__/ssh-keys";
 import type { RemoteHostController } from "../../../remote-hosts/controller";
-import { fakeReconnects } from "../../../remote-hosts/__tests__/fake-host";
+import { fakeEndings, fakeReconnects } from "../../../remote-hosts/__tests__/fake-host";
 
 let nextId = 1;
 function contents() {
@@ -82,7 +82,7 @@ const from = (sender: ReturnType<typeof contents>) => ({ sender, senderFrame: se
 
 const controller = {
   paired: () => [], repositoryLabels: () => ({}), pendingPairings: () => [], shutdown: () => {},
-  noAccess: fakeReconnects(), addedAgain: fakeReconnects(), takenOff: fakeReconnects(), reconnects: fakeReconnects(),
+  noAccess: fakeReconnects(), addedAgain: fakeReconnects(), takenOff: fakeReconnects(), endings: fakeEndings(), reconnects: fakeReconnects(),
 } as unknown as RemoteHostController;
 const fixture = { identity: { account: "local", session: "local" }, authorizer: { entitled: () => true }, controller: () => controller };
 

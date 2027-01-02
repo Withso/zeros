@@ -11,7 +11,13 @@ import { onRemoteRouterChange, remoteRouter, setRemoteRouter } from "../remote-r
 import { toast } from "../../../shared/ui/primitives/elements";
 import { remoteMachines, connectMachine, disconnectMachine, startRemoteWorkspaces, type RemoteWorkspacesRuntime } from "../../../features/remote-hosts/remote-workspaces-sync";
 import { pickedModel, sentChoice } from "../../../features/remote-hosts/offered-agents";
+import { removingHere } from "../../../features/remote-hosts/access-notice";
+import { askedToAddMachine, askToAddMachine } from "../../../features/settings/settings-navigation";
+import { useWorkspaceStore } from "../../../state/workspace-store";
 import type { BridgeMessage } from "../messages";
+
+const listed = vi.hoisted(() => ({ drop: vi.fn() }));
+vi.mock("../../../features/settings/machine-people-store", async original => ({ ...await original<object>(), dropHost: listed.drop }));
 
 const HOST_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const HOST_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -1039,6 +1045,51 @@ describe("routing follows the effective gate", () => {
       expect(dismiss).toHaveBeenCalledExactlyOnceWith(`remote-access:${HOST_A}`);
       expect(remoteMachines()[0]).not.toHaveProperty("noAccess");
     } finally { stop(); info.mockRestore(); dismiss.mockRestore(); }
+  });
+
+  it("says that a computer ended this Mac's access, until the person closes it or adds the computer again from there", async () => {
+    const rt = runtime(), error = vi.spyOn(toast, "error"), dismiss = vi.spyOn(toast, "dismiss").mockImplementation(() => {});
+    const stop = startRemoteWorkspaces(rt.value), id = `remote-access:${HOST_A}`;
+    try {
+      await vi.waitFor(() => expect(remoteMachines()).toHaveLength(1));
+      const host = hostView({ connected: false, organizationId: null, name: "stu\u202edio-linux" }), ended = { ...host, takenOff: true as const, endedBy: "computer" as const };
+      rt.emit({ kind: "hosts", enabled: true, hosts: [ended] });
+      rt.emit({ kind: "computer-ended", hostId: HOST_A, by: "computer" });
+      expect(error).toHaveBeenCalledExactlyOnceWith("studio-linux ended this Mac’s access.", {
+        id, duration: Infinity, description: "Its chats and files stay there.", action: { label: "Add again", onClick: expect.any(Function) },
+      });
+      expect(remoteMachines()).toMatchObject([{ takenOff: true, endedBy: "computer" }]);
+      rt.emit({ kind: "hosts", enabled: true, hosts: [ended] });
+      expect(dismiss).not.toHaveBeenCalled();
+      useWorkspaceStore.getState().dispatch({ type: "SET_ACTIVE_PAGE", page: "workspace" });
+      error.mock.calls[0]![1]!.action!.onClick();
+      expect([askedToAddMachine(), useWorkspaceStore.getState().activePage]).toEqual([HOST_A, "settings"]);
+      rt.emit({ kind: "hosts", enabled: true, hosts: [{ ...host, pairing: "b".repeat(32) }] });
+      expect(dismiss).toHaveBeenCalledExactlyOnceWith(id);
+    } finally { stop(); askToAddMachine(null); error.mockRestore(); dismiss.mockRestore(); }
+  });
+
+  it("says that a computer left the account and takes its row away, but not while this window removes it", async () => {
+    const rt = runtime(), info = vi.spyOn(toast, "info"), dismiss = vi.spyOn(toast, "dismiss").mockImplementation(() => {});
+    const stop = startRemoteWorkspaces(rt.value), id = `remote-access:${HOST_A}`;
+    try {
+      await vi.waitFor(() => expect(remoteMachines()).toHaveLength(1));
+      const host = hostView({ connected: false, organizationId: null, takenOff: true, endedBy: "account" });
+      const end = () => { rt.emit({ kind: "hosts", enabled: true, hosts: [host] }); rt.emit({ kind: "computer-ended", hostId: HOST_A, by: "account" }); };
+      await removingHere(HOST_A, async () => end());
+      expect(info).not.toHaveBeenCalled();
+      end();
+      expect(info).toHaveBeenCalledExactlyOnceWith(`${host.name} was removed from your account.`, { id, duration: Infinity });
+      // Nor does the account's own list offer it as one to add.
+      expect(listed.drop).toHaveBeenLastCalledWith(HOST_A);
+      expect(remoteMachines()).toEqual([]);
+      rt.emit({ kind: "hosts", enabled: true, hosts: [host] });
+      expect(dismiss).not.toHaveBeenCalled();
+    } finally { stop(); }
+    // Signed out, nothing of this account stays on the screen.
+    expect(dismiss).toHaveBeenCalledExactlyOnceWith(id);
+    info.mockRestore();
+    dismiss.mockRestore();
   });
 
   it("disconnects a machine that is connected or would connect by itself, and no other", async () => {

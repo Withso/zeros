@@ -1,11 +1,16 @@
 import type { PairedHost } from "../paired-hosts";
-import type { OverdueList, ReconnectList } from "../reconnect-list";
+import type { Ending, EndingList, OverdueList, ReconnectList } from "../reconnect-list";
 import { testHostKey } from "./ssh-keys";
 
 /** What {@link RemoteHostController.reconnects} keeps, in memory. */
 export function fakeReconnects(...listed: string[]): Pick<ReconnectList, "aliases" | "set"> {
   const kept = new Set(listed);
   return { aliases: () => [...kept], set: (alias, on) => { if (on) kept.add(alias); else kept.delete(alias); } };
+}
+
+export function fakeEndings(): Pick<EndingList, "of" | "set"> {
+  const kept = new Map<string, Ending>();
+  return { of: alias => kept.get(alias), set: (alias, ending) => { if (ending) kept.set(alias, ending); else kept.delete(alias); } };
 }
 
 export const fakeOverdue = (): Pick<OverdueList, "has" | "set" | "until" | "answered"> => ({ has: () => false, set: () => {}, until: () => undefined, answered: () => {} });

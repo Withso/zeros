@@ -330,7 +330,13 @@ it("adds a computer again only in place of an entry whose access that same compu
   expect(await add(stranger)).toMatchObject(already);
   expect(rows()).toMatchObject([{ pairing: first[0]!.pairing, state: "access-revoked" }]);
 
+  // After a restart only what was kept still says it.
+  await expect.poll(rows).toMatchObject([{ endedBy: "computer" }]);
+  service.setEnabled(owner, false);
+  service.setEnabled(owner, true);
+  expect(rows()).toMatchObject([{ pairing: first[0]!.pairing, state: null, endedBy: "computer" }]);
   expect(await add(mine)).toMatchObject({ step: "approved" });
+  expect(rows()[0]).not.toHaveProperty("endedBy");
   expect(rows()).toHaveLength(1);
   expect(rows()[0]!.pairing).not.toBe(first[0]!.pairing);
   expect(await service.connect(owner, HOST)).toMatchObject({ ok: true });
