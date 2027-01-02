@@ -203,7 +203,15 @@ actor WorkspaceBridge: WorkspaceRequests {
                 try Task.checkCancellation()
                 switch (try? WorkspaceFrame.parse(data)) ?? .ignored {
                 case .ready:
-                    guard self.socket == nil else { continue }
+                    guard self.socket == nil else {
+                        // Said again on an open connection, the workspace's own line to its machine is a new one. What was
+                        // on its way on the old one is lost, so a look is asked again. A change may also have waited for
+                        // the new line, where it still runs: it keeps its time.
+                        for (id, waiter) in waiting where waiter.sent && waiter.call.reads { waiting[id]?.sent = false }
+                        tell(.connected)
+                        await sendWaiting()
+                        continue
+                    }
                     try await socket.send(try WorkspaceCall.connected.encoded(id: UUID().uuidString.lowercased(), at: now()))
                     opened()
                     cutRevision = false

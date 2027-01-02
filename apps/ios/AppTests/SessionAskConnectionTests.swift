@@ -410,6 +410,38 @@ import ZerosCore
         run.cancel()
     }
 
+    /// The machine's program started again while the phone stayed connected: the question of the turn that broke is over.
+    @Test(.timeLimit(.minutes(1))) func aQuestionTheWorkspaceNoLongerKnowsAfterASecondHelloEnds() async throws {
+        let connection = connection(), run = try await listen(connection)
+        let question = try await asked(connection, .question("q", .item("route")))
+        var draft = connection.kept(for: question)
+        draft.write("the coast", for: question.items[0])
+        connection.keep(draft, for: question)
+        worker.forget("q")
+        worker.hello()
+        try await sessionWait { heard.endings == [.ended] }
+        #expect(connection.waiting.isEmpty && heard.kept == ["the coast"])
+        // It hears the next one on the same socket.
+        _ = try await asked(connection, .question("next", .item("day")))
+        #expect(worker.sockets == 1)
+        run.cancel()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func anAnswerLostBeforeASecondHelloCanGoAgain() async throws {
+        let connection = connection(), run = try await listen(connection)
+        let question = try await asked(connection, .question("q", .item("route")))
+        try write("the coast", to: question, connection)
+        try await sessionWait { worker.answers.count == 1 }
+        worker.hello()
+        try await sessionWait { connection.state(of: .question(question)) == .unconfirmed }
+        connection.answerAgain(.question(question))
+        try await sessionWait { worker.answers.count == 2 }
+        #expect(worker.answers[0].response == worker.answers[1].response)
+        worker.take("q")
+        try await sessionWait { heard.endings == [.answeredHere] }
+        run.cancel()
+    }
+
     // MARK: How an ask ended
 
     @Test(arguments: [("answered", LiveAskSession.Ending.How.answeredElsewhere), ("expired", .tooLate),
@@ -897,6 +929,9 @@ nonisolated final class SessionTestWorker: @unchecked Sendable {
 
     /// The connection is lost.
     func drop() { socket?.close() }
+
+    /// It says hello once more on the open socket.
+    func hello() { socket?.push(#"{"type":"ENGINE_READY","capabilities":[]}"#) }
 }
 
 /// One socket: frames wait in it until the phone reads them.
