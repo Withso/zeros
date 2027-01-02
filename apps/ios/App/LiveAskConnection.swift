@@ -178,7 +178,7 @@ final class LiveAskConnection {
                 break
             } catch is BridgeTicketInvalid {
                 break
-            } catch let refusal as CloudRefusal where refusal.code != Self.notRunning && refusal.code != Self.notStarted {
+            } catch let refusal as CloudRefusal where !Self.passing.contains(refusal.code) {
                 break
             } catch CloudReadFailure.unavailable {
                 break
@@ -201,6 +201,9 @@ final class LiveAskConnection {
     nonisolated static let notRunning = "cloud_workspace_not_running"
     /// Its start failed, which can be tried again in the same way.
     nonisolated static let notStarted = "workspace_unavailable"
+    /// The person's rights changed at the moment of connecting. The next try is judged by the new ones.
+    nonisolated static let rightsMoved: Set = ["actor_changed", "actor_busy"]
+    nonisolated private static let passing = rightsMoved.union([notRunning, notStarted])
 
     private func pump(_ socket: any BridgeSocket, run: Int, connected: () -> Void) async throws {
         while true {

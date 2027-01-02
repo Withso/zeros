@@ -147,8 +147,8 @@ public struct SendQueueFace: Sendable, Equatable {
     /// changed, copied or deleted from its menu.
     private static func recovery(_ failed: QueuedSend, canChooseAgent: Bool, canReplaceLogin: (String) -> Bool) -> Action? {
         switch failed.reason {
-        case "http_403", "http_404", "mismatched_owner", "workspace_archived", "workspace_read_only", "conversation_deleted",
-             "payload_too_large", "http_413", "workspace_creator_required":
+        case "not_found", "http_403", "http_404", "mismatched_owner", "workspace_archived", "workspace_read_only",
+             "conversation_deleted", "payload_too_large", "http_413", "workspace_creator_required":
             nil
         case CloudSendOutcome.creatorLoginRequired, "agent_login_required":
             canReplaceLogin(failed.id) ? .chooseAgent(failed.id) : nil

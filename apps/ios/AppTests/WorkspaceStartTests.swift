@@ -910,7 +910,8 @@ extension WorkspaceStartTests {
 
     /// The server refuses these before it makes anything: the words go back to the draft with the reason, and nothing
     /// asks again by itself.
-    @Test(arguments: [(403, "pro_required"), (403, "organization_member_on_hold"), (409, "cloud_unavailable"), (409, "project_unavailable")])
+    @Test(arguments: [(403, "pro_required"), (403, "organization_member_on_hold"), (409, "cloud_unavailable"), (409, "project_unavailable"),
+                      (404, "not_found")])
     func aDefiniteRefusalReturnsTheDraft(_ status: Int, _ code: String) async throws {
         let replies = CreationReplies(server)
         await replies.denyOnce(CloudRefusal(status: status, code: code), afterCommit: false)
@@ -927,7 +928,7 @@ extension WorkspaceStartTests {
         await item.flight?.value
         await draft.settled()
         #expect(item.returned && draft.starts.isEmpty && draft.text == "Keep these words")
-        #expect(draft.failure == .refused(code) && checks == (status == 403 ? 1 : 0))
+        #expect(draft.failure == .refused(code) && checks == (status == 409 ? 0 : 1))
         #expect(scope.workspaces.starts[source]?.denied != true)
         #expect(await replies.intents.count == 1)
         #expect(await replies.posts.isEmpty)

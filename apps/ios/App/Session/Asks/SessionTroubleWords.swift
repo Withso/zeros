@@ -117,7 +117,7 @@ nonisolated extension SessionTrouble {
         case ChatSendQueue.missingAgent, "agent_credentials_unavailable": String(localized: "\(agentName) isn’t set up")
         case "workspace_archived": String(localized: "The workspace is archived")
         case "conversation_deleted": String(localized: "This chat was deleted")
-        case "workspace_read_only", "http_403", "http_404", "mismatched_owner":
+        case "workspace_read_only", "not_found", "http_403", "http_404", "mismatched_owner":
             String(localized: "You can’t write here any more")
         case "payload_too_large", "http_413": String(localized: "Too large to send")
         case "prompt_outbox_full", "rate_limited": String(localized: "Too many messages at once")
