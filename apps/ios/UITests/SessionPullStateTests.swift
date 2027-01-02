@@ -135,7 +135,7 @@ final class SessionPullStateTests: SessionAsksCase {
         let link = app.buttons["pull-request-github"].firstMatch
         XCTAssertTrue(link.waitForExistence(timeout: 5))
         XCTAssertLessThan(link.frame.maxY, ready.frame.minY)
-        captureStatusPair(app, "draft")
+        captureStatusPair(app, "draft") { checkFade(over: ready, in: app) }
         checkStatusTotals(app, files: "1", lines: "20 lines added, 4 lines removed")
         app.buttons["status-description"].tap()
         let title = app.navigationBars["Description"]
@@ -145,6 +145,27 @@ final class SessionPullStateTests: SessionAsksCase {
         ready.tap()
         let merge = app.buttons.matching(NSPredicate(format: "identifier == 'session-pull-request-step' AND label == 'Merge'")).firstMatch
         XCTAssertTrue(merge.waitForExistence(timeout: 10))
+    }
+
+    /// On their way under the button the rows go into the sheet's ground little by little, without an edge.
+    @MainActor private func checkFade(over button: XCUIElement, in app: XCUIApplication, line: UInt = #line) {
+        guard let picture = app.screenshot().image.cgImage else { return XCTFail("Missing sheet", line: line) }
+        let scale = CGFloat(picture.width) / app.frame.width
+        // Beside the rows' words.
+        let strip = CGRect(x: 30 * scale, y: (button.frame.minY - 44) * scale, width: scale, height: 42 * scale)
+        guard let patch = picture.cropping(to: strip) else { return XCTFail("Button outside screen", line: line) }
+        var greys = [UInt8](repeating: 0, count: 42)
+        greys.withUnsafeMutableBytes { bytes in
+            CGContext(data: bytes.baseAddress, width: 1, height: 42, bitsPerComponent: 8, bytesPerRow: 1,
+                      space: CGColorSpace(name: CGColorSpace.genericGrayGamma2_2)!, bitmapInfo: CGImageAlphaInfo.none.rawValue)?
+                .draw(patch, in: CGRect(x: 0, y: 0, width: 1, height: 42))
+        }
+        let steps = zip(greys, greys.dropFirst()).map { abs(Int($0) - Int($1)) }
+        XCTAssertLessThan(steps.max() ?? 0, 4, "An edge above the button: \(greys)", line: line)
+        // Half high a row stands there. At the whole height there is only the ground.
+        if app.navigationBars["Workspace status"].frame.midY > app.frame.height * 0.36 {
+            XCTAssertGreaterThan(greys.max() ?? 0, 36, "No row above the button, so nothing was tested", line: line)
+        }
     }
 
     @MainActor func testStatusSummaries() {
