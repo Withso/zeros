@@ -8,7 +8,7 @@ nonisolated enum FixtureLongNames {
         ("example/zeros", "international-example-organization/design-system-documentation-and-migration-tools"),
         ("example/project", "international-example-organization/design-system-documentation-and-migration-tools"),
         ("Example organization", "Internationale Gesellschaft für außergewöhnlich lange Namen und Partner mbH"),
-        ("Opus 5.5", "Opus 5.5 with a name that is much longer than usual"),
+        ("Opus 5.5", "Opus 5.5 with a name that is much longer than usual and goes on"),
     ]
 
     static func put(_ answer: Data) -> Data {

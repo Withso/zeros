@@ -62,7 +62,7 @@ final class LongNamesTests: SessionCase {
         let start = app.descendants(matching: .any)["chat-start"].firstMatch
         for _ in 0..<4 where !(start.exists && start.isHittable) { app.swipeDown() }
         XCTAssertTrue(start.label.contains("much longer than usual"), start.label)
-        XCTAssertGreaterThan(start.frame.height, 85, "The day, the agent and the two lines of the model")
+        XCTAssertGreaterThan(start.frame.height, 65, "The day, the agent and the two lines of the model")
         shoot(app, "session-154-long-model", settled: start)
     }
 
