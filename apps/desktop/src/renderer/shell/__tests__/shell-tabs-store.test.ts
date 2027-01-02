@@ -22,8 +22,8 @@ vi.mock("../dispatcher/create-section", () => ({ openCreateSection }));
 import { setActiveOrganizationSelection } from "../../features/team/active-team";
 import { useWorkspaceStore } from "../../state/workspace-store";
 import type { Workspace } from "../../platform/git";
-import { closeShellTabsForWorkspace, keepSettingsInShellTab, leaveSettingsInShellTab } from "../shell-tabs-actions";
-import { closeActiveShellTab, connectShellTabs, getShellTabs, openNewShellTab, resetShellTabsForTests, showShellTab } from "../shell-tabs-store";
+import { closeShellTabsForWorkspace, goBackInShellHistory, keepSettingsInShellTab, leaveSettingsInShellTab } from "../shell-tabs-actions";
+import { closeActiveShellTab, connectShellTabs, getShellTabs, openNewShellTab, resetShellTabsForTests, showLastWorkspaceTab, showShellTab } from "../shell-tabs-store";
 import { SHELL_TABS_STORAGE_PREFIX } from "../shell-tabs-storage";
 import type { SidebarHistoryScope } from "../sidebar-navigation-history";
 
@@ -280,4 +280,57 @@ it("puts an archived workspace's tab back into the strip it was closed in", () =
   expect(strip().kinds).toEqual(["dashboard"]);
   setActiveOrganizationSelection(null, null);
   expect(strip().kinds).toEqual(["workspace", "create"]);
+});
+
+it("opens an archived workspace's tab as history and waits for the archive list before closing one", () => {
+  const row = (path: string, archivedAt: number | null) => ({ id: path, path, repoRoot: "/repo", repoSlug: "repo", branch: "b", archivedAt }) as unknown as Workspace;
+  const local = row("/repo/old", 5), cloud = row("cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222", 5);
+  const opened: unknown[] = [];
+  const openWorkspace = (workspace: { path: string; repoRoot: string }) => {
+    opened.push(workspace);
+    dispatch({ type: "OPEN_WORKSPACE", folder: workspace.path, repoRoot: workspace.repoRoot, chatId: null });
+  };
+  const layout = { sidebarCollapsed: false, workbenchCollapsed: false, conversationRatio: null };
+  stubStore.clear();
+  stubStore.set(SHELL_TABS_STORAGE_PREFIX + "personal", JSON.stringify({ activeId: "home", tabs: [
+    { id: "home", destination: { kind: "dashboard" }, layout },
+    ...[local.path, cloud.path, "/repo/gone"].map((folder, index) => ({ id: `w${index}`, destination: { kind: "workspace", folder }, layout })),
+  ] }));
+  resetShellTabsForTests();
+  const connect = (history: { workspaces: Workspace[]; loading: boolean }) =>
+    connectShellTabs({ scope, workspaces: [], history, loading: false, navigator: { dispatch, openWorkspace } });
+  connect({ workspaces: [], loading: true });
+  showShellTab("w0");
+  expect([strip().kinds.length, opened]).toEqual([4, []]);
+  // The row itself: its archive time is what keeps opening it from starting anything.
+  connect({ workspaces: [local, cloud], loading: false });
+  expect(opened).toEqual([local]);
+  showShellTab("w1");
+  expect(opened).toEqual([local, cloud]);
+  expect(strip().active).toBe(2);
+  showShellTab("w2");
+  expect(strip().kinds).toEqual(["dashboard", "workspace", "workspace"]);
+});
+
+it("doesn't go back to a workspace that was archived since", () => {
+  const live = { id: "a", path: "/repo/a", repoRoot: "/repo", repoSlug: "repo", branch: "a", archivedAt: null } as unknown as Workspace;
+  const openWorkspace = ({ path, repoRoot }: { path: string; repoRoot: string }) =>
+    dispatch({ type: "OPEN_WORKSPACE", folder: path, repoRoot, chatId: null });
+  const connect = (workspaces: Workspace[], history: Workspace[]) => connectShellTabs({
+    scope: { ...scope, workspaces }, workspaces, history: { workspaces: history, loading: false }, loading: false, navigator: { dispatch, openWorkspace },
+  });
+  stubStore.clear();
+  resetShellTabsForTests();
+  connect([live], []);
+  openWorkspace(live);
+  // The tab moves on, then the workspace is archived from Home.
+  dispatch({ type: "SET_ACTIVE_PAGE", page: "customize" });
+  closeShellTabsForWorkspace(live.path);
+  connect([], [{ ...live, archivedAt: 5 }]);
+  showLastWorkspaceTab();
+  expect(useWorkspaceStore.getState().activePage).toBe("create");
+  goBackInShellHistory();
+  expect(useWorkspaceStore.getState().activePage).toBe("customize");
+  goBackInShellHistory();
+  expect(useWorkspaceStore.getState().activePage).not.toBe("workspace");
 });

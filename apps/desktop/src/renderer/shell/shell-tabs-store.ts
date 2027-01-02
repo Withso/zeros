@@ -45,7 +45,9 @@ import {
   resolveSidebarDestination,
   sidebarDestinationFor,
   stepSidebarHistory,
+  type SidebarDestination,
   type SidebarHistoryNavigator,
+  type SidebarHistoryRoute,
   type SidebarHistoryScope,
 } from "./sidebar-navigation-history";
 import { openCreateSection } from "./dispatcher/create-section";
@@ -54,6 +56,7 @@ import type { WorkspaceNavigationTarget } from "./prefetch-workspace-surface";
 import { SHELL_TABS_STORAGE_PREFIX } from "./shell-tabs-storage";
 import { requestWorkbenchLayout } from "./workbench/workbench-visibility-controller";
 
+const NO_WORKSPACES: readonly Workspace[] = [];
 
 let organizationKey = getActiveTeamId() ?? "personal";
 let state: ShellTabsState = load(organizationKey);
@@ -62,9 +65,16 @@ let navigator: SidebarHistoryNavigator | null = null;
 /** Every destination a tab may hold: the organization's whole workspace list,
  * not the rows the sidebar's filters leave. */
 let scope: SidebarHistoryScope | null = null;
-let listedWorkspaces: readonly Workspace[] = [];
-/** The workspace list has loaded: only then may a missing workspace close its tab. */
+/** Archived workspaces and those whose folder is missing. Their tabs still
+ * open, as history; going back never lands on one. */
+let historyWorkspaces: readonly Workspace[] = NO_WORKSPACES;
+let liveWorkspaces: readonly Workspace[] = NO_WORKSPACES;
+/** Both, live first: a live workspace wins a folder an archived one had. */
+let listedWorkspaces: readonly Workspace[] = NO_WORKSPACES;
+/** The live list has loaded: only then may a missing repository close its tab. */
 let listsSettled = false;
+/** So has the history list, which a missing workspace needs too. */
+let historySettled = false;
 /** A tab shown before the list loaded, opened once it has. */
 let pendingOpenId: string | null = null;
 const scopeListeners = new Set<() => void>();
@@ -258,16 +268,27 @@ if (import.meta.hot) import.meta.hot.dispose(() => stopObserving?.());
 export function connectShellTabs(next: {
   scope: SidebarHistoryScope;
   workspaces: readonly Workspace[];
+  history?: { readonly workspaces: readonly Workspace[]; readonly loading: boolean };
   loading: boolean;
   navigator: SidebarHistoryNavigator;
 }): void {
   navigator = next.navigator;
   startObserving();
   const settled = !next.loading;
-  if (scope === next.scope && listedWorkspaces === next.workspaces && listsSettled === settled) return;
+  const history = next.history?.workspaces ?? NO_WORKSPACES;
+  const historyLoaded = !next.history?.loading;
+  if (
+    scope === next.scope && liveWorkspaces === next.workspaces && listsSettled === settled &&
+    historyWorkspaces === history && historySettled === historyLoaded
+  ) return;
   scope = next.scope;
-  listedWorkspaces = next.workspaces;
+  if (liveWorkspaces !== next.workspaces || historyWorkspaces !== history) {
+    listedWorkspaces = history.length ? [...next.workspaces, ...history] : next.workspaces;
+  }
+  liveWorkspaces = next.workspaces;
+  historyWorkspaces = history;
   listsSettled = settled;
+  historySettled = historyLoaded;
   publish(normalizeWorkspaceTabs(state, workspaceRootOf));
   for (const listener of [...scopeListeners]) listener();
   const waiting = pendingOpenId ? activeShellTab(state) : null;
@@ -287,7 +308,7 @@ function readListedWorkspaces(): readonly Workspace[] {
   return listedWorkspaces;
 }
 
-/** The organization's workspaces, for tab titles and marks. */
+/** The organization's workspaces, archived ones too, for tab titles and marks. */
 export function useShellTabsWorkspaces(): readonly Workspace[] {
   return useSyncExternalStore(subscribeScope, readListedWorkspaces, readListedWorkspaces);
 }
@@ -302,20 +323,30 @@ export function recordShellTabWorkbench(collapsed: boolean): void {
 
 type OpenResult = "opened" | "waiting" | "missing";
 
+function resolveTab(destination: SidebarDestination): SidebarHistoryRoute | null {
+  if (!scope) return null;
+  if (destination.kind === "workspace") {
+    const workspace = findWorkspaceForFolder(destination.folder, historyWorkspaces);
+    // The longest root owns the folder, whichever list holds it.
+    if (workspace && findWorkspaceForFolder(destination.folder, listedWorkspaces) === workspace) return { kind: "workspace", workspace };
+  }
+  return resolveSidebarDestination(destination, scope);
+}
+
 function open(destination: ShellTabDestination): OpenResult {
   if (!navigator) return "waiting";
   if (destination.kind === "settings") {
     navigator.dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
     return "opened";
   }
-  const route = scope ? resolveSidebarDestination(destination, scope) : null;
+  const route = resolveTab(destination);
   if (route) {
     openSidebarHistoryRoute(route, navigator);
     return "opened";
   }
-  // Only a loaded list proves a workspace is gone. A cloud row can also be
+  // Only loaded lists prove a workspace is gone. A cloud row can also be
   // missing while offline; archiving is what closes its tab.
-  if (!listsSettled || (destination.kind === "workspace" && isCloudWorkspace(destination.folder))) return "waiting";
+  if (!listsSettled || (destination.kind === "workspace" && (!historySettled || isCloudWorkspace(destination.folder)))) return "waiting";
   return "missing";
 }
 
@@ -380,7 +411,7 @@ function goBack(): boolean {
  * another tab shows (17 Dec). */
 export function openWorkspaceInNewShellTab(folder: string): void {
   if (!navigator || !scope) return;
-  const route = resolveSidebarDestination({ kind: "workspace", folder }, scope);
+  const route = resolveTab({ kind: "workspace", folder });
   if (!route) return;
   pendingNewTab = true;
   openSidebarHistoryRoute(route, navigator);
@@ -434,7 +465,10 @@ export function moveShellTabTo(id: string, index: number): void {
  * into the strip they came from. */
 function closeTabsForWorkspace(folder: string): ReopenTabs | null {
   const key = organizationKey;
-  const result = closeWorkspaceTabs(state, workspaceRootOf(folder) ?? folder);
+  const root = workspaceRootOf(folder) ?? folder;
+  // The rail's Workspaces doesn't return to what was just archived.
+  if (lastWorkspaceDestination?.kind === "workspace" && lastWorkspaceDestination.folder === root) lastWorkspaceDestination = null;
+  const result = closeWorkspaceTabs(state, root);
   if (result.removed.length === 0) return null;
   const front = result.removed.find((entry) => entry.tab.id === state.activeId)?.tab ?? null;
   publish(result.state);
@@ -526,8 +560,9 @@ export function resetShellTabsForTests(): void {
   state = load(organizationKey);
   navigator = null;
   scope = null;
-  listedWorkspaces = [];
+  liveWorkspaces = historyWorkspaces = listedWorkspaces = NO_WORKSPACES;
   listsSettled = false;
+  historySettled = false;
   pendingOpenId = null;
   pendingNewTab = false;
   workbenchCollapsed = false;
