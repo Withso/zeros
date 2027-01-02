@@ -184,7 +184,7 @@ final class SessionAsksTests: SessionAsksCase {
 
     /// Two commands wait: the second card has to open at its command too, not where the first was left.
     @MainActor func testTheSecondCommandIsReadBeforeItsButtonsAtTheLargestText() {
-        let app = launch("asks-62", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        let app = launch("asks-62-long", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
         let card = element(app, "ask-approval"), command = element(app, "ask-detail"), allow = app.buttons["ask-allow"]
         XCTAssertTrue(card.waitForExistence(timeout: 10) && command.waitForExistence(timeout: 5))
         shoot(app, "session-62-largest-first", settled: card)
