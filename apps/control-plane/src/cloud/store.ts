@@ -136,6 +136,9 @@ const IDLE_STOP_UNBLOCKED = sql`
   AND ${NO_ACTIVE_BOOTSTRAP}`;
 /** Names an automatic stop's cause to the prompt fence (0317) for the rest of this transaction. */
 const PROMPT_CANCEL_CAUSE = "SELECT set_config('app.prompt_cancel_cause',$1,true)";
+/** The turns that a machine began and that end with it, once the provider confirmed its shutdown. */
+const ENDED_WITH_MACHINE = `UPDATE cloud_v2_prompt_outbox SET state=CASE WHEN cancel_requested THEN 'cancelled' ELSE 'interrupted' END,
+  terminal_at=clock_timestamp(),updated_at=clock_timestamp() WHERE workspace_id=$1 AND state IN ('dispatching','accepted')`;
 /** A person stops or archives a workspace that is asleep, already on its way there, or failed. The fence runs only on a
  * move to stopping, so what was sent since, and would wake it afterwards, ends here. */
 async function cancelWakingPrompts(tx: Tx, id: string): Promise<void> {
@@ -1600,6 +1603,8 @@ export class CloudV2Store {
         reason=coalesce(reason,'cancelled'),revoked_at=coalesce(revoked_at,clock_timestamp()),material=NULL,environment_version_id=NULL
         WHERE workspace_id=$1 AND state<>'retired'`, [id]);
       if (to === "stopped" && patch.stopGeneration) await confirmExecutionStop(tx, id, patch.stopGeneration);
+      // Nor can its process still answer for a turn it began: left open, every client shows a sleeping workspace at work.
+      if (to === "stopped") await tx.query(ENDED_WITH_MACHINE, [id]);
     }
     return workspace(rows[0]);
   }
@@ -1719,8 +1724,7 @@ export class CloudV2Store {
         WHERE workspace_id=$1 AND state<>'retired'`, [binding.workspaceId]);
       await confirmExecutionStop(tx, binding.workspaceId, generation);
       // The worker may already have passed these to its provider: never replayed, as when a new boot pulls.
-      await tx.query(`UPDATE cloud_v2_prompt_outbox SET state=CASE WHEN cancel_requested THEN 'cancelled' ELSE 'interrupted' END,
-        terminal_at=clock_timestamp(),updated_at=clock_timestamp() WHERE workspace_id=$1 AND state IN ('dispatching','accepted')`, [binding.workspaceId]);
+      await tx.query(ENDED_WITH_MACHINE, [binding.workspaceId]);
       // Only a message whose sender still has access may carry the wake: wakePending takes the intent from the oldest one.
       const waking = `workspace_id=$1 AND state IN ('queued','inboxed') AND access_epoch=$2::bigint AND NOT cancel_requested AND payload IS NOT NULL
         AND EXISTS (SELECT 1 FROM cloud_v2_workspaces w WHERE w.id=$1

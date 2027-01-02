@@ -154,6 +154,57 @@ database("a running workspace whose worker went silent with work pending", () =>
     expect(await outbox()).toEqual([{ state: "cancelled", cancel_requested: true }, { state: "cancelled", cancel_requested: true }]);
   });
 
+  const confirmStopped = async (behind = 0) => {
+    const { generation } = (await system("SELECT (stop_generation-$2::int)::text AS generation FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id, behind])).rows[0];
+    return f.cp.store.transition(f.workspace.id, ["stopping"], "stopped", { stopGeneration: generation, revoke: true });
+  };
+
+  /** The mode a workspace has until its organization shares it. Nothing else ends its turns. */
+  const unshared = async () => {
+    await f.close();
+    f = await executionFixture(pool); await f.login(f.creator); expect((await f.hello()).status).toBe(200);
+  };
+  const begun = async (pending: "turn" | "accepted") => {
+    const first = f.prompt(), post = async (path: string, body: object) => {
+      const answer = await f.worker(`prompts/${path}`, body);
+      expect(answer.status).toBe(200);
+      return answer.json() as Promise<{ prompts: { deliveryId: string }[] }>;
+    };
+    expect((await f.send(first)).status).toBe(201);
+    const turn = { userMessageId: first.userMessageId, deliveryId: (await post("pull", { waitMs: 0, held: [] })).prompts[0]!.deliveryId };
+    await post("ack", turn);
+    await post("begin", { ...turn, dispatchId: first.userMessageId });
+    if (pending === "accepted") await post("outcome", { userMessageId: first.userMessageId, dispatchId: first.userMessageId, state: "accepted" });
+    expect((await f.send(f.prompt())).status).toBe(201);
+  };
+
+  it.each([["turn", "worker_silent"], ["accepted", "worker_silent"], ["turn", "user"], ["accepted", "user"]] as const)(
+    "ends a pending %s once the machine is confirmed stopped, for the cause %s", async (pending, cause) => {
+    await unshared();
+    await begun(pending);
+    await silentFor();
+    await (cause === "user" ? personStop() : lifecycle(true).lifecycle.run());
+    const at = (await shown()).messages[0].state;
+    // An older stop's completion ends nothing: a later stop may still hear from the worker.
+    expect(await confirmStopped(1)).toBeNull();
+    expect(await shown()).toEqual({ live: ["stopping"], messages: [{ state: at, cancel_requested: true }, { state: "cancelled", cancel_requested: true }] });
+    expect((await confirmStopped())?.state).toBe("stopped");
+    expect(await shown()).toEqual({ live: ["idle"], messages: [{ state: "cancelled", cancel_requested: true }, { state: "cancelled", cancel_requested: true }] });
+    expect((await system("SELECT DISTINCT cancel_cause,terminal_at IS NOT NULL AS ended FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [f.workspace.id])).rows)
+      .toEqual([{ cancel_cause: cause, ended: true }]);
+  });
+
+  it("keeps what was sent while the machine stopped", async () => {
+    await unshared();
+    await begun("accepted");
+    await personStop();
+    const later = f.prompt();
+    expect((await f.send(later)).status).toBe(201);
+    expect((await confirmStopped())?.state).toBe("stopped");
+    expect((await system("SELECT state,cancel_requested FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND user_message_id=$2",
+      [f.workspace.id, later.userMessageId])).rows).toEqual([{ state: "queued", cancel_requested: false }]);
+  });
+
   it("is wired into the shipped lifecycle only when the deployment turns it on", async () => {
     const deps = (fixture: ExecutionFixture) => (fixture.cp.lifecycle as unknown as { deps: CloudV2LifecycleDeps }).deps;
     for (const on of [true, false]) {
