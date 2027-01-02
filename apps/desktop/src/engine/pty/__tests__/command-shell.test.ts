@@ -361,6 +361,7 @@ for (const shell of shells) {
         await new Promise(resolve => setTimeout(resolve, 100));
         it.stop();
         await it.ended();
+        expect(it.command.stops).toBe(true);
         expect(it.command.end).toEqual({ exitCode: 130, stopped: true });
         expect(it.output).toMatch(/^go\n(?:\^C)?\n*$/);
       } finally { await it.close(); }
