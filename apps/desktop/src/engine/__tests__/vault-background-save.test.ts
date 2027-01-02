@@ -286,13 +286,29 @@ describe("a renewed sign-in that the desktop can't store at once", () => {
     expect(saves).toHaveLength(2);
   });
 
-  // A desktop that began the stop itself ignores this line; only one that didn't still stores it.
-  it("is written once more at a stop if it was refused, without waiting for an answer", async () => {
+  it("isn't written again at a stop during the pause after a refusal", async () => {
     const { engine, vault, host, saves } = connect();
     host.refuse = 1;
     vault.setTokens(SERVICE, token("last"));
-    await vi.advanceTimersByTimeAsync(250);
+    await vi.advanceTimersByTimeAsync(1000);
     expect(saves).toHaveLength(1);
+    expect(engine.vaultPersistTimer).not.toBeNull();
+    engine.running = true;
+    await engine.stop();
+    warn.mockClear();
+    await vi.advanceTimersByTimeAsync(60 * MINUTE);
+    expect(saves).toHaveLength(1);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  // A desktop that began the stop itself ignores this line; only one that didn't still stores it.
+  it.each([0, 1])("is written at a stop if it changed in the last moment, without waiting for an answer (after %s refusals)", async refusals => {
+    const { engine, vault, host, saves } = connect();
+    host.refuse = refusals;
+    vault.setTokens(SERVICE, token("older"));
+    await vi.advanceTimersByTimeAsync(1000);
+    vault.setTokens(SERVICE, token("last"));
+    await vi.advanceTimersByTimeAsync(200);
     host.silent = true;
     engine.running = true;
     // The clock stands still, so a stop that waited for an answer would never end.

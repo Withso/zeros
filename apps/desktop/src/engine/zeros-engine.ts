@@ -1001,6 +1001,8 @@ export class ZerosEngine {
   });
   /** Debounce for the persist control-fd write (token refresh can fire often). */
   private vaultPersistTimer: ReturnType<typeof setTimeout> | null = null;
+  /** That timer is the pause after a failed save, not the debounce. */
+  private vaultPausing = false;
   private local: LocalTransport;
   private readonly activityHeartbeat: EngineActivityHeartbeat;
   /** Per-launch secret the local renderer presents on the /ws upgrade. */
@@ -2699,10 +2701,9 @@ export class ZerosEngine {
   private scheduleVaultPersist(pause?: number): void {
     if (this.pendingVaultRevision === undefined || !this.hasDesktop()) return;
     if (this.vaultSaving || this.vaultTransactionCount) return;
-    if (this.vaultPersistTimer) {
-      if (pause || !this.vaultSaveFailures) return;
-      clearTimeout(this.vaultPersistTimer);
-    }
+    if (this.vaultPersistTimer && (pause || !this.vaultPausing)) return;
+    clearTimeout(this.vaultPersistTimer ?? undefined);
+    this.vaultPausing = pause !== undefined;
     this.vaultPersistTimer = setTimeout(() => {
       this.vaultPersistTimer = null;
       void this.saveVaultInBackground();
@@ -3704,10 +3705,10 @@ export class ZerosEngine {
     if (this.vaultPersistTimer) {
       clearTimeout(this.vaultPersistTimer);
       this.vaultPersistTimer = null;
-      // The window's engine writes the waiting save and doesn't ask for an answer: a desktop
-      // that began this stop already ignores the line, one that didn't still stores it.
+      // The window's engine writes a change of the last moment and asks for no answer; a desktop that began this stop
+      // ignores it. It writes nothing during a pause: a desktop that hangs by now could hold the stop at a full pipe.
       await settle(() => this.independent ? this.flushVaultPersist()
-        : this.publishPrivateHostControl(vaultControlLine(this.ensureMcpVault().snapshot())));
+        : this.vaultPausing || this.publishPrivateHostControl(vaultControlLine(this.ensureMcpVault().snapshot())));
     }
     await settle(() => this.scopedMcpGateways.stop());
     await settle(() => this.mcpCallback?.stop());
