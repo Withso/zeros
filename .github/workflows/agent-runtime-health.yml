@@ -7,7 +7,7 @@ permissions:
   contents: read
   issues: write
 concurrency:
-  group: agent-runtime-state
+  group: agent-runtime-health
   cancel-in-progress: false
 jobs:
   watchdog:

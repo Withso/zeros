@@ -60,16 +60,27 @@ export const PUBLIC_NOTES = Object.freeze([
   {
     id: "cursor-sdk-notes",
     provider: "cursor",
-    url: "https://cursor.com/docs/release-notes/sdk",
-    advisory: false,
+    url: "https://docs.grok.com/build/agents-window/sdk/changelog.md",
+    advisory: true,
   },
   {
     id: "cursor-cli-notes",
     provider: "cursor",
-    url: "https://cursor.com/docs/cli/changelog",
+    url: "https://grok.com/product/build/changelog/rss.xml",
     advisory: true,
   },
 ]);
+
+export const SCAN_SOURCE_IDS = [
+  ...Object.entries(PROVIDERS).flatMap(([id, provider]) => [
+    `${id}-registry`,
+    `${id}-advisories`,
+    `${id}-delivery`,
+    ...(provider.releaseRepo ? [`${id}-releases`] : []),
+  ]),
+  ...PUBLIC_NOTES.map(({ id }) => id),
+  "codex-keeper-advisories",
+];
 
 export const WATCHES = Object.freeze([
   {

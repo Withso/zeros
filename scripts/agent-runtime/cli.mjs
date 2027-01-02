@@ -12,6 +12,7 @@ import { GitHub } from "./github.mjs";
 import {
   hash,
   invariant,
+  markdown,
   parseJson,
   sha,
   validatePublicModelObservation,
@@ -22,6 +23,7 @@ import {
   dueEvents,
   healthFindings,
   initialState,
+  noteWarning,
   reduceObservations,
 } from "./state.mjs";
 import {
@@ -202,14 +204,23 @@ async function main() {
     githubOutput("tasks", { include: tasks });
     githubOutput("has-tasks", tasks.length ? "true" : "false");
     githubOutput("has-evidence", hasEvidence ? "true" : "false");
-    if (env.GITHUB_STEP_SUMMARY)
-      appendFileSync(
-        env.GITHUB_STEP_SUMMARY,
-        `Runtime scan: ${observations.filter((item) => item.status === "complete").length}/${observations.length} public sources complete; ${tasks.length} preparation task(s); mode ${mode}.\n${publishing ? `\n[Tracking issue](https://github.com/Withso/zeros/issues/${tracking.issue.number})\n` : ""}`,
-      );
-    console.log(
-      `Runtime scan: ${observations.filter((item) => item.status === "complete").length}/${observations.length} public sources complete; ${tasks.length} preparation task(s); mode ${mode}.`,
-    );
+    const complete = observations.filter(
+      (item) => item.status === "complete",
+    ).length;
+    const summary = `Runtime scan: ${complete}/${observations.length} public sources complete; ${tasks.length} preparation task(s); mode ${mode}.`;
+    if (env.GITHUB_STEP_SUMMARY) {
+      const lines = [summary];
+      for (const [id, source] of Object.entries(state.sources)) {
+        const warning = noteWarning(id, source);
+        if (warning) lines.push(`- ${markdown(warning.message)}`);
+      }
+      if (publishing)
+        lines.push(
+          `\n[Tracking issue](https://github.com/Withso/zeros/issues/${tracking.issue.number})`,
+        );
+      appendFileSync(env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+    }
+    console.log(summary);
     return;
   }
   if (command === "prepare") {
@@ -407,14 +418,27 @@ async function main() {
       );
     } catch {
       findings = [
-        "Durable notification state is unavailable or corrupt; operator recovery is required.",
+        {
+          severity: "error",
+          message:
+            "Durable notification state is unavailable or corrupt and requires operator recovery.",
+        },
       ];
     }
+    const failed = findings.some((item) => item.severity === "error");
+    const summary = findings.length
+      ? findings
+          .map(
+            (item) =>
+              `- ${item.severity === "error" ? "Error" : "Warning"} — ${markdown(item.message)}`,
+          )
+          .join("\n")
+      : "Runtime notifications are healthy.";
+    console.log(summary);
+    if (env.GITHUB_STEP_SUMMARY)
+      appendFileSync(env.GITHUB_STEP_SUMMARY, `${summary}\n`);
+    if (failed) process.exitCode = 1;
     await publishHealth(github, issue, findings, now);
-    console.log(
-      `Independent notification health: ${findings.length ? "needs attention" : "healthy"}.`,
-    );
-    if (findings.length) process.exitCode = 1;
     return;
   }
   if (command === "report") {

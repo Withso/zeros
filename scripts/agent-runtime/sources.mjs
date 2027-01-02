@@ -17,7 +17,7 @@ import {
   timestamp,
   validateObservation,
 } from "./contracts.mjs";
-import { githubPages, publicFetch } from "./network.mjs";
+import { githubPages, publicFetch, PublicSourceError } from "./network.mjs";
 
 export function registrySnapshot(packument, pin, now, releaseAge = DAY) {
   invariant(
@@ -172,7 +172,7 @@ export async function collectRegistry(provider, pin, now, options = {}) {
   }
 }
 
-export function notesText(text) {
+export function notesText(text, { dated = false } = {}) {
   invariant(
     typeof text === "string" && text.length >= 60,
     "Release notes are empty.",
@@ -188,12 +188,44 @@ export function notesText(text) {
     .replace(/\s+/g, " ")
     .trim();
   invariant(
-    normalized.length >= 60 &&
-      /release|changelog|sdk|codex|claude|cursor/i.test(normalized),
+    /release|changelog|sdk|codex|claude|cursor|Grok Build/i.test(normalized),
     "Release-note parser did not find its document.",
   );
   // Store the most recent text, not navigation/build payloads or an unbounded archive.
-  return normalized.slice(0, 16_000);
+  const start = dated ? normalized.search(/\b\d{4}-\d\d-\d\d\b/) : 0;
+  invariant(
+    start >= 0 && normalized.length - start >= 60,
+    "Missing changelog entry.",
+  );
+  return normalized.slice(start, start + 16_000);
+}
+
+function releaseText(source, document) {
+  if (source.id === "cursor-cli-notes") {
+    // The publisher mixes desktop, mobile and terminal releases in this feed.
+    const entries = [];
+    for (const item of document.split("<item>").slice(1)) {
+      const title = /<title>(Grok Build (\d+\.\d+\.\d+))<\/title>/.exec(item);
+      if (!title || !stableVersion(title[2])) continue;
+      const description = /<description>([^<]+)<\/description>/.exec(item)?.[1];
+      invariant(description?.trim(), "Missing terminal release description.");
+      entries.push(`${title[1]} ${description}`);
+    }
+    return {
+      text: notesText(
+        entries.join("\n").replaceAll("&lt;", "<").replaceAll("&gt;", ">"),
+      ),
+    };
+  }
+  if (source.id === "cursor-sdk-notes") {
+    const heading = /^## (\d+\.\d+\.\d+)\s*$/m.exec(document);
+    invariant(heading && stableVersion(heading[1]), "Missing SDK release.");
+    return {
+      text: notesText(document.slice(heading.index)),
+      version: heading[1],
+    };
+  }
+  return { text: notesText(document, { dated: source.id === "codex-notes" }) };
 }
 
 export function watchMatches(provider, text) {
@@ -209,22 +241,30 @@ export function watchMatches(provider, text) {
 export async function collectNotes(source, now, previous, options = {}) {
   const spec = { ...source, kind: "notes" };
   try {
+    const legacyNavigation =
+      source.id === "codex-notes" &&
+      !/^\d{4}-\d\d-\d\d/.test(previous?.data?.excerpt);
+    const etag =
+      !legacyNavigation && (!previous?.url || previous.url === source.url)
+        ? previous?.etag
+        : null;
     const result = await publicFetch(source.url, {
       ...options,
-      etag: previous?.etag,
+      etag,
     });
     if (result.notModified) {
       invariant(
-        previous?.data,
+        etag && previous?.data,
         "Source returned 304 without a last-good snapshot.",
       );
       return observation(spec, now, previous.data, { etag: previous.etag });
     }
-    const text = notesText(result.text);
+    const { text, version } = releaseText(source, result.text);
     return observation(
       spec,
       now,
       {
+        ...(version ? { version } : {}),
         digest: hash(text),
         excerpt: text.slice(0, 1800),
         watches: watchMatches(source.provider, text),
@@ -232,8 +272,14 @@ export async function collectNotes(source, now, previous, options = {}) {
       },
       { etag: result.etag },
     );
-  } catch {
-    return observationError(spec, now, "release-notes-incomplete");
+  } catch (error) {
+    return observationError(
+      spec,
+      now,
+      error instanceof PublicSourceError
+        ? error.message
+        : "release-notes-incomplete",
+    );
   }
 }
 

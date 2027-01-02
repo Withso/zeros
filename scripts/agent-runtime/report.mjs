@@ -1,6 +1,12 @@
 import { LIMITS, PROVIDERS, REPOSITORY, companionPins } from "./config.mjs";
-import { invariant, markdown, sha } from "./contracts.mjs";
-import { DIGEST_MARKER, digestId } from "./state.mjs";
+import {
+  compareVersions,
+  invariant,
+  markdown,
+  sha,
+  stableVersion,
+} from "./contracts.mjs";
+import { DIGEST_MARKER, digestId, noteWarning } from "./state.mjs";
 
 export const TRACKING_MARKER = "<!-- zeros-agent-runtime-tracking:v1 -->";
 export const BODY_START = "<!-- zeros-agent-runtime-dashboard:start -->";
@@ -20,6 +26,8 @@ export function safeLink(value) {
         "api.github.com",
         "registry.npmjs.org",
         "cursor.com",
+        "docs.grok.com",
+        "grok.com",
         "developers.openai.com",
         "raw.githubusercontent.com",
         "learn.chatgpt.com",
@@ -60,10 +68,21 @@ export function renderDashboard(state, stateComment) {
     const proposal = state.proposals[provider];
     return `| ${config.name} | ${markdown(data?.pin ?? "unknown")} | ${markdown(data?.latest ?? "unknown")} | ${markdown(data?.candidate ?? "none eligible")} | ${proposal?.pr ? `[#${proposal.pr}](https://github.com/${REPOSITORY}/pull/${proposal.pr})` : "none"} | ${markdown(proposal?.status ?? source?.status ?? "not observed")} |`;
   });
-  const health = Object.entries(state.sources).map(
-    ([id, source]) =>
-      `- ${markdown(id)}: ${markdown(source.status)}; last complete ${markdown(source.lastGood?.observedAt ?? "never")}${source.incident ? "; **needs attention**" : ""}.`,
-  );
+  const health = Object.entries(state.sources).map(([id, source]) => {
+    const warning = noteWarning(id, source);
+    if (warning) return `- ${markdown(warning.message)}`;
+    let coverage = "";
+    if (id === "cursor-sdk-notes") {
+      const version = source.lastGood?.data.version;
+      const latest = state.sources["cursor-registry"]?.lastGood?.data.latest;
+      if (stableVersion(version)) {
+        coverage = `, newest SDK entry ${version}`;
+        if (stableVersion(latest) && compareVersions(version, latest) < 0)
+          coverage += ` (behind npm ${latest})`;
+      }
+    }
+    return `- ${markdown(id)}: ${markdown(source.status)}; last complete ${markdown(source.lastGood?.observedAt ?? "never")}${coverage}${source.incident ? "; **needs attention**" : ""}.`;
+  });
   const delivery = Object.entries(PROVIDERS).flatMap(([provider, config]) => {
     const evidence = state.sources[`${provider}-delivery`]?.lastGood?.data;
     return [

@@ -1,4 +1,11 @@
-import { DAY, LIMITS, PROVIDERS, SCHEMA } from "./config.mjs";
+import {
+  DAY,
+  LIMITS,
+  PROVIDERS,
+  PUBLIC_NOTES,
+  SCAN_SOURCE_IDS,
+  SCHEMA,
+} from "./config.mjs";
 import {
   compareVersions,
   hash,
@@ -70,7 +77,8 @@ export function validateState(state, { transient = false } = {}) {
     invariant(
       Number.isSafeInteger(source.failures) &&
         source.failures >= 0 &&
-        typeof source.incident === "boolean",
+        typeof source.incident === "boolean" &&
+        (source.incidentSince == null || timestamp(source.incidentSince)),
       "Invalid source health.",
     );
     if (source.lastGood) validateObservation(source.lastGood);
@@ -329,7 +337,7 @@ function detectChanges(state, previous, current, now, bootstrap) {
     event({
       kind: "upstream-notes",
       subject: [current.id, data.digest],
-      summary: `${provider}: ${data.advisory ? "advisory CLI" : "SDK"} notes changed${data.watches.length ? `; review ${data.watches.join(", ")}` : ""}.`,
+      summary: `${current.id} changed${data.version ? ` (latest entry ${data.version})` : ""}${data.watches.length ? `; review ${data.watches.join(", ")}` : ""}.`,
     });
   if (kind === "releases" && !bootstrap) {
     const previousDigests =
@@ -460,6 +468,8 @@ export function reduceObservations(
   // Catch-up events must reach publication, acknowledgment and checkpointing
   // before the stricter persisted-state limit is applied by encode/decode.
   const state = structuredClone(validateState(input, { transient: true }));
+  for (const [id, source] of Object.entries(state.sources))
+    if (source.kind === "notes" && !activeNote(id)) delete state.sources[id];
   for (const raw of observations) {
     const current = validateObservation(raw);
     const previous = state.sources[current.id];
@@ -470,9 +480,11 @@ export function reduceObservations(
       incident: false,
       lastGood: null,
     };
+    const advisory =
+      current.kind === "notes" && activeNote(current.id)?.advisory;
     if (current.status === "complete") {
       detectChanges(state, previous, current, now, bootstrap);
-      if (source.incident)
+      if (source.incident && !advisory)
         addEvent(
           state,
           {
@@ -489,8 +501,14 @@ export function reduceObservations(
       source.incidentSince = null;
     } else {
       source.failures++;
+      if (advisory) {
+        source.incidentSince ??=
+          source.failures === 1 ? now : source.observedAt;
+        source.incident = false;
+      }
       const maxAge = current.kind === "models" ? 2 * DAY : DAY / 2;
       if (
+        !advisory &&
         !source.incident &&
         (source.failures >= 2 ||
           Date.parse(now) -
@@ -596,30 +614,73 @@ export function compactState(input, now) {
   };
 }
 
+function activeNote(id) {
+  return PUBLIC_NOTES.find((source) => source.id === id);
+}
+
+export function noteWarning(id, source) {
+  if (
+    source.kind !== "notes" ||
+    !activeNote(id)?.advisory ||
+    source.status === "complete"
+  )
+    return null;
+  const since = source.incidentSince ?? source.observedAt;
+  const reason =
+    /^(?:blocked redirect to [a-z0-9.-]{1,253}|HTTP [45]\d\d)$/.test(
+      source.reason,
+    )
+      ? ` (${source.reason})`
+      : "";
+  return {
+    severity: "warning",
+    id,
+    since,
+    message: `Advisory source ${id} has been unreadable since ${since}${reason}.`,
+  };
+}
+
 export function healthFindings(state, now, { modelsEnabled = true } = {}) {
   const findings = [];
-  for (const field of ["scannedAt", "publishedAt"])
-    if (!state[field] || Date.parse(now) - Date.parse(state[field]) >= DAY / 2)
-      findings.push(`${field}: no successful heartbeat within 12 hours`);
+  const error = (message) => findings.push({ severity: "error", message });
+  const age = (at) => Date.parse(now) - Date.parse(at);
+  if (!state.scannedAt || age(state.scannedAt) >= DAY / 2)
+    error(
+      "The collector has not completed a scan in 12 hours, so check the Agent runtime radar workflow.",
+    );
+  if (!state.publishedAt || age(state.publishedAt) >= DAY / 2)
+    error(
+      "The last successful publication is missing or at least 12 hours old.",
+    );
+  if (state.scannedAt)
+    for (const id of SCAN_SOURCE_IDS)
+      if (!state.sources[id])
+        error(`Source ${id} is missing from the stored scan.`);
   for (const [id, source] of Object.entries(state.sources)) {
+    if (source.kind === "notes" && activeNote(id)?.advisory !== false) {
+      const warning = noteWarning(id, source);
+      if (warning) findings.push(warning);
+      continue;
+    }
     if (source.kind === "models" && !modelsEnabled) continue;
-    const maxAge = source.kind === "models" ? 2 * DAY : DAY / 2;
+    const hours = source.kind === "models" ? 48 : 12;
     if (
-      Date.parse(now) -
-        Date.parse(source.lastGood?.observedAt ?? source.firstSeenAt) >=
-      maxAge
+      age(source.lastGood?.observedAt ?? source.firstSeenAt) >=
+      (hours * DAY) / 24
     )
-      findings.push(`${id}: stale last-good evidence`);
+      error(
+        `Source ${id} has not provided complete evidence in ${hours} hours.`,
+      );
   }
   if (
     modelsEnabled &&
     state.modelsEnabledAt &&
-    Date.parse(now) - Date.parse(state.modelsEnabledAt) >= 2 * DAY
+    age(state.modelsEnabledAt) >= 2 * DAY
   ) {
     for (const provider of Object.keys(PROVIDERS))
       if (!state.sources[`${provider}-models`])
-        findings.push(
-          `${provider}-models: enabled discovery has never completed an observation`,
+        error(
+          `Source ${provider}-models has never completed an observation despite enabled discovery.`,
         );
   }
   return findings;
