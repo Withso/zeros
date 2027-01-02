@@ -94,7 +94,9 @@ function Said({ children, text }: { children: ReactNode; text: string }) {
 
 type Arming = ReturnType<typeof useCardArming>;
 /** Whatever can be read on it. A card that keeps its id and asks for something else, or asks again, is a new one too. */
-const useAskArming = ({ id, view, answers, red, open = true }: Pick<CardProps, "id" | "view" | "answers" | "red" | "open">) => useCardArming(open && JSON.stringify([id, view, answers, red]));
+function useAskArming({ id, view, answers, red, open = true }: Pick<CardProps, "id" | "view" | "answers" | "red" | "open">) {
+  return useCardArming(open ? id : undefined, open && [view, answers, red]);
+}
 
 type CardProps = Omit<YesAskProps, "agent" | "runsOut" | "onAnswer"> & {
   open?: boolean; fold?: () => void; clock?: ReactNode; answer: (answer: Answer) => void;

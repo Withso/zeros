@@ -91,7 +91,7 @@ export const button = (chat: Chat, name: string) => {
   return found;
 };
 const mouse = (chat: Chat, type: string, name: string, detail: number) => act(async () => { button(chat, name).dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail })); });
-export const down = (chat: Chat, name: string, detail = 1) => mouse(chat, "mousedown", name, detail);
+export const down = async (chat: Chat, name: string, detail = 1) => { await mouse(chat, "pointerdown", name, 0); await mouse(chat, "mousedown", name, detail); };
 export const up = async (chat: Chat, name: string, detail = 1) => { await mouse(chat, "mouseup", name, detail); await mouse(chat, "click", name, detail); };
 export const click = async (chat: Chat, name: string, detail = 1) => { await down(chat, name, detail); await up(chat, name, detail); };
 /** A key where the keyboard is. A focused button is clicked by it, as browsers do. */

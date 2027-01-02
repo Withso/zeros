@@ -32,7 +32,7 @@ export function Code({ children }: { children: string }) {
   return (
     <div data-code="" className="flex min-w-0 flex-col">
       <pre ref={ref} className={cn("text-fg1 m-0 min-w-0 overflow-hidden font-code text-3xxs leading-4 wrap-anywhere whitespace-pre-wrap select-text", !open && "max-h-32", rest && "mask-b-from-80%")}>{children}</pre>
-      {rest && <More className="mt-1 h-4.5 text-3xxs leading-4.5" onClick={() => setOpen(true)}>{more} more {more === 1 ? "line" : "lines"}</More>}
+      {rest && <More className="mt-1 mb-px h-4 text-3xxs leading-4" onClick={() => setOpen(true)}>{more} more {more === 1 ? "line" : "lines"}</More>}
     </div>
   );
 }
