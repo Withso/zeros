@@ -3,7 +3,6 @@ import { latestCodexPlan, dismissCodexPlan, implementCodexPlanHere, isCodexPlanD
 import { subscribeProjectCatalogChanges } from "../../state/use-projects";
 import { localWorkspaceOrganizationId } from "../../state/workspace-store";
 import { LocalLinksProvider } from "./local-links/provider";
-import { LocalTranscriptPaintProbeMount } from "./local-transcript-paint-probe";
 import { localTranscriptPerformance } from "./local-transcript-performance";
 import type { ImagePreviewItem } from "./image-preview-gallery";
 import {
@@ -18,7 +17,6 @@ import { LocalCommandChatApprovals } from "./local-command-approvals";
 import { commandRuns } from "../command-runs/runs";
 import { HandoutApproval, useHandoutAsks } from "../remote-hosts/handout-approval";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
-import { AGENT_NOTICE_ACTION, AgentNotice } from "./agent-notice";
 import { getFollowUpBehavior, type FollowUpBehavior } from "../settings/follow-up-behavior";
 import { notifyAgentSendFailure } from "./agent-send-failure-toast";
 // AgentChat keeps no message state of its own: everything it renders comes
@@ -26,10 +24,9 @@ import { notifyAgentSendFailure } from "./agent-send-failure-toast";
 
 import { beginChatScrollNavigation, CHAT_SCROLL_NAVIGATION_EVENT, scrollChatByPage, scrollChatToBoundary } from "./chat-scroll-navigation";
 import { chatOwnsKey } from "./chat-key-owner";
-import { ChatFindBar } from "./find/chat-find-bar";
-import { createFindFolds, FindFoldsContext } from "./find/find-folds";
+import { createFindFolds } from "./find/find-folds";
 import { useFindHistory } from "./find/use-find-history";
-import { createStepDisclosures, setActiveChatSteps, StepDisclosuresContext } from "./step-disclosures";
+import { createStepDisclosures, setActiveChatSteps } from "./step-disclosures";
 import { transcriptParentId } from "./transcript-parent";
 import { closeCanvasComposer, escapeCanvasComposer, useCanvasComposerHost, useCanvasComposerSlot } from "./canvas-composer-slot";
 import { useTranscriptHistoryStatus } from "./use-transcript-history-status";
@@ -72,7 +69,6 @@ import {
 import { useOpenPrUrlInReviewTab } from "@/renderer/shell/pr/use-open-review-tab";
 import { warmWorkspaceFiles } from "@/renderer/shell/workspace-files-cache";
 import { nativeInvoke, useNativeRuntime } from "@/renderer/platform/runtime";
-import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import { captureDeferredFocus } from "@/renderer/shared/ui/deferred-focus";
 import {
   useWorkspaceStore,
@@ -93,11 +89,8 @@ import {
 import { newChatId } from "../../state/chat-id";
 import { askAutoFix } from "../../shell/pr/auto-fix";
 import { compactAndRetryAgentTurn, retryAgentTurn, warmRetryTranscript } from "./retry-agent-turn";
-import { type CloudPromptRow, cloudPromptAccepted, cloudPromptTurnActivity } from "./cloud-prompt-presentation";
-import { shouldRenderTranscriptTurnInitially } from "./transcript-content-policy";
-import { promptTerminal } from "./cloud-prompt-channel";
+import { type CloudPromptRow, cloudPromptAccepted } from "./cloud-prompt-presentation";
 import { useCloudFailureRecovery } from "./use-cloud-failure-recovery";
-import { TurnFailureCard } from "./turn-failure-card";
 import { expandMentionsInText } from "./mentions";
 import {
   useComposerEditor,
@@ -109,6 +102,7 @@ import {
   type ComposerSerialized,
 } from "./composer-editor";
 import { ChatBox } from "./chat-box";
+import { ChatTurns } from "./chat-turns";
 import { useKeptQueuedEdit } from "./queued-edits";
 import { useQueuedEdit, useQueueRows, type QueueActions } from "./use-queued-edit";
 import { openBackgroundCommand } from "../../shell/workbench/open-background-command";
@@ -116,7 +110,7 @@ import { BackgroundTasksCard } from "./background-task-activity";
 import { cloudQueuedPrompt } from "./cloud-queued-prompt";
 import { textFileAttachment } from "./composer-editor/attachment-io";
 import { chatAttachmentName, copyFormulaSources, deliverReply, formatReply, replyMessage, replySendBlocker } from "./chat-selection";
-import { ChatSelectionPopup, stageChatText } from "./chat-selection-popup";
+import { stageChatText } from "./chat-selection-popup";
 import { agentActivity, chatAgentActivity } from "./agent-activity";
 import { backgroundBlocksPrompt } from "./background-task-state";
 import { EmbeddedTerminalCommand } from "./embedded-terminal-command";
@@ -147,7 +141,7 @@ import { useProjects } from "../../state/use-projects";
 import { readTurnRow, turnRowCache, turnRowKey } from "../../state/read-caches";
 import { useCachedRead } from "../../state/use-cached-read";
 import { findProjectForFolder } from "../../state/workspace-resolution";
-import { Bot, ArrowLeft, GitBranch } from "lucide-react";
+import { Bot, ArrowLeft } from "lucide-react";
 import {
   encodeAttachments,
   reportSkippedAttachments,
@@ -157,9 +151,6 @@ import { isSubmittedComposerDocument, sendClearsChatDraft } from "./composer-sub
 import { composerSendButton, composerSubmitState, providerFollowUpPolicy } from "./composer-submit-action";
 import { registerPrActionDraftOwner } from "./pr-action-draft";
 import { useCloudWorkspaceAccountAccess } from "../team/cloud-workspace-account-access";
-import {
-  TRANSCRIPT_STATUS_ROW_CLS,
-} from "./composer-shell";
 import { useAttachFilesShortcut } from "./use-attach-files-shortcut";
 import { ComposerDesignFramePill, useComposerDesignFrame } from "./composer-design-frame";
 import { prepareDesignFrameAttachments, withoutAutomaticDesignFrames, type DesignFrameAttachmentSelection } from "./design-frame-attachment";
@@ -173,8 +164,6 @@ import { offerEditUndo, warnResetFiles } from "./edit-undo";
 import { triggerGitRefresh } from "@/renderer/shell/use-git-refresh-key";
 import { trackCloudChatMutation } from "./cloud-chat-mutation";
 import {
-  Conversation,
-  ConversationContent,
   toast,
 } from "@/renderer/shared/ui/primitives/elements";
 import { Tooltip } from "@/renderer/shared/ui/primitives";
@@ -193,8 +182,6 @@ import { focusLiveChatComposer, registerLiveChatFileStager } from "./composer-fi
 import { createForkedChat } from "./fork-chat";
 import { forkIntoNewTab } from "./fork-chat-tab";
 import { markSideChatSeedSent, openSideChat as openSideChatFrom, publishReplacementChat, publishSideChat, sideChatHandoffFor, useSideChatSeed, warmSideChat as warmSideChatFrom, type SideChatSource } from "./side-chat";
-import { SideChatBranchBanner } from "./side-chat-banner";
-import { hasParentContext } from "./add-child-session";
 import { resolveComposerPlaceholder } from "./composer-placeholder";
 import {
   composerCardDock,
@@ -231,7 +218,6 @@ import {
   PlanModePill,
 } from "./composer-pills";
 import { McpChatToasts } from "./mcp-chat-toasts";
-import { NoChatHistory } from "./no-chat-history";
 import { sessionToolQuerySchema } from "@zeros/protocol/agent-extensions";
 import {
   sessionToolsResource,
@@ -250,10 +236,7 @@ import {
   clearPreviewRuntimeForTab,
   stagePreviewNavigation,
 } from "@/renderer/features/browser/preview-navigation";
-import { ChatProvenance } from "./chat-provenance";
-import { ChatStatusLine } from "./chat-status-line";
 import {
-  ChatTranscriptPills,
   TranscriptPickerDialog,
 } from "./chat-transcript-pills";
 import {
@@ -287,7 +270,6 @@ import {
   unreadableTranscriptSendAction,
 } from "./session-reload-lifecycle";
 import { useRemoteBox } from "../remote-hosts/remote-box-deliveries";
-import { RemoteChatOffline } from "../remote-hosts/remote-computer-expired";
 import { useRemoteTurn } from "../remote-hosts/remote-turn";
 import { resendRemoteMessage, useRemoteEditBox, useRemoteRewinds } from "../remote-hosts/remote-rewinds";
 import { useRemoteAgentSignIn } from "../remote-hosts/use-machine-page";
@@ -325,13 +307,10 @@ import { useShortcut } from "../../state/shortcuts";
 import { hasShortcutPriorityClaim } from "./shortcut-priority";
 import {
   groupMessagesIntoTurns,
-  isProviderTurnTail,
-  turnKey,
 } from "./turn-container";
 import { useLocalLiveTextSource } from "./local-live-text";
 import { ActivityScope } from "@/renderer/shared/ui/loading/activity-scope";
 import {
-  TranscriptTurn,
   type TranscriptTurnActions,
   type TranscriptTurnShared,
   type TranscriptTurnTail,
@@ -350,7 +329,6 @@ import { turnFailureForCard, WORKSPACE_START_FAILED } from "./turn-failure";
 import { watchChatScrollbarReveal } from "./chat-scrollbar-reveal";
 import { JumpToLatestButton } from "./jump-pills";
 import {
-  CheckpointRail,
   sameCheckpoints,
   type Checkpoint,
 } from "./checkpoint-rail";
@@ -414,6 +392,9 @@ function parkedTurnContent(draft: ComposerDraft): ComposerInitialContent {
   return { json: draft.json ?? (draft.text.trim() ? textToDoc(draft.text) : null), attachments: draft.attachments };
 }
 
+export type ChatSession = AgentSessionState &
+  AgentSessionControls & { hydrateChat(options?: { retry?: boolean }): Promise<void> };
+
 interface AgentChatProps {
   /** The session hook keeps append-only Local prose in its live message. */
   liveTextUpdates?: boolean;
@@ -423,8 +404,7 @@ interface AgentChatProps {
   /** The chat shows in an unfocused split pane, so its composer is the Ask
    *  pill (shared/ui/composer-ask.tsx). */
   composerCollapsed?: boolean;
-  session: AgentSessionState &
-    AgentSessionControls & { hydrateChat(options?: { retry?: boolean }): Promise<void> };
+  session: ChatSession;
   onBack: () => void;
   /** Optional right-aligned header slot; when provided it replaces the default back button. */
   headerActions?: React.ReactNode;
@@ -437,26 +417,6 @@ interface AgentChatProps {
    * The composer remains interactive, but Send becomes an exact-chat intent
    * that drains only after provisioning and session readiness. */
   workspaceProvisioning?: boolean;
-}
-
-function TranscriptRetryButton({ retryAt, retry }: { retryAt?: number; retry: () => void }) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (retryAt === undefined) return;
-    let timer: ReturnType<typeof setTimeout>;
-    const tick = () => {
-      const time = Date.now();
-      setNow(time);
-      const remaining = retryAt - time;
-      if (remaining > 0) timer = setTimeout(tick, remaining % 1_000 || 1_000);
-    };
-    tick();
-    return () => clearTimeout(timer);
-  }, [retryAt]);
-  const seconds = Math.max(0, Math.ceil(((retryAt ?? 0) - now) / 1_000));
-  return <Button variant="ghost" size="compact" disabled={seconds > 0} onClick={retry}>
-    {seconds > 0 ? `Retrying in ${seconds}s` : "Retry"}
-  </Button>;
 }
 
 /** One older page before `cursor`: a provisional cloud copy reads the native
@@ -2447,20 +2407,6 @@ function AgentChatBody({
     connected: isCloudWorkspace(historyFolder) || historyConnection === "connected",
     retry: session.hydrateChat,
   });
-  // A connection can end in the middle of a read. Let the reason take the same row.
-  const loadingHistory = transcriptHistoryStatus === "loading" ? (
-    <div className={TRANSCRIPT_STATUS_ROW_CLS}>
-      <ZerosSpinner size={14} label="Loading conversation" className="shrink-0" />
-      <span aria-hidden="true">Loading conversation…</span>
-    </div>
-  ) : transcriptHistoryStatus === "waiting" ? (
-    <div role="status" aria-label="Waiting for conversation" className={TRANSCRIPT_STATUS_ROW_CLS}>
-      <span aria-hidden="true" className="inline-flex shrink-0">
-        <ZerosSpinner size={14} label="Waiting" />
-      </span>
-      Loading conversation…
-    </div>
-  ) : null;
   const { summaries: transcriptSummaries, loaded: transcriptsLoaded } =
     useChatTranscriptSummaries(
       chatThread?.folder,
@@ -5292,267 +5238,88 @@ function AgentChatBody({
         </>}
       </section>}
 
-      {/* --chat-column is the chat's single width: the --chat-lane text column
-          (Settings → Appearance → Chat width) inside px-7 gutters, shared with the
-          composer and the read-only history bar. It is a maximum, so narrower panes
-          shrink without fixed gutters. */}
-      {/* Keeps the top mask outside the scroller, pinned to the viewport top. */}
-      <div
-        id={childTool ? `${childTabId}-parent` : undefined}
-        role={childTool ? "tabpanel" : undefined}
-        aria-labelledby={childTool ? `${childTabId}-parent-tab` : undefined}
-        className={childActive ? "hidden" : "relative flex min-h-0 flex-1 flex-col"}
-        {...(childActive ? { inert: "" } : {})}
-      >
-        {/* `zeros-agent-body` and `zeros-agent-messages` are hooks for
-            styles/global/scrollbars.css and the UI smoke drivers. */}
-        <Conversation
-          ref={setScrollContainer}
-          data-agent-diff-collision-boundary=""
-          onCopy={copyFormulaSources}
-          // `isolate` keeps everything layered inside the transcript (code
-          // gutters, copy buttons) under the top fade and the rail. A docked
-          // summary island floats over the pane's right side: the padding keeps
-          // the content clear of it, with or without a scrollbar, while the bar
-          // stays at this scroller's own edge, the pane's (--chat-aside-inset,
-          // ChatPane).
-          className="zeros-agent-body zeros-agent-scrollbar isolate min-h-0 flex-1 overflow-x-hidden overflow-y-auto bg-transparent pr-(--chat-aside-inset)"
-          style={{ position: "relative" }}
-        >
-          <ConversationContent
-            // flex-none matters: ConversationContent's flex-1 would pin this box to the
-            // scroller's height, so pb-8 would never reach the real bottom. pt-8 starts the
-            // first message below the 32px top fade; px-7 clears the checkpoint rail.
-            // Mirror any change on the composer column.
-            className="zeros-agent-messages mx-auto flex w-full max-w-(--chat-column) min-w-0 flex-none flex-col gap-5 overflow-visible px-7 pt-8 pb-8"
-            {...transcriptBenchmarkMetadata}
-            data-local-transcript-benchmark-active={transcriptBenchmarkEnabled && transcriptActive ? "true" : undefined}
-          >
-            {transcriptBenchmarkEnabled && (
-              <LocalTranscriptPaintProbeMount
-                enabled
-                chatId={chatId}
-                folder={transcriptFolder}
-                active={transcriptActive}
-                scrollRoot={scrollEl}
-                transcriptState={session.transcriptState}
-                transcriptPresentation={session.transcriptPresentation}
-                windowVersion={transcriptWindowVersion ?? 0}
-                acceptedRevision={transcriptAcceptedRevision}
-              />
-            )}
-            {/* Older history auto-pages in via the nearTop effect above, with
-              no visible affordance: scrolling back should show everything. */}
-            {chatThread && isRemoteDestinationValue(chatThread.folder) && transcriptHistoryStatus !== "unavailable" ? (
-              <RemoteChatOffline chat={chatThread} empty={session.messages.length === 0} active={surfaceActive}>
-                {loadingHistory}
-              </RemoteChatOffline>
-            ) : loadingHistory}
-            {transcriptHistoryStatus === "unavailable" && (
-              <div role="status" aria-label="Chat history unavailable" className={TRANSCRIPT_STATUS_ROW_CLS}>
-                <span>{session.transcriptReadError ?? "Chat history isn’t available yet."}</span>
-                <TranscriptRetryButton retryAt={surfaceActive ? session.transcriptRetryAt : undefined}
-                  retry={() => { void session.hydrateChat({ retry: true }).catch(() => {}); }} />
-              </div>
-            )}
-            {/* Describes the workspace, not the session, so it is not gated on status
-                and a respawn cannot make it blink. Hidden on error. */}
-            {readOnly && chatThread &&
-              session.transcriptState === "resident" &&
-              session.messages.length === 0 && (
-                <NoChatHistory chat={chatThread} waits={dockQueue.length > 0} active={surfaceActive} />
-              )}
-            {/* A side chat opens on its branch banner, above Add chat
-                transcripts; after the first send only the banner remains, as
-                the transcript's first item, so it scrolls away with it. */}
-            {sideChatSeed && <SideChatBranchBanner seed={sideChatSeed} active={surfaceActive} />}
-            {!readOnly &&
-              emptyStateReady &&
-              // The workspace's rows stay while its first message waits; transcripts are offered only before it is sent.
-              (session.messages.length === 0 || firstCloudMessageWaits && hasTranscripts !== true) &&
-              !session.error && (
-                <ChatProvenance
-                  folder={chatThread?.folder}
-                  hasTranscripts={hasTranscripts}
-                >
-                  {/* The transcript pills replace the workspace rows when a transcript is on
-                      offer (provenanceBlockShape), and disappear after the first send. */}
-                  <ChatTranscriptPills
-                    summaries={transcriptSummaries}
-                    attachedChatIds={attachedTranscriptChatIds}
-                    pendingChatIds={pendingTranscriptIds}
-                    onAttach={attachTranscript}
-                    onAttachPlan={attachPlan}
-                    onRemove={removeTranscript}
-                    onCancel={cancelTranscriptAttach}
-                    onOpenChat={openTranscriptChat}
-                  />
-                </ChatProvenance>
-              )}
-            {!sideChatSeed && hasParentContext(chatThread) && (
-              <p className={TRANSCRIPT_STATUS_ROW_CLS} data-parent-context-banner="">
-                <GitBranch className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
-                Includes context from parent
-              </p>
-            )}
-            <StepDisclosuresContext.Provider value={steps}>
-            <FindFoldsContext.Provider value={findFolds}>
-            {turns.map((turn, i) => {
-              // A steer starts a new VISUAL prompt segment but remains inside
-              // the same provider turn. Only the visual tail owns sticky/tail
-              // UI, while every segment sharing that provider turn stays live
-              // so its streaming tool group does not collapse mid-run.
-              const isVisualTail = i === turns.length - 1;
-              const receipt = cloudPromptTurnActivity(session, turns, i);
-              // One answer for the shimmer AND the footer (see tailTurnInFlight):
-              // they are two halves of the same claim, and computing them apart
-              // is what let a reopened chat show the working shimmer while
-              // hiding this turn's own STOPPED BY USER pill.
-              const turnIsPendingLocal =
-                !!turn.userPrompt && pendingLocalTurnId === turn.userPrompt.id;
-              const editing = !!turn.userPrompt && turn.userPrompt.id === editingMessageId;
-              return (
-                <TranscriptTurn
-                  key={turnKey(turn)}
-                  turn={turn}
-                  threadTailKey={turns.length ? turnKey(turns[turns.length - 1]) : null}
-                  isVisualTail={isVisualTail}
-                  isActiveProviderSegment={receipt.active}
-                  isActivityTail={receipt.activityTail}
-                  durablePrompt={receipt.durable}
-                  receiptState={receipt.state}
-                  presentation={receipt.presentation}
-                  startedAt={receipt.startedAt}
-                  cloudWaitingSince={receipt.waitingSince}
-                  ownsProviderFooter={isProviderTurnTail(turns, i)}
-                  turnIsPendingLocal={turnIsPendingLocal}
-                  turnInFlight={tailTurnInFlight({
-                    sessionStreaming: isStreaming && (!session.cloudOutbox || receipt.active),
-                    pendingLocalTurn: turnIsPendingLocal,
-                    hasEvents: turn.events.length > 0,
-                    durableAwaitingStart: receipt.durable && !receipt.presentation && !promptTerminal(receipt.state) &&
-                      isProviderTurnTail(turns, i),
-                  })}
-                  recovered={authenticationRecoveredAt > i}
-                  initialContent={shouldRenderTranscriptTurnInitially({
-                    index: i,
-                    turnCount: turns.length,
-                    anchorIndex: initialAnchorTurnIndex,
-                    activeProviderSegment: receipt.active && (isStreaming || !!session.cloudOutbox),
-                    pendingLocalTurn: turnIsPendingLocal,
-                  })}
-                  editing={editing}
-                  editToolbarPills={editing && !readOnly ? editToolbarPills : undefined}
-                  editAgentContext={
-                    editing && chatThread
-                      ? {
-                          agentId: chatThread.agentId,
-                          agentName: chatThread.agentName,
-                          agentSupportsImage:
-                            session.initialize?.agentCapabilities
-                              ?.promptCapabilities?.image !== false,
-                          modelId: chatThread.model,
-                          availableCommands: session.availableCommands,
-                          availableSubagents: session.availableSubagents,
-                          cwd: session.cwd ?? chatThread.folder ?? null,
-                          originUrl: composerProject?.originUrl ?? null,
-                          originRepoRoot: composerProject?.repoRoot,
-                          ...(remoteEditBox && { box: remoteEditBox }),
-                        }
-                      : undefined
-                  }
-                  shared={transcriptShared}
-                  tail={receipt.current ? transcriptTail : null}
-                />
-              );
-            })}
-            </FindFoldsContext.Provider>
-            </StepDisclosuresContext.Provider>
-            {!readOnly && isCloudWorkspace(session.cwd) && (session.cloudStop?.state === "unconfirmed" || session.cloudStop?.state === "failed") && (
-              <AgentNotice
-                data-cloud-stop-notice
-                message={session.cloudStop.state === "failed" ? "Stop was refused. Try Stop again." : "Stop could not be confirmed. Reconnect to check this turn."}
-              >
-                <div className="mt-1">
-                  <Button type="button" variant="ghost" className={AGENT_NOTICE_ACTION}
-                    disabled={!interactive} onClick={() => { void session.cancel(); }}>
-                    Retry Stop
-                  </Button>
-                </div>
-              </AgentNotice>
-            )}
-            {preparationFailure && (
-              cloudPreparationFailure ? <TurnFailureCard failure={cloudPreparationFailure} folder={session.cwd ?? chatThread?.folder ?? null}
-                readOnly={!interactive || transcriptReadOnly} onReconnect={handleSignIn} onChooseModel={openModelPicker}
-                onStartNewSession={startNewSession} onRetry={retryPreparation} /> : <AgentNotice
-                data-agent-preparation-notice
-                message={preparationFailure.advice ?? preparationFailure.message}
-              />
-            )}
-            {chatId && <ChatStatusLine chatId={chatId} />}
-            {/* -mt-5 cancels the column's gap-5 so the spacer adds exactly its height
-                to scrollHeight, which the rail's reach math assumes. */}
-            {checkpointSpacerPx > 0 && (
-              <div
-                aria-hidden="true"
-                className="-mt-5 flex-none"
-                style={{ height: checkpointSpacerPx }}
-              />
-            )}
-          </ConversationContent>
-        </Conversation>
-        {/* Stable top fade under the chat strip, present from the first paint so a
-            restore never pops it in; it never takes clicks. */}
-        <div
-          aria-hidden="true"
-          data-chat-top-fade=""
-          // It ends where the transcript column starts (pt-8), so the first
-          // message never sits under it while scrolled content still dissolves
-          // under the strip. It stops short of the scrollbar, or of a docked
-          // summary island, so neither fades.
-          className="pointer-events-none absolute top-0 left-0 right-[max(var(--scrollbar-size),var(--chat-aside-inset,0px))] z-1 h-8 bg-gradient-to-b from-(--pane-bg) to-transparent"
-        />
-        <ChatSelectionPopup
-          // A quote never crosses chats, even if this body is reused for another.
-          key={chatId ?? "new-chat"}
-          root={scrollEl}
-          active={quotes}
-          ownsKeyboard={quotes && !!chatId && activeChatId === chatId}
-          onAddSelection={(markdown, label) => addChatText("selection", markdown, label)}
-          onAddReply={(quote, reply) => addChatText("reply", formatReply(quote, reply), reply)}
-          onSendReply={remoteBox?.reply ?? sendChatReply}
-        />
-        {/* A sibling of the scroller so the rail stays pinned; z-2 paints above
-            the top mask. */}
-        <CheckpointRail
-          active={surfaceActive}
-          scrollEl={scrollEl}
-          checkpoints={railCheckpoints}
-          bottomSpacerPx={checkpointSpacerPx}
-          onBottomSpacerChange={setCheckpointSpacerPx}
-          recomputeRef={checkpointRecomputeRef}
-          navigateRef={checkpointNavigateRef}
-          onLoadCheckpoint={loadThroughCheckpoint}
-          jumpRef={checkpointJumpRef}
-        />
-        <ChatFindBar
-          key={`find:${chatId}`}
-          active={transcriptActive}
-          scroller={scrollEl}
-          composerSlotRef={canvasComposerSlotRef}
-          folds={findFolds}
-          cardHoldsKeyboard={cardHoldsKeyboard}
-          messages={session.messages}
-          turns={turns}
-          subagentChildren={subagentChildren}
-          editBaselines={editBaselines}
-          live={isStreaming}
-          liveTextSource={liveTextSource}
-          hasOlder={hasOlder !== false}
-          history={findHistory}
-          onOpenChange={setFindOpen}
-        />
-      </div>
+      <ChatTurns
+        chatId={chatId}
+        chat={chatThread}
+        session={session}
+        surfaceActive={surfaceActive}
+        interactive={interactive}
+        readOnly={readOnly}
+        transcriptReadOnly={transcriptReadOnly}
+        transcriptActive={transcriptActive}
+        panel={childTool ? { id: `${childTabId}-parent`, labelledBy: `${childTabId}-parent-tab` } : undefined}
+        concealed={childActive}
+        scrollRef={setScrollContainer}
+        scrollEl={scrollEl}
+        historyStatus={transcriptHistoryStatus}
+        start={{
+          ready: emptyStateReady,
+          firstMessageWaits: firstCloudMessageWaits,
+          hasTranscripts,
+          messagesWait: dockQueue.length > 0,
+          sideChatSeed,
+          transcripts: {
+            summaries: transcriptSummaries,
+            attachedChatIds: attachedTranscriptChatIds,
+            pendingChatIds: pendingTranscriptIds,
+            onAttach: attachTranscript,
+            onAttachPlan: attachPlan,
+            onRemove: removeTranscript,
+            onCancel: cancelTranscriptAttach,
+            onOpenChat: openTranscriptChat,
+          },
+        }}
+        turns={turns}
+        isStreaming={isStreaming}
+        pendingLocalTurnId={pendingLocalTurnId}
+        authenticationRecoveredAt={authenticationRecoveredAt}
+        initialAnchorTurnIndex={initialAnchorTurnIndex}
+        shared={transcriptShared}
+        tail={transcriptTail}
+        steps={steps}
+        findFolds={findFolds}
+        edit={{ messageId: editingMessageId, pills: editToolbarPills, project: composerProject, box: remoteEditBox }}
+        preparation={preparationFailure ? {
+          failure: preparationFailure,
+          card: cloudPreparationFailure,
+          onReconnect: handleSignIn,
+          onChooseModel: openModelPicker,
+          onStartNewSession: startNewSession,
+          onRetry: retryPreparation,
+        } : null}
+        selection={{
+          active: quotes,
+          ownsKeyboard: quotes && !!chatId && activeChatId === chatId,
+          onAddSelection: (markdown, label) => addChatText("selection", markdown, label),
+          onAddReply: (quote, reply) => addChatText("reply", formatReply(quote, reply), reply),
+          onSendReply: remoteBox?.reply ?? sendChatReply,
+        }}
+        rail={{
+          checkpoints: railCheckpoints,
+          bottomSpacerPx: checkpointSpacerPx,
+          onBottomSpacerChange: setCheckpointSpacerPx,
+          recomputeRef: checkpointRecomputeRef,
+          navigateRef: checkpointNavigateRef,
+          onLoadCheckpoint: loadThroughCheckpoint,
+          jumpRef: checkpointJumpRef,
+        }}
+        find={{
+          composerSlotRef: canvasComposerSlotRef,
+          cardHoldsKeyboard,
+          subagentChildren,
+          editBaselines,
+          liveTextSource,
+          hasOlder: hasOlder !== false,
+          history: findHistory,
+          onOpenChange: setFindOpen,
+        }}
+        benchmark={{
+          enabled: transcriptBenchmarkEnabled,
+          metadata: transcriptBenchmarkMetadata,
+          windowVersion: transcriptWindowVersion,
+          acceptedRevision: transcriptAcceptedRevision,
+        }}
+      />
 
       {/* relative so Jump to latest anchors to the composer's top edge, outside
           the scroll container; the padding keeps the composer clear of a

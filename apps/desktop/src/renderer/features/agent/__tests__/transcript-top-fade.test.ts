@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const read = (path: string) => readFileSync(resolve(process.cwd(), path), "utf8");
-const agentChat = () => read("apps/desktop/src/renderer/features/agent/agent-chat.tsx");
+const chatTurns = () => read("apps/desktop/src/renderer/features/agent/chat-turns.tsx");
 
 /** The one `className="…"` literal that starts with `prefix`, as utilities. */
 function classLiteral(src: string, prefix: string): string[] {
@@ -23,7 +23,7 @@ describe("transcript top edge", () => {
   // 2026-11-09 it stops short of the scrollbar, or of a docked summary island.
   it("fades the transcript out over 32px from the strip's edge", () => {
     const fade = classLiteral(
-      agentChat(),
+      chatTurns(),
       "pointer-events-none absolute top-0 left-0 right-[max(var(--scrollbar-size),var(--chat-aside-inset,0px))] z-1",
     );
     expect(fade).toEqual(
@@ -33,7 +33,7 @@ describe("transcript top edge", () => {
   });
 
   it("starts the first message 32px down, below the fade", () => {
-    const column = classLiteral(agentChat(), "zeros-agent-messages");
+    const column = classLiteral(chatTurns(), "zeros-agent-messages");
     expect(column).toContain("pt-8");
     expect(column).not.toContain("pt-3");
     // Read-only history's "No chat history." row is the same column.
