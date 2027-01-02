@@ -108,7 +108,15 @@ struct SessionPullRequestSheet: View {
                 if pulls.count == 1, let single = pulls.first {
                     actions(single, inline: false)
                         .padding(.horizontal, 24).padding(.vertical, 10)
-                        .background { Color(uiColor: .systemGroupedBackground).ignoresSafeArea(edges: .bottom) }
+                        .background {
+                            // The rows fade out on their way under the button, instead of ending in an edge above it.
+                            let ground = Color(red: 28 / 255, green: 28 / 255, blue: 30 / 255)
+                            VStack(spacing: 0) {
+                                LinearGradient(colors: [ground.opacity(0), ground], startPoint: .top, endPoint: .bottom).frame(height: 44)
+                                ground
+                            }
+                            .padding(.top, -16).ignoresSafeArea(edges: .bottom).allowsHitTesting(false)
+                        }
                 }
             }
             .refreshable { await read(again: true) }
