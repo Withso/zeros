@@ -19,9 +19,13 @@ struct RemoteStoredHistory {
                 fields["kind"] = "text"
                 fields["role"] = fields["userTurn"] == true ? "user" : "agent"
             }
+            let time = try row.int("createdAt")
+            if let reason = fields.removeValue(forKey: "interruption") {
+                fields["turnSummary"] = ["status": "failed", "startedAt": .integer(Int64(time)), "remoteInterruption": reason]
+            }
             availability = fields.availability
             startsTurn = fields["role"] == "user" && fields["steeredTurnId"] == nil
-            message = try fields.row(id: id, at: row.int("createdAt"))
+            message = try fields.row(id: id, at: time)
         }
     }
 

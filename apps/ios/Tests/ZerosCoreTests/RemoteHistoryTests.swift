@@ -662,4 +662,15 @@ extension RemoteHistoryTests {
         #expect(fields(live, 0)["text"] == "abcd")
         #expect(await pages.calls.count == 3)
     }
+
+    @Test func anInterruptedStoredTurnKeepsItsReason() async throws {
+        guard case .object(var opening) = row(1, "go", user: true), case .object(var message) = opening["message"] else { throw RemoteError.invalid }
+        message["interruption"] = "restart"
+        opening["message"] = .object(message)
+        let pages = Pages([page([.object(opening), row(2, "answer")], cursor: "a")])
+        let snapshot = try await RemoteHistory(source(.mac, pages)).newest()
+        #expect(fields(snapshot, 0)["turnSummary"] == ["status": "failed", "startedAt": 1, "remoteInterruption": "restart"])
+        #expect(fields(snapshot, 0)["interruption"] == nil)
+        #expect(fields(snapshot, 1)["turnSummary"] == nil)
+    }
 }
