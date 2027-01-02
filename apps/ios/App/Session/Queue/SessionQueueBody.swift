@@ -192,7 +192,7 @@ struct SessionQueueHead: View {
         }
         .multilineTextAlignment(.leading)
         .padding(.top, form == .line || form == .small ? 10 : 12).padding(.bottom, bottom)
-        .padding(.leading, 16).padding(.trailing, words.button == nil || form == .line ? 16 : 0)
+        .padding(.leading, 16).padding(.trailing, words.button == nil || form == .line || typeSize.isAccessibilitySize ? 16 : 0)
         .contentShape(.rect)
     }
 

@@ -95,7 +95,7 @@ struct SessionReviewComments: View {
                     .onAppear { held = page }
                     .onDisappear { held = nil }
             } label: {
-                SessionReviewExcerpt(row: row).padding(.vertical, 14)
+                SessionReviewExcerpt(row: row).contentShape(.contextMenuPreview, .rect(cornerRadius: 26))
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("review-" + row.id)
@@ -113,7 +113,7 @@ struct SessionReviewComments: View {
                 .accessibilityLabel("Add to chat").accessibilityIdentifier("add-" + row.id)
             }
         }
-        .padding(.leading, 16).padding(.trailing, 8)
+        .padding(.trailing, 8)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 26))
     }
 
@@ -164,6 +164,8 @@ private struct SessionReviewExcerpt: View {
                 .lineLimit(4)
             if let replies = row.replies { SessionListHeader(title: replies) }
         }
+        // The card's own margin, or the lifted words of an open menu touch its edge.
+        .padding(.vertical, 14).padding(.leading, 16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(.rect)
         .accessibilityElement(children: .ignore)

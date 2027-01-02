@@ -13,6 +13,7 @@ struct NewSessionOptions: View {
     let pickProject: () -> Void
     let pickBranch: () -> Void
     let choose: (ComposerAgentMenu.Choice) -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         if projects.rows?.isEmpty == true {
@@ -25,6 +26,8 @@ struct NewSessionOptions: View {
             let name = project.map { projects.legacy == nil ? $0 : $0.repositoryName }
             word(name ?? String(localized: "Choose project"), detail: name == nil ? nil : suffix)
                 .foregroundStyle(project == nil ? ZerosColor.ink : ZerosColor.secondary)
+                // One element, whose two words nobody finds apart. The menu over it says them.
+                .accessibilityElement(children: .ignore)
                 .accessibilityHidden(true)
                 .overlay {
                     NewSessionMenu(projects: projects, recent: projects.cold ? nil : projects.recent(in: store),
@@ -35,18 +38,26 @@ struct NewSessionOptions: View {
     }
 
     private func word(_ value: String, detail: String? = nil) -> some View {
-        var text = AttributedString(value)
-        if let detail {
-            text += AttributedString(" · ")
+        let detail = detail.map { detail in
             var last = AttributedString(detail)
             if missing { last.foregroundColor = ZerosColor.deletionText }
-            text += last
+            return AttributedString(" · ") + last
         }
         return HStack(spacing: 11) {
             Image("lucide-sliders-horizontal").font(.system(size: 20))
                 .rotationEffect(.degrees(90)).accessibilityHidden(true)
-            Text(text).font(.body).lineLimit(1).minimumScaleFactor(0.5)
+            if typeSize.isAccessibilitySize {
+                Text(AttributedString(value) + (detail ?? "")).lineLimit(1).minimumScaleFactor(0.5)
+            } else {
+                // A long name ends in dots at its full size, and leaves the branch its half of the line.
+                HStack(spacing: 0) {
+                    Text(verbatim: value)
+                    if let detail { Text(detail) }
+                }
+                .lineLimit(1)
+            }
         }
+        .font(.body)
         .padding(.horizontal, 4).frame(minHeight: 44).contentShape(.rect)
     }
 }

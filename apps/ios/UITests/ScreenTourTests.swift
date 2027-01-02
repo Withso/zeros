@@ -121,6 +121,20 @@ final class ScreenTourTests: XCTestCase {
         shoot(app, "home-49-search-nothing-found")
     }
 
+    /// Going from Home to Search and back moves the glass behind the icons, not the icons.
+    @MainActor func testTheIconsStandStillBetweenHomeAndSearch() {
+        let app = launch(["-fixture-lists"])
+        let icon = app.buttons["menu-search"].firstMatch
+        XCTAssertTrue(icon.waitForExistence(timeout: 15))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+        let onHome = icon.frame
+        icon.tap()
+        XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 5))
+        shoot(app, "search-icons-stand-still")
+        let shown = app.buttons.matching(identifier: "menu-search").allElementsBoundByIndex.first { $0.isHittable }
+        XCTAssertEqual(shown?.frame.minY ?? 0, onHome.minY, accuracy: 0.4, "The icons moved up or down")
+    }
+
     /// The View menu's submenus with something on, and what each choice leaves of the list.
     @MainActor func testHomeMenusAndFilters() throws {
         let app = launch(["-fixture-lists"])

@@ -227,7 +227,8 @@ struct WorkspaceHome: View {
                     place = next
                 }
             }
-            .padding(.bottom, composes ? ComposerSize.bottomGap(safeBottom) : BottomGap.of(safeBottom))
+            // The same with and without the field, and in Search: the icons stand still when you go from one to the other.
+            .padding(.bottom, ComposerSize.bottomGap(safeBottom))
         }
         .readsBottomInset(into: $safeBottom)
         // Home has no field of its own: Search's keyboard moves nothing here.

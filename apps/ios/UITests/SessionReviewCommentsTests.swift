@@ -63,6 +63,7 @@ final class SessionReviewCommentsTests: SessionAsksCase {
         XCTAssertTrue(element(app, "review-comment:5").waitForExistence(timeout: 5))
         XCTAssertFalse(element(app, "review-github:done").exists)
         shoot(app, "session-155-comments", settled: first)
+        XCTAssertEqual(first.frame.minX, 16, accuracy: 1, "An open menu lifts the comment without its margin")
         hold(first)
         XCTAssertTrue(app.buttons["Copy"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Open on GitHub"].firstMatch.exists)

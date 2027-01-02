@@ -48,7 +48,7 @@ struct WorkspaceSearch: View {
         .safeAreaBar(edge: .bottom, spacing: 0) {
             // Unseen under the keyboard, not taken away: made anew, its glass slides over from Home each time.
             PlaceBar(place: place, here: .search) { if $0 == .search { typing = true } else { place = $0 } }
-                .padding(.bottom, BottomGap.of(safeBottom))
+                .padding(.bottom, ComposerSize.bottomGap(safeBottom))
                 .opacity(covered ? 0 : 1)
                 .accessibilityHidden(covered)
         }

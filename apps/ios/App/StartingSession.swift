@@ -283,9 +283,6 @@ struct StartingSession: View {
         } else if let options = correction, !options.offeredAgents.isEmpty {
             replacement(options) { SessionCardButtonLabel(title: Text("Pick another"), small: true) }.sessionCardSmallMenu()
         } else if progress.phase == .uncertain || progress.manualRetry == true || (progress.end == nil && item.receipt.correctionWorkspaceID != nil) {
-            if progress.end == nil, item.receipt.workspace != nil, item.receipt.correctionWorkspaceID == nil, let name = item.receipt.agentName {
-                Text(verbatim: name).font(.footnote)
-            }
             SessionCardButton(title: Text("Check again"), small: true, id: "retry-create") { item.retry(in: scope) }
                 .disabled(!allowed || item.flight != nil || (!scope.chats.online && progress.refusal == nil))
         }
@@ -357,7 +354,8 @@ struct StartingSession: View {
                     Spacer(minLength: 0)
                 } else {
                     Button { focused = true } label: {
-                        Text("Send follow up").foregroundStyle(ZerosColor.secondary)
+                        // As in the chat: at the largest text sizes the hint gets smaller rather than take two lines.
+                        Text("Send follow up").foregroundStyle(ZerosColor.secondary).lineLimit(1).minimumScaleFactor(0.5)
                             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(.rect)
                     }.accessibilityIdentifier("pending-composer")
                 }
@@ -378,7 +376,7 @@ struct StartingSession: View {
                     focused = false
                     Task { if visible && allowed { await item.dictate(voice, in: scope) } }
                 } label: {
-                    ComposerDisc(image: "lucide-mic", side: ComposerSize.fieldButton)
+                    ComposerRoundFace(image: "lucide-mic", side: ComposerSize.fieldButton)
                 }
                 .disabled(item.dictating).accessibilityLabel("Dictate").accessibilityIdentifier("voice")
             }
