@@ -113,6 +113,26 @@ class AskFlowTest : AboveFlow() {
         assertTrue(prompts.isEmpty())
     }
 
+    @Test
+    fun theFieldAsksForTheAnswerAlsoInPlan() {
+        open()
+        app.waitUntil { app.cloud.isConnected(workspace) }
+        field.performClick()
+        press("Opus 5.6")
+        press("Full access")
+        press("Plan, Reads and plans, changes nothing")
+        waitFor(hasText("What should the agent plan?"))
+        val question = """
+            {"type":"AGENT_QUESTION_REQUEST","questionId":"name","request":{
+            "sessionId":"name","executionId":"name","questionId":"name","nativeRequestId":"name","toolCallId":"name",
+            "source":"native_dialog","blocking":true,"questions":[
+            {"id":"name","prompt":"Name the view","options":[],"allowOther":true,"multiSelect":false}]}}
+        """
+        compose.runOnIdle { app.cloud.ask(chat, WireJson.parseToJsonElement(question).jsonObject) }
+        waitFor(hasText("Name the view"))
+        waitFor(hasText("Your answer"))
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun replacingARequestReturnsTheUnsentAnswerAndIgnoresTheOldButton() {

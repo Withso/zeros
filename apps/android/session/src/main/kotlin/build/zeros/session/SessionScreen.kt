@@ -81,9 +81,12 @@ import build.zeros.session.chat.ChatFacts
 import build.zeros.session.chat.ChatMessages
 import build.zeros.session.chat.ChatRequests
 import build.zeros.session.chat.ChatScreens
+import build.zeros.session.chat.ChatWait
+import build.zeros.session.chat.LocalChatWait
 import build.zeros.session.chat.Opened
 import build.zeros.session.chat.OpenedChat
 import build.zeros.session.chat.noticeOf
+import build.zeros.session.chat.rememberChatWait
 import build.zeros.session.chat.rememberLiveChat
 import build.zeros.session.newchat.LocalNewChats
 import build.zeros.session.newchat.NewChats
@@ -262,15 +265,18 @@ private fun WorkspaceSession(
         )
 
     val title = title(workspace, sessions)
+    val wait = rememberChatWait()
     if (room == null || sessions.isGone) {
         SessionFrame(title, onBack, onSessions = null, onMore = null, isCovered = false) {
-            NoSession(rooms, sessions, connection == Connection.Offline, onBack)
+            CompositionLocalProvider(LocalChatWait provides wait) {
+                NoSession(rooms, sessions, connection == Connection.Offline, onBack)
+            }
         }
         return
     }
     // Going back to a session shows it where it was left.
     val newChats = rememberNewChats(around, fields)
-    SessionContent(room, around.around?.sleep, newChats) {
+    SessionContent(room, around.around?.sleep, newChats, wait) {
         val chat = remember(home, workspaceId, room.id) { home.chats.open(workspaceId, room.id) }
         if (!room.isNew) StayCurrent(home, workspaceId, room.id, chat)
         val app = LocalContext.current.packageName
@@ -475,11 +481,13 @@ private fun SessionContent(
     room: Room,
     sleep: WorkspaceSleep?,
     newChats: NewChats,
+    wait: ChatWait,
     content: @Composable () -> Unit,
 ) {
     CompositionLocalProvider(
         LocalWorkspaceSleep provides sleep.takeUnless { newChats.editing(room) },
         LocalNewChats provides newChats,
+        LocalChatWait provides wait,
     ) {
         rememberSaveableStateHolder().SaveableStateProvider(room.id, content)
     }

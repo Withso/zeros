@@ -79,7 +79,7 @@ internal fun WorkspaceList(
                         onFold = { onFold(key, !line.isFolded) },
                         modifier =
                             Modifier
-                                .animateItem()
+                                .animateItem(fadeOutSpec = null)
                                 .padding(top = if (line.isFirst || key is GroupKey.Part) 0.dp else 8.dp),
                     )
                 }
@@ -95,7 +95,7 @@ internal fun WorkspaceList(
                         now = now,
                         showsRepository = line.showsRepository,
                         onClick = { onOpen(line.row) },
-                        modifier = Modifier.animateItem(),
+                        modifier = Modifier.animateItem(fadeOutSpec = null),
                     )
                 }
             }

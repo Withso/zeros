@@ -26,6 +26,7 @@ import build.zeros.android.cloud.text
 import build.zeros.android.pressBack
 import build.zeros.core.home.AccountPlace
 import build.zeros.core.live.LiveState
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Before
@@ -116,6 +117,38 @@ class SessionFlowTest {
         app.waitUntil { compose.onNodeWithContentDescription("More").isDisplayed() }
         title(workspace, null).assertIsDisplayed().assert(isHeading()).performClick()
         compose.onNodeWithText("All chats").assertIsDisplayed()
+    }
+
+    /** The chats of the workspace are read first and the messages after them, which is one wait for the person. */
+    @Test
+    fun theShapesOfAChatStayUntilItsMessagesAreThere() {
+        val chats = CompletableDeferred<Unit>()
+        val messages = CompletableDeferred<Unit>()
+        val history = app.cloud.routes.getValue(HISTORY)
+        app.cloud.routes[HISTORY] = { request ->
+            if (request.body.text("op") == "chats.list") chats.await() else messages.await()
+            history(request)
+        }
+        compose.onNodeWithText(workspace.name).performClick()
+        val shapes = compose.onNodeWithContentDescription("Loading the chat")
+        app.waitUntil { shapes.isDisplayed() }
+        val chat = workspace.chats.first()
+        app.cloud.say(chat, SampleMessages.agent("All there", id = "news"))
+
+        compose.mainClock.autoAdvance = false
+        chats.complete(Unit)
+        // Every picture until the title names the chat, and some more.
+        var left = A_SECOND
+        app.waitUntil {
+            compose.mainClock.advanceTimeByFrame()
+            shapes.assertIsDisplayed()
+            if (title(workspace, chat.title).isDisplayed()) left -= FRAME
+            left <= 0
+        }
+        messages.complete(Unit)
+        compose.mainClock.autoAdvance = true
+        app.waitUntil { compose.onNodeWithText("All there").isDisplayed() }
+        shapes.assertDoesNotExist()
     }
 
     @Test
@@ -277,5 +310,7 @@ class SessionFlowTest {
 
         /** In milliseconds, longer than a connection stays open for the next session. */
         const val A_WHILE = 10_000L
+        const val A_SECOND = 1_000L
+        const val FRAME = 16L
     }
 }
