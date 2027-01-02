@@ -160,11 +160,11 @@ export class HostUpdate {
     if (rests) return void (this.following = null);
     if (next && this.since(mine.at) >= FOLLOW_AGAIN_MS && await this.deps.quiet?.().catch(() => false) && this.following === mine && this.deps.managed() && !updaterRuns(root)) {
       if (mine.starts === FOLLOW_STARTS) return void this.unfollow();
-      mine.starts++;
       mine.at = this.now();
       // It looks at most once a day by itself.
       removeUpdateFile(root, UPDATE_ENDED);
-      this.deps.start();
+      // With its task switched off nothing ran, so it was no try.
+      if (this.deps.start()) mine.starts++;
     }
     if (this.following !== mine) return;
     mine.timer = setTimeout(() => void this.lookToFollow(), FOLLOW_LOOK_MS);

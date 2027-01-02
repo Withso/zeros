@@ -155,6 +155,15 @@ it("tries a version three times, a while apart, then leaves it for a day, and ta
   expect(await c.pass(1)).toBe(5);
 });
 
+it("doesn't count a try that the system refused, as with its task switched off", async () => {
+  const c = following();
+  c.start.mockReturnValue(false);
+  c.update.follow();
+  expect([await c.pass(4 * 15 + 1), c.update.show().state]).toEqual([5, "waiting"]);
+  c.start.mockReturnValue(true);
+  expect([await c.pass(3 * 60), c.update.show().state]).toEqual([8, "idle"]);
+});
+
 it("asks its feed every few minutes while its person's app is newer and there is nothing for it yet, and shows nothing of that", async () => {
   const c = following(), nothing = () => writeUpdateFile(c.root, UPDATE_FEED, { version: null, at: c.state.now });
   c.ask.mockImplementation(async () => nothing());

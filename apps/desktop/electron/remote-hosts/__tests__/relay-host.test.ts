@@ -140,14 +140,14 @@ async function setup(live?: { issuer: RelayIssuer; origin: string }, of: Pick<Aw
   const errors: string[] = [], output: string[] = [];
   // With --stored-unlock nothing may ask for a phrase.
   const phrases = (args: string[], phrase: string) => args.includes("--stored-unlock") ? never : async () => phrase;
-  function run(args: string[], options: { phrase?: string; lines?: AsyncIterable<string>; file?: string;
+  function run(args: string[], options: { phrase?: string; lines?: AsyncIterable<string>; file?: string; sleeps?: (line: string) => void;
     client?: CliAccountDependencies["client"] } = {}) {
     const stop = new AbortController();
     const done = of.runRelayHost(args, {
       secret: phrases(args, options.phrase ?? HOST_PHRASE), out: line => output.push(line), err: line => errors.push(line),
       lines: options.lines ?? terminal().lines, signal: stop.signal, unlockStore: STORE,
       account: { home, secret: async () => CLI_PHRASE, send, ...(options.client && { client: options.client }) },
-      launch: { file: options.file ?? source, execArgv: ["--import", "tsx"] },
+      launch: { file: options.file ?? source, execArgv: ["--import", "tsx"] }, sleeps: options.sleeps,
     });
     return { done, stop: () => { stop.abort(); return done; } };
   }
@@ -543,6 +543,14 @@ it("frees the account's room only while the host is stopped", async () => {
   writeFileSync(crashed, "process.exit(3);\n");
   expect(await w.run(w.base, { file: crashed }).done).toBe(1);
   expect(w.errors.pop()).toBe("The host refused start.");
+  // That this computer may sleep goes to the terminal, or to whoever wants to say it only once.
+  writeFileSync(crashed, 'process.send({ channel: "host-sleeps", line: "It may sleep." }, () => process.exit(3));\n');
+  const sleeps: string[] = [], before = w.errors.length;
+  const shown = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  try { expect(await w.run(w.base, { file: crashed }).done).toBe(1); expect(shown).toHaveBeenCalledWith("It may sleep.\n"); } finally { shown.mockRestore(); }
+  expect(w.errors.splice(before)).toEqual(["The host refused start."]);
+  expect(await w.run(w.base, { file: crashed, sleeps: line => sleeps.push(line) }).done).toBe(1);
+  expect([sleeps, w.errors.splice(before)]).toEqual([["It may sleep."], ["The host refused start."]]);
 
   const other = join(w.dir, "other");
   await w.init(other);
@@ -1039,7 +1047,7 @@ it.each(["answers", "doesn't answer", "is waited for no longer"])("waits for the
   expect(said.filter(line => line === "Waiting for Zeros…")).toHaveLength(1);
   const seconds = (Date.now() - from) / 1_000;
   if (kind === "answers") return expect(lines.map(line => JSON.parse(line).invitation.hostId)).toEqual([identity.hostId]);
-  if (kind === "is waited for no longer") return expect([lines, said.at(-1), seconds < 8]).toEqual([[], "Pairing cancelled or expired.", true]);
+  if (kind === "is waited for no longer") return expect([lines, said.at(-1), seconds < 8]).toEqual([[], "No device was connected. The ten minutes were over, or it was stopped.", true]);
   expect([lines, said.at(-1)]).toEqual([[], "This computer needs to reach Zeros before you can invite a device."]);
   expect(seconds).toBeGreaterThan(14);
   expect(seconds).toBeLessThan(20);

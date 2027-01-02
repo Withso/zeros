@@ -31,6 +31,9 @@ function privateData() {
   return () => readdirSync(join(dir, "private"));
 }
 const linux = process.platform === "linux" && process.getuid?.() !== 0;
+/** What an administrator runs, as `zeros host spaces` names it too. */
+const ALLOW = "sudo ln -s /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict";
+const open = { apt: () => true, locked: () => false };
 
 function folder() {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), "zb-"));
@@ -55,10 +58,19 @@ const passThrough = `while [ $# -gt 0 ] && [ "$1" != /usr/bin/python3 ]; do shif
 
 describe.runIf(linux)("Linux terminal readiness at host start", () => {
   it("names a missing Bubblewrap", async () => {
-    const missing = join(folder(), "bwrap");
-    expect(await linuxTerminalReadiness(() => missing)).toBe(
-      `Isolated terminals are unavailable on this host: Bubblewrap isn't installed at ${missing}. ` +
-      "Install Bubblewrap there, such as your distribution's bubblewrap package, then restart the host. Files, Git and chats keep working.");
+    const missing = join(folder(), "bwrap"), on = (apt: boolean, locked: boolean) => linuxTerminalReadiness(() => missing, false, { apt: () => apt, locked: () => locked });
+    const without = "The terminal in Zeros doesn't work on this computer yet.", rest = "Files, Git and chats work already.";
+    expect(await on(true, false)).toBe(`${without} To get it, run: sudo apt install bubblewrap. ${rest}`);
+    expect(await on(false, false)).toBe(`${without} Install the package bubblewrap. ${rest}`);
+    expect(await on(true, true)).toBe(`${without} To get it, run both lines:\nsudo apt install bubblewrap apparmor-profiles\n${ALLOW}\n${rest}`);
+  });
+
+  it("names the two lines that let an installed Bubblewrap start, only where the system forbids it", async () => {
+    const forbidden = bubblewrap(folder(), "0.9.0", `echo "bwrap: setting up uid map: Permission denied" >&2; exit 1`), old = bubblewrap(folder(), "0.6.1", tooOld);
+    const locked = { apt: () => true, locked: () => true };
+    expect(await linuxTerminalReadiness(() => forbidden, false, locked)).toBe("The terminal in Zeros doesn't work on this computer yet. To get it, run both lines:\n" +
+      `sudo apt install apparmor-profiles\n${ALLOW}\nFiles, Git and chats work already.`);
+    expect(await linuxTerminalReadiness(() => old, false, locked)).toContain("is older than 0.8");
   });
 
   it("names a Bubblewrap too old for the isolation, with what it said", async () => {
@@ -70,7 +82,7 @@ describe.runIf(linux)("Linux terminal readiness at host start", () => {
 
   it("points a recent Bubblewrap that can't start a sandbox at user namespaces", async () => {
     const restricted = bubblewrap(folder(), "0.9.0", `echo "bwrap: setting up uid map: Permission denied" >&2; exit 1`);
-    expect(await linuxTerminalReadiness(() => restricted)).toBe(
+    expect(await linuxTerminalReadiness(() => restricted, false, open)).toBe(
       `Isolated terminals are unavailable on this host: Bubblewrap at ${restricted} couldn't start an isolated shell ` +
       "(bwrap: setting up uid map: Permission denied). Check that this account may create user namespaces, and that " +
       "/usr/bin/python3, /usr/bin/script and /bin/bash are installed, then restart the host. Files, Git and chats keep working.");
@@ -122,7 +134,7 @@ describe.runIf(linux)("Linux terminal readiness at host start", () => {
     const dir = folder();
     const stock = bubblewrap(dir, "0.6.1", `[ "$1" = --help ] && { printf '    --seccomp FD   Load and use seccomp rules from FD\\n'; exit 0; }
 cat <&3 > "$0.filter"`);
-    expect(await linuxTerminalReadiness(() => stock)).toBe(
+    expect(await linuxTerminalReadiness(() => stock, false, open)).toBe(
       `Isolated terminals are unavailable on this host: Bubblewrap at ${stock} couldn't start an isolated shell. Check that this account may create ` +
       "user namespaces, and that /usr/bin/python3, /usr/bin/script and /bin/bash are installed, then restart the host. Files, Git and chats keep working.");
     const args = readFileSync(`${stock}.args`, "utf8").split("\n");

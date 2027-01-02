@@ -162,6 +162,21 @@ posixOnly("zeros host arguments", () => {
     expect(fs.existsSync(profile)).toBe(false);
   });
 
+  it("means the one computer here when a command that only reads names no folder", async () => {
+    const profile = tempProfile(), lines: string[] = [], io = { out: (line: string) => lines.push(line), err: (line: string) => lines.push(line) };
+    provision(profile);
+    const run = async (here: string | null, ...args: string[]) => { lines.length = 0; return { code: await runHostCli(args, { io, here: () => here }), said: lines.join("\n") }; };
+    for (const args of [["status"], ["status", "--json"], ["devices"], ["devices", "--json"]]) {
+      const named = await run(null, ...args, "--profile", profile);
+      expect(named.said).not.toMatch(/Usage/);
+      expect(await run(profile, ...args)).toEqual(named);
+      expect(await run("/elsewhere", ...args, "--profile", profile)).toEqual(named);
+      expect(await run(null, ...args)).toEqual({ code: HOST_CLI_EXIT.usage, said: expect.stringContaining("--profile <dir>") });
+    }
+    for (const args of [["stop"], ["grants", "list"], ["devices", "projects", "2b7e1f0c-6a4d-4c51-9a0e-3f8d2b6c1e7a"], ["repositories", "list"]])
+      expect((await run(profile, ...args)).code).toBe(HOST_CLI_EXIT.usage);
+  });
+
   it("refuses to serve a direct host on Windows before it touches the profile", async () => {
     const platform = process.platform;
     Object.defineProperty(process, "platform", { value: "win32" });

@@ -2,10 +2,11 @@
 // Its terminal, setup and run are programs in the same space, so that they see each other's servers.
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import type { Readable, Writable } from "node:stream";
+import { ALLOW_BUBBLEWRAP, APPARMOR_PROFILES, bubblewrapLocked, namespacesRestricted } from "../apparmor";
 import { spaceFilter } from "./filter";
 import { alive, kill, type SpaceGroup } from "./groups";
 import { INSIDE } from "./inside";
@@ -39,25 +40,21 @@ const offered = async (bwrap: string, option: string) => new RegExp(`^\\s+${opti
 /** `state`: one fixed word, for an app. `text`: for the administrator, with what to run. */
 export interface SpaceProblem { state: string; text: string }
 
-const PROFILE = "bwrap-userns-restrict";
-const read = (file: string) => { try { return readFileSync(file, "utf8").trim(); } catch { return ""; } };
-
 /** Everything that stops this computer from having a space, so that an administrator comes only once. */
 export async function spaceProblems(bwrap: string): Promise<SpaceProblem[]> {
   if (process.platform !== "linux" || !spaceFilter()) return [{ state: "not-linux", text: "Only Linux computers with an x64 or arm64 processor can hold a closed space." }];
   if (process.getuid!() === 0) return [{ state: "runs-as-root", text: "The host runs as root. Run it as an ordinary account." }];
   const found: SpaceProblem[] = [], installed = existsSync(bwrap);
   const apparmor = { state: "apparmor", text: "AppArmor doesn't let Bubblewrap make a space here. An administrator runs: " +
-    `sudo apt install apparmor-profiles && sudo ln -s /usr/share/apparmor/extra-profiles/${PROFILE} /etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/${PROFILE}` };
-  const restricted = read("/proc/sys/kernel/apparmor_restrict_unprivileged_userns") === "1";
+    `sudo apt install ${APPARMOR_PROFILES} && ${ALLOW_BUBBLEWRAP}` };
   if (!installed) found.push({ state: "bubblewrap-missing", text: "Bubblewrap isn't installed. An administrator runs: sudo apt install bubblewrap" });
   if (!existsSync("/usr/bin/python3")) found.push({ state: "python-missing", text: "Python 3 is missing. An administrator runs: sudo apt install python3" });
-  if (!installed) return restricted && !existsSync("/etc/apparmor.d/" + PROFILE) ? [...found, apparmor] : found;
+  if (!installed) return bubblewrapLocked() ? [...found, apparmor] : found;
   try {
     await run(bwrap, ["--unshare-user", "--unshare-net", "--ro-bind", "/", "/", "/bin/true"], { timeout: 10_000, env: { PATH: "/usr/bin:/bin" } });
   } catch (error) {
     const said = String((error as { stderr?: string }).stderr ?? "").split("\n")[0]!.slice(0, 200);
-    found.push(restricted ? apparmor : { state: "no-user-namespaces", text: `Bubblewrap couldn't make a space (${said || "without a word"}). This account must be allowed to create user namespaces.` });
+    found.push(namespacesRestricted() ? apparmor : { state: "no-user-namespaces", text: `Bubblewrap couldn't make a space (${said || "without a word"}). This account must be allowed to create user namespaces.` });
   }
   return found;
 }

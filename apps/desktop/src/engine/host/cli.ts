@@ -8,6 +8,7 @@ import { REMOTE_READ_SCOPE_NOTICE } from "@zeros/protocol/remote-pairing";
 import { callHostAdmin, describeHost, HostAdminChannel, HostNotRunningError, type HostAdminResult, type HostStatus } from "./admin-channel";
 import { hostApprovalCode, OWN_WORKSPACES_NOTICE } from "./approval-args";
 import type { PairingView } from "./pairing";
+import { onlyHostHere } from "./computer-here";
 import { HostControllers, type ListedController } from "./controllers";
 import { askFullTerminal } from "./full-terminal";
 import { deviceKeyFingerprint } from "./device-key-fingerprint";
@@ -44,6 +45,8 @@ export interface HostCliDeps {
   prompt?: (question: string) => Promise<string>;
   /** The exit code when another process holds the profile; an unattended start retries later. */
   busyExit?: number;
+  /** The folder of the one computer here. */
+  here?: () => string | null;
 }
 
 const USAGE = `Usage:
@@ -240,6 +243,11 @@ export async function runHostCli(args: readonly string[], deps: HostCliDeps = {}
   if (args[0] === "invite" && installedDevProfile()) {
     const { inviteMachine } = await import("./machine-invite");
     return inviteMachine(args.slice(1), { out: line => io.out(line), err: line => io.err(line), prompt: deps.prompt });
+  }
+  // These two only read.
+  if ((args[0] === "status" || args[0] === "devices") && args.slice(1).every(arg => arg === "--json")) {
+    const root = (deps.here ?? onlyHostHere)();
+    if (root) args = [...args, "--profile", root];
   }
   // Approving a device's pairing with its comparison code; `zeros connect <code> --profile` is the older name.
   if (args[0] === "devices" && args[1] !== "projects") return runDeviceCli(args, deps);

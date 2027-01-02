@@ -245,7 +245,8 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
       admin, profile: service.profile, startedAt, services: RELAY_SERVICES, controllerSocket, adminSocket: channel.socketPath,
     }),
   });
-  const power = holdPower(line => process.stderr.write(`${line}\n`));
+  // Said by the parent: `zeros setup` can start this more than once.
+  const power = holdPower(line => { if (process.connected) process.send!({ channel: "host-sleeps", line }); });
   let active: Promise<void> | undefined;
   function receive(value: unknown) {
     if (!value || typeof value !== "object" || !("channel" in value) || value.channel !== "host-admin") return;

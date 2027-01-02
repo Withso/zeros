@@ -1,3 +1,4 @@
+import { ALLOW_BUBBLEWRAP, APPARMOR_PROFILES, bubblewrapLocked } from "./apparmor";
 import { linuxWorkload } from "./linux-workload";
 import { shellIdle, terminalMark } from "./terminal-activity";
 import { withoutInheritedRights } from "./inherited-rights";
@@ -158,9 +159,19 @@ function run(bwrap: string, cwd: string, asService: boolean) {
   });
 }
 
+/** Debian, Ubuntu and what is made from them have this file. */
+const system = { apt: () => existsSync("/etc/debian_version"), locked: bubblewrapLocked };
+/** What an administrator runs for the terminals here. Each one looks for Bubblewrap again, so nothing has to restart afterwards. */
+function toGet(packages: string[], { apt, locked }: typeof system) {
+  const how = !apt() ? `Install the package ${packages.join(" ")}. `
+    : locked() ? `To get it, run both lines:\nsudo apt install ${[...packages, APPARMOR_PROFILES].join(" ")}\n${ALLOW_BUBBLEWRAP}\n`
+    : `To get it, run: sudo apt install ${packages.join(" ")}. `;
+  return `The terminal in Zeros doesn't work on this computer yet. ${how}Files, Git and chats work already.`;
+}
+
 /** One launch with the shell isolation in an empty private folder: null when it starts and can't create a user namespace,
  * else an owner-only reason. Never rejects. `asService`: as the service here would find it, which gets no rights of this shell's. */
-export async function linuxTerminalReadiness(bubblewrap: () => string, asService = false): Promise<string | null> {
+export async function linuxTerminalReadiness(bubblewrap: () => string, asService = false, here = system): Promise<string | null> {
   const unavailable = (reason: string) => `Isolated terminals are unavailable on this host: ${reason} Files, Git and chats keep working.`;
   if (process.getuid?.() === 0) return unavailable("the host runs as root. Run it as an unprivileged account.");
   let bwrap: string;
@@ -174,12 +185,13 @@ export async function linuxTerminalReadiness(bubblewrap: () => string, asService
     catch { return unavailable("the host couldn't prepare a private folder to check Bubblewrap. Check free space in this profile, then restart the host."); }
     const launched = await run(bwrap, folder, asService);
     if (launched.code === 0 && launched.stdout === "ZEROS_READY") return null;
-    if (launched.missing) return unavailable(`Bubblewrap isn't installed at ${bwrap}. Install Bubblewrap there, such as your distribution's bubblewrap package, then restart the host.`);
+    if (launched.missing) return toGet(["bubblewrap"], here);
     const detail = said(launched.stderr);
     if (launched.stderr.includes("--disable-userns")) {
       return unavailable(`Bubblewrap at ${bwrap} is older than 0.8, which isolated terminals require${detail}. ` +
         "Install Bubblewrap 0.8 or later, then restart the host.");
     }
+    if (here.apt() && here.locked()) return toGet([], here);
     return unavailable(`Bubblewrap at ${bwrap} couldn't start an isolated shell${detail}. ` +
       "Check that this account may create user namespaces, and that /usr/bin/python3, /usr/bin/script and /bin/bash are installed, " +
       "then restart the host.");

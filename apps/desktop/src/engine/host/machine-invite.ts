@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { hostname } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
@@ -14,13 +14,12 @@ import { readServiceMarker, SERVICE_MARKER_FILE } from "./service-marker";
 import { inspectWindowsFile } from "./windows-profile";
 import { askFullTerminal } from "./full-terminal";
 import { callHostAdmin } from "./admin-channel";
+import { hostsHere } from "./computer-here";
 import { normalizeCode } from "./cli";
 import { MAC_REFUSALS } from "../../../shared/mac-access";
-import { macAdminRoot, refusedMacHost, runningDirectHosts, runningMacHosts } from "./direct-registration";
+import { macAdminRoot, refusedMacHost, runningMacHosts } from "./direct-registration";
 import { readPrivateFile, writePrivateFile } from "./private-file";
 import { canonicalHostPath } from "./profile";
-import { hostServiceLabel } from "./service-definition";
-import { installedServices, serviceCommand } from "./service-inventory";
 
 type Prompt = (question: string) => Promise<string>;
 type IO = {
@@ -35,7 +34,7 @@ export const RELAY_INVITE_USAGE = "Expected host invite [--app | --profile <fold
 const chooseProfile = "Choose the Zeros app with zeros host invite --app or a separate host with zeros host invite --profile <absolute-folder>.";
 const directoryExpired = "This computer hasn't reached Zeros for too long. Reconnect it and try again.";
 /** Nobody came in time, or whoever waited here stopped it. */
-export const PAIRING_ENDED = "Pairing cancelled or expired.";
+export const PAIRING_ENDED = "No device was connected. The ten minutes were over, or it was stopped.";
 /** A host that has only just started has its first answer from Zeros a few seconds later. */
 const FIRST_ANSWER_MS = 15_000, SAY_SO_MS = 2_000;
 const lastChoice = "invite-choices.json";
@@ -54,16 +53,7 @@ function onlyHost(appOnly: boolean): Target {
   if (apps.length > 1 || (appOnly && !apps.length)) throw Error();
   const app = apps[0];
   if (appOnly && app) return { root: macAdminRoot(app.profileRoot), app };
-  const profiles = new Map<string, string>();
-  const add = (id: string, root?: string) => {
-    if (!root || !isAbsolute(root) || resolve(root) !== root || !z.uuid().safeParse(id).success ||
-        (profiles.has(id) && profiles.get(id) !== root)) throw Error();
-    profiles.set(id, root);
-  };
-  const prefix = hostServiceLabel("");
-  for (const service of installedServices(prefix))
-    add(service.label.slice(prefix.length), serviceCommand(service, ["host"], ["--profile"])?.selector[1]);
-  if (process.platform !== "win32") for (const live of runningDirectHosts()) add(live.profileId, live.profileRoot);
+  const profiles = hostsHere();
   if (app && !profiles.size) return { root: macAdminRoot(app.profileRoot), app };
   if (!profiles.size && refused) throw new NotReachable(MAC_REFUSALS[refused]);
   if (app || profiles.size !== 1) throw Error();

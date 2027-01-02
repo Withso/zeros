@@ -23,7 +23,7 @@ interface Deps {
 
 const POLL_MS = 30_000;
 const START_TIMEOUT_MS = 10_000;
-const UNAVAILABLE = "This computer may go to sleep while Zeros runs.";
+const UNAVAILABLE = "Zeros can't keep this computer awake. While it sleeps, you can't reach it.";
 
 // SetThreadExecutionState lasts as long as its thread, so one method sets it and waits.
 const WINDOWS = `$ErrorActionPreference='Stop'; Import-Module Microsoft.PowerShell.Utility; Add-Type -TypeDefinition ('using System; using System.Runtime.InteropServices;
