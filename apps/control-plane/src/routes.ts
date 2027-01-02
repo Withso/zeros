@@ -21,6 +21,7 @@ import {
   requireOrganizationRole,
   type OrganizationRole,
 } from "./authz.js";
+import { organizationUsagePage } from "./organization-usage-page.js";
 import { audit } from "./audit.js";
 import {
   assertInvitationCapacity,
@@ -1569,6 +1570,11 @@ function createOrganizationRouter(
       "multiple_teams_not_available",
       "Every organization uses its default team for now",
     );
+  });
+
+  if (!legacy) app.get("/:organization/usage", async (c) => {
+    c.header("Cache-Control", "private, no-store");
+    return c.json({ usage: await organizationUsagePage(pool, param(c), c.get("user").id) });
   });
 
   app.get("/:organization/billing", async (c) => {

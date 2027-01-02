@@ -256,3 +256,11 @@ test("only Ops can use the four exact plan operations", () => {
   }
   assert.equal(allowedOpsControlPlaneRoute("PUT", base + "/other/plan"), false);
 });
+
+test("organization usage permits only the exact GET", () => {
+  const url = `/v1/organizations/${ORG}/usage`;
+  assert.equal(allowedControlPlaneRoute("GET", url), true);
+  for (const method of ["POST", "PATCH", "PUT", "DELETE"]) assert.equal(allowedControlPlaneRoute(method, url), false);
+  assert.equal(allowedControlPlaneRoute("GET", url + "/members"), false);
+  assert.equal(allowedControlPlaneRoute("GET", "/v1/organizations/other/usage"), false);
+});
