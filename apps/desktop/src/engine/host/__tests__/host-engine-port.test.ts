@@ -2169,7 +2169,13 @@ describe("a served host runs the providers' own sessions", () => {
     let end!: () => void, print!: (data: string) => void, token = "";
     const { running } = await served(w, undefined, undefined, undefined, undefined, new HostTerminals((_cwd, _size, _authorized, command) => {
       token = command!.token;
-      return { write(data) { written.push(data); }, resize() {}, kill() { end(); }, onData(hear) { print = hear; }, onExit(hear) { end = hear; } };
+      return {
+        write(data) {
+          written.push(data);
+          if (data === "\x03") print(`\x1b]7717;${token};130\x07$ `);
+        },
+        resize() {}, kill() { end(); }, onData(hear) { print = hear; }, onExit(hear) { end = hear; },
+      };
     }));
     try {
       const issued = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
@@ -2186,9 +2192,16 @@ describe("a served host runs the providers' own sessions", () => {
       expect(await a.read("PTY_LIST", workspaceId, { terminalId, after: 0, command: true })).toEqual({ ok: true, result: output });
       expect(await b.read("PTY_LIST", workspaceId, { terminalId, command: true })).toMatchObject({ ok: false });
       await expect(b.operate("PTY_CREATE", destination, { ...size, terminalId })).rejects.toThrow();
-      await a.operate("PTY_KILL", destination, { terminalId, stop: true });
-      await vi.waitFor(() => expect(written).toEqual(["\x1a", "\x03"]));
-      print(`\x1b]7717;${token};130\x07$ `);
+      // Ctrl+C takes two timer turns. A busy event loop can otherwise repeat Ctrl+Z between them.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        await a.operate("PTY_KILL", destination, { terminalId, stop: true });
+        expect(written).toEqual(["\x1a"]);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(written).toEqual(["\x1a", "\x03"]);
+        await vi.advanceTimersByTimeAsync(300);
+        expect(written).toEqual(["\x1a", "\x03"]);
+      } finally { vi.useRealTimers(); }
       expect(await a.read("PTY_LIST", workspaceId, { terminalId, command: true })).toEqual({ ok: true, result: { ...output, ended: { exitCode: 130, stopped: true } } });
       expect(await a.operate("PTY_CREATE", destination, { ...size, terminalId })).toEqual({ terminalId });
       expect(await a.read("PTY_LIST", workspaceId)).toEqual({ ok: true, result: { terminals: [{ terminalId }] } });

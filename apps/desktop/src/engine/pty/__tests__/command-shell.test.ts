@@ -89,10 +89,27 @@ function terminal(shell: string, options: { command?: string; home?: string; lim
   };
 }
 
+// The Mac's bash 3.2 can report a child job-control race even when the program runs successfully.
+function commandOutput(output: string, macBash: boolean) {
+  return macBash ? output.replace(/^bash: child setpgid \(\d+ to \d+\): Operation not permitted\n/gm, "") : output;
+}
+
+it("compares command output ignoring only complete Mac bash job-control warnings", () => {
+  const warning = "bash: child setpgid (7445 to 7445): Operation not permitted\n";
+  const output = warning + "did\n" + warning + "cleaned\nbash: Operation not permitted\n";
+  expect(commandOutput(output, true)).toBe("did\ncleaned\nbash: Operation not permitted\n");
+  expect(commandOutput(output, false)).toBe(output);
+  expect(commandOutput("prefix " + warning, true)).toBe("prefix " + warning);
+});
+
 async function run(shell: string, command: string, options: { home?: string; limited?: boolean; during?: (it: ReturnType<typeof terminal>) => Promise<void> } = {}) {
   const it = terminal(shell, { command, home: options.home, limited: options.limited });
-  try { await options.during?.(it); await it.ended(); return { output: it.output, ...it.command.end, state: it.command.state, killed: it.killed, folder: it.folder }; }
-  finally { await it.close(); }
+  try {
+    await options.during?.(it);
+    await it.ended();
+    const output = commandOutput(it.output, mac && path.basename(shell) === "bash");
+    return { output, ...it.command.end, state: it.command.state, killed: it.killed, folder: it.folder };
+  } finally { await it.close(); }
 }
 
 for (const shell of shells) {
@@ -150,12 +167,10 @@ for (const shell of shells) {
     });
 
     it("goes on where the command looks for programs by their name", async ({ expect }) => {
-      // A Mac's bash 3.2 says this by itself now and then as it starts a program, and the command still works.
-      const said = (output: string) => mac && name === "bash" ? output.replace(/^bash: child setpgid \(\d+ to \d+\): Operation not permitted\n/gm, "") : output;
       const restarted = await run(shell, "pkill -f 'next dev'; echo restarted");
-      expect({ ...restarted, output: said(restarted.output) }).toMatchObject({ output: "restarted\n", exitCode: 0 });
+      expect(restarted).toMatchObject({ output: "restarted\n", exitCode: 0 });
       const { output } = await run(shell, `ps -A -ww -o args= | grep 'only-[i]n-${name}'; env | grep 'only-[i]n'; echo that was all # only-in-${name}`);
-      expect(said(output)).toBe("that was all\n");
+      expect(output).toBe("that was all\n");
     });
 
     it("leaves a server in the background alone when Ctrl+C is pressed at the prompt, and has it among its jobs", async ({ expect }) => {
