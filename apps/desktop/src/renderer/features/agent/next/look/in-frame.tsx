@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Frame } from "./frame";
 import { arrange, changeFrame, EMPTY_FRAME, type FrameChange, type FramePiece } from "./frame-order";
@@ -14,6 +14,7 @@ interface BoxAt {
 interface Host {
   open: FramePiece | null;
   buttons: readonly FramePiece[];
+  canFold: boolean;
   /** Where the open piece is drawn: in the frame, and above the small buttons. null: there is no box now. */
   slots: { frame: HTMLElement | null; beside: HTMLElement | null };
   slot: (place: "frame" | "beside", element: HTMLElement | null) => void;
@@ -35,7 +36,7 @@ export function FrameProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState(EMPTY_FRAME);
   const [slots, setSlots] = useState<Host["slots"]>({ frame: null, beside: null });
   const now = useRef(EMPTY_FRAME), places = useRef(slots), box = useRef<BoxAt>({});
-  const { open, buttons } = useMemo(() => arrange(state), [state]);
+  const { open, buttons, canFold } = useMemo(() => arrange(state), [state]);
 
   const actions = useMemo(() => {
     const change = (what: FrameChange) => {
@@ -44,40 +45,55 @@ export function FrameProvider({ children }: { children: ReactNode }) {
       now.current = next;
       setState(next);
     };
-    // What had the keyboard was answered, or something else took its place. It goes on in the box, never in what came, unless somebody took it meanwhile.
-    const keepKeyboard = (what: FrameChange) => {
-      const before = now.current, had = document.activeElement?.closest("[data-in-frame]")?.getAttribute("data-in-frame");
-      change(what);
-      if (!had || now.current === before || arrange(before).open?.id !== had || arrange(now.current).open?.id === had) return;
+    // Another chat can stand beside this one, with pieces of the same name.
+    const mine = (element: Element | null) => !!element && !!(places.current.frame?.contains(element) || places.current.beside?.contains(element));
+    /** Once it is drawn, unless somebody went on to something else meanwhile. */
+    const focusSoon = (focus: () => void) => {
+      const from = document.activeElement;
       requestAnimationFrame(() => {
         const at = document.activeElement;
-        if (!at || at === document.body || at.closest("[inert]")) box.current.focus?.();
+        if (!at || at === document.body || at === from || at.closest("[inert]")) focus();
       });
     };
-    // The keyboard goes along: to the button of what was folded, and into what was opened.
-    const focus = (find: () => HTMLElement | null | undefined) => void requestAnimationFrame(() => find()?.focus({ preventScroll: true }));
+    // What had the keyboard was answered, or something else took its place. It goes on in the box, never in what came.
+    const keepKeyboard = (what: FrameChange) => {
+      const before = now.current, at = document.activeElement, had = mine(at) ? at!.closest("[data-in-frame]")?.getAttribute("data-in-frame") : undefined;
+      change(what);
+      if (had && now.current !== before && arrange(before).open?.id === had && arrange(now.current).open?.id !== had) focusSoon(() => box.current.focus?.());
+    };
     return {
       slot(place: "frame" | "beside", element: HTMLElement | null) {
         if (places.current[place] === element) return;
         places.current = { ...places.current, [place]: element };
         setSlots(places.current);
       },
+      seen: () => change({ seen: true }),
       put: (piece: FramePiece) => keepKeyboard({ put: piece, writes: box.current.isWriting?.() }),
       take: (id: string) => keepKeyboard({ take: id }),
       fold(id: string) {
+        const { open, canFold } = arrange(now.current);
+        if (open?.id === id && !canFold) return;
         change({ fold: id });
-        focus(() => places.current.frame?.closest("[data-frame-host]")?.querySelector<HTMLElement>(`[data-round="${CSS.escape(id)}"]`));
+        // To its button, or to the first one when it found no room.
+        focusSoon(() => {
+          const row = places.current.frame?.closest("[data-frame-host]")?.querySelector("[data-round-row]");
+          const button = row?.querySelector<HTMLElement>(`[data-round="${CSS.escape(id)}"]`) ?? row?.querySelector<HTMLElement>("[data-round]");
+          if (button) button.focus({ preventScroll: true });
+          else box.current.focus?.();
+        });
       },
       open(piece: FramePiece) {
         change({ open: piece.id });
-        if (piece.rank !== "beside") focus(() => places.current.frame?.querySelector<HTMLElement>(`[data-in-frame="${CSS.escape(piece.id)}"]`));
+        if (piece.rank !== "beside") focusSoon(() => places.current.frame?.querySelector<HTMLElement>(`[data-in-frame="${CSS.escape(piece.id)}"]`)?.focus({ preventScroll: true }));
       },
     };
   }, []);
+  // All that came together is there by now, so the first in line is open.
+  useEffect(() => actions.seen(), [actions, state]);
   const host = useMemo<Host>(() => ({
-    open, buttons, slots, box, slot: actions.slot, put: actions.put, take: actions.take, fold: actions.fold,
+    open, buttons, canFold, slots, box, slot: actions.slot, put: actions.put, take: actions.take, fold: actions.fold,
     press: (piece) => (piece === open ? actions.fold(piece.id) : actions.open(piece)),
-  }), [open, buttons, slots, actions]);
+  }), [open, buttons, canFold, slots, actions]);
   return <HostContext.Provider value={host}>{children}</HostContext.Provider>;
 }
 
@@ -118,17 +134,18 @@ export function FrameHost({ end, isWriting, focusBox, boxHidden, children }: {
  * Hangs a piece into the frame, from anywhere in the chat. Its content stays
  * while it is folded, so what somebody began to answer isn't lost, but it can't
  * be reached then: gate keys and timers with `open`. Give it a `key` with its
- * id. Without a box it draws nothing (useFrame).
+ * id. Without a box it draws nothing (useFrame). No `fold`: there is no room for
+ * one more small button, so it has no "–" and no key folds it.
  */
-export function InFrame({ id, rank, button, children }: FramePiece & { children: (piece: { open: boolean; fold: () => void }) => ReactNode }) {
-  const { put, take, fold, slots, open: inFront } = useHost();
-  useLayoutEffect(() => put({ id, rank, button }));
+export function InFrame({ id, rank, button, comesSmall, children }: FramePiece & { children: (piece: { open: boolean; fold?: () => void }) => ReactNode }) {
+  const { put, take, fold, slots, canFold, open: inFront } = useHost();
+  useLayoutEffect(() => put({ id, rank, button, comesSmall }));
   useLayoutEffect(() => () => take(id), [id, take]);
   const open = inFront?.id === id, slot = rank === "beside" ? slots.beside : slots.frame;
   if (!slot) return null;
   return createPortal(
     <div data-in-frame={id} tabIndex={-1} className={open ? "min-w-0 outline-none" : "hidden"} {...(open ? {} : { inert: "" })}>
-      {children({ open, fold: () => fold(id) })}
+      {children({ open, fold: open && !canFold ? undefined : () => fold(id) })}
     </div>,
     slot,
   );
