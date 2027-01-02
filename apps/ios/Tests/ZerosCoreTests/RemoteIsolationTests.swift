@@ -55,3 +55,30 @@ struct RemoteIsolationTests {
         return files
     }
 }
+
+private actor CloudRangeRecorder {
+    private(set) var reads = [CloudJSONValue]()
+
+    func read(_ request: CloudHistoryRequest) throws -> TranscriptRange {
+        reads.append(try JSONDecoder().decode(CloudJSONValue.self, from: JSONEncoder().encode(request)))
+        guard case .range(let chat, let start, let end) = request, chat == "chat-42",
+              start >= 0, start <= end, end <= 503 else { throw WholeChat.Failure.unreadable }
+        let rows = (start..<end).map { CloudIndexedMessage(index: $0, msgId: "row-\($0)", kind: "text", payload: "{}", createdAt: $0) }
+        return TranscriptRange(revision: 1, messageCount: 503, indices: start..<end, rows: rows, historyState: nil)
+    }
+}
+
+extension RemoteIsolationTests {
+    @Test func cloudReadsTheCountThenRangesFromNewestToOldest() async throws {
+        let recorder = CloudRangeRecorder()
+        let chat = try await WholeChat.read("chat-42", held: nil) { try await recorder.read($0) }
+        let expected: [CloudJSONValue] = [
+            ["op": "messages.range", "params": ["chatId": "chat-42", "fromIndex": 0, "toIndex": 0]],
+            ["op": "messages.range", "params": ["chatId": "chat-42", "fromIndex": 3, "toIndex": 503]],
+            ["op": "messages.range", "params": ["chatId": "chat-42", "fromIndex": 0, "toIndex": 3]]
+        ]
+        #expect(await recorder.reads == expected)
+        #expect(chat.rows.map(\.msgId) == (0..<503).map { "row-\($0)" })
+        #expect(!chat.isCut)
+    }
+}

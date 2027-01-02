@@ -11,10 +11,15 @@ extension CloudJSONValue {
         return fields
     }
 
-    func fits(_ limit: Int) throws {
+    func encodedSize() throws -> Int {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
-        guard let bytes = try? encoder.encode(self), bytes.count <= limit else { throw RemoteError.invalid }
+        guard let bytes = try? encoder.encode(self) else { throw RemoteError.invalid }
+        return bytes.count
+    }
+
+    func fits(_ limit: Int) throws {
+        guard try encodedSize() <= limit else { throw RemoteError.invalid }
     }
 }
 

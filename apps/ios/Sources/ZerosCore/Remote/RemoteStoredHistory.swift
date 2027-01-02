@@ -27,6 +27,14 @@ struct RemoteStoredHistory {
     private var opening: Row?
     private(set) var cursor: String?
     private var hasOlder = false
+    private var paging: [String: Row]?
+
+    mutating func beginPaging() throws {
+        guard paging == nil else { throw RemoteError.stale }
+        paging = [:]
+    }
+
+    mutating func endPaging() { paging = nil }
 
     var before: String? { hasOlder ? rows.first?.message.msgId : nil }
     var messages: [CloudMessageRow] { rows.map(\.message) }
@@ -53,15 +61,32 @@ struct RemoteStoredHistory {
             guard page["cursor"] == nil, let first = rows.first, let last = batch.last, last.ord < first.ord else {
                 throw RemoteError.invalid
             }
-            if let opening, let index = batch.firstIndex(where: { $0.message.msgId == opening.message.msgId }) {
-                guard batch[index].ord == opening.ord else { throw RemoteError.invalid }
-                batch[index] = opening
-            } else if context?.message.msgId == opening?.message.msgId { context = opening }
+            // Changes can arrive for rows just outside the loaded window while this page travels.
+            for index in batch.indices {
+                if let newer = paging?[batch[index].message.msgId] {
+                    guard newer.ord == batch[index].ord else { throw RemoteError.invalid }
+                    batch[index] = newer
+                }
+            }
+            if let opening {
+                if let index = batch.firstIndex(where: { $0.message.msgId == opening.message.msgId }) {
+                    guard batch[index].ord == opening.ord else { throw RemoteError.invalid }
+                    batch[index] = opening
+                } else {
+                    guard more, opening.ord < batch[0].ord, context == nil || context?.message.msgId == opening.message.msgId else {
+                        throw RemoteError.invalid
+                    }
+                    context = opening
+                }
+            }
             batch += rows
         }
         let ids = batch.map(\.message.msgId)
         guard Set(ids).count == ids.count, context.map({ !ids.contains($0.message.msgId) }) ?? true else { throw RemoteError.invalid }
-        if !older { cursor = try page.cursor("cursor") }
+        if !older {
+            cursor = try page.cursor("cursor")
+            paging = nil
+        }
         rows = batch
         hasOlder = more
         opening = context
@@ -75,6 +100,7 @@ struct RemoteStoredHistory {
               batch.isEmpty || next != cursor else { throw RemoteError.invalid }
         var byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.message.msgId, $0) })
         var context = opening
+        var pending = paging
         for row in batch {
             let id = row.message.msgId
             if id == context?.message.msgId {
@@ -82,11 +108,15 @@ struct RemoteStoredHistory {
                 context = row
             } else if !hasOlder || row.ord >= (rows.first?.ord ?? 0) || byID[id] != nil {
                 byID[id] = row
+            } else if pending != nil {
+                pending?[id] = row
+                guard (pending?.count ?? 0) <= 1600 else { throw RemoteError.stale }
             }
         }
         let ordered = byID.values.sorted { $0.ord < $1.ord }
         guard Set(ordered.map(\.ord)).count == ordered.count,
               (context?.ord ?? -1) < (ordered.first?.ord ?? 0) else { throw RemoteError.invalid }
+        paging = pending
         rows = ordered
         opening = context
         cursor = next

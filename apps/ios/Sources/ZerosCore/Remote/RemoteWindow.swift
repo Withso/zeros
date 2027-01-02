@@ -4,6 +4,7 @@ import Foundation
 /// independent of the connection cursor carried by live events.
 struct RemoteWindow {
     private struct Entry {
+        let bodyBytes: Int
         let seq: Int
         let turn: String
         let time: Int
@@ -17,21 +18,25 @@ struct RemoteWindow {
             case "user", "text":
                 item = try value.fields(common + (value["kind"] == "user" ? "text sender" : "text"))
                 let text = try item.text("text", min: 0, max: 100_000)
-                guard text.utf8.count <= 100_000 else { throw RemoteError.invalid }
+                bodyBytes = text.utf8.count
+                guard bodyBytes <= 100_000 else { throw RemoteError.invalid }
                 try item.validateSender()
             case "gap":
                 item = try value.fields(common + "missing")
-                _ = try item.int("missing", in: 1...remoteMaxInt)
+                bodyBytes = String(try item.int("missing", in: 1...remoteMaxInt)).utf8.count
             case "done":
                 item = try value.fields(common + "stopReason interruption")
-                _ = try item.text("stopReason", max: 64)
+                bodyBytes = try item.text("stopReason", max: 64).utf8.count
                 if item["interruption"] != nil { _ = try item.text("interruption", max: 32) }
             case "refused":
+                bodyBytes = 35 // Host budget for the legacy refusal fallback.
                 item = try value.fields(common + "capability reason")
                 guard item["capability"] == "edit", item["reason"] == "capability-not-granted" else { throw RemoteError.invalid }
             case "update":
                 item = try value.fields(common + "update")
                 guard let update = item["update"] else { throw RemoteError.invalid }
+                bodyBytes = try update.encodedSize()
+                guard bodyBytes <= 100_000 else { throw RemoteError.invalid }
                 item["update"] = .object(try update.projectUpdate())
             default: throw RemoteError.invalid
             }
@@ -48,6 +53,7 @@ struct RemoteWindow {
     private var unrecorded = 0
     // When a page starts inside a chunk, earlier chunks join the row already on screen.
     private var pageStarts = Set<Int>()
+    var lastSequence: Int { entries.last?.seq ?? 0 }
     var before: Int? { hasOlder ? entries.first?.seq : nil }
 
     mutating func read(_ value: CloudJSONValue, before: Int?, scope: RemoteScope) throws {
@@ -60,7 +66,8 @@ struct RemoteWindow {
             _ = try fields.text("repositoryId", max: 256)
         }
         let batch = try page.list("entries", max: 200).map(Entry.init)
-        guard let more = page["hasOlder"]?.bool, !more || !batch.isEmpty,
+        guard batch.reduce(0, { $0 + $1.bodyBytes }) <= 256 * 1024,
+              let more = page["hasOlder"]?.bool, !more || !batch.isEmpty,
               zip(batch, batch.dropFirst()).allSatisfy({ $0.seq < $1.seq }) else { throw RemoteError.invalid }
         let missing = try page["unrecorded"].map { _ in try page.int("unrecorded") } ?? 0
         if let before {
@@ -196,7 +203,6 @@ struct RemoteWindow {
 
 private extension CloudJSONValue {
     func projectUpdate() throws -> RemoteFields {
-        try fits(100_000)
         var update: RemoteFields
         switch self["sessionUpdate"] {
         case "agent_message_chunk", "agent_thought_chunk":

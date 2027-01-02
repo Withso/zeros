@@ -299,3 +299,132 @@ extension RemoteHistoryTests {
         #expect(fields(latest, 2)["steeredTurnId"] == "prompt")
     }
 }
+
+extension RemoteHistoryTests {
+    private func suspended(_ kind: RemoteHostKind, _ pages: Pages, call number: Int, gate: Gate,
+                           clock: TestTime = TestTime()) throws -> RemoteHistory {
+        let policy = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(kind: kind, catalog: F.catalog(names)),
+                                             current: { true }) { call in
+            let reply = try await pages.take(call)
+            if await pages.calls.count == number { await gate.wait() }
+            return reply
+        }
+        return RemoteHistory(policy, now: { clock.now }, sleep: { clock.advance($0) })
+    }
+
+    private func window(_ parts: [String]) -> CloudJSONValue {
+        let entries: [CloudJSONValue] = parts.enumerated().map { index, text in
+            ["seq": .integer(Int64(index + 1)), "kind": "text", "turnId": .string(F.turn),
+             "recordedAt": 100, "text": .string(text)]
+        }
+        return ["chatId": .string(F.chat), "entries": .array(entries), "hasOlder": false]
+    }
+
+    @Test(arguments: [false, true])
+    func deferredReadOrdersIdenticalChunks(included: Bool) async throws {
+        let gate = Gate()
+        let full = window(["go", "go", "go"])
+        let pages = Pages([window(["go"]), included ? full : window(["go", "go"]), full, full])
+        let history = try suspended(.windows, pages, call: 2, gate: gate)
+        let first = try await history.newest()
+        let marker: CloudJSONValue = ["kind": "deferred", "workspaceId": .string(F.workspace),
+                                      "chatId": .string(F.chat), "turnId": .string(F.turn)]
+        let read = Task { try await history.receive(marker, from: F.scope(), sequence: 1, at: 101) }
+        await gate.entered()
+        try await history.receive(F.text("go"), from: F.scope(), sequence: 2, at: 102)
+        await gate.release()
+        try await read.value
+        let live = try await history.snapshot()
+        #expect(fields(live, 0)["text"] == "gogogo")
+        #expect(live.rows[0]?.msgId == first.rows[0]?.msgId)
+        let saved = try await history.newest()
+        #expect(fields(saved, 0)["text"] == "gogogo")
+    }
+
+    private func row(_ ord: Int, _ text: String, user: Bool = false) -> CloudJSONValue {
+        ["ord": .integer(Int64(ord)), "msgId": .string("m\(ord)"), "createdAt": 1,
+         "message": ["kind": "text", "role": user ? "user" : "agent", "text": .string(text)]]
+    }
+
+    private func page(_ rows: [CloudJSONValue], cursor: String? = nil, older: Bool = false,
+                      opening: CloudJSONValue? = nil) -> CloudJSONValue {
+        var result: RemoteFields = ["chatId": .string(F.chat), "rows": .array(rows), "hasOlder": .bool(older)]
+        result["cursor"] = cursor.map(F.cursor)
+        result["turnOpening"] = opening
+        return .object(result)
+    }
+
+    private func changes(_ rows: [CloudJSONValue], cursor: String = "b") -> CloudJSONValue {
+        ["chatId": .string(F.chat), "cursor": F.cursor(cursor), "rows": .array(rows), "more": false]
+    }
+
+    @Test(arguments: ["first", "refresh", "reset"])
+    func noticeDuringNewestIsDrainedAfterInstallation(_ stage: String) async throws {
+        let gate = Gate(), clock = TestTime()
+        let initial = page([row(10, "old")], cursor: "a")
+        var replies = [CloudJSONValue]()
+        if stage != "first" { replies.append(initial) }
+        if stage == "reset" { replies.append(try F.read("reset")) }
+        let delayed = replies.count + 1
+        let pages = Pages(replies + [initial, changes([row(10, "updated")])])
+        let history = try suspended(.mac, pages, call: delayed, gate: gate, clock: clock)
+        if stage != "first" { _ = try await history.newest() }
+        let read = Task {
+            if stage == "reset" { try await history.receive(F.notice("r"), from: F.scope(), sequence: 1, at: 0) }
+            else { _ = try await history.newest() }
+        }
+        await gate.entered()
+        do { try await history.receive(F.notice("b"), from: F.scope(), sequence: 2, at: 1) }
+        catch { Issue.record("Notice refused during a read") }
+        await gate.release()
+        try await read.value
+        let latest = try await history.snapshot()
+        #expect(fields(latest, 0)["text"] == "updated")
+        #expect(await pages.calls.last?.params["since"] == F.cursor("a"))
+        #expect(clock.now == (stage == "reset" ? .seconds(1) : .zero))
+    }
+
+    @Test func changeBeforeTheWindowWinsAgainstSuspendedOlderPage() async throws {
+        let gate = Gate()
+        let pages = Pages([page([row(10, "last")], cursor: "a", older: true),
+                           page([row(5, "old")]), changes([row(5, "updated")])])
+        let history = try suspended(.mac, pages, call: 2, gate: gate)
+        _ = try await history.newest()
+        let older = Task { try await history.older() }
+        await gate.entered()
+        try await history.receive(F.notice("b"), from: F.scope(), sequence: 1, at: 1)
+        await gate.release()
+        let snapshot = try await older.value
+        #expect(fields(snapshot, 0)["text"] == "updated")
+        #expect(snapshot.rows.count == 2)
+    }
+
+    @Test func openingSurvivesIntermediatePages() async throws {
+        let prompt = row(1, "go", user: true)
+        let pages = Pages([page([row(10, "end")], cursor: "a", older: true, opening: prompt),
+                           page([row(6, "middle")], older: true), page([row(3, "first")], older: true), page([prompt])])
+        let history = RemoteHistory(try source(.mac, pages))
+        _ = try await history.newest()
+        for _ in 0..<2 {
+            let earlier = try await history.older()
+            #expect(earlier.turnOpenings[1]?.msgId == "m1")
+        }
+        let full = try await history.older()
+        #expect(full.turnOpenings.isEmpty)
+        #expect(full.rows[0]?.msgId == "m1")
+    }
+
+    @Test func windowCostsBodiesAndStoredHistoryCostsTheEnvelope() async throws {
+        let costs = try F.read("windowBytes")
+        let sizes = try #require(costs.array).compactMap(\.count)
+        let parts = sizes.map { String(repeating: "é", count: $0 / 2) }
+        let pages = Pages([window(parts), window(parts + ["x"])])
+        let history = RemoteHistory(try source(.linux, pages))
+        let snapshot = try await history.newest()
+        #expect(fields(snapshot, 0)["text"]?.string?.utf8.count == 262_144)
+        await #expect(throws: RemoteError.self) { _ = try await history.newest() }
+        let rows = (1...3).map { row($0, String(repeating: "a", count: 90_000)) }
+        let stored = RemoteHistory(try source(.mac, Pages([page(rows, cursor: "a")])))
+        await #expect(throws: RemoteError.self) { _ = try await stored.newest() }
+    }
+}

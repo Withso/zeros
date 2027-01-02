@@ -14,11 +14,18 @@ const turnId = "00000000-0000-4000-8000-000000000004";
 const table = [["user", "go"], ["text", "Looking at the workspace."], ["text", "go"], ["text", "go"],
   ["gap", "1"], ["update", { sessionUpdate: "tool_call", toolCallId: "a", kind: "read", title: "Read",
     content: [{ type: "text", text: "part" }] }], ["update", { sessionUpdate: "tool_call_update", toolCallId: "a", status: "completed" }]];
-const transcript = new HostTranscript({ prepare: () => ({
+const reader = table => new HostTranscript({ prepare: () => ({
   all: (_workspace, _chat, _generation, before, count) => table.map(([kind, value], i) => ({
     seq: i + 1, recorded_at: 100 + i, turn_id: turnId, kind, body: typeof value === "string" ? value : JSON.stringify(value),
   })).filter(row => row.seq < before).reverse().slice(0, count),
 }) });
+const transcript = reader(table);
+const wide = [100_000, 100_000, 62_144].map(size => ["text", "é".repeat(size / 2)]);
+const boundary = reader([["text", "x"], ...wide]).window({ chatId, limit: 200, whole: true });
+const windowBytes = boundary.entries.map(entry => Buffer.byteLength(entry.text));
+if (!boundary.hasOlder || windowBytes.length !== 3 || windowBytes.reduce((sum, n) => sum + n) !== 262_144) {
+  throw new Error("Window budget changed");
+}
 const window = (limit, before) => ({ chatId, ...transcript.window({ chatId, before, limit }) });
 
 // stored-history.test.ts, including the unreadable opening. mac-workspaces.test.ts adds a running turn.
@@ -34,7 +41,7 @@ const page = turnOpening => RemoteHistoryResultSchema.parse({
 const changes = (cursor, rows, more) => RemoteHistoryChangesResultSchema.parse({ chatId, cursor: cursor.repeat(32), rows, more });
 const running = { operation: "prompt", turnId };
 const data = JSON.stringify({
-  start: window(2, 3), tail: window(5), all: window(200), middle: window(1, 3),
+  windowBytes, start: window(2, 3), tail: window(5), all: window(200), middle: window(1, 3),
   page: page(prompt), omitted: page(row("prompt", 1, { role: "user", text: 7 })),
   older: RemoteHistoryResultSchema.parse({ chatId, rows: [prompt], hasOlder: false }),
   running: changes("b", [row("prompt", 1, { role: "user" }, running)], true),

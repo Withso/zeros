@@ -11,7 +11,9 @@ actor RemoteHistory {
     private var revision = 0
     private var lastSequence = -1
     private var nextChange: Duration?
-    private var changing = false
+    private var refreshing = false
+    private var changing: Int?
+    private var waiting: [(RemoteFields, Int)]?
     private var told: String?
 
     init(_ source: RemoteRequestPolicy,
@@ -25,21 +27,35 @@ actor RemoteHistory {
     private var mac: Bool { source.capabilities.kind == .mac }
 
     func newest() async throws -> TranscriptSnapshot {
-        epoch += 1
         if mac {
-            let value = try await read(.history, ["limit": 200])
-            try stored.read(value, older: false)
+            try await refreshStored()
+            try await changed()
         } else {
+            epoch += 1
             let value = try await read(.window, ["limit": 200])
             try window.read(value, before: nil, scope: source.scope)
+            revision += 1
         }
-        revision += 1
         return try snapshot()
+    }
+
+    private func refreshStored() async throws {
+        epoch += 1
+        let started = epoch
+        refreshing = true
+        stored.endPaging()
+        defer { if epoch == started { refreshing = false } }
+        let value = try await read(.history, ["limit": 200])
+        try stored.read(value, older: false)
+        revision += 1
     }
 
     func older() async throws -> TranscriptSnapshot {
         if mac {
-            guard let before = stored.before else { throw RemoteError.unavailable }
+            guard !refreshing, let before = stored.before else { throw RemoteError.unavailable }
+            try stored.beginPaging()
+            let started = epoch
+            defer { if started == epoch { stored.endPaging() } }
             let value = try await read(.history, ["limit": 200, "beforeMsgId": .string(before)])
             guard before == stored.before else { throw RemoteError.stale }
             if try reset(value) { return try await newest() }
@@ -60,7 +76,7 @@ actor RemoteHistory {
         let started = epoch
         let value = try await source.request(request)
         guard epoch == started, value["chatId"] == .string(source.scope.chatID) else { throw RemoteError.stale }
-        try value.fits(256 * 1024)
+        if mac { try value.fits(256 * 1024) }
         return value
     }
 
@@ -79,25 +95,59 @@ actor RemoteHistory {
         }
         if mac {
             let event = try value.fields("kind workspaceId chatId cursor")
-            guard event["kind"] == "history", stored.cursor != nil else { throw RemoteError.invalid }
+            guard event["kind"] == "history", refreshing || stored.cursor != nil else { throw RemoteError.invalid }
             told = try event.cursor("cursor")
             lastSequence = sequence
             try await changed()
         } else {
             guard source.capabilities.offers("messages.window") else { throw RemoteError.unavailable }
             let event = try value.fields("kind workspaceId chatId turnId operationId sender state text stopReason interruption update capability reason")
+            if waiting != nil {
+                guard let count = waiting?.count, count < 200 else { throw RemoteError.invalid }
+                var check = window
+                _ = try check.append(event, at: time)
+                waiting?.append((event, time))
+                lastSequence = sequence
+                return
+            }
             let appended = try window.append(event, at: time)
             lastSequence = sequence
             if appended { revision += 1 }
-            else { _ = try await newest() }
+            else { try await catchUp(deferred: event["kind"] == "deferred") }
         }
     }
 
+    private func catchUp(deferred: Bool) async throws {
+        let prior = window.lastSequence
+        defer { waiting = nil }
+        for attempt in 0..<3 {
+            waiting = []
+            _ = try await newest()
+            guard let events = waiting, !events.isEmpty else { return }
+            // A deferred batch occupies at least one slot. If more arrived, only
+            // another authoritative read can tell which identical chunks overlap.
+            if attempt == 0, deferred, window.lastSequence == prior + 1 {
+                var next = window
+                if try events.allSatisfy({ try next.append($0.0, at: $0.1) }) {
+                    window = next
+                    revision += 1
+                    return
+                }
+            }
+        }
+        throw RemoteError.stale
+    }
+
     private func changed() async throws {
-        guard !changing else { return }
-        changing = true
-        defer { changing = false }
-        while let cursor = stored.cursor, let notice = told, notice != cursor {
+        guard !refreshing, changing != epoch else { return }
+        let owner = epoch
+        changing = owner
+        defer { if changing == owner { changing = nil } }
+        while !refreshing, let cursor = stored.cursor, let notice = told {
+            guard notice != cursor else {
+                told = nil
+                return
+            }
             if let deadline = nextChange, deadline > now() {
                 let started = epoch
                 try await sleep(deadline - now())
@@ -120,7 +170,7 @@ actor RemoteHistory {
             revision += 1
             if !more { return }
         }
-        _ = try await newest()
+        try await refreshStored()
     }
 
     func snapshot() throws -> TranscriptSnapshot {
