@@ -263,6 +263,9 @@ describe("the time that is left for an answer", () => {
     expect(time()).toBe("Stops in ");
     await opened({}, [{ id: "3", kind: "text", role: "user", turnId, steeredTurnId: "1", createdAt: 2, text: "And this", sender: device }]);
     expect(time()).toBeUndefined();
+    // A device that joined later didn't open it, also while the message that did isn't loaded.
+    await act(async () => useSessionsStore.setState(({ sessions }) => { const chat = sessions[id()]!; return { sessions: { [id()]: { ...chat, messages: chat.messages.slice(1) } } as never }; }));
+    expect(time()).toBeUndefined();
   });
 });
 
