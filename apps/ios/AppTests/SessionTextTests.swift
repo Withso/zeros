@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Zeros
 
@@ -279,5 +280,26 @@ struct SessionTextSampleTests {
             guard case .string(let text) = row.fields["text"] else { Issue.record("no text"); continue }
             #expect(SessionBlock.parse(text) { AttributedString($0) }.count == parts, "\(name)")
         }
+    }
+}
+
+struct SessionChipTests {
+    /// A name longer than its line goes on in the next one, and its mark stands before its first letters. The mark is all
+    /// that has a colour here.
+    @Test(arguments: ["Row.swift", "ALongNameThatHasNoPlaceToBreakAtAndGoesOn.swift"])
+    @MainActor func aFilesMarkStandsBeforeItsName(_ name: String) throws {
+        var words = AttributedString(name)
+        words.link = try #require(SessionFileReference(name, isLink: false)).url
+        let renderer = ImageRenderer(content: SessionText(words).frame(width: 200, alignment: .leading)
+            .background(ZerosColor.canvas).environment(\.colorScheme, .dark))
+        let image = try #require(renderer.cgImage)
+        let bytes = try #require(CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+                                           bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        bytes.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let pixels = try #require(bytes.data).assumingMemoryBound(to: UInt8.self)
+        let coloured = (0..<image.width * image.height).filter { abs(Int(pixels[$0 * 4]) - Int(pixels[$0 * 4 + 2])) > 60 }
+        #expect(coloured.count > 8, "The mark is missing")
+        #expect(coloured.allSatisfy { $0 % image.width < 20 && $0 / image.width < 26 }, "The mark stands somewhere else")
     }
 }
