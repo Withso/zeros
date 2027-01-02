@@ -229,7 +229,8 @@ struct NewChatPage: View {
             if let menu {
                 HStack(spacing: 11) {
                     Image("lucide-sliders-horizontal").font(.system(size: 20)).rotationEffect(.degrees(90))
-                    Text(verbatim: menu.name).font(.body).lineLimit(1).minimumScaleFactor(0.5)
+                    Text(verbatim: menu.name).font(.body).lineLimit(1)
+                        .minimumScaleFactor(typeSize.isAccessibilitySize ? 0.5 : 1)
                 }
                 .foregroundStyle(ZerosColor.secondary)
                 .padding(.horizontal, 4).frame(minHeight: 44).contentShape(.rect)

@@ -603,7 +603,7 @@ actor FixtureTransport: ShellTransport {
     }
 
     func decode<T: Decodable>(_ object: [String: Any]) throws -> T {
-        try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: object))
+        try JSONDecoder().decode(T.self, from: FixtureLongNames.put(JSONSerialization.data(withJSONObject: object)))
     }
 
     func sessions(_ workspace: ChatCacheKey.Workspace) async throws -> CloudHistoryReply<CloudChatListResult> {
@@ -1000,7 +1000,7 @@ actor FixtureTransport: ShellTransport {
 
     private func decode<T: Decodable>(_ name: String) throws -> T {
         guard let url = Bundle.main.url(forResource: name, withExtension: "json") else { throw ShellError.missingFixture }
-        return try JSONDecoder().decode(T.self, from: Data(contentsOf: url))
+        return try JSONDecoder().decode(T.self, from: FixtureLongNames.put(Data(contentsOf: url)))
     }
 
     private var stopCount: String?
