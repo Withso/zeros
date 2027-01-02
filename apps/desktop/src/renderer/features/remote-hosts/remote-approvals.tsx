@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { remoteSomeFilesText, type RemotePublishRequest } from "@zeros/protocol/remote-github";
+import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import { parseRemoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { remoteAnswerText, REMOTE_QUESTION_LIMITS, type RemoteQuestionAnswers } from "@zeros/protocol/remote-questions";
 import type { QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse } from "@/renderer/platform/bridge/agent-events";
@@ -45,10 +46,16 @@ export function useAskedPlan({ id, agentId }: Pick<ChatThread, "id" | "agentId">
   return useSessionsStore(state => readPlan(askedPlan(agentId, prompt, state.sessions[id]?.messages ?? [])?.rawInput));
 }
 
-/** Whether that computer stops the agent when nobody answers in time. It does for a message that a device sent. What its own person
- * started there waits on, and a computer that doesn't say who sent the message may mean either. */
+/** Whether that computer stops the agent when nobody answers in time. It does for a turn that a device opened. What its own person
+ * started there waits on, and a computer that doesn't say who opened it may mean either. */
 function useStopsUnanswered(chatId: string, turnId: string | undefined): boolean {
-  return useSessionsStore(state => turnId !== undefined && (state.sessions[chatId]?.messages ?? []).some(message => message.turnId === turnId && !!(message as RemotePrompt).sender));
+  return useSessionsStore(state => {
+    const chat = turnId === undefined ? undefined : state.sessions[chatId];
+    const opens = (message: AgentMessage): message is RemotePrompt => message.turnId === turnId && message.kind === "text" && message.role === "user" && !message.steeredTurnId;
+    // A long turn's prompt stands beside the window.
+    const opened = chat?.messages.find(opens) ?? (chat?.leadingPrompt && opens(chat.leadingPrompt) ? chat.leadingPrompt : undefined);
+    return !!(opened?.sender || opened?.fromDevice);
+  });
 }
 
 /** The host's text for the action: `<action>: <what>` first, then one line for each detail. */

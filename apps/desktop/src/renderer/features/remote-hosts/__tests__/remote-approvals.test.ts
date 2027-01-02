@@ -226,7 +226,7 @@ it.each(["permission", "question"])("keeps a %s in sight through a drop, off wit
 
 describe("the time that is left for an answer", () => {
   const turnId = randomUUID(), soon = { turnId, expiresAt: Date.now() + 252_000 };
-  const sentBy = (sender?: object) => act(async () => useSessionsStore.setState({ sessions: { [id()]: { messages: [{ id: "1", kind: "text", role: "user", turnId, createdAt: 1, text: "Go on", sender },
+  const opened = (by: object = {}, joined: object[] = []) => act(async () => useSessionsStore.setState({ sessions: { [id()]: { messages: [{ id: "1", kind: "text", role: "user", turnId, createdAt: 1, text: "Go on", ...by }, ...joined,
     { id: "2", turnId, kind: "tool", toolCallId: "p", toolKind: "switch_mode", title: "ExitPlanMode", status: "pending", createdAt: 1, rawInput: { plan: "# Plan" } }] } } as never }));
   const time = () => element.querySelector("[role=timer]")?.textContent?.replace(/\d+:\d+/, "");
   afterEach(() => useSessionsStore.setState({ sessions: {} }));
@@ -240,7 +240,7 @@ describe("the time that is left for an answer", () => {
     // The agent hears that nobody answered, and goes on.
     ["a pull request", { publish }, "Denies in "],
   ])("stands on the card of %s, with what happens then", async (_, change, words) => {
-    await sentBy(device);
+    await opened({ sender: device });
     const asked = ask({ ...soon, ...change }) as { title?: string };
     if ("prompt" in asked) delete asked.title;
     await event(asked);
@@ -248,9 +248,20 @@ describe("the time that is left for an answer", () => {
   });
 
   it("isn't told for a turn that may have started at that computer itself, where it waits on", async () => {
-    await sentBy();
+    await opened();
     await event(ask(soon));
     expect(element.textContent).toContain("npm test");
+    expect(time()).toBeUndefined();
+  });
+
+  it("goes by the message that opened the turn", async () => {
+    await opened({ fromDevice: true });
+    await event(ask(soon));
+    expect(time()).toBe("Stops in ");
+    // Also when the turn has grown past what is loaded.
+    await act(async () => useSessionsStore.setState(({ sessions }) => { const chat = sessions[id()]!, [leadingPrompt, ...messages] = chat.messages; return { sessions: { [id()]: { ...chat, messages, leadingPrompt } } as never }; }));
+    expect(time()).toBe("Stops in ");
+    await opened({}, [{ id: "3", kind: "text", role: "user", turnId, steeredTurnId: "1", createdAt: 2, text: "And this", sender: device }]);
     expect(time()).toBeUndefined();
   });
 });

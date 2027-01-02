@@ -15,6 +15,7 @@ import { CheckoutLists } from "./checkout-lists";
 import { provenMacCheckout, readMacCheckout, readMacDiff } from "./mac-checkout";
 import { MacActivity } from "./mac-activity";
 import { MacWorkspaces, newMacChatId, type ProjectSelection } from "./mac-workspaces";
+import type { HostSender } from "./prompt-queue";
 import type { HostSessionProvider } from "./agent-sessions";
 import type { HistoryProtection } from "./stored-history-row";
 
@@ -88,13 +89,13 @@ export class MacEnginePort extends MacWorkspaces implements HostEnginePort {
   readonly requiresCommandAccess = true;
   readonly macOwner: NonNullable<HostEnginePort["macOwner"]>;
   readonly chatFiles: ChatFiles;
-  private readonly started = new Map<string, { local: string; operation: string; chat: string; native: string }>();
+  private readonly started = new Map<string, { local: string; sender: HostSender; operation: string; chat: string; native: string }>();
 
   constructor(private readonly options: Options) {
     super(() => options.accountId && options.currentAccount() === options.accountId ? options.projects() : null, options.tripwire);
     this.chatFiles = chatFiles(options.accountId);
     this.activity = new MacActivity(options.ports, options.tripwire, local => this.sharedChat(local), (local, operation) => {
-      for (const [id, active] of this.started) if (active.local === local && active.operation === operation) return id;
+      for (const [turnId, { sender, ...active }] of this.started) if (active.local === local && active.operation === operation) return { turnId, sender: { ...sender, name: null } };
     });
     this.macOwner = {
       live: turnId => !!this.activity.localFor(turnId),
@@ -245,7 +246,7 @@ export class MacEnginePort extends MacWorkspaces implements HostEnginePort {
       dispatch: () => {
         if (openZerosDb().prepare("SELECT 1 FROM chat_messages WHERE chat_id = ? AND msg_id = ?").get(chat.id, operation)) return false;
         if (!dispatch()) return false;
-        this.started.set(turnId, { local: chat.id, operation, chat: chatId, native });
+        this.started.set(turnId, { local: chat.id, sender, operation, chat: chatId, native });
         return true;
       },
       settled: state => {

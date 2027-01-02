@@ -35,7 +35,8 @@ type TurnEvent = { workspaceId: string; chatId: string; turnId: string; kind: st
 export type RemoteChatEvent = Omit<TurnEvent, "turnId"> & { turnId?: string | null; state?: string; text?: string; interruption?: string; update?: RemoteAgentUpdate; sender?: RemoteSender };
 export type RemoteInterruption = "restart-saved" | "restart" | "unknown";
 /** A prompt as its computer recorded it, with who wrote it where that computer keeps it. */
-export type RemotePrompt = AgentTextMessage & { sender?: RemoteSender };
+/** `fromDevice`: a shared Mac's history says only whether a device opened the turn that runs. */
+export type RemotePrompt = AgentTextMessage & { sender?: RemoteSender; fromDevice?: true };
 export type RemoteHostNotice = AgentTextMessage & { hostNotice?: true };
 /** The line that says who took back what somebody else had written. */
 export type RemoteWentBack = AgentTextMessage & { wentBack?: true };

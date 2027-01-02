@@ -282,7 +282,7 @@ it("keeps disk and live review state aligned when the rollback write fails", asy
   expect(w.store.snapshot("chat")?.messages.find(row => row.kind === "tool" && row.toolCallId === "gate")).toMatchObject({ status: disk.status, rawOutput: disk.rawOutput });
 });
 
-it("parks a resumable plan when the native input times out", async () => {
+it("parks a resumable plan when the native input times out, so it can still be approved", async () => {
   let fire!: () => void;
   const f = await fixture(true, timeout => { fire = timeout; });
   fire();
@@ -290,6 +290,13 @@ it("parks a resumable plan when the native input times out", async () => {
   expect(await f.readPlanRow()).toMatchObject({ status: "pending", rawOutput: { zerosPlanReview: f.permissionId } });
   await expect.poll(() => f.store.latestReceipt("chat")?.state).toBe("cancelled");
   expect(f.store.hasParkedPlan("chat")).toBe(true);
+  f.driver.complete();
+  const entry = await f.agents.receiveOutbox(reviewDelivery(f.permissionId));
+  await f.store.acknowledgeOutbox("chat", entry.requestId, "inboxed");
+  f.agents.resumeOutbox("chat");
+  await expect.poll(() => f.driver.prompts.length).toBe(2);
+  expect(f.driver.prompts[1]![0]).toMatchObject({ text: expect.stringContaining("Add a login test") });
+  f.driver.complete();
 });
 
 it.each(["epoch", "mode"] as const)("refuses a competing device and rechecks the %s after the driver's mode change", async invalidation => {
