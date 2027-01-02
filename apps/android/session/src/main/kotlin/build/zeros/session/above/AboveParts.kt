@@ -10,6 +10,8 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -150,18 +152,18 @@ internal fun AboveCard(
     modifier: Modifier = Modifier,
     /** What a screen reader says when the card comes. */
     announcement: String? = null,
+    scroll: ScrollState = rememberScrollState(),
     foot: (@Composable ColumnScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val isLow = highestCard() < LOW * LocalDensity.current.fontScale
     val hasFoot = foot != null && !isLow
     CardSurface(key, modifier, announcement) {
-        Column(
-            Modifier
-                .weight(1f, fill = false)
-                .scrolls()
-                .padding(start = 14.dp, top = 14.dp, end = 14.dp, bottom = if (hasFoot) 0.dp else 14.dp),
+        Scrolled(
+            Modifier.weight(1f, fill = false),
+            Modifier.padding(start = 14.dp, top = 14.dp, end = 14.dp, bottom = if (hasFoot) 0.dp else 14.dp),
             Arrangement.spacedBy(10.dp),
+            scroll,
         ) {
             content()
             if (!hasFoot) foot?.invoke(this)
@@ -185,23 +187,50 @@ internal fun AboveLines(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     CardSurface(key, modifier, announcement) {
-        Column(Modifier.weight(1f, fill = false).scrolls(), content = content)
+        Scrolled(Modifier.weight(1f, fill = false), content = content)
     }
 }
 
-/** The lower edge fades as long as something follows below it. */
+/**
+ * The lower edge fades as long as something follows below it. What comes into sight by itself, such as the field
+ * somebody writes in, stops above that.
+ */
 @Composable
-private fun Modifier.scrolls(): Modifier {
-    val place = rememberScrollState()
-    return drawWithContent {
+private fun Scrolled(
+    modifier: Modifier,
+    inside: Modifier = Modifier,
+    arrangement: Arrangement.Vertical = Arrangement.Top,
+    scroll: ScrollState = rememberScrollState(),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val usual = LocalBringIntoViewSpec.current
+    val fade = with(LocalDensity.current) { FADE.toPx() }
+    val clear =
+        remember(usual, fade) {
+            object : BringIntoViewSpec by usual {
+                override fun calculateScrollDistance(
+                    offset: Float,
+                    size: Float,
+                    containerSize: Float,
+                ) = usual.calculateScrollDistance(offset, size, (containerSize - fade).coerceAtLeast(0f))
+            }
+        }
+    CompositionLocalProvider(LocalBringIntoViewSpec provides clear) {
+        Column(modifier.fadesBelow(scroll).verticalScroll(scroll).then(inside), arrangement) {
+            CompositionLocalProvider(LocalBringIntoViewSpec provides usual) { content() }
+        }
+    }
+}
+
+private fun Modifier.fadesBelow(scroll: ScrollState): Modifier =
+    drawWithContent {
         drawContent()
-        if (place.canScrollForward) {
-            val top = size.height - 32.dp.toPx()
+        if (scroll.canScrollForward) {
+            val top = size.height - FADE.toPx()
             val fade = listOf(ZerosColors.bg2.copy(alpha = 0f), ZerosColors.bg2)
             drawRect(Brush.verticalGradient(fade, top, size.height), Offset(0f, top))
         }
-    }.verticalScroll(place)
-}
+    }
 
 /** How much of the screen a card may cover. Less where two of them can be high. */
 internal val LocalCardShare = compositionLocalOf { HALF }
@@ -1005,6 +1034,9 @@ internal const val HALF = .5f
 
 /** With usual type, the least height that has room for some lines and the buttons. */
 private val LOW = 170.dp
+
+/** How far the lower edge of what scrolls fades. */
+private val FADE = 32.dp
 
 // As the menus.
 private const val IN = 120

@@ -8,6 +8,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -61,6 +62,15 @@ class ToolFormFlowTest : AboveFlow() {
             .map { it.jsonObject.text("freeText") }
     }
 
+    /** With its month and year, because the time a chat began can have a 29 too. */
+    private fun pickTheLeapDay() = compose.onNode(hasText("February 29, 2028", substring = true)).performClick()
+
+    /** The form scrolls to it, and a busy phone needs a moment for that. */
+    private fun seeWhatIsWrong() {
+        val wrong = compose.onNodeWithText("This can’t be sent")
+        app.waitUntil { wrong.isDisplayed() }
+    }
+
     private fun save(name: String) = Screenshots.save(compose.pictureWithDialogs(), "session-050-$name")
 
     private fun checkTime(value: String): SemanticsNodeInteraction {
@@ -103,7 +113,7 @@ class ToolFormFlowTest : AboveFlow() {
         compose.onNodeWithContentDescription("Due date, Feb 28, 2028").assertIsDisplayed()
         press("Feb 28, 2028")
         save("calendar")
-        compose.onNode(hasText("29", substring = true)).performClick()
+        pickTheLeapDay()
         press("OK")
         checkTime("09:15:00+05:30").performClick()
         save("clock")
@@ -122,7 +132,7 @@ class ToolFormFlowTest : AboveFlow() {
             """,
         )
         press("Feb 28, 2028")
-        compose.onNode(hasText("29", substring = true)).performClick()
+        pickTheLeapDay()
         restoration.emulateSavedInstanceStateRestore()
         waitFor(hasText("Fill in the issue"))
         press("OK")
@@ -161,7 +171,7 @@ class ToolFormFlowTest : AboveFlow() {
     @Test
     fun aTimeOutsideTheLimitsSaysSoAtTheField() {
         time("09:15:00Z", 14)
-        compose.onNodeWithText("This can’t be sent").assertIsDisplayed()
+        seeWhatIsWrong()
         assertEquals(0, answers.size)
     }
 
@@ -277,7 +287,7 @@ class ToolFormFlowTest : AboveFlow() {
         )
         compose.onAllNodes(hasSetTextAction())[0].performTextReplacement("https://example.org:bad")
         compose.onAllNodes(hasText("Send"))[0].performClick()
-        compose.onNodeWithText("This can’t be sent").assertIsDisplayed()
+        seeWhatIsWrong()
         assertEquals(0, answers.size)
     }
 
@@ -296,7 +306,7 @@ class ToolFormFlowTest : AboveFlow() {
         val title = compose.onAllNodes(hasSetTextAction())[0]
         title.performTextReplacement("Hi")
         compose.onAllNodes(hasText("Send"))[0].performClick()
-        compose.onNodeWithText("This can’t be sent").assertIsDisplayed()
+        seeWhatIsWrong()
         compose.onNodeWithText("Hi").assertIsDisplayed()
         assertEquals(0, answers.size)
         save("limit")

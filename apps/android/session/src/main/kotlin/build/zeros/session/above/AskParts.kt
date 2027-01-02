@@ -1,6 +1,7 @@
 package build.zeros.session.above
 
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -57,6 +59,7 @@ internal fun AskCard(
     onClose: (() -> Unit)? = null,
     closeLabel: String = stringResource(R.string.chat_text_close),
     titleAlign: Alignment.Vertical = Alignment.Top,
+    scroll: ScrollState = rememberScrollState(),
     /** Small things at the end of the title. */
     beside: (@Composable RowScope.() -> Unit)? = null,
     foot: (@Composable ColumnScope.() -> Unit)? = null,
@@ -69,6 +72,7 @@ internal fun AskCard(
                 key = waiting.ask.id to waiting.shownAt,
                 modifier = look,
                 announcement = title,
+                scroll = scroll,
                 foot =
                     foot?.let {
                         {
