@@ -94,6 +94,7 @@
     "./claude-auto-mode": "./src/claude-auto-mode.ts",
     "./claude-compaction": "./src/claude-compaction.ts",
     "./claude-send-now": "./src/claude-send-now.ts",
+    "./claude-wakeups": "./src/claude-wakeups.ts",
     "./cursor-tool-approval": "./src/cursor-tool-approval.ts",
     "./claude-startup-notice": "./src/claude-startup-notice.ts",
     "./claude-output-style": "./src/claude-output-style.ts",
