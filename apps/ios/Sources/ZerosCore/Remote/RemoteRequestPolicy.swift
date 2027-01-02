@@ -1,6 +1,6 @@
 import Foundation
 
-enum RemoteError: Error { case invalid, stale, unavailable, refused, tooLong, directoryExpired }
+enum RemoteError: Error { case invalid, stale, unavailable, refused, unsent, tooLong, directoryExpired }
 
 struct RemoteScope: Equatable, Sendable {
     let hostID: String
@@ -119,6 +119,7 @@ actor RemoteRequestPolicy {
     let scope: RemoteScope
     nonisolated let capabilities: RemoteCapabilities
     private let current: @Sendable () -> Bool
+    /// Throws `unsent` only when nothing of the message left this iPhone. After any other failure the computer may have it.
     private let send: @Sendable (RemoteCall) async throws -> RemoteReply
     private let identity: RemoteIdentity?
     private let nextID: @Sendable () -> String
@@ -151,6 +152,7 @@ actor RemoteRequestPolicy {
         guard capabilities.offers(call.operation, revision: request.revision),
               capabilities.authority || !request.hasOwnSettings,
               request.params["attachments"] == nil || capabilities.offers("chats.attach") else { throw RemoteError.unavailable }
+        try admit(call)
         let result = try await exchange(call)
         if request.operation == .window || request.operation == .history,
            case .integer(let limit) = request.params["limit"],
@@ -160,15 +162,21 @@ actor RemoteRequestPolicy {
         return result
     }
 
-    // Each awaiting call owns one result. Control has a separate bound across answers and cancellations.
-    private func exchange(_ call: RemoteCall) async throws -> CloudJSONValue {
+    // The last checks before a message leaves. Control has a separate bound across answers and cancellations.
+    private func admit(_ call: RemoteCall) throws {
         try check()
         if call.lane == .control {
             guard urgent.count < 256, urgent.insert(call.id).inserted else { throw RemoteError.unavailable }
         }
+    }
+
+    // Each awaiting call owns one result.
+    private func exchange(_ call: RemoteCall) async throws -> CloudJSONValue {
         defer { urgent.remove(call.id) }
         let reply: RemoteReply
-        do { reply = try await send(call) } catch { throw RemoteError.unavailable }
+        do { reply = try await send(call) }
+        catch RemoteError.unsent { throw RemoteError.unsent }
+        catch { throw RemoteError.unavailable }
         try check()
         let frame = try reply.frame.fields("type id result")
         guard reply.scope == scope, reply.lane == call.lane, frame["type"] == "result", frame["id"] == .string(call.id),
@@ -231,15 +239,16 @@ actor RemoteRequestPolicy {
               answered[pending.id] != pending.resolverEpoch, pending.expiresAt > now() else { throw RemoteError.stale }
         let id = nextID(), response = try pending.validate(response, capabilities: capabilities)
         guard try pending.message(id, response).encodedSize() <= Self.urgentBytes else { throw RemoteError.tooLong }
-        guard urgent.count < 256 else { throw RemoteError.unavailable }
+        let call = RemoteCall(id: id, prompt: pending, response: response)
+        try admit(call)
         // A second tap or an uncertain completion cannot issue a second answer.
         answered[pending.id] = pending.resolverEpoch
         do {
-            let fields = try await exchange(RemoteCall(id: id, prompt: pending, response: response)).fields("answered")
+            let fields = try await exchange(call).fields("answered")
             guard let done = fields["answered"]?.bool else { throw RemoteError.invalid }
             return done
-        } catch let error as RemoteError where error == .refused || error == .directoryExpired {
-            // The computer said no, so the question still waits there.
+        } catch let error as RemoteError where [.refused, .directoryExpired, .unsent].contains(error) {
+            // The computer said no or never heard of it, so the question still waits there.
             if answered[pending.id] == pending.resolverEpoch { answered[pending.id] = nil }
             throw error
         }

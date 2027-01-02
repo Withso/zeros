@@ -479,10 +479,16 @@ extension RemoteRequestPolicyTests {
 private actor Replies {
     private var results: [CloudJSONValue?]
     private(set) var count = 0
-    init(_ results: [CloudJSONValue?]) { self.results = results }
+    /// So many of the first messages never leave the phone.
+    private let unsent: Int
+    init(_ results: [CloudJSONValue?], unsent: Int = 0) {
+        self.results = results
+        self.unsent = unsent
+    }
 
     func send(_ call: RemoteCall) throws -> RemoteReply {
         count += 1
+        if count <= unsent { throw RemoteError.unsent }
         guard !results.isEmpty, let result = results.removeFirst() else { throw RemoteError.invalid }
         return RemoteReply(scope: call.scope, lane: call.lane, frame: ["type": "result", "id": .string(call.id), "result": result])
     }
@@ -530,6 +536,29 @@ extension RemoteRequestPolicyTests {
         #expect(answered)
         await #expect(throws: RemoteError.stale) { _ = try await source.answer(pending, .option("no")) }
         #expect(await sink.count == 4)
+    }
+
+    @Test func anAnswerThatNeverLeftCanBeGivenAgain() async throws {
+        let sink = Replies([["ok": true, "result": ["answered": true]]], unsent: 2), connection = TestClock(1)
+        let identity = try RemoteIdentity(profileID: F.workspace, controllerID: F.turn, grantEpoch: 1, bootID: F.chat)
+        // The third time the connection ends after the answer was checked and before it is sent.
+        let source = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(catalog: F.catalog(all),
+            accepted: ["operation-catalog", "permission-options"]), current: { connection.value > 0 }, identity: identity, now: { 100 },
+            nextID: {
+                if connection.value == 2 { connection.value = 0 }
+                return UUID().uuidString.lowercased()
+            }) { try await sink.send($0) }
+        let pending = try await shown(source, prompt())
+        for _ in 0..<2 { await #expect(throws: RemoteError.unsent) { _ = try await source.answer(pending, .option("yes")) } }
+        #expect(await sink.count == 2)
+        connection.value = 2
+        await #expect(throws: RemoteError.stale) { _ = try await source.answer(pending, .option("yes")) }
+        #expect(await sink.count == 2)
+        connection.value = 1
+        let answered = try await source.answer(pending, .option("no"))
+        #expect(answered)
+        await #expect(throws: RemoteError.stale) { _ = try await source.answer(pending, .option("no")) }
+        #expect(await sink.count == 3)
     }
 
     @Test func anAnswerWithoutAReplyOrStillTravelingIsNotRepeated() async throws {
