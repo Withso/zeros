@@ -277,9 +277,6 @@ struct StartingSession: View {
         } else if let options = correction, !options.offeredAgents.isEmpty {
             replacement(options)
         } else if progress.phase == .uncertain || progress.manualRetry == true || (progress.end == nil && item.receipt.correctionWorkspaceID != nil) {
-            if progress.end == nil, item.receipt.workspace != nil, item.receipt.correctionWorkspaceID == nil, let name = item.receipt.agentName {
-                Text(verbatim: name).font(.footnote)
-            }
             Button("Check again") { item.retry(in: scope) }
                 .buttonStyle(.glass).frame(minHeight: 44)
                 .disabled(!allowed || item.flight != nil || (!scope.chats.online && progress.refusal == nil))
