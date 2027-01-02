@@ -231,12 +231,45 @@ describe.runIf(process.platform === "linux")("Local lifetime recovery", () => {
       await answersBusy();
     };
 
-    it.each([["has ended", "SIGKILL"], ["no longer answers", "SIGSTOP"]] as const)("keeps the watchdog, which replaces an engine that %s", async (_, signal) => {
+    it("keeps the watchdog, which replaces an engine that has ended before the next question", async () => {
+      await waitForWork(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] }));
+      const { child, asked } = desktop.latest;
+      /** The clock stands still until this holds, so nothing else becomes due. */
+      const meanwhile = async (check: () => boolean) => {
+        for (const end = performance.now() + 15_000; !check() && performance.now() < end;)
+          await new Promise(resolve => setImmediate(resolve));
+        expect(check()).toBe(true);
+        await new Promise(resolve => setImmediate(resolve));
+      };
+      const question = async (after: number) => {
+        const { busy } = desktop.latest;
+        vi.advanceTimersByTime(after);
+        await meanwhile(() => desktop.latest.busy > busy);
+      };
+      await question(1_000);
+      vi.advanceTimersByTime(500);
+      sidecar.startWatchdog();
+      await question(500);
+      await question(1_000);
+      await question(1_000);
+      const before = asked.length;
+      process.kill(child.pid!, "SIGKILL");
+      await once(child, "exit");
+      // The watchdog looks every three seconds, half a second before the next question.
+      vi.advanceTimersByTime(500);
+      await meanwhile(() => desktop.launched.length > 1);
+      expect(asked).toHaveLength(before);
+      await vi.waitFor(() => expect(sidecar.currentPort()).not.toBeNull(), { timeout: 20_000 });
+      desktop.finish();
+      await switched("service");
+      expect(desktop.kinds).toEqual(["serve", "serve", "engine attach"]);
+    }, 60_000);
+
+    it("keeps the watchdog, which replaces an engine that no longer answers", async () => {
       await waitForWork(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] }));
       sidecar.startWatchdog();
       const { child } = desktop.latest;
-      process.kill(child.pid!, signal);
-      if (signal === "SIGKILL") await once(child, "exit");
+      process.kill(child.pid!, "SIGSTOP");
       await passUntil(() => desktop.launched.length > 1);
       await vi.waitFor(() => expect(sidecar.currentPort()).not.toBeNull(), { timeout: 20_000 });
       expect(desktop.kinds).toEqual(["serve", "serve"]);
