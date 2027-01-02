@@ -435,9 +435,14 @@ extension RemoteRecordingTests {
             $0["event"]?["kind"] == "message" || $0["event"]?["kind"] == "queue"
         }
         #expect(frames.count >= 2)
-        for frame in frames {
+        let history = RemoteHistory(source)
+        for (index, frame) in frames.enumerated() {
             await #expect(throws: RemoteError.unavailable) {
                 _ = try await source.receive(.init(scope: recording.scope, lane: .bulk, frame: frame))
+            }
+            let event = try #require(frame["event"])
+            await #expect(throws: RemoteError.unavailable) {
+                try await history.receive(event, from: recording.scope, sequence: index + 1, at: 0)
             }
         }
     }

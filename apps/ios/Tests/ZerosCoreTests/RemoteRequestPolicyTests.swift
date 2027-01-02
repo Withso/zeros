@@ -21,6 +21,16 @@ private actor Outbox {
     }
 }
 
+private final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var time: Int
+    init(_ time: Int) { self.time = time }
+    var value: Int {
+        get { lock.withLock { time } }
+        set { lock.withLock { time = newValue } }
+    }
+}
+
 struct RemoteRequestPolicyTests {
     private typealias F = HistoryFixture
     private let common = ["workspace.list", "workspace.get", "chats.list", "chats.queue", "chats.attachments", "chats.attachment",
@@ -337,6 +347,34 @@ extension RemoteRequestPolicyTests {
         await #expect(throws: RemoteError.self) { _ = try await shown(source, prompt()) }
         await #expect(throws: RemoteError.self) { _ = try await shown(source, prompt(2, question: true), sequence: 2) }
         #expect(await sink.calls.isEmpty)
+    }
+}
+
+extension RemoteRequestPolicyTests {
+    @Test func aQuestionShownInTimeIsNotAnsweredAfterItsDeadline() async throws {
+        let sink = Outbox(), clock = TestClock(199)
+        let identity = try RemoteIdentity(profileID: F.workspace, controllerID: F.turn, grantEpoch: 1, bootID: F.chat)
+        let source = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(catalog: F.catalog(all),
+            accepted: ["operation-catalog", "permission-options"]), current: { true }, identity: identity, now: { clock.value }) { await sink.send($0) }
+        let pending = try await shown(source, prompt())
+        clock.value = pending.expiresAt
+        await #expect(throws: RemoteError.stale) { _ = try await source.answer(pending, .option("yes")) }
+        #expect(await sink.calls.isEmpty)
+        clock.value = pending.expiresAt - 1
+        #expect(try await source.answer(pending, .option("yes")))
+    }
+
+    @Test func anAnswerNeedsTheSameAgreementAsItsQuestion() throws {
+        let identity = try RemoteIdentity(profileID: F.workspace, controllerID: F.turn, grantEpoch: 1, bootID: F.chat)
+        let choice = try RemotePrompt(scope: F.scope(), identity: identity, event: prompt())
+        let question = try RemotePrompt(scope: F.scope(), identity: identity, event: prompt(question: true))
+        for agreed in [false, true] {
+            let capabilities = try RemoteCapabilities(catalog: F.catalog(all),
+                accepted: agreed ? ["operation-catalog", "permission-options", "questions"] : ["operation-catalog"])
+            #expect((try? choice.validate(.option("yes"), capabilities: capabilities)) == (agreed ? ["optionId": "yes"] : nil))
+            #expect((try? question.validate(.answers([.init(choices: [1])]), capabilities: capabilities)) ==
+                    (agreed ? ["answers": [["choices": [1]]]] : nil))
+        }
     }
 }
 
