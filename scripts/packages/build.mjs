@@ -38,11 +38,10 @@ if (process.platform === "linux") for (const file of files.filter(file => file.e
 writeFileSync(join(dir, "manager.cjs"), manager.outputFiles[0].contents, { flag: "wx", mode: 0o700 });
 // Its launcher for a folder somebody carried over by hand isn't part of a public package.
 const standalone = standaloneFiles(dir, null, digest(manager.outputFiles[0].contents), digest).files.map(file => file.name);
-const exchange = process.env.ZEROS_PACKAGE_EXCHANGE === "1";
-addExchangeList(dir, process.platform, exchange);
+addExchangeList(dir, process.platform, true);
 const compatibility = JSON.parse(execFileSync(process.execPath, ["--import", "tsx", "scripts/internal-release/compatibility.ts"], { encoding: "utf8" }));
 const commit = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 writeFileSync(join(out, "facts.json"), JSON.stringify({ platform: process.platform, arch: process.arch, commit, run: process.env.GITHUB_RUN_ID ?? "", place: place.place, version, name, compatibility,
-  files, start: startOf(dir, files), standalone, ...(exchange && { exchange }), inventory: inventory(dir, readdirSync(dir).sort()) }), { flag: "wx" });
+  files, start: startOf(dir, files), standalone, exchange: true, inventory: inventory(dir, readdirSync(dir).sort()) }), { flag: "wx" });
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Built ${name} (${version}) for ${system} from ${commit}\n`);
 console.log(`Built ${system}, version ${version}`);
