@@ -79,6 +79,9 @@ internal class RelayStream(
         channel.outgoing = frame.copyOf()
     }
 
+    val controlQueued: Boolean
+        @Synchronized get() = control.outgoing != null
+
     private fun data(channel: Channel): ByteArray? {
         val frame = channel.outgoing ?: return null
         val lane = channel.lane

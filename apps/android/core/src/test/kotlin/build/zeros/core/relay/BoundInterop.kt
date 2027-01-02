@@ -24,6 +24,15 @@ internal fun boundCases(
             "auth-expiry",
             "grant-inbound",
             "active",
+            "expired-end",
+            "stale-end",
+            "wrong-end",
+            "expired-prompt",
+            "elapsed",
+            "urgent-early",
+            "urgent-sent",
+            "urgent-credit",
+            "urgent-close",
         )
     for (mode in modes) {
         try {
@@ -39,7 +48,8 @@ internal fun boundCases(
                 val pass = RelayPass.read(pin, parseObject(read()), NOW)
                 val id = RelayRecord(42uL, 1)
                 var now = NOW
-                val start = RelayChannel.Start(id, certificate, pass, device, ReassemblyBudget(), { now }, { 0 })
+                var elapsed = 0L
+                val start = RelayChannel.Start(id, certificate, pass, device, ReassemblyBudget(), { now }, { elapsed })
                 send(start.message)
                 val stream = start.finish(read())
                 val session =
@@ -66,6 +76,10 @@ internal fun boundCases(
                 incoming()
                 check(stream.result is RelayResult.Welcome)
                 incoming()
+                if (mode.startsWith("urgent-")) {
+                    urgentCase(mode, stream, send, read)
+                    return@runTest
+                }
                 val body = """{"type":"read","id":"sample"}""".encodeToByteArray()
                 stream.queue(
                     ByteBuffer
@@ -79,9 +93,22 @@ internal fun boundCases(
                         check(runCatching { incoming() }.isFailure && !session.active)
                     }
 
-                    "ended" -> {
+                    "stale-end", "wrong-end", "expired-prompt" -> {
+                        now += 1000
+                        if (mode == "stale-end") auth.signOut(SignOutScope.Current)
+                        check(runCatching { incoming() }.isFailure && !stream.active)
+                        check(stream.result !is RelayResult.Ended)
+                    }
+
+                    "elapsed" -> {
+                        now -= 500
+                        elapsed += 1000
+                    }
+
+                    "ended", "expired-end" -> {
+                        if (mode == "expired-end") now += 1000
                         incoming()
-                        check(!session.active && stream.result is RelayResult.Ended)
+                        check(!session.active && (stream.result as? RelayResult.Ended)?.reason == "expired")
                     }
 
                     "expired", "grant-inbound" -> {
@@ -113,4 +140,38 @@ internal fun boundCases(
     }
     check(failures.isEmpty()) { "Bound channel failures: $failures" }
     println("Bound channel passed (${modes.size} cases)")
+}
+
+private suspend fun urgentCase(
+    mode: String,
+    channel: RelayChannel,
+    send: (ByteArray) -> Unit,
+    read: () -> ByteArray,
+) {
+    suspend fun queue(id: String) {
+        val body = """{"type":"answer","id":"$id","value":"""" + "x".repeat(32000) + "\"}"
+        val bytes = body.encodeToByteArray()
+        channel.queue(
+            ByteBuffer
+                .allocate(bytes.size + 4)
+                .putInt(bytes.size)
+                .put(bytes)
+                .array(),
+        )
+    }
+    if (mode == "urgent-credit") {
+        check(channel.takeBulk() != null)
+        queue("first")
+        send(checkNotNull(channel.next()))
+    }
+    queue("second")
+    if (mode == "urgent-sent") {
+        send(checkNotNull(channel.next()))
+        check(channel.receive(read()) != null)
+        return
+    }
+    if (mode == "urgent-close") check(channel.next(closing = true) != null)
+    if (mode == "urgent-credit") send(checkNotNull(channel.next()))
+    val reply = read()
+    check(runCatching { channel.receive(reply) }.isFailure && !channel.active)
 }

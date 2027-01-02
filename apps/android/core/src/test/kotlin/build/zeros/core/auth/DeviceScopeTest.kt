@@ -100,4 +100,40 @@ class DeviceScopeTest {
                 assertTrue(!keys.retained && phone.server.count(FakeServer.REVOKE) == 1)
             }
         }
+
+    @Test
+    fun offlineSignOutSurvivesFailedWritesAndKeyDeletion() =
+        runTest {
+            val phone = Phone(this)
+            val keys = StoredDevice()
+            val session = phone.launch(keys)
+            phone.signIn(session)
+            val first = checkNotNull(session.deviceSigner(phone.account))
+            val original = first.publicKey()
+            phone.server.online = false
+            phone.vault.failingWrites = true
+            keys.locked = true
+            val failure = runCatching { session.signOut(SignOutScope.Current) }.exceptionOrNull()
+            assertTrue(failure is AuthFailure && failure.reason == AuthFailure.Reason.Storage)
+            assertTrue(keys.retained && phone.accounts.saved.isEmpty())
+            assertTrue(runCatching { first.publicKey() }.isFailure)
+
+            phone.server.online = true
+            phone.vault.failingWrites = false
+            keys.locked = false
+            val restarted = phone.launch(keys)
+            val state = restarted.restore()
+            assertTrue(restarted.deviceSigner(phone.account) == null)
+            assertTrue(state is SignInState.SignedOut && !keys.retained)
+            restarted.signOut(SignOutScope.Current)
+            assertTrue(phone.server.count(FakeServer.REVOKE) == 0)
+
+            phone.signIn(restarted)
+            val fresh = checkNotNull(restarted.deviceSigner(phone.account)).publicKey()
+            assertTrue(!original.contentEquals(fresh))
+            val again = phone.launch(keys)
+            again.restore()
+            assertTrue(fresh.contentEquals(checkNotNull(again.deviceSigner(phone.account)).publicKey()))
+            assertTrue(phone.server.count(FakeServer.REVOKE) == 0)
+        }
 }

@@ -14,6 +14,7 @@ internal class RelayChannel private constructor(
     private val signer: DeviceSigner,
     private val pin: RelayPin,
     private val wall: () -> Long,
+    private val mono: () -> Long,
 ) {
     class Start(
         private val record: RelayRecord,
@@ -37,13 +38,16 @@ internal class RelayChannel private constructor(
                 }
             val admission = RelayAdmission(session, certificate, pass, signer, wall, mono)
             val stream = RelayStream(record, session, memory)
-            val channel = RelayChannel(session, admission, stream, signer, certificate.pin, wall)
+            val channel = RelayChannel(session, admission, stream, signer, certificate.pin, wall, mono)
             channel.operation { channel.sendControl(admission.introduce()) }
             return channel
         }
     }
 
     private val lock = Mutex()
+    private val start = wall()
+    private val tick = mono()
+    private var queuedUrgent: String? = null
     private val urgent = mutableSetOf<String>()
     private var challenge = true
     var result: RelayResult? = null
@@ -53,18 +57,32 @@ internal class RelayChannel private constructor(
     private suspend fun authorize() {
         check(session.active)
         check(encoded(signer.publicKey()) == pin.controllerKey && session.active)
-        val welcome = result as? RelayResult.Welcome
-        welcome?.expiresAt?.let { check(wall() < it) }
     }
 
-    private suspend fun <T> operation(block: suspend () -> T): T =
+    private fun expired(): Boolean {
+        val end = (result as? RelayResult.Welcome)?.expiresAt ?: return false
+        return wall() >= end || mono() - tick !in 0 until (end - start)
+    }
+
+    private suspend fun <T> operation(
+        receiving: Boolean = false,
+        block: suspend () -> T,
+    ): T =
         lock.withLock {
             try {
                 authorize()
+                check(receiving || !expired())
                 val output = block()
-                if (session.active) authorize() else stream.abort()
+                if (session.active) {
+                    authorize()
+                    check(!expired())
+                } else {
+                    stream.abort()
+                }
                 output
             } catch (failure: Exception) {
+                queuedUrgent = null
+                urgent.clear()
                 stream.abort()
                 if (failure is CancellationException) throw failure
                 throw RelayFailure()
@@ -82,7 +100,16 @@ internal class RelayChannel private constructor(
         )
     }
 
-    suspend fun next(closing: Boolean = false): ByteArray? = operation { stream.next(closing) }
+    suspend fun next(closing: Boolean = false): ByteArray? =
+        operation {
+            val packet = stream.next(closing)
+            val id = queuedUrgent
+            if (id != null && packet != null && !closing && !stream.controlQueued) {
+                queuedUrgent = null
+                urgent.add(id)
+            }
+            packet
+        }
 
     suspend fun queue(frame: ByteArray) =
         operation {
@@ -92,16 +119,25 @@ internal class RelayChannel private constructor(
             val type = input.text("type")
             val cancel = type == "operate" && (input["request"] as? JsonObject)?.text("operation") == "AGENT_CANCEL"
             if (type == "answer" || cancel) {
-                check(urgent.size < 256 && urgent.add(input.text("id")))
+                val id = input.text("id")
+                check(urgent.size < 256 && id !in urgent)
                 stream.queue(Lane.Control, bytes)
+                queuedUrgent = id
             } else {
                 stream.queue(Lane.Bulk, bytes)
             }
         }
 
     suspend fun receive(packet: ByteArray): ByteArray? =
-        operation {
-            val frame = stream.receive(packet) ?: return@operation null
+        operation(receiving = true) {
+            val frame = stream.receive(packet)
+            if (expired()) {
+                val reply = admission.verify(decode(checkNotNull(frame), Lane.Control))
+                check(reply is RelayResult.Ended)
+                result = reply
+                return@operation null
+            }
+            if (frame == null) return@operation null
             val input = decode(frame, Lane.Control)
             when {
                 challenge -> {
@@ -133,7 +169,7 @@ internal class RelayChannel private constructor(
             val frame = stream.takeBulk() ?: return@operation null
             val input = decode(frame, Lane.Bulk)
             when (input.text("type")) {
-                "result" -> check(input.text("id") !in urgent)
+                "result" -> check(input.text("id").let { it != queuedUrgent && it !in urgent })
                 "event", "grant", "access", "handout", "preview" -> Unit
                 else -> throw RelayFailure()
             }

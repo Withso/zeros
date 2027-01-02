@@ -168,17 +168,39 @@ async function run() {
     await send(control(result));
     if (bound) {
       stream.admit();
-      stream.queue("bulk", frame(json({ type: "event" })));
+      const event = { type: "event" };
+      if (mode === "bound-urgent-credit") event.value = "x".repeat(65440);
+      stream.queue("bulk", frame(json(event)));
       await send(stream.next());
       if (mode === "bound-terminal") await malformed();
     }
-    if (mode === "ended-later" || mode === "bound-ended") {
+    if (mode.startsWith("bound-urgent-")) {
+      if (mode === "bound-urgent-sent" && receive().id !== "second")
+        throw Error();
+      if (mode === "bound-urgent-credit") {
+        if (receive().id !== "first") throw Error();
+        const credit = take();
+        if (credit[1] !== 2 || stream.receive(credit) !== null) throw Error();
+      }
+      await send(control({ type: "result", id: "second" }));
+    }
+    if (mode === "bound-expired-prompt")
+      await send(control({ type: "prompt-pending" }));
+    if (
+      mode === "ended-later" ||
+      mode.endsWith("-end") ||
+      mode === "bound-ended"
+    ) {
       await send(
         control(
-          signReply(host, transcript, {
-            type: "access-ended",
-            reason: "expired",
-          }),
+          signReply(
+            host,
+            mode === "bound-wrong-end" ? transcript + "x" : transcript,
+            {
+              type: "access-ended",
+              reason: "expired",
+            },
+          ),
         ),
       );
     }

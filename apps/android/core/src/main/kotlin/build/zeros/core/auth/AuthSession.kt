@@ -358,6 +358,13 @@ public class AuthSession(
             orNull { accounts.eraseAll(except = signedIn) }
         }
         var record = read() ?: return null
+        val bound = record.active
+        // Account cleanup can outlive both failed vault reset and failed device key deletion.
+        if (deviceKeys != null && bound?.devicePin != null &&
+            accounts.me(bound.account)?.user?.id != bound.account.accountId
+        ) {
+            throw AuthFailure(Reason.Storage)
+        }
         val person = record.active?.session?.subject ?: record.unbound?.subject
         if (person in record.owedEverywhere) {
             sendEverywhereNow(setOfNotNull(person))
@@ -630,7 +637,7 @@ public class AuthSession(
 
     private fun devicePin(account: AccountKey): Secret? {
         val access = current ?: return null
-        if (transitioning || upgrade != null || needsRenewal || renewal != null) return null
+        if (transitioning || upgrade != null || needsRenewal || renewal != null || unsaved != null) return null
         if (access.me.user.id != account.accountId || clock.instant() >= access.expiresAt) return null
         val active = read()?.active ?: return null
         if (active.account != account || active.refused || refusedSession == active.session.sessionId) return null
@@ -928,7 +935,7 @@ public class AuthSession(
                     )
                 }
             } catch (failure: AuthFailure) {
-                orNull { vault.write(null) }
+                if (orNull { vault.write(null) } == null && deviceKeys != null) vault.reset()
                 throw failure
             } finally {
                 leave()
