@@ -212,6 +212,9 @@ extension RemoteRecordingTests {
         #expect(messages.count == rows.count)
         let tools = messages.filter { $0.kind == .tool }.count
         #expect(tools == 1)
+        // The step's file stands where the chat reads it for Cloud.
+        let files = rows.filter { $0.kind == "tool" }.map { TranscriptJSON($0.payload)?["rawInput"]?["file_path"]?.text }
+        #expect(files == ["src/prices.ts"])
         if kind == .mac {
             #expect(changes == 2)
             #expect(rows.count == 8)

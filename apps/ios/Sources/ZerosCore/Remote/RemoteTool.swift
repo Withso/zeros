@@ -18,6 +18,11 @@ extension Dictionary where Key == String, Value == CloudJSONValue {
                 if fields["line"] != nil { _ = try fields.int("line", in: 1...remoteMaxInt) }
             }
         }
+        let locations = self["locations"]?.array ?? []
+        if self["toolKind"] == "read", locations.count == 1 { self["rawInput"] = ["file_path": locations[0]["path"] ?? ""] }
+        // A plan travels as the text of the step that shows it, until someone has decided.
+        let isPlan = !stored && self["title"] == "ExitPlanMode" && self["status"] != "completed" && self["status"] != "failed"
+        let plan = isPlan && self["content"]?.array?.first?["type"] == "text" ? self["content"]?.array?.first?["text"] : nil
         if self["content"] != nil {
             self["content"] = .array(try list("content", max: 16).map { item in
                 if item["type"] == "text" {
@@ -41,6 +46,10 @@ extension Dictionary where Key == String, Value == CloudJSONValue {
             self["rawInput"] = ["todos": todos]
             self["todos"] = nil
         }
+        if let plan {
+            self["rawInput"] = ["plan": plan]
+            self["content"] = []
+        }
         if let stamp = removeValue(forKey: "questionStamp") {
             let fields = try stamp.fields("outcome summary answers")
             try fields.one("outcome", "answered declined skipped")
@@ -61,6 +70,7 @@ extension Dictionary where Key == String, Value == CloudJSONValue {
         let parts = relative.split(separator: "/")
         guard !relative.hasPrefix("/"), !path.contains("\\"), !path.contains("\0"), !parts.contains(".."),
               parts.contains(where: { $0 != "." }), path != "~", !(stored && path.hasPrefix("~/")),
-              path.prefixMatch(of: #/[a-zA-Z][a-zA-Z0-9+.\-]*:/#) == nil else { throw RemoteError.invalid }
+              // A live path refuses a drive. Stored history refuses every name that could be a link.
+              path.prefixMatch(of: stored ? #/[a-zA-Z][a-zA-Z0-9+.\-]*:/# : #/[a-zA-Z]:/#) == nil else { throw RemoteError.invalid }
     }
 }

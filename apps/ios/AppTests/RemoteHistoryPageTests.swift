@@ -55,6 +55,10 @@ extension RemoteHistoryPageTests {
 
 extension RemoteHistoryPageTests {
     private func page(stored: Bool, _ make: @Sendable (String) -> CloudJSONValue) async throws -> SessionPage {
+        try await SessionPageMaker().make(snapshot(stored: stored, make), .init())
+    }
+
+    private func snapshot(stored: Bool, _ make: @Sendable (String) -> CloudJSONValue) async throws -> TranscriptSnapshot {
         let scope = try RemoteScope(hostID: "00000000-0000-4000-8000-000000000001", workspaceID: "00000000-0000-4000-8000-000000000002",
                                     chatID: "00000000-0000-4000-8000-000000000003", generation: 1)
         let names = stored ? ["chats.history", "chats.historyChanges"] : ["messages.window"]
@@ -64,8 +68,7 @@ extension RemoteHistoryPageTests {
         let capabilities = try RemoteCapabilities(catalog: catalog, accepted: ["operation-catalog"])
         let reply = make(scope.chatID)
         let policy = RemoteRequestPolicy(scope: scope, capabilities: capabilities, current: { true }) { RemoteReply($0, result: reply) }
-        let snapshot = try await RemoteHistory(policy).newest()
-        return await SessionPageMaker().make(snapshot, .init())
+        return try await RemoteHistory(policy).newest()
     }
 
     @Test func omittedSearchDetailsAreNotAnEmptySearch() async throws {
@@ -226,5 +229,83 @@ extension RemoteHistoryPageTests {
             SessionRow(id: row.msgId, kind: row.kind, payload: row.payload, createdAt: 1, availability: availability)
         }
         #expect(read(.unavailable) != read(.available) && read(.available) == read(.available))
+    }
+}
+
+/// What a computer records stands in the fields that the page already reads for Cloud.
+extension RemoteHistoryPageTests {
+    /// A turn that a computer with numbered entries recorded.
+    private func turn(_ bodies: [[String: CloudJSONValue]]) async throws -> TranscriptSnapshot {
+        try await snapshot(stored: false) { chat in
+            let all = [["kind": "user", "text": "go"]] + bodies
+            return ["chatId": .string(chat), "hasOlder": false, "entries": .array(all.enumerated().map { index, body in
+                .object(body.merging(["turnId": .string(chat), "seq": .integer(Int64(index + 1)), "recordedAt": .integer(Int64(index + 1))]) { $1 })
+            })]
+        }
+    }
+
+    private func step(_ fields: [String: CloudJSONValue]) -> [String: CloudJSONValue] {
+        ["kind": "update", "update": .object(fields.merging(["sessionUpdate": "tool_call", "toolCallId": "a"]) { $1 })]
+    }
+
+    private var words: [String: CloudJSONValue] { ["kind": "text", "text": "Half an answer"] }
+
+    @Test(arguments: [false, true])
+    func aReadStepNamesItsFile(stored: Bool) async throws {
+        let read = step(["kind": "read", "title": "Read", "status": "completed", "locations": [["path": "src/prices.ts"]]])
+        let snapshot = stored ? try await snapshot(stored: true) { chat in
+            ["chatId": .string(chat), "cursor": .string(String(repeating: "a", count: 32)), "hasOlder": false, "rows": [
+                ["msgId": "start", "ord": 1, "createdAt": 1, "message": ["kind": "text", "role": "user", "text": "go"]],
+                ["msgId": "read", "ord": 2, "createdAt": 2, "message": ["kind": "tool", "toolCallId": "a", "title": "Read", "toolKind": "read",
+                    "updatedAt": 2, "status": "completed", "locations": [["path": "src/prices.ts"]]]]
+            ]]
+        } : try await turn([read])
+        let page = await SessionPageMaker().make(snapshot, .init())
+        let steps = page.items.flatMap { item -> [SessionStep] in if case .work(let work) = item { work.steps } else { [] } }
+        #expect(steps.map(\.kind) == [.read] && steps.map(\.title) == ["Read prices.ts"])
+    }
+
+    @Test func aPlanWaitsForYouUntilItIsDecided() async throws {
+        func plan(_ status: String) -> [String: CloudJSONValue] {
+            step(["kind": "switch_mode", "title": "ExitPlanMode", "status": .string(status), "content": [["type": "text", "text": "# Plan"]]])
+        }
+        let waiting = try await SessionPageMaker().make(turn([plan("pending")]), .init(working: true))
+        #expect(waiting.pendingAsk == .plan(SessionPlan(markdown: "# Plan")))
+        let decided = step(["kind": "switch_mode", "title": "ExitPlanMode", "status": "completed"])
+        let update = ["kind": "update", "update": CloudJSONValue.object(["sessionUpdate": "tool_call_update", "toolCallId": "a", "status": "completed"])]
+        let page = try await SessionPageMaker().make(turn([plan("pending"), update, ["kind": "done", "stopReason": "end_turn"]]), .init())
+        #expect(page.pendingAsk == nil)
+        #expect(page.items.compactMap { if case .plan(let row) = $0 { row.plan } else { nil } } == ["# Plan"])
+        // Without its text there is nothing to approve.
+        let empty = try await SessionPageMaker().make(turn([decided]), .init())
+        #expect(!empty.items.contains { if case .plan = $0 { true } else { false } })
+    }
+
+    @Test func aComputersOwnWordsAreAQuietNote() async throws {
+        let chat = "00000000-0000-4000-8000-000000000003"
+        let notice: [String: CloudJSONValue] = ["kind": "update", "update": ["sessionUpdate": "agent_message_chunk",
+            "messageId": .string("host-notice:" + chat), "text": "Nothing came for an hour."]]
+        let page = try await SessionPageMaker().make(turn([words, notice, ["kind": "done", "stopReason": "failed"]]), .init())
+        #expect(page.items.compactMap { if case .note(_, let text) = $0 { text } else { nil } } == ["Nothing came for an hour."])
+    }
+
+    @Test(arguments: ["cancelled", "interrupted", "failed", "end_turn"])
+    func aStoppedAnswerAndAnInterruptedOneSayHowTheyEnded(reason: String) async throws {
+        let snapshot = try await turn([words, ["kind": "done", "stopReason": .string(reason)]])
+        let page = await SessionPageMaker().make(snapshot, .init())
+        let lines = SessionStopLines.all(page.items, snapshot, stops: [], elsewhere: [])
+        #expect(lines.count == (reason == "cancelled" ? 1 : 0))
+        let troubles = SessionTroubleTurn(snapshot)?.troubles(agent: "") { _ in "" }
+        #expect(troubles == (reason == "interrupted" || reason == "failed" ? [.stopped] : []))
+    }
+
+    @Test func anInterruptedAnswerOnAMacSaysSoToo() async throws {
+        let snapshot = try await snapshot(stored: true) { chat in
+            ["chatId": .string(chat), "cursor": .string(String(repeating: "a", count: 32)), "hasOlder": false, "rows": [
+                ["msgId": "start", "ord": 1, "createdAt": 1, "message": ["kind": "text", "role": "user", "text": "go", "interruption": "restart"]],
+                ["msgId": "answer", "ord": 2, "createdAt": 2, "message": ["kind": "text", "role": "agent", "text": "Half an answer"]]
+            ]]
+        }
+        #expect(SessionTroubleTurn(snapshot)?.troubles(agent: "") { _ in "" } == [.stopped])
     }
 }

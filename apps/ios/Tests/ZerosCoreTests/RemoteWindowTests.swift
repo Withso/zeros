@@ -458,6 +458,38 @@ extension RemoteWindowTests {
         #expect(try await history.snapshot().said == again.said)
     }
 
+    @Test(arguments: [("docs:notes.md", true), ("C:notes.md", false), ("c:/notes.md", false), ("/notes.md", false), ("a/../notes.md", false)])
+    func aColonInAFileNameIsNoReasonToRefuseTheChat(path: String, right: Bool) async throws {
+        let body = step("a", ["kind": "read", "title": "Read", "locations": [["path": .string(path)]]])
+        let computer = Computer(), history = try await computer.open()
+        await computer.record(user("go"))
+        _ = try await history.newest()
+        if right {
+            try await computer.say(body)
+            #expect(try await history.snapshot().said == ["> go", "Read: in_progress"])
+            #expect(try await Self.reopened(computer).said == ["> go", "Read: in_progress"])
+        } else {
+            await #expect(throws: RemoteError.invalid) { try await computer.say(body) }
+            #expect(try await history.snapshot().said == ["> go"])
+            await #expect(throws: RemoteError.invalid) { _ = try await Self.reopened(computer) }
+        }
+    }
+
+    @Test func theFileOfAReadAndAPlanStandWhereTheChatLooksForThem() async throws {
+        func read(_ call: String, _ paths: [String]) -> RemoteFields {
+            step(call, ["kind": "read", "title": "Read", "status": "completed", "locations": .array(paths.map { ["path": .string($0)] })])
+        }
+        func plan(_ status: String, _ text: String) -> RemoteFields {
+            change("p", ["title": "ExitPlanMode", "kind": "switch_mode", "status": .string(status), "content": [["type": "text", "text": .string(text)]]])
+        }
+        let rows = try await page([user("go"), read("a", ["src/a.ts"]), read("b", ["a.ts", "b.ts"]),
+                                   step("p", ["title": "ExitPlanMode", "kind": "switch_mode", "status": "pending"]), plan("pending", "# Plan")],
+                                  live: [plan("completed", "Approved.")]).list
+        #expect(rows[1]["rawInput"] == ["file_path": "src/a.ts"] && rows[1]["locations"] == [["path": "src/a.ts"]])
+        #expect(rows[2]["rawInput"] == nil)
+        #expect(rows[3]["rawInput"] == ["plan": "# Plan"] && rows[3]["status"] == "completed")
+    }
+
     @Test func aComputersOwnWordsAreNotItsAgents() async throws {
         let rows = try await page([user("go"), words("Answer", "m")], live: [
             words("Nothing came for an hour.", "host-notice:" + F.turn), words("Other", "host-notice:" + second), done("failed")

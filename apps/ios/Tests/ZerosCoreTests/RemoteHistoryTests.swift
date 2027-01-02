@@ -722,6 +722,20 @@ extension RemoteHistoryTests {
         #expect(await pages.calls.count == 3)
     }
 
+    @Test func theStoredFileOfAReadStandsWhereTheChatLooksForIt() async throws {
+        func read(_ ord: Int, _ paths: [String], kind: String = "read") -> CloudJSONValue {
+            ["ord": .integer(Int64(ord)), "msgId": .string("m\(ord)"), "createdAt": 1, "message": ["kind": "tool", "toolCallId": .string("t\(ord)"), "title": "Read",
+                "toolKind": .string(kind), "status": "completed", "updatedAt": 1, "locations": .array(paths.map { ["path": .string($0)] })]]
+        }
+        let rows = [read(1, ["src/a.ts"]), read(2, ["a.ts", "b.ts"]), read(3, []), read(4, ["a.ts"], kind: "edit")]
+        let snapshot = try await RemoteHistory(source(.mac, Pages([page(rows, cursor: "a")]))).newest()
+        #expect((0..<4).map { fields(snapshot, $0)["rawInput"] } == [["file_path": "src/a.ts"], nil, nil, nil])
+        for path in ["docs:notes.md", "~/notes.md"] {
+            let history = RemoteHistory(try source(.mac, Pages([page([read(1, [path])], cursor: "a")])))
+            await #expect(throws: RemoteError.invalid) { _ = try await history.newest() }
+        }
+    }
+
     @Test(arguments: [RemoteHostKind.linux, .mac])
     func anyNumberOfMessagesCanWait(_ kind: RemoteHostKind) async throws {
         let history = RemoteHistory(try source(kind, Pages([])))
