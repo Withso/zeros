@@ -2,10 +2,12 @@ package build.zeros.android
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.cloud.SampleChat
 import build.zeros.android.cloud.SampleMessages
@@ -68,6 +70,10 @@ class WorkspaceStartFramesTest {
             see("New workspace")
             at(6, "0:06")
             field().assertTextContains(words)
+            app.keyboard = 281.dp
+            val pill = text("Creating the workspace").getUnclippedBoundsInRoot()
+            val edge = field().getUnclippedBoundsInRoot().top - 13.dp
+            assertEquals(28f, (edge - (pill.top + pill.bottom) / 2).value, .6f)
             screenshot("new-035")
             app.fontScale = 2f
             screenshot("new-035-large")

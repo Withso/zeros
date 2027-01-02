@@ -280,18 +280,24 @@ export async function runRepoSettingsSmoke({ page, check }) {
   const internal = page.getByRole("tab", { name: "Internal", exact: true });
   await internal.click();
   const bots = page.getByRole("switch", { name: "Show Bots", exact: true });
+  const agentChat = page.getByRole("switch", { name: "Use the new agent chat", exact: true });
   await expect(bots).toBeChecked();
-  await expect(page.getByRole("switch")).toHaveCount(1);
+  await expect(agentChat).not.toBeChecked();
+  // By name, so a new switch on this page is added here on purpose.
+  expect(await page.getByRole("switch").evaluateAll(nodes => nodes.map(node => node.getAttribute("aria-label"))))
+    .toEqual(["Show Bots", "Use the new agent chat"]);
   await bots.click();
   await expect(bots).not.toBeChecked();
   await page.getByRole("tab", { name: "General", exact: true }).click();
   await internal.click();
   await expect(bots).not.toBeChecked();
+  await expect(agentChat).not.toBeChecked();
   await bots.click();
   await page.evaluate(() => window.repoSettingsSetInternal(false));
   await expect(internal).toHaveCount(0);
   await expect(bots).toHaveCount(0);
-  check("Dev offers only Bots under Internal, remembers the choice and closes on staff revocation", true);
+  await expect(agentChat).toHaveCount(0);
+  check("Dev offers only Bots and the new agent chat under Internal, remembers the choice and closes on staff revocation", true);
 
   // A joined project page as an owner and a member of an organization with the
   // repository in both places, and for a repository only on the Cloud Computer.

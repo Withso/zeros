@@ -39,6 +39,7 @@ import build.zeros.android.cloud.SampleMessage
 import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.cloud.SampleWorkspace
 import build.zeros.android.cloud.text
+import build.zeros.android.emptyAtEnd
 import build.zeros.android.pressBack
 import build.zeros.android.session.OPTIONS
 import build.zeros.android.session.above.assertNoWordIsHuge
@@ -51,6 +52,7 @@ import build.zeros.core.changes.Wakefulness
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.home.AccountPlace
 import build.zeros.core.live.LiveState
+import build.zeros.design.ZerosColors
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
@@ -112,6 +114,15 @@ class ChangesAppTest {
         tap("Workspace details")
         waitFor("#412 · Open")
         tap("#412 · Open")
+    }
+
+    @Test
+    fun theNumberOfChangesStandsAtTheEndOfItsRow() {
+        open()
+        button("More").performClick()
+        waitFor("Changes, 5")
+        val empty = text("Changes, 5").captureToImage().emptyAtEnd(ZerosColors.bg2)
+        assertEquals(16f, with(compose.density) { empty.toDp() }.value, 2f)
     }
 
     private fun openChanges(row: String = "Changes, 5") {

@@ -102,11 +102,14 @@ export function cachedInitialChangesDiff(file: ChangedFile) {
 
 const MAX_COMPLETE_PATCH_CHARS = 8 * 1024 * 1024;
 
+export const TOO_BIG = "This file is too big to show here.";
+
 /** The engine's and the cloud worker's size replies also answer for the whole
  * list and advise selecting one file, which a file's own card must not repeat. */
 function isOverOutputLimit(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false;
   const { code, message } = error as { code?: unknown; message?: unknown };
+  if (code === "REMOTE_TOO_LARGE") return true;
   return typeof message === "string" && (
     message.startsWith("diff is larger than ") ||
     message.startsWith("Selected history is too large to display.") ||
@@ -202,7 +205,7 @@ export function partialChangesDiff(
   file: ChangedFile,
 ): ChangesDiffData {
   if (patch.length > MAX_COMPLETE_PATCH_CHARS)
-    return { message: "This file is too large to display." };
+    return { message: TOO_BIG };
   if (BINARY_PATCH.test(patch)) return { message: "Binary file changed" };
   return { patch, ...initialChangesDiff({ ...file, patch }) };
 }
@@ -393,7 +396,7 @@ export function loadChangesDiffData(
           );
         } catch (error) {
           if (isOverOutputLimit(error))
-            return { message: "This change is too large to show." };
+            return { message: TOO_BIG };
           throw error;
         }
         checkActive();
@@ -436,7 +439,7 @@ export function loadChangesDiffData(
           if (result.kind === "error")
             throw new Error(fileReadErrorText(result.error) ?? "Unable to read this file");
           if (result.kind === "too-large")
-            return { message: "This file is too large to display." };
+            return { message: TOO_BIG };
           return { message: "Binary file changed" };
         }
         return { message: query.ignoreWhitespace ? "Only whitespace changed" : "No textual changes" };

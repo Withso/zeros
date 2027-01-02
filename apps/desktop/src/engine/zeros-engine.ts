@@ -2720,6 +2720,53 @@ export class ZerosEngine {
       throw new Error("The latest encrypted save has not been confirmed.");
   }
 
+  static async prepareSidecarHandoff(
+    engine: ZerosEngine,
+    confirmed: (snapshot: VaultSnapshot) => Promise<boolean>,
+    stop: () => void,
+  ): Promise<"busy" | "stopping" | { error: unknown }> {
+    if (!ZerosEngine.isIdleForHandoff(engine)) return "busy";
+    const checkpoint = async (): Promise<() => boolean> => {
+      await engine.checkpointProfile();
+      const vault = engine.mcpVault;
+      if (!vault) return () => !engine.mcpVault && !engine.vaultTransactionCount;
+      const seeded = await Promise.race([
+        engine.mcpVaultSeeded.then(() => true),
+        new Promise<boolean>(resolve => setImmediate(() => resolve(false))),
+      ]);
+      if (!seeded || engine.vaultTransactionCount) throw new Error("Vault unavailable");
+      const timer = engine.vaultPersistTimer;
+      if (timer) clearTimeout(timer);
+      engine.vaultPersistTimer = null;
+      const snapshot = vault.snapshot();
+      const unchanged = () => engine.mcpVault === vault && !engine.vaultTransactionCount &&
+        !engine.vaultPersistTimer && isDeepStrictEqual(snapshot, vault.snapshot());
+      try {
+        if (!await confirmed(snapshot)) {
+          if (!unchanged()) return () => false;
+          await engine.vaultConfirmation.persist(snapshot);
+        }
+        return unchanged;
+      } catch (error) {
+        // The failed checkpoint must not swallow the ordinary debounced save.
+        if (timer) engine.scheduleVaultPersist();
+        throw error;
+      }
+    };
+
+    let unchanged: () => boolean;
+    try {
+      unchanged = await checkpoint();
+    } catch (error) {
+      return { error };
+    }
+    // Retire admission and begin shutdown before another request can run.
+    if (!ZerosEngine.isIdleForHandoff(engine) || !unchanged()) return "busy";
+    engine.local.replaceDesktopAuthority(randomBytes(32).toString("hex"), []);
+    stop();
+    return "stopping";
+  }
+
   private publishLocalAuthorityToHost(): void {
     this.publishPrivateHostControl(
       engineLocalAuthorityControlLine(this.localToken),
@@ -2814,6 +2861,13 @@ export class ZerosEngine {
     return this.running && this.activeAgentExecutionCount() === 0 && this.activityHeartbeat.idle &&
       this.pty.list().every(({ sessionId }) => this.commands.idle(sessionId)) && ![...this.workspaceProcessStarts.values(), ...this.workspaceAgentAdmissions.values()].some(work => work.size) &&
       !designBuildsInUse(() => true);
+  }
+
+  // A handoff must also preserve queued work and parked questions that need no power assertion.
+  static isIdleForHandoff(engine: ZerosEngine): boolean {
+    return engine.isProfileIdle() && engine.workingChatCount() === 0 &&
+      !engine.pendingQuestionRequests.size && !engine.pendingPermissionRequests.size &&
+      ![...engine.localQueues.values()].some(queue => [...queue.values()].some(Boolean));
   }
 
   private writeHostControl(line: string): void {

@@ -46,7 +46,7 @@ internal fun PlanHint(
             width = 48.dp,
             height = 48.dp,
             size = 14.dp,
-            color = ZerosColors.fg1,
+            color = ZerosColors.fg3,
         )
     }
 }

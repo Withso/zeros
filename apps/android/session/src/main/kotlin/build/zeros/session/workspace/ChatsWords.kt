@@ -53,7 +53,7 @@ internal fun ChatSign(
     hasDraft: Boolean = false,
 ) {
     if (hasDraft && room.state == RoomState.Read) {
-        Icon(painterResource(R.drawable.ic_workspace_rename), null, Modifier.size(16.dp), ZerosColors.fg1)
+        Icon(painterResource(R.drawable.ic_workspace_rename), null, Modifier.size(16.dp), ZerosColors.fg2)
         return
     }
     when (room.state) {

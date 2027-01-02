@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosLoader
 import build.zeros.design.ZerosType
+import build.zeros.session.above.Pill
 import build.zeros.session.chat.rememberElapsed
 import build.zeros.session.chat.spokenDuration
 
@@ -39,6 +40,19 @@ internal fun CreatingWorkspace(
                 Creating(words, since, clock)
             }
         }
+    }
+}
+
+/** The same above the field of a session that is being made. */
+@Composable
+public fun CreatingPill(
+    words: String,
+    time: String,
+) {
+    Pill(onClick = null) {
+        ZerosLoader(size = 15.dp, color = ZerosColors.fg1)
+        Text(words, Modifier.weight(1f, fill = false), color = ZerosColors.fg1, style = ZerosType.text)
+        Text(time, color = ZerosColors.fg3, style = ZerosType.text, softWrap = false)
     }
 }
 

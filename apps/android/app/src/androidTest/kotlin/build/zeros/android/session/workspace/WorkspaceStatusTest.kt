@@ -150,9 +150,12 @@ class WorkspaceStatusTest {
     fun failedCheckOpensInline() {
         val log =
             buildString {
-                repeat(997) { appendLine("Run layout test ${it + 1}") }
+                appendLine("##[add-matcher]/home/runner/java.json")
+                appendLine("##[group]Run the layout tests")
+                repeat(996) { appendLine("Run layout test ${it + 1}") }
+                appendLine("##[endgroup]")
                 appendLine("LayoutTest.kt:42: error: expected 24 dp")
-                appendLine("1 test failed.")
+                appendLine("\u001B[31m1 test failed.\u001B(B\u001B[m")
                 appendLine("##[error]Process completed with exit code 1.")
             }
         pull.fail("Simulator UI", Duration.ofSeconds(192), log = log)
@@ -172,6 +175,7 @@ class WorkspaceStatusTest {
         text("Simulator UI").performClick()
         app.waitUntil { text("1000 lines").isDisplayed() }
         text("Error: Process completed with exit code 1.").assertIsDisplayed()
+        text("1 test failed.").assertIsDisplayed()
         save("log")
         text("Failed").performClick()
         text("Simulator UI").assertDoesNotExist()

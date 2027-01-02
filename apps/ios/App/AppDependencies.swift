@@ -94,6 +94,10 @@ struct AppDependencies {
             return Self(native: .scripted(clientDisabled: disabled), cache: GRDBChatCache.inMemory())
         }
         if ProcessInfo.processInfo.arguments.contains("-fixture-account") { return .fixture() }
+        if let server = TestServer.current {
+            let cache = TestServer.savedCopies()
+            return Self(native: .testServer(server, cache: cache), cache: cache)
+        }
         #endif
         #if ZEROS_NATIVE_SIGN_IN
         let bundle = Bundle.main
