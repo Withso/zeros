@@ -1,6 +1,7 @@
 package build.zeros.home.create
 
 import androidx.activity.compose.BackHandler
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -85,7 +87,7 @@ internal fun Pickers(
     val project = draft.project
     val repos = project?.repositories.orEmpty()
     ZerosSmallSheet(sheet as? Picker.Repositories, { getString(R.string.create_start) }, { show(null) }) {
-        androidx.compose.foundation.lazy.LazyColumn(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        androidx.compose.foundation.lazy.LazyColumn(Modifier.padding(16.dp, 3.dp, 16.dp, 10.dp)) {
             items(repos) { repo ->
                 Link(repo.repository.substringAfter('/'), draft.startName(repo), repo.repository in draft.starts) {
                     show(Picker.Source(repo))
@@ -141,6 +143,7 @@ internal fun Pickers(
             else -> null
         }
     val foot = source != null && !merge && !pulls && !focused && repos.size == 1 && branches != null
+    val hasTabs = source != null && !merge && repos.size == 1
     val density = LocalDensity.current
     val window =
         LocalWindowInfo.current.containerSize.height
@@ -168,6 +171,7 @@ internal fun Pickers(
                 else -> .63f
             },
         searching = focused,
+        side = ROW_SIDE,
         backLabel = if (merge) stringResource(R.string.home_back) else null,
         foot =
             if (foot) {
@@ -183,11 +187,11 @@ internal fun Pickers(
             },
     ) {
         item {
-            ZerosFieldBox {
+            ZerosFieldBox(Modifier.padding(start = 4.dp, end = 4.dp, bottom = if (hasTabs) 0.dp else 8.dp), 44.dp) {
                 Icon(
                     painterResource(DesignR.drawable.ic_search),
                     null,
-                    Modifier.padding(horizontal = 12.dp).size(20.dp),
+                    Modifier.padding(start = 17.dp, end = 10.dp).size(17.dp),
                     ZerosColors.fg2,
                 )
                 ZerosTextField(
@@ -201,14 +205,21 @@ internal fun Pickers(
                         DesignR.drawable.ic_clear,
                         stringResource(R.string.home_clear),
                         filter::clearText,
-                        size = 18.dp,
+                        Modifier.size(48.dp, 44.dp),
+                        size = 16.dp,
+                        color = ZerosColors.fg2,
                     )
                 }
             }
         }
-        if (source != null && !merge && repos.size == 1) {
+        if (hasTabs) {
             item {
-                Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup()) {
+                Row(
+                    Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 4.dp)
+                        .selectableGroup(),
+                ) {
                     SourceTab(stringResource(R.string.create_branches), !pulls, { pulls = false })
                     SourceTab(
                         stringResource(R.string.home_view_pull_requests),
@@ -222,7 +233,9 @@ internal fun Pickers(
         when {
             failure != null -> {
                 item {
-                    Box(Modifier.padding(top = 72.dp)) {
+                    // In the middle of what the sheet leaves below the search.
+                    val above = with(density) { (window * .113f).toDp() } - if (hasTabs) 21.dp else 0.dp
+                    Box(Modifier.padding(top = (above - LINE_ROOM).coerceAtLeast(0.dp))) {
                         Line(stringResource(failure), stringResource(R.string.home_try_again)) {
                             if (all) editor.refresh(home) else retry++
                         }
@@ -232,13 +245,13 @@ internal fun Pickers(
 
             all && projects != null -> {
                 val (personal, shared) = projects.search(query).partition { it.level?.known == ProjectLevel.Personal }
-                if (shared.isEmpty() && personal.isEmpty()) item { Line(stringResource(R.string.create_no_projects)) }
+                if (shared.isEmpty() && personal.isEmpty()) item { NoneFound(R.string.create_no_projects) }
                 items(shared) { ProjectRow(it, editor, home, choose) }
                 if (personal.isNotEmpty()) {
                     item {
                         Text(
                             stringResource(R.string.create_personal),
-                            Modifier.padding(vertical = 10.dp),
+                            Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
                             ZerosColors.fg2,
                             style = ZerosType.smallLabel,
                         )
@@ -250,7 +263,7 @@ internal fun Pickers(
             repo != null && pulls && requests != null -> {
                 val found = searchPulls(requests.orEmpty(), query)
                 val allowed = found.filter { it.start(repo.repository) != null }
-                if (found.isEmpty()) item { Line(stringResource(R.string.create_no_pulls)) }
+                if (found.isEmpty()) item { NoneFound(R.string.create_no_pulls) }
                 items(allowed) { pull ->
                     Choice(pull.title, start?.number == pull.number, "#${pull.number}", {
                         if (editor.draft.project != project || repo !in repos) return@Choice
@@ -260,7 +273,7 @@ internal fun Pickers(
                         Icon(
                             painterResource(R.drawable.ic_pull_request),
                             stringResource(if (pull.isDraft) R.string.home_pr_draft else R.string.home_pr_open),
-                            Modifier.size(20.dp),
+                            Modifier.width(20.dp).size(17.dp),
                             if (pull.isDraft) ZerosColors.fg3 else ZerosColors.greenText,
                         )
                     }
@@ -269,7 +282,7 @@ internal fun Pickers(
                     item {
                         Text(
                             stringResource(R.string.create_forks),
-                            Modifier.padding(vertical = 12.dp),
+                            Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
                             ZerosColors.fg3,
                             style = ZerosType.text,
                         )
@@ -279,7 +292,7 @@ internal fun Pickers(
 
             repo != null && !pulls && branches != null -> {
                 val found = searchBranches(branches.orEmpty(), query)
-                if (found.isEmpty()) item { Line(stringResource(R.string.create_no_branches)) }
+                if (found.isEmpty()) item { NoneFound(R.string.create_no_branches) }
                 items(found) { branch ->
                     val selected = if (merge) target else draft.startName(repo)
                     Choice(
@@ -328,6 +341,13 @@ internal fun Pickers(
 }
 
 @Composable
+private fun NoneFound(
+    @StringRes text: Int,
+) {
+    Box(Modifier.padding(top = 30.dp - LINE_ROOM)) { Line(stringResource(text)) }
+}
+
+@Composable
 private fun SourceTab(
     title: String,
     chosen: Boolean,
@@ -337,7 +357,7 @@ private fun SourceTab(
     val touches = remember { MutableInteractionSource() }
     Box(
         modifier
-            .heightIn(min = 48.dp)
+            .heightIn(min = TABS)
             .selectable(chosen, touches, indication = null, role = Role.RadioButton, onClick = onSelect),
         Alignment.Center,
     ) {
@@ -385,7 +405,7 @@ private fun Choice(
             .then(if (chosen) Modifier.background(ZerosColors.border2) else Modifier)
             .clickable(enabled, role = Role.RadioButton, onClick = onClick)
             .semantics { selected = chosen }
-            .heightIn(min = 48.dp)
+            .heightIn(min = 46.dp)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -412,7 +432,7 @@ private fun Choice(
             Icon(
                 painterResource(DesignR.drawable.ic_check),
                 null,
-                Modifier.padding(start = 12.dp).size(20.dp),
+                Modifier.padding(start = 12.dp).size(18.dp),
                 ZerosColors.fg1,
             )
         }
@@ -454,3 +474,11 @@ private fun Link(
         )
     }
 }
+
+private val ROW_SIDE = 8.dp
+
+/** With the room above and below them. */
+private val TABS = 50.dp
+
+/** What a [Line] has around itself. */
+private val LINE_ROOM = 12.dp
