@@ -67,8 +67,9 @@ export interface Press { key: string; meta: boolean; shift: boolean; alt: boolea
 export function answerFor(answers: Answers, { key, meta, shift, alt }: Press, sends: "enter" | "mod-enter"): Answer | null {
   const of = (wanted: AnswerKey) => answers.rows.find(row => row.key === wanted) ?? null;
   if (alt) return null;
-  if (answers.startsOnNo) return key === "Enter" && !meta && !shift ? answers.rows.find(row => row.no) ?? null : null;
-  if (key === "Backspace" || key === "Delete") return meta || shift ? null : of("no");
+  const no = answers.startsOnNo ? answers.rows.find(row => row.no) ?? null : of("no");
+  if (key === "Backspace" || key === "Delete") return meta || shift ? null : no;
+  if (answers.startsOnNo) return key === "Enter" && !meta && !shift ? no : null;
   if (key !== "Enter") return null;
   if (meta && shift) return of("project") ?? of("lasts");
   if (meta) return sends === "enter" ? of("lasts") : null;

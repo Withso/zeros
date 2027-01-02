@@ -28,6 +28,7 @@ describe("the answers of a permission", () => {
     const answers = request(CLAUDE, { requiresExplicitApproval: true, approveOnce: true });
     expect(hints(answers)).toEqual([["Approve once", null], ["No", "↵"]]);
     expect(reached(answers)).toEqual(new Set(["no"]));
+    expect(["Backspace", "Delete"].map(key => answerFor(answers, press(key), "enter")?.id)).toEqual(["no", "no"]);
     expect(hints(request(CLAUDE, { requiresExplicitApproval: true, offersAlways: true })).map(([name]) => name)).toEqual(["Yes", "chat", "No"]);
   });
 
