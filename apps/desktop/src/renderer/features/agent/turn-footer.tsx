@@ -1,4 +1,5 @@
-import { warnResetFiles } from "./edit-undo";
+import { sayInCorner } from "./next/around/corner";
+import { filesLeft, NOT_UNDONE, warnResetFiles } from "./edit-undo";
 import { triggerGitRefresh } from "@/renderer/shell/use-git-refresh-key";
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
 import { TurnUsageCard } from "./turn-usage-card";
@@ -29,6 +30,7 @@ import {
   MoreHorizontal,
   Play,
   RotateCcw,
+  Undo2,
 } from "lucide-react";
 
 import { cn } from "@/renderer/shared/ui/cn";
@@ -100,6 +102,8 @@ import { PROVIDER_OUTAGE_CODE } from "@zeros/protocol/provider-notice-policy";
 import { parseRemoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { agentFamily } from "./model-catalog";
 import { turnProducedWork } from "./retry-agent-turn";
+import { useNextChat } from "./next/next-chat";
+import { TurnEnding } from "./next/around/turn-ending";
 import type { TurnSummary } from "@zeros/protocol/turns";
 
 const COLLAPSED_FILE_COUNT = 4;
@@ -559,6 +563,9 @@ interface TurnFooterProps {
   onForkIntent?: () => void;
   /** This turn's prompt. The latest finished turn also forks to a new workspace. */
   promptId?: string;
+  /** Only the new agent chat: the message itself, and whether it waits for a sign-in. */
+  prompt?: AgentTextMessage | null;
+  signIn?: "sign-in" | "stopped" | "signed-in" | null;
   /** Opens a side chat branched at this turn's answer. */
   onSideChat?: () => void;
   onSideChatIntent?: () => void;
@@ -599,9 +606,12 @@ export const TurnFooter = memo(function TurnFooter({
   onFork,
   onForkIntent,
   promptId,
+  prompt,
+  signIn = null,
   onSideChat,
   onSideChatIntent,
 }: TurnFooterProps) {
+  const nextChat = useNextChat();
   // Stable actions context — identity doesn't change on store mutations, so
   // reading it here doesn't defeat this component's memo. Used to cancel an
   // in-flight turn before a reset spans it.
@@ -711,27 +721,27 @@ export const TurnFooter = memo(function TurnFooter({
             : "";
         if (res.transcriptRestored && n === 0 && kept === 0) {
           await sessions.hydrateChat(chatId);
-          toast.success("Undid reset — conversation restored", {
+          sayInCorner({ sign: Undo2, title: "Chat is back" }, () => toast.success("Undid reset — conversation restored", {
             description: `${res.messagesRestored} message${res.messagesRestored === 1 ? "" : "s"} brought back.`,
-          });
+          }));
         } else if (res.transcriptRestored) {
           await sessions.hydrateChat(chatId);
-          toast.success("Undid reset — files + conversation restored", {
+          sayInCorner({ sign: Undo2, title: n > 0 ? "Chat and files are back" : "Chat is back", more: kept ? filesLeft(kept) : undefined }, () => toast.success("Undid reset — files + conversation restored", {
             description: `${n} file${n === 1 ? "" : "s"} restored, ${res.messagesRestored} message${res.messagesRestored === 1 ? "" : "s"} brought back.${keptNote}`,
-          });
+          }));
         } else {
-          toast.success(
+          sayInCorner({ sign: Undo2, title: "Only the files are back", more: kept ? `The chat went on, ${filesLeft(kept)}` : "The chat went on since" }, () => toast.success(
             `Undid reset — ${n} file${n === 1 ? "" : "s"} restored`,
             {
               description: `Files were restored; the conversation wasn’t — this chat was continued past the reset.${keptNote}`,
             },
-          );
+          ));
         }
       } catch (err) {
         if (!action.isCurrent()) return;
-        toast.error("Couldn’t undo the reset", {
+        sayInCorner({ ...NOT_UNDONE, details: err instanceof Error ? err.message : undefined }, () => toast.error("Couldn’t undo the reset", {
           description: err instanceof Error ? err.message : String(err),
-        });
+        }));
       } finally { action.dispose(); }
     },
     [chatId, folder, sessions],
@@ -764,7 +774,7 @@ export const TurnFooter = memo(function TurnFooter({
       const res = await turnReset({ chatId, turnId, mode: resetFiles ? "filesAndTranscript" : "transcriptOnly" });
       if (!action.isCurrent()) return;
       if (!res) {
-        toast.error("Couldn’t reset — engine unavailable.");
+        sayInCorner({ red: true, title: "Chat not reset", more: "Zeros is still connecting" }, () => toast.error("Couldn’t reset — engine unavailable."));
         return;
       }
       if (resetFiles && folder && res.applied.length) triggerGitRefresh(folder);
@@ -789,18 +799,18 @@ export const TurnFooter = memo(function TurnFooter({
       if (conflicts > 0 || skipped > 0) {
         warnResetFiles(res, undo);
       } else {
-        toast.success(
+        sayInCorner({ sign: RotateCcw, title: "Chat reset", more: restored > 0 ? `${restored} ${restored === 1 ? "file" : "files"} put back` : undefined, also: undo }, () => toast.success(
           restored > 0
             ? `Reset chat — ${restored} file${restored === 1 ? "" : "s"} restored`
             : "Reset chat",
           { action: undo },
-        );
+        ));
       }
     } catch (err) {
       if (!action.isCurrent()) return;
-      toast.error("Couldn’t reset the chat", {
+      sayInCorner({ red: true, title: "Chat not reset", details: err instanceof Error ? err.message : undefined }, () => toast.error("Couldn’t reset the chat", {
         description: err instanceof Error ? err.message : String(err),
-      });
+      }));
     } finally {
       action.dispose();
       setResetting(false);
@@ -872,11 +882,17 @@ export const TurnFooter = memo(function TurnFooter({
       : null;
   const footer = (
     <>
-      {remote && interruption && (
+      {nextChat && (
+        <TurnEnding chatId={chatId} turnId={turnId} folder={folder} events={events} prompt={prompt} turn={turn} agentId={provider} active={surfaceActive && !provisional}
+          reads={readOnly || provisional} last={!!isLastTurn} live={live} retrying={retrying} failure={failure ?? null} recoveryFailure={recoveryFailure} signIn={signIn}
+          durablePrompt={durablePrompt} receiptState={receiptState} presentation={presentation} fallbackStopReason={fallbackStopReason} interruption={interruption}
+          onRetry={onRetry} onRetryNewChat={onRetryNewChat} onCompactAndRetry={onCompactAndRetry} onStartNewSession={onStartNewSession} onChooseModel={onChooseModel} onContinue={onContinue} />
+      )}
+      {!nextChat && remote && interruption && (
         <RemoteInterruptionNotice key={turnId} chatId={chatId} turnId={turnId} target={remote} interruption={interruption}
           provider={provider} active={surfaceActive && !provisional} last={!!isLastTurn} />
       )}
-      {!remote && settledFailure.card && !contextFull && (
+      {!nextChat && !remote && settledFailure.card && !contextFull && (
         <LimitAwareFailureCard
           resumeChatId={isLastTurn ? chatId : undefined}
           failure={settledFailure.card}
@@ -892,12 +908,12 @@ export const TurnFooter = memo(function TurnFooter({
         />
       )}
       <div className="mt-1 flex flex-wrap items-center gap-x-0.5 gap-y-1.5 text-xs">
-        {statusLabel && !settledFailure.card && !contextFull && (
+        {!nextChat && statusLabel && !settledFailure.card && !contextFull && (
           <div className="basis-full">
             <Badge variant="outline">{statusLabel}</Badge>
           </div>
         )}
-        {commandCompletionLabel && !statusLabel && !settledFailure.card && (
+        {!nextChat && commandCompletionLabel && !statusLabel && !settledFailure.card && (
           <div className="text-fg2 min-w-0 basis-full" role="status">
             <AgentNoticeText message={commandCompletionLabel} />
           </div>
@@ -1025,13 +1041,13 @@ export const TurnFooter = memo(function TurnFooter({
         />
       )}
 
-      {contextFull && (
+      {!nextChat && contextFull && (
         <ContextFullCard onCompactAndRetry={onCompactAndRetry} onRetry={onRetry} />
       )}
 
       {/* Turn-end action on its OWN row below the footer, only for the
         recoverable stops on the last turn. */}
-      {continueReason && (
+      {!nextChat && continueReason && (
         <div className="mt-1.5 flex flex-wrap items-center gap-2">
           <Button
             type="button"

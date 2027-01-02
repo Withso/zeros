@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { bareInlineSlashCommand, composerCommandsFor, slashCommandKind, zerosRunsCommand, type AvailableCommand } from "@zeros/protocol/agent-events";
 import type { AgentRestartResult } from "../sessions-context";
 import { sendPastPermission } from "../session-reload-lifecycle";
+import { CHAT_NOTES } from "./helpers/chat-notes";
 
 // The chat's real send, command and restart callbacks, up to where a message would be sent.
 const ast = ts.createSourceFile("agent-chat.tsx", readFileSync(new URL("../agent-chat.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -30,7 +31,7 @@ function harness({ agentId = "claude", commands = [], result = "restarted", atta
   const clearComposer = vi.fn(), setConfirmRestart = vi.fn(), denyPlanReview = vi.fn();
   const prepareSessionCommands = vi.fn(() => new Promise<never>(() => {}));
   const context: Record<string, unknown> = {
-    bareInlineSlashCommand, slashCommandKind, zerosRunsCommand, sendPastPermission, toast, clearComposer, setConfirmRestart, denyPlanReview,
+    bareInlineSlashCommand, slashCommandKind, zerosRunsCommand, sendPastPermission, toast, ...CHAT_NOTES, clearComposer, setConfirmRestart, denyPlanReview,
     sentSlashCommands: composerCommandsFor(agentId, commands), chatId: "chat", chatThread: { id: "chat", agentId, folder: "/repo" },
     session: { agentId, status: planReview ? "streaming" : "ready", transcriptState: "resident", pendingPermission: planReview ? {} : null },
     planReview: planReview ? {} : null, workspaceProvisioning: provisioning, agentSessions: { restartAgent, getSendGeneration: () => 0 },

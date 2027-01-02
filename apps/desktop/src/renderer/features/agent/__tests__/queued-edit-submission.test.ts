@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { isSubmittedComposerDocument } from "../composer-submission";
 import { replaceAutomaticDesignFrameAttachments } from "../refresh-prompt-attachments";
 import { QUEUED_EDIT_HANDLERS } from "./helpers/queued-edit-handlers";
+import { CHAT_NOTES } from "./helpers/chat-notes";
 
 // Exercise the actual handlers with a failing transport, without mounting the
 // provider/session tree. The save result and its Send now caller are one contract:
@@ -51,6 +52,7 @@ function fixture() {
     },
     setQueueSelectedId: vi.fn(),
     toast: { error: vi.fn(), warning: vi.fn() },
+    ...CHAT_NOTES,
     cloudComputerV2: false,
     isCloudWorkspace: () => false,
     chatThread: undefined,

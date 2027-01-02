@@ -10,6 +10,7 @@
 // and signed-out agents have nothing to report and show no block.
 // ──────────────────────────────────────────────────────────
 
+import { sayInCorner } from "./next/around/corner";
 import type { ReactNode } from "react";
 import { Check, ChevronDown, Plus, Settings } from "lucide-react";
 import type {
@@ -242,12 +243,12 @@ function AccountSwitch({
       const next = await changeSubscriptionAccount({ provider, action: "select-account", accountId: id });
       if (undoTo === undefined) return;
       const email = next.accounts?.find((account) => account.id === id)?.email ?? next.email;
-      toast.info(`Switched to ${email ?? "another account"}`, {
+      sayInCorner({ agent: provider, title: `Switched to ${email ?? "another account"}`, more: "For every chat", also: { label: "Undo", onClick: () => void select(undoTo) } }, () => toast.info(`Switched to ${email ?? "another account"}`, {
         description: `Every ${AGENT_NAMES[provider]} chat on this Mac uses it now.`,
         action: { label: "Undo", onClick: () => void select(undoTo) },
-      });
+      }));
     } catch {
-      toast.error("Could not switch accounts", { description: "Refresh Settings → Agents and try again." });
+      sayInCorner({ red: true, title: "Account not changed", main: { label: "Try again", onClick: () => void select(id, undoTo) } }, () => toast.error("Could not switch accounts", { description: "Refresh Settings → Agents and try again." }));
     }
   };
   return (

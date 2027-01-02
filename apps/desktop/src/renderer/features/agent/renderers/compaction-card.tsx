@@ -19,6 +19,7 @@
 // kept is there only for the person who expands it.
 // ──────────────────────────────────────────────────────────
 
+import { sayInCorner } from "../next/around/corner";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Check, CircleCheckBig, CircleDot, CircleSlash, Copy } from "lucide-react";
 import { CLAUDE_COMPACTION_ID_PREFIX } from "@zeros/protocol/claude-compaction";
@@ -126,7 +127,7 @@ function CompactionSummary({ blocks, label, divided, workspaceCwd }: {
   const copy = () => {
     void copyToClipboardWithFallback(blocks.join("\n\n")).then((ok) => {
       if (!ok) {
-        toast.error("Couldn’t copy the summary");
+        sayInCorner({ red: true, title: "Summary not copied" }, () => toast.error("Couldn’t copy the summary"));
         return;
       }
       setCopied(true);

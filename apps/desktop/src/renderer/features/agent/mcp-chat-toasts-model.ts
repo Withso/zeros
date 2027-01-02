@@ -7,6 +7,7 @@ import {
   type CloudMcpFailure,
 } from "@zeros/protocol/cloud-v2-relay";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
+import { mcpGatewayServerKey } from "../../../../shared/mcp-tool-identity";
 import { getSetting, setSetting } from "../../platform/settings";
 
 /** Why a server's toast shows in a chat (B17). The engine records Local
@@ -29,6 +30,8 @@ export interface McpChatToast {
   serverId?: string;
   /** A cloud chat's failure, for the same Customize recovery as its note. */
   cloud?: CloudMcpFailure;
+  /** The agent waits for it right now, and opening its link lets it go on. */
+  waits?: true;
   /** A removed Zeros server the person may restore (cloudMcpAddBackAllowed). */
   canAddBack?: boolean;
 }
@@ -141,11 +144,11 @@ export function retiredCloudMcpWaits(shown: readonly McpChatToast[], current: re
  * (CLOUD_MCP_SIGN_IN_WAIT_CODE, D36) or a call to a server removed in
  * Customize (CLOUD_MCP_REMOVED_CODE), the first per server. A server that
  * failed to connect as the chat started keeps its inline note and no toast. */
-export function cloudMcpChatToasts(messages: readonly AgentMessage[], turn: { running?: boolean } = {}): McpChatToast[] {
+export function cloudMcpChatToasts(messages: readonly AgentMessage[], turn: { running?: boolean; /** The new agent chat has no inline note, so those come here too. */ started?: boolean } = {}): McpChatToast[] {
   const toasts = new Map<string, McpChatToast>();
   for (const [index, message] of messages.entries()) {
     if (message.kind !== "error_notice" || (message.code !== CLOUD_MCP_TOOL_CALL_CODE && message.code !== CLOUD_MCP_SIGN_IN_WAIT_CODE
-      && message.code !== CLOUD_MCP_REMOVED_CODE)) continue;
+      && message.code !== CLOUD_MCP_REMOVED_CODE && !turn.started)) continue;
     const failure = CloudMcpFailureSchema.safeParse(message.cloud);
     const waits = message.code === CLOUD_MCP_SIGN_IN_WAIT_CODE;
     // A current wait takes the server's place from an earlier failure's toast.
@@ -153,13 +156,29 @@ export function cloudMcpChatToasts(messages: readonly AgentMessage[], turn: { ru
     if (waits && (failure.data.reason !== "sign-in-required" || turn.running === false || waitOver(messages, index))) continue;
     if ((failure.data.reason === "removed") !== (message.code === CLOUD_MCP_REMOVED_CODE)) continue;
     const reason: McpChatToastReason = waits ? "sign-in-expired" : failure.data.reason === "removed" ? "removed"
-      : failure.data.reason === "sign-in-required" ? "sign-in-needed" : "failed";
+      : failure.data.reason === "sign-in-required" || (turn.started && failure.data.reason === "sign-in-refused") ? "sign-in-needed" : "failed";
     toasts.set(failure.data.serverId, {
       key: `${failure.data.serverId}:${reason}`, serverKey: failure.data.serverId, reason, source: "cloud", cloud: failure.data,
       serverName: mcpServerNameFromNote(failure.data, message.message) ?? "An MCP server",
     });
   }
   return [...toasts.values()];
+}
+
+/** What Cursor's own code for a sign-in it waits for is called. Opening the link lets it go on. */
+const CURSOR_SIGN_IN = "mcp_sign_in";
+/** The sign-ins Cursor waits for right now: one per server, over once it went on or the answer ended. */
+export function waitingMcpSignIns(messages: readonly AgentMessage[], turn: { running?: boolean }): McpChatToast[] {
+  const toasts = new Map<string, McpChatToast>();
+  if (!turn.running) return [];
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]!;
+    if (message.kind === "text" && message.role === "user" && !message.steeredTurnId) break;
+    if (message.kind !== "error_notice" || message.code !== CURSOR_SIGN_IN || waitOver(messages, index)) continue;
+    const serverName = /^(.+) needs you to sign in\. Open Tools to authenticate\.$/s.exec(message.message)?.[1]?.trim();
+    if (serverName && !toasts.has(serverName)) toasts.set(serverName, { key: `${message.id}:sign-in-needed`, serverKey: mcpGatewayServerKey(serverName), reason: "sign-in-needed", serverName, source: "local", waits: true });
+  }
+  return [...toasts.values()].reverse();
 }
 
 /** D39: Add back restores a removed Zeros server through the control plane,

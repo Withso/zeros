@@ -108,6 +108,10 @@ import { cloudQueuedPrompt } from "./cloud-queued-prompt";
 import { textFileAttachment } from "./composer-editor/attachment-io";
 import { chatAttachmentName, deliverReply, formatReply, replyMessage, replySendBlocker } from "./chat-selection";
 import { stageChatText } from "./chat-selection-popup";
+import * as notes from "./next/around/chat-note-words";
+import { forgetNote, noteSent, sayInChat, showsNotes, useChatNow } from "./next/around/chat-notes";
+import { sayInCorner } from "./next/around/corner";
+import { sayNotSent } from "./next/around/say-not-sent";
 import { agentActivity, chatAgentActivity } from "./agent-activity";
 import { backgroundBlocksPrompt } from "./background-task-state";
 import { useComposerKeyboard, useStopTurnKeys } from "./use-composer-keyboard";
@@ -306,7 +310,7 @@ import {
 } from "./transcript-turn";
 import { shareMap, shareMessageBuckets, shareSet } from "./transcript-stability";
 import { AgentSessionOptions } from "./agent-session-options";
-import { isSessionPlanMode, sessionComposerOptions } from "./session-config-options";
+import { isSessionPlanMode, sessionComposerOptions, sessionOptionLabel } from "./session-config-options";
 import { useLatestCallback } from "@/renderer/shared/lib/use-latest-callback";
 import { tailTurnInFlight } from "./tail-indicators";
 import { cloudPresentationRunning } from "./cloud-turn-presentation";
@@ -848,8 +852,10 @@ function AgentChatBody({
           cwd: session.cwd || null, chatId, agentId: session.agentId,
         });
         if (!action.isCurrent()) return false;
-        reportSkippedAttachments(skippedOnEdit, toast.warning);
-        if (skippedOnEdit.length > 0) return false;
+        if (skippedOnEdit.length > 0) {
+          sayInChat(chatId, notes.heldBack(skippedOnEdit), () => reportSkippedAttachments(skippedOnEdit, toast.warning));
+          return false;
+        }
         const messageSegments = toMessageSegments(segments ?? [], attachments, bubbleAttachmentById);
         for (const attachment of designAttachments) {
           messageSegments.push(...toMessageSegments([{ type: "attachment", attachmentId: attachment.id,
@@ -912,7 +918,8 @@ function AgentChatBody({
         } catch (error) {
           if (action.isCurrent()) {
             await session.hydrateChat().catch(() => {});
-            toast.error(String(error).includes("Couldn’t undo the reset") ? "Couldn’t undo the reset" : "Edited message wasn't sent");
+            sayInChat(chatId, notes.changeNotSent(error),
+              () => toast.error(String(error).includes("Couldn’t undo the reset") ? "Couldn’t undo the reset" : "Edited message wasn't sent"));
           }
           return admitted;
         }
@@ -1153,7 +1160,7 @@ function AgentChatBody({
         publishChat: (chat) => dispatch({ type: "ADD_CHAT", chat }),
       }).catch((error) => {
         // The source card is hidden after navigation to the fresh chat.
-        if (newChat) toast.error(error instanceof Error ? error.message : "Could not retry in a new chat.");
+        if (newChat) sayInChat(chatId, notes.noNewChat(error), () => toast.error(error instanceof Error ? error.message : "Could not retry in a new chat."));
         throw error;
       });
     },
@@ -1323,7 +1330,7 @@ function AgentChatBody({
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   /** On another computer its own message box takes what is selected here. */
   const remoteBox = useRemoteBox(chatId ?? null), quotes = interactive || (surfaceActive && !!remoteBox);
-  const addChatText = (kind: "selection" | "reply", text: string, label: string) => remoteBox ? remoteBox.add(kind, text, label) : stageChatText(stageTextAttachment, kind, text, label);
+  const addChatText = (kind: "selection" | "reply", text: string, label: string) => remoteBox ? remoteBox.add(kind, text, label) : stageChatText(stageTextAttachment, kind, text, label, { id: chatId, remove: (key) => unstageAttachment(key) });
   const remoteEditBox = useRemoteEditBox(chatId, surfaceActive && !!rewindable && !!editingMessageId, chatThread?.agentId ?? "");
 
   // Cloud modes require the exact session's acknowledgement. Local retains
@@ -1506,18 +1513,20 @@ function AgentChatBody({
   // The prompt cache is keyed by model and effort, so a mid-conversation change
   // re-reads the whole conversation at full price. Warn once per workspace, and
   // only when real messages exist.
+  const modelRead = `${chatThread?.model ?? ""}/${chatThread?.effort ?? ""}`;
   const maybeShowCostBumpToast = useCallback(
     (what: "model" | "effort") => {
       if (!chatId || !hasSessionMessages) return;
       const workspaceKey = session.cwd ?? chatThread?.folder ?? chatId;
       if (costBumpToastShown(workspaceKey)) return;
       markCostBumpToastShown(workspaceKey);
-      toast.info(what === "model" ? "Model changed" : "Effort changed", {
+      const before = modelRead;
+      sayInChat(chatId, { ...notes.COSTS_MORE, over: (now) => now.model === before }, () => toast.info(what === "model" ? "Model changed" : "Effort changed", {
         description:
           "Changing the model or effort re-reads the conversation — your next reply is slower and costs more.",
-      });
+      }));
     },
-    [chatId, hasSessionMessages, session.cwd, chatThread?.folder],
+    [chatId, hasSessionMessages, session.cwd, chatThread?.folder, modelRead],
   );
 
   // A started chat stages agent/model picks; the next send applies them, so a
@@ -1538,7 +1547,7 @@ function AgentChatBody({
     function selectAgentModel(sel: AgentModelPick): boolean | Promise<boolean> {
       if (!chatThread || !chatId) return false;
       if (sendInFlightRef.current) {
-        toast.info("Chat is getting ready. Choose an agent or model again when it’s ready.");
+        sayInChat(chatId, notes.STILL_SENDING, () => toast.info("Chat is getting ready. Choose an agent or model again when it’s ready."));
         return false;
       }
       const { effort, fast, speed } = sel.configuration ?? resolveModelConfiguration(sel.agentId, sel.model, null);
@@ -1638,15 +1647,18 @@ function AgentChatBody({
   const composerGuarded = liveOptions ? isSessionPlanMode(modeOption) : nativeComposerGuarded;
   const sessionOptionsDisabled = !interactive || !execution || !!session.pendingConfigOption ||
     session.status !== "ready";
-  const applySessionOption = useLatestCallback(async (id: string, value: string | boolean) => {
+  const applySessionOption = useLatestCallback(async (id: string, value: string | boolean): Promise<void> => {
     if (sessionOptionsDisabled || sendInFlightRef.current) return;
     try {
       await session.setConfigOption?.(id, value);
+      forgetNote(chatId, "option");
     } catch (error) {
       if (chatId && useWorkspaceStore.getState().activeChatId !== chatId) return;
-      toast.error("Session option was not changed", {
-        description: error instanceof Error ? error.message : undefined,
-      });
+      const option = liveOptions?.find((each) => each.id === id);
+      sayInChat(chatId, notes.optionNotChanged(option?.name ?? "Option", option?.type === "select" ? sessionOptionLabel(option) : undefined, error, () => applySessionOption(id, value)),
+        () => toast.error("Session option was not changed", {
+          description: error instanceof Error ? error.message : undefined,
+        }));
     }
   });
   // A send that waits for the running turn before it changes harness, then the
@@ -1695,7 +1707,7 @@ function AgentChatBody({
       return null;
     });
     if (!snapshot) {
-      toast.error("Couldn't read the conversation for the new agent.");
+      sayInChat(chatId, notes.agentNotChanged({ more: "The chat can’t be read" }, () => submitRef.current()), () => toast.error("Couldn't read the conversation for the new agent."));
       return null;
     }
     const stillCurrent = () => {
@@ -1707,7 +1719,7 @@ function AgentChatBody({
     const activity = agentSessions.getCloseActivity(chatId);
     if (!stillCurrent()) return null;
     if (activity.running || activity.queuedCount > 0) {
-      toast.info("Chat started working while preparing the switch. Try again when it finishes.");
+      sayInChat(chatId, notes.agentStillWorks(), () => toast.info("Chat started working while preparing the switch. Try again when it finishes."));
       return null;
     }
     let committed: HarnessSwitchCommit;
@@ -1738,14 +1750,14 @@ function AgentChatBody({
       });
     } catch (error) {
       console.error("[Zeros] agent switch failed:", error);
-      toast.error(error instanceof Error && error.message ? error.message : "Couldn't switch agent.");
+      sayInChat(chatId, notes.agentNotChanged(notes.reasonOf(error), () => submitRef.current()), () => toast.error(error instanceof Error && error.message ? error.message : "Couldn't switch agent."));
       return null;
     }
-    if (committed === "unsupported") toast.error("This cloud workspace does not support switching agents in this chat.");
+    if (committed === "unsupported") sayInChat(chatId, notes.agentNotChanged({ more: "Only in a new chat" }), () => toast.error("This cloud workspace does not support switching agents in this chat."));
     if (committed === "stale" && stillCurrent()) {
       const current = agentSessions.getCloseActivity(chatId);
       if (current.running || current.queuedCount > 0) {
-        toast.info("Chat started working while preparing the switch. Try again when it finishes.");
+        sayInChat(chatId, notes.agentStillWorks(), () => toast.info("Chat started working while preparing the switch. Try again when it finishes."));
       }
     }
     if (committed !== "switched") return null;
@@ -1986,9 +1998,9 @@ function AgentChatBody({
             tab,
           });
         } catch {
-          toast.error("Preview could not be opened", {
+          sayInCorner({ red: true, title: "Preview didn’t open", more: "Restart its server first" }, () => toast.error("Preview could not be opened", {
             description: "Restart the server or session, then try again.",
-          });
+          }));
         }
       })();
     },
@@ -2042,18 +2054,20 @@ function AgentChatBody({
   const restartClaude = useLatestCallback(async (stop: boolean) => {
     if (!chatId) return;
     if (workspaceProvisioning) {
-      toast.info("Nothing to restart yet", { description: "Claude starts when the workspace is ready." });
+      sayInChat(chatId, notes.NOT_STARTED, () => toast.info("Nothing to restart yet", { description: "Claude starts when the workspace is ready." }));
       return;
     }
     const result = await agentSessions.restartAgent(chatId, { stop });
     if (result === "busy") setConfirmRestart(true);
     // The chat itself shows what failed.
     if (result !== "restarted") return;
-    toast.success("Claude restarted", { ...backgroundChatToast(chatId, {}), id: `agent-restart-${chatId}` });
+    sayInChat(chatId, notes.RESTARTED, () => toast.success("Claude restarted", { ...backgroundChatToast(chatId, {}), id: `agent-restart-${chatId}` }));
     // The new process starts on first use. Reading its commands starts it now, so
     // they are up to date and a conversation it can't resume shows its error early.
     prepareSessionCommands();
   });
+
+  const openAgentSettings = (agent: string) => { requestProviderSettings(agent); dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" }); };
 
   // Shared by the slash picker and bare-command submit.
   const runInlineSlashCommand = useCallback(
@@ -2105,7 +2119,10 @@ function AgentChatBody({
           void restartClaude(false);
           return true;
         case "goal":
-          if(!goalsAvailable){toast.error("Goals are unavailable for this cloud chat.");return true;}
+          if (!goalsAvailable) {
+            sayInChat(chatId, notes.NO_GOALS, () => toast.error("Goals are unavailable for this cloud chat."));
+            return true;
+          }
           setGoalEditorOpen(true);
           return true;
         case "clear": {
@@ -2167,19 +2184,28 @@ function AgentChatBody({
     ],
   );
 
+  // "Try again" in a note can be pressed after what it does was made anew.
+  const againRef = useRef<{
+    saveGoal?: (objective: string) => Promise<void>;
+    setGoalStatus?: (status: "active" | "paused") => Promise<void>;
+    deleteGoal?: () => Promise<void>;
+    attachTranscript?: (summary: ChatSummaryWire, mode: TranscriptMode) => void;
+    attachPlan?: (summary: ChatSummaryWire) => void;
+  }>({});
   const saveGoal = useCallback(
     async (objective: string) => {
       if (!session.setGoal) throw new Error("Goals are unavailable.");
       try {
         await session.setGoal({ objective });
+        forgetNote(chatId, "goal");
       } catch (error) {
-        toast.error("Couldn't save the goal", {
+        sayInChat(chatId, notes.goalNot("saved", error, () => againRef.current.saveGoal!(objective).then(() => setGoalEditorOpen(false), () => {})), () => toast.error("Couldn't save the goal", {
           description: error instanceof Error ? error.message : String(error),
-        });
+        }));
         throw error;
       }
     },
-    [session],
+    [chatId, session],
   );
 
   const setGoalStatus = useCallback(
@@ -2187,31 +2213,34 @@ function AgentChatBody({
       if (!session.setGoal) throw new Error("Goals are unavailable.");
       try {
         await session.setGoal({ status });
+        forgetNote(chatId, "goal");
       } catch (error) {
-        toast.error(
+        sayInChat(chatId, notes.goalNot(status === "paused" ? "paused" : "resumed", error, () => againRef.current.setGoalStatus!(status).catch(() => {})), () => toast.error(
           `Couldn't ${status === "paused" ? "pause" : "resume"} the goal`,
           {
             description: error instanceof Error ? error.message : String(error),
           },
-        );
+        ));
         throw error;
       }
     },
-    [session],
+    [chatId, session],
   );
 
   const deleteGoal = useCallback(async () => {
     if (!session.clearGoal) throw new Error("Goals are unavailable.");
     try {
       await session.clearGoal();
+      forgetNote(chatId, "goal");
       setGoalEditorOpen(false);
     } catch (error) {
-      toast.error("Couldn't delete the goal", {
+      sayInChat(chatId, notes.goalNot("deleted", error, () => againRef.current.deleteGoal!().catch(() => {})), () => toast.error("Couldn't delete the goal", {
         description: error instanceof Error ? error.message : String(error),
-      });
+      }));
       throw error;
     }
-  }, [session]);
+  }, [chatId, session]);
+  Object.assign(againRef.current, { saveGoal, setGoalStatus, deleteGoal });
 
   // Embedded-terminal commands (Claude /mcp, /login, …): the picked command
   // name (without slash) while its banner/terminal is mounted above the
@@ -2246,6 +2275,7 @@ function AgentChatBody({
   designFrameCaptureRef.current = designFrameContext.capture;
   cloudFrameCaptureRef.current = designFrameContext.captureCloud;
   const composer = useComposerEditor({
+    chatId,
     agentId: session.agentId ?? chatThread?.agentId ?? null,
     agentName: session.agentName ?? session.agentId ?? null,
     agentSupportsImage:
@@ -2349,13 +2379,13 @@ function AgentChatBody({
     return registerLiveChatTextAttachmentStager(chatId, (input) => {
       const staged = stageTextAttachment(input, { focus: false });
       if (staged && !staged.ok) {
-        toast.warning(
+        sayInChat(chatId, notes.tooLong({ source: input.sourceKey, name: input.name }, () => unstageAttachment(input.sourceKey)), () => toast.warning(
           `Attached "${input.name}", but it won't be sent — ${staged.reason ?? "it exceeds this model's attachment budget"}.`,
-        );
+        ));
       }
       return staged !== null;
     });
-  }, [chatId, composerEditor, interactive, stageTextAttachment]);
+  }, [chatId, composerEditor, interactive, stageTextAttachment, unstageAttachment]);
 
   // Browser element selections arrive as Files and take the paste/drop path,
   // so validation, workspace staging (local or cloud) and draft persistence
@@ -2492,13 +2522,14 @@ function AgentChatBody({
           if (snap.count === 0) {
             // Everything was filtered out (for example a chat whose only turn never
             // answered); say so instead of attaching an empty file.
-            toast.info(
+            sayInChat(chatId, mode === "concise" ? notes.NO_ANSWERS(() => againRef.current.attachTranscript!(summary, "full")) : notes.NOTHING_THERE, () => toast.info(
               mode === "concise"
                 ? "No answers in that chat yet — try the full transcript."
                 : "That chat has nothing to attach yet.",
-            );
+            ));
             return;
           }
+          forgetNote(chatId, "attach");
           const staged = stageTextAttachment({
             sourceKey: transcriptSourceKey(sourceId),
             name: transcriptFileName(label, mode),
@@ -2514,22 +2545,22 @@ function AgentChatBody({
           // An over-budget attachment is excluded at send, so this is the only place to
           // say so; otherwise the pill would show a check for a file the agent never gets.
           if (staged && !staged.ok) {
-            toast.warning(
+            sayInChat(chatId, notes.tooLong({ source: transcriptSourceKey(sourceId), name: label }, () => unstageAttachment(transcriptSourceKey(sourceId))), () => toast.warning(
               `Attached "${label}", but it won't be sent — ${staged.reason ?? "it exceeds this model's attachment budget"}.`,
-            );
+            ));
           } else if (snap.truncated || !snap.complete) {
             // A truncated document or an incomplete history walk is a partial record, and
             // the user must be told, as the copy action does.
-            toast.warning(
+            sayInChat(chatId, notes.onlyNewest(transcriptSourceKey(sourceId)), () => toast.warning(
               `Attached the most recent part of "${label}" — the full history was too large to read.`,
-            );
+            ));
           }
         } catch (err) {
           if (transcriptCancelRef.current.has(sourceId)) return;
           // Beyond not-connected, these are transport strings that tell the user nothing
           // actionable.
           console.error("[Zeros] transcript attach failed:", err);
-          toast.error("Couldn't read that transcript — try again in a moment.");
+          sayInChat(chatId, notes.chatNotAttached("Chat", undefined, () => againRef.current.attachTranscript!(summary, mode)), () => toast.error("Couldn't read that transcript — try again in a moment."));
         } finally {
           settle();
         }
@@ -2537,7 +2568,7 @@ function AgentChatBody({
       transcriptAttachesRef.current.add(run);
       void run.finally(() => transcriptAttachesRef.current.delete(run));
     },
-    [composerEditor, stageTextAttachment],
+    [chatId, composerEditor, stageTextAttachment, unstageAttachment],
   );
 
   const attachPlan = useCallback(
@@ -2547,24 +2578,28 @@ function AgentChatBody({
         try {
           const plan = await loadLatestPlan(summary.chatId);
           if (!plan) {
-            toast.info("That chat has no plan yet.");
+            sayInChat(chatId, notes.NO_PLAN, () => toast.info("That chat has no plan yet."));
             return;
           }
+          forgetNote(chatId, "attach");
           const staged = stageTextAttachment(planAttachment(summary.chatId, plan), { focus: surfaceActiveRef.current && mayFocus() });
           if (staged && !staged.ok) {
-            toast.warning(`Attached the plan, but it won't be sent — ${staged.reason ?? "it exceeds this model's attachment budget"}.`);
+            const { sourceKey } = planAttachment(summary.chatId, plan);
+            sayInChat(chatId, notes.tooLong({ source: sourceKey, name: "Plan" }, () => unstageAttachment(sourceKey)),
+              () => toast.warning(`Attached the plan, but it won't be sent — ${staged.reason ?? "it exceeds this model's attachment budget"}.`));
           }
         } catch (err) {
           console.error("[Zeros] plan attach failed:", err);
-          toast.error("Couldn't read that chat's plan — try again in a moment.");
+          sayInChat(chatId, notes.chatNotAttached("Plan", undefined, () => againRef.current.attachPlan!(summary)), () => toast.error("Couldn't read that chat's plan — try again in a moment."));
         }
       })();
       transcriptAttachesRef.current.add(run);
       void run.finally(() => transcriptAttachesRef.current.delete(run));
     },
-    [composerEditor, stageTextAttachment],
+    [chatId, composerEditor, stageTextAttachment, unstageAttachment],
   );
 
+  Object.assign(againRef.current, { attachTranscript, attachPlan });
   const removeTranscript = useCallback(
     (sourceChatId: string) => {
       unstageAttachment(transcriptSourceKey(sourceChatId));
@@ -3883,6 +3918,7 @@ function AgentChatBody({
     if (sendAvailable) bootTimeline.markPainted("send-ready");
   }, [transcriptActive, readOnly, transcriptOnScreen, sendAvailable]);
   const optionsBlockSend = !!session.pendingConfigOption || !!session.rejectedConfigOption;
+  useChatNow(chatId, { waiting: dockQueue.length, sending: sendInFlightRef.current || sendPreparing, working: composerStreaming, empty: composerEmpty, attached: stagedSourceKeys, model: modelRead });
   const composerSubmit = composerSubmitState({
     streaming: composerStreaming,
     hasDraft: !composerEmpty,
@@ -3929,10 +3965,10 @@ function AgentChatBody({
   const parkComposerTurn = (parkChatId: string, snapshot: ComposerSerialized): boolean => {
     const state = useWorkspaceStore.getState();
     if ((state.parkedTurns[parkChatId]?.length ?? 0) >= MAX_PARKED_TURNS) {
-      toast.warning("Too many queued messages", {
+      sayInChat(parkChatId, notes.queueFull(MAX_PARKED_TURNS), () => toast.warning("Too many queued messages", {
         description: `Up to ${MAX_PARKED_TURNS} messages can wait for this chat. Yours is still in the composer.`,
         id: `workspace-message-queue-full-${parkChatId}`,
-      });
+      }));
       return false;
     }
     dispatch({ type: "PARK_TURN", chatId: parkChatId, turn: {
@@ -3968,17 +4004,18 @@ function AgentChatBody({
       useWorkspaceStore.getState().pendingAutoSend[parkChatId] !== undefined;
     if (action === "report" || !snapshot) {
       if (!alreadyArmed) {
-        toast.warning("Couldn’t send yet", {
+        sayInChat(parkChatId, notes.reconnecting(() => submitRef.current()), () => toast.warning("Couldn’t send yet", {
           description:
             "This chat is still reconnecting. Your message is in the composer — send it again in a moment.",
           id: `chat-send-transcript-unavailable-${parkChatId}`,
-        });
+        }));
       }
       return;
     }
     transcriptParkedChatRef.current = parkChatId;
     if (!parkComposerTurn(parkChatId, snapshot) || alreadyArmed) return;
-    toast.info("Message queued", {
+    // In the new chat the message itself stands above the box.
+    if (!showsNotes(parkChatId)) toast.info("Message queued", {
       description: "It will send as soon as this chat reconnects.",
       id: `workspace-message-queued-${parkChatId}`,
     });
@@ -4245,10 +4282,10 @@ function AgentChatBody({
       if (targetAgentId && !targetAgent) {
         // The registry is loaded but no longer knows this agent (a retired adapter).
         // Don't spawn; AgentRemovedPanel offers the switch.
-        toast.error(`${targetAgentId}: Agent no longer available`, {
+        sayInChat(chatId, notes.agentGone(session.agentName ?? chatThread?.agentName ?? targetAgentId, openModelPicker), () => toast.error(`${targetAgentId}: Agent no longer available`, {
           description:
             "This agent was removed from Zeros. Switch this chat to an available agent to continue.",
-        });
+        }));
         return;
       }
       if (
@@ -4256,9 +4293,9 @@ function AgentChatBody({
         !targetAgent.installed &&
         !isRunnableAgent(targetAgent)
       ) {
-        toast.error(`${targetAgent.name}: Not installed`, {
+        sayInChat(chatId, notes.agentMissing(targetAgent.name, () => openAgentSettings(targetAgent.id)), () => toast.error(`${targetAgent.name}: Not installed`, {
           description: `Open Settings → Providers to install ${targetAgent.name}.`,
-        });
+        }));
         return;
       }
     }
@@ -4346,8 +4383,10 @@ function AgentChatBody({
     } = await encodeComposerAttachments(attachmentsToEncode);
     // The sent bubble renders every staged segment, so a dropped attachment would
     // look delivered. Say so.
-    reportSkippedAttachments(skippedAttachments, toast.warning);
-    if (skippedAttachments.length > 0) return;
+    if (skippedAttachments.length > 0) {
+      sayInChat(chatId, notes.heldBack(skippedAttachments), () => reportSkippedAttachments(skippedAttachments, toast.warning));
+      return;
+    }
     const extraBlocks: ContentBlock[] = [
       ...localImageBlocks,
       ...((extras?.extraAttachments as ContentBlock[] | undefined) ?? []),
@@ -4460,6 +4499,7 @@ function AgentChatBody({
         release,
       )) === true;
       if (sent && sideChatContext && chatId) markSideChatSeedSent(chatId);
+      if (sent) noteSent(chatId);
       return sent;
     } catch (error) {
       if (chatId && generation !== agentSessions.getSendGeneration(chatId)) return false;
@@ -4478,10 +4518,11 @@ function AgentChatBody({
       }
       // A parked turn keeps its row, which offers the same Retry.
       if (extras?.parked) setParkedNotSentReason(error instanceof Error ? error.message : String(error));
-      toast.error("Message wasn't sent", {
+      const today = () => toast.error("Message wasn't sent", {
         description: error instanceof Error ? error.message : String(error),
         ...(draftReady ? { action: { label: "Retry", onClick: () => submitRef.current() } } : {}),
       });
+      sayNotSent(chatId, extras?.parked ? null : notes.notSent(error, draftReady ? () => submitRef.current() : undefined), today);
       return false;
     } finally {
       sendInFlightRef.current = false;
@@ -4513,18 +4554,18 @@ function AgentChatBody({
       if (action === "model") applyModelPick(pick);
       if (action === "blocked") {
         if (returnNotSentRef.current()) {
-          toast.info("Your message that wasn't sent is back in the composer", {
+          sayInChat(chatId, notes.BACK_IN_BOX, () => toast.info("Your message that wasn't sent is back in the composer", {
             description: `Review it, then send it to ${pickLabel(pick)}.`,
-          });
+          }));
           return false;
         }
-        toast.warning("Send or remove queued messages before switching agent.");
+        sayInChat(chatId, notes.messagesWait(), () => toast.warning("Send or remove queued messages before switching agent."));
         return false;
       }
       if (action === "hold") {
         heldSwitchSendRef.current = { chatId, generation: agentSessions.getSendGeneration(chatId) };
         setSwitchSendTick((n) => n + 1);
-        toast.info(`Sends to ${pickLabel(pick)} when this turn finishes.`, { id: `switch-held-${chatId}` });
+        sayInChat(chatId, notes.nextModel(pickLabel(pick)), () => toast.info(`Sends to ${pickLabel(pick)} when this turn finishes.`, { id: `switch-held-${chatId}` }));
         return false;
       }
       if (action === "switch") {
@@ -4571,6 +4612,7 @@ function AgentChatBody({
     });
     if (step === "wait") return;
     heldSwitchSendRef.current = null;
+    forgetNote(chatId, "switch");
     if (step === "send") void submitComposer();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chatId, composerStreaming, session, sendPreparing, switchSendTick]);
@@ -4707,8 +4749,10 @@ function AgentChatBody({
           if (!same()) return false;
           // The queued row renders every segment too, and this is the last moment the
           // user can act on an excluded attachment.
-          reportSkippedAttachments(skipped, toast.warning);
-          if (skipped.length > 0) return false;
+          if (skipped.length > 0) {
+            sayInChat(chatId, notes.heldBack(skipped), () => reportSkippedAttachments(skipped, toast.warning));
+            return false;
+          }
           const segments = toMessageSegments(
             s.segments ?? [],
             localAttachments,
@@ -4733,9 +4777,9 @@ function AgentChatBody({
               model: chatThread?.model, error });
             return false;
           }
-          toast.error("Queued message wasn't saved", {
+          sayInChat(chatId, notes.changeNotSaved(error), () => toast.error("Queued message wasn't saved", {
             description: error instanceof Error ? error.message : String(error),
-          });
+          }));
           return false;
         }
       };
@@ -4768,7 +4812,7 @@ function AgentChatBody({
           const designAttachments = submittedDesignFrame
             ? await prepareDesignFrameAttachments(capabilitiesBridge!, submittedDesignFrame) : [];
           const encoded = await encodeComposerAttachments(designAttachments);
-          reportSkippedAttachments(encoded.skipped, toast.warning);
+          if (!showsNotes(chatId)) reportSkippedAttachments(encoded.skipped, toast.warning);
           if (encoded.skipped.length) throw new Error("The selected frame context could not be prepared.");
           const segments = designAttachments.flatMap(attachment => toMessageSegments([{
             type: "attachment", attachmentId: attachment.id, name: attachment.name,
@@ -4777,12 +4821,15 @@ function AgentChatBody({
           return replaceAutomaticDesignFrameAttachments(payload, { attachments: encoded.blocks,
             bubbleAttachments: encoded.bubbleAttachments, segments });
         });
-        if (ok === true) resetFrameDismissal();
+        if (ok === true) {
+          resetFrameDismissal();
+          forgetNote(chatId, "send-now");
+        }
         if (ok === false) {
-          toast.error("Couldn't send now", {
+          sayInChat(chatId, notes.notSentNow(), () => toast.error("Couldn't send now", {
             description:
               "The message stays queued. Choose Send now to retry delivery.",
-          });
+          }));
         }
       };
     },
@@ -4791,6 +4838,7 @@ function AgentChatBody({
     kept: keptQueuedEdit,
   };
   const { exitQueuedEdit, startQueuedEdit, saveQueuedEdit, deleteQueued, copyQueued, sendNowQueued, enter: enterQueued } = useQueuedEdit({
+    chatId: chatId ?? undefined,
     state: queueRows,
     queue: queueActions,
     editor: composer,
@@ -4900,10 +4948,10 @@ function AgentChatBody({
       if (action === "release") {
         dispatch({ type: "CONSUME_AUTO_SEND", chatId });
         setParkedNotSentReason("This chat couldn’t start.");
-        toast.warning("A queued message wasn’t sent", {
+        sayNotSent(chatId, null, () => toast.warning("A queued message wasn’t sent", {
           description: "This chat couldn’t start. Your message is still queued — choose Retry once the chat is ready.",
           id: `workspace-message-queued-released-${chatId}`,
-        });
+        }));
         return;
       }
       // The original click was already recorded when this exact send was
@@ -4972,11 +5020,11 @@ function AgentChatBody({
       return staged !== null && !staged.ok;
     });
     if (refused.length)
-      toast.warning(
+      sayInChat(chatId, notes.tooLong(refused.length === 1 ? { source: refused[0]!.sourceKey, name: refused[0]!.name } : { name: `${refused.length} comments` }, () => { for (const each of refused) unstageAttachment(each.sourceKey); }), () => toast.warning(
         refused.length === 1
           ? `Added "${refused[0]!.name}", but it won't be sent with this model.`
           : `Added ${refused.length} comments that won't be sent with this model.`,
-      );
+      ));
     dispatch({ type: "CONSUME_COMPOSER_APPEND", id: pendingAppend.id });
     if (interactive && focus) queueMicrotask(() => focusComposer());
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -5143,7 +5191,7 @@ function AgentChatBody({
       permission: sendPastPermission({ permissionPending: !!session.pendingPermission, planReview: !!planReview, status: session.status }),
     });
     if (blocker) {
-      toast.info(blocker.title, { description: blocker.description });
+      sayInChat(chatId, notes.replyBlocked(blocker.why), () => toast.info(blocker.title, { description: blocker.description }));
       return false;
     }
     const message = replyMessage(quote, reply);
@@ -5434,7 +5482,7 @@ function AgentChatBody({
                           send: () => composerEmpty
                             ? handleSend("Implement the approved plan.", { keepDraft: true, onCommitted: () => dismissPlan(codexPlanKey) })
                             : handleSend(undefined, { handoffContext: "Implement the approved plan.\n\n", onCommitted: () => dismissPlan(codexPlanKey) }),
-                          failed: message => toast.error(message),
+                          failed: message => sayInChat(chatThread.id, notes.planNotStarted(message), () => toast.error(message)),
                         });
                       } finally { planAction.current = null; }
                     },

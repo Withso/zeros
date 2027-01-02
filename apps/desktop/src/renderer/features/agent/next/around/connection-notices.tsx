@@ -1,0 +1,42 @@
+import { Unplug } from "lucide-react";
+import { McpChatLogo } from "../../mcp-chat-logo";
+import type { McpChatToast } from "../../mcp-chat-toasts-model";
+import { InFrame, Notice } from "../look";
+import { usePress } from "./use-press";
+
+/** What a connection needs, in a few words, and the one thing that helps. */
+export function connectionWords({ reason, serverName: name, source }: Pick<McpChatToast, "reason" | "serverName" | "source">): { title: string; more?: string; main?: string; failed?: string } {
+  switch (reason) {
+    case "sign-in-needed": return { title: `Sign in to ${name}`, main: "Sign in", failed: "Page didn’t open" };
+    // Only in Cloud an agent waits for it, and then nothing goes on.
+    case "sign-in-expired": return { title: `Sign in to ${name}`, ...(source === "cloud" ? { more: "The agent waits for it" } : {}), main: "Sign in", failed: "Page didn’t open" };
+    case "key-rejected": return { title: `${name} didn’t accept its key`, main: "Change key" };
+    case "failed": return { title: `${name} didn’t answer`, main: "Try again", failed: `${name} still doesn’t answer` };
+    case "removed": return { title: `${name} was removed`, main: "Add back", failed: `${name} not added back` };
+    case "account-changed": return { title: `${name} stopped`, more: "Back in a new chat" };
+  }
+}
+
+/** Above the box, each with the connection's own sign: it needs the sign-in, not the agent. The agent goes on without it, so each can be closed. */
+export function ConnectionNotices({ toasts, canAct, onAction, onDismiss }: {
+  toasts: readonly McpChatToast[];
+  canAct: (toast: McpChatToast) => boolean;
+  /** Rejects with the reason when it didn't work. */
+  onAction: (toast: McpChatToast) => Promise<void>;
+  onDismiss: (toast: McpChatToast) => void;
+}) {
+  return <>{toasts.map((toast) => <ConnectionNotice key={toast.key} toast={toast} canAct={canAct(toast)} onAction={onAction} onDismiss={onDismiss} />)}</>;
+}
+
+function ConnectionNotice({ toast, canAct, onAction, onDismiss }: { toast: McpChatToast; canAct: boolean; onAction: (toast: McpChatToast) => Promise<void>; onDismiss: (toast: McpChatToast) => void }) {
+  const { press, busy, why } = usePress(() => onAction(toast));
+  const { title, more, main, failed } = connectionWords(toast), broke = why !== null;
+  return (
+    <InFrame id={`connection:${toast.key}`} rank="information" button={{ say: title, sign: Unplug }}>
+      {() => (
+        <Notice icon={broke ? undefined : <McpChatLogo name={toast.serverName} />} red={broke} title={broke ? failed ?? title : title} more={broke ? undefined : more} details={why ?? undefined}
+          main={main && canAct ? { label: broke ? "Try again" : main, busy, onClick: press } : undefined} onClose={() => onDismiss(toast)} />
+      )}
+    </InFrame>
+  );
+}

@@ -11,6 +11,7 @@ import type { ChatThread } from "../../../state/store";
 import { remoteGuardGlobals } from "./remote-guard-harness";
 import { modeRefusal, PermissionModeChanges } from "../permission-mode-change";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
+import { CHAT_NOTES } from "./helpers/chat-notes";
 
 // Run the production agent-action callbacks of sessions-provider with only
 // transport, credential and store boundaries replaced. Each remote case must
@@ -60,7 +61,7 @@ function harness(cwd: string) {
     externalUrlsForQuestionResponse: () => ["https://example.com/authorize"], deliverOptionalAnswer: vi.fn(async () => {}),
     questionFallbackPrompt: () => "answer", bumpCancelGeneration: vi.fn(), cancelGenerationsRef: { current: new Map() },
     parseCloudScopedId: () => null, flushLocalNotificationsRef: { current: vi.fn() }, sendQueueRef: { current: new Map() }, sendPromptRef: { current: null }, steerQueuedRef: { current: null },
-    toast: { error: vi.fn() }, modeRefusal, permissionModeChangesRef: { current: new PermissionModeChanges() },
+    toast: { error: vi.fn() }, ...CHAT_NOTES, modeRefusal, permissionModeChangesRef: { current: new PermissionModeChanges() },
   };
   Object.assign(context, remoteGuardGlobals(context, vi.fn()));
   vm.runInNewContext(code, context);

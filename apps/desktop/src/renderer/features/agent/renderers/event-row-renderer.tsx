@@ -1,3 +1,5 @@
+import * as notes from "../next/around/chat-note-words";
+import { sayInChat } from "../next/around/chat-notes";
 import { ToolResourceLink } from "./tool-resource-link";
 import { embeddedMarkdownResource, ToolMarkdownResource } from "./tool-markdown-resource";
 import { handoverRow } from "./handover-presentation";
@@ -5,6 +7,7 @@ import { HandoverEventRow } from "./handover-row";
 import { localCommandCall, localCommandReason } from "./workspace-tool-presentation";
 import { useLocalCommandMeta } from "./use-local-command-meta";
 import { CLAUDE_AUTO_UNCHECKED_CODE } from "@zeros/protocol/claude-auto-mode";
+import { nextNotice } from "../next/around/notice-line";
 import { CLOUD_MCP_REMOVED_CODE, CLOUD_MCP_SIGN_IN_WAIT_CODE, CLOUD_MCP_TOOL_CALL_CODE, CloudMcpFailureSchema } from "@zeros/protocol/cloud-v2-relay";
 import { modelRejectionDisplayText } from "@zeros/protocol/model-rejection";
 import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
@@ -131,6 +134,8 @@ export const EventRowRenderer: Renderer<AgentMessage> = memo(
     if (isQuietTranscriptNotice(message)) return null;
     if (message.kind === "error_notice" && message.code === "claude-background-recovered") return null;
     if (shownAsMcpToast(message)) return null;
+    const notice = nextNotice(message, ctx);
+    if (notice !== undefined) return notice;
     if (message.kind === "tool" && !toolPresentationReady(message)) return null;
     // A streaming thought appears as one unit, name and description together,
     // once its opening line has settled (or when it finishes).
@@ -310,11 +315,11 @@ export function SafetyReviewDetail({
     try {
       await ctx.retrySafetyReview(review.retryId);
       // Codex only notes it. A turn that still runs goes on with it by itself.
-      if (!ctx.isStreaming) toast.info("Approved once", { description: "Codex can try it again when you send a message." });
+      if (!ctx.isStreaming) sayInChat(ctx.chatId, notes.ALLOWED_ONCE, () => toast.info("Approved once", { description: "Codex can try it again when you send a message." }));
     } catch (error) {
-      toast.error("Couldn't retry the denied action", {
+      sayInChat(ctx.chatId, notes.notAllowed(error), () => toast.error("Couldn't retry the denied action", {
         description: error instanceof Error ? error.message : String(error),
-      });
+      }));
     } finally {
       setBusy(false);
     }

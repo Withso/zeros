@@ -24,6 +24,7 @@ import type { AgentMessage } from "../use-agent-session";
 import type { RendererContext } from "./types";
 import { EventRow } from "./event-row";
 import { HighlightedCode } from "./highlighted-code";
+import { LineNotShown } from "../next/around/chat-end";
 
 interface Props {
   message: AgentMessage;
@@ -38,6 +39,7 @@ export const UnknownMessage = memo(function UnknownMessage({
   message,
   ctx,
 }: Props) {
+  if (ctx.notices) return <LineNotShown />;
   const preview = previewFor(message);
   const payload = message.kind === "unknown" && "rawPayload" in message ? message.rawPayload : message;
   return (

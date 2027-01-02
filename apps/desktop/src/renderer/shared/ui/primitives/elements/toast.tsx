@@ -233,11 +233,9 @@ function emit(
   message: React.ReactNode,
   opts?: ToastOptions,
 ) {
-  const publishOverlay = createNativeSurfaceOverlayIntent();
-  publishOverlay(true);
   const defaultDuration = opts?.action || opts?.actions ? 8000
     : variant === "error" ? 6000 : variant === "success" ? 3000 : 4000;
-  const id = sonnerToast.custom(
+  return show(
     (id) => (
       <ToastCard
         id={id}
@@ -251,14 +249,23 @@ function emit(
         details={opts?.details}
       />
     ),
+    { ...opts, duration: opts?.duration ?? defaultDuration },
+  );
+}
+
+function show(draw: (id: string | number) => React.ReactElement, opts: Pick<ToastOptions, "id" | "duration" | "onDismiss">) {
+  const publishOverlay = createNativeSurfaceOverlayIntent();
+  publishOverlay(true);
+  const id = sonnerToast.custom(
+    draw,
     {
-      duration: opts?.duration ?? defaultDuration,
+      duration: opts.duration,
       onDismiss: () => {
         releaseToastOverlay(id);
-        opts?.onDismiss?.();
+        opts.onDismiss?.();
       },
       onAutoClose: () => releaseToastOverlay(id),
-      ...(opts?.id !== undefined ? { id: opts.id } : {}),
+      ...(opts.id !== undefined ? { id: opts.id } : {}),
     },
   );
   const replaced = toastOverlayIntents.get(id);
@@ -274,6 +281,8 @@ interface ToastApi {
   error: (message: React.ReactNode, opts?: ToastOptions) => string | number;
   warning: (message: React.ReactNode, opts?: ToastOptions) => string | number;
   info: (message: React.ReactNode, opts?: ToastOptions) => string | number;
+  /** One line with a look of its own, in the corner's card. `line` gets what closes it. */
+  line: (line: (close: () => void) => React.ReactNode, opts: Pick<ToastOptions, "id" | "onDismiss"> & { duration: number }) => string | number;
   dismiss: (id?: string | number) => void;
   /** Whether a toast with this id is up and can be replaced. One already
    *  leaving the screen takes its replacement with it. */
@@ -286,6 +295,11 @@ baseToast.success = (m, o) => emit("success", m, o);
 baseToast.error = (m, o) => emit("error", m, o);
 baseToast.warning = (m, o) => emit("warning", m, o);
 baseToast.info = (m, o) => emit("info", m, o);
+baseToast.line = (line, opts) => show((id) => (
+  <div data-toast-id={id} data-corner-line="" className={cn("border-border2 text-fg1 w-100 max-w-full border shadow-[var(--shadow-dropdown)]", FLOATING_SURFACE, MENU_SURFACE_RADIUS)}>
+    {line(() => sonnerToast.dismiss(id))}
+  </div>
+), opts);
 baseToast.dismiss = (id) => {
   if (id === undefined) {
     for (const toastId of toastOverlayIntents.keys()) {

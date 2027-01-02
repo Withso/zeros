@@ -1,5 +1,6 @@
 import { useMemo, useRef } from "react";
 import { ChatTurns, type ChatTurnsProps } from "../../chat-turns";
+import { ChatNotices } from "../around/chat-notices";
 import { NextChat } from "../next-chat";
 import { sameKnown, StepsKnownContext, stepsKnown } from "./steps/step-known";
 
@@ -10,6 +11,7 @@ export function NextChatTurns(props: ChatTurnsProps) {
   return (
     <NextChat.Provider value>
       <StepsKnownContext.Provider value={held.current}><ChatTurns {...props} /></StepsKnownContext.Provider>
+      <ChatNotices {...props} />
     </NextChat.Provider>
   );
 }

@@ -1,3 +1,5 @@
+import * as notes from "./next/around/chat-note-words";
+import { sayInChat } from "./next/around/chat-notes";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { composerDraftContent } from "../../state/composer-draft-payload";
@@ -114,7 +116,8 @@ const writtenSince = ({ editor, serialize }: Pick<ComposerEditorApi, "editor" | 
 const draftOf = ({ displayText, attachments, json }: ComposerSerialized): ComposerDraft => ({ text: displayText, attachments, json });
 
 /** Choosing, changing, copying and removing a waiting message with the box and its keys. */
-export function useQueuedEdit({ state, queue, editor, interactive, onDraft, onLeave, onOtherSend }: {
+export function useQueuedEdit({ chatId, state, queue, editor, interactive, onDraft, onLeave, onOtherSend }: {
+  chatId?: string;
   state: QueueRows;
   queue: QueueActions;
   editor: Pick<ComposerEditorApi, "editor" | "serialize" | "setContent" | "focus" | "hasPendingAttachmentReads" | "waitForAttachmentReads">;
@@ -262,9 +265,9 @@ export function useQueuedEdit({ state, queue, editor, interactive, onDraft, onLe
         // when this save was initiated by Send now.
         if (!here()) return false;
         if (isSubmittedComposerDocument(draft.json, editor.serialize()?.json)) return true;
-        toast.error("Queued message changed while saving", {
+        sayInChat(chatId, notes.CHANGED_MEANWHILE, () => toast.error("Queued message changed while saving", {
           description: "Your changes are still in the editor. Save again to include them.",
-        });
+        }));
         return false;
       });
       if (!saved) return false;

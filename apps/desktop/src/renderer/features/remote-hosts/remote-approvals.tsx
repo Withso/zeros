@@ -1,3 +1,5 @@
+import { NOT_WAITING } from "../agent/next/around/chat-note-words";
+import { sayInChat } from "../agent/next/around/chat-notes";
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { remoteSomeFilesText, type RemotePublishRequest } from "@zeros/protocol/remote-github";
 import { parseRemoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
@@ -121,7 +123,7 @@ export function useRemoteAsk(chatId: string) {
         return true;
       }
       // Whatever became of it is in the chat, from the host itself.
-      if (OVER.has(result.reason ?? "")) toast.info("That request is no longer waiting.", { id: `remote-answer-${requestId}` });
+      if (OVER.has(result.reason ?? "")) sayInChat(chatId, NOT_WAITING, () => toast.info("That request is no longer waiting.", { id: `remote-answer-${requestId}` }));
       else if (asked.kind === "permission" && asked.publish) {
         const failure = panelFailure(result.reason ?? "");
         // Declined in the question about GitHub: the card is back, and says enough.
@@ -133,7 +135,7 @@ export function useRemoteAsk(chatId: string) {
     }, () => again(NOT_CONNECTED)).finally(() => {
       if (keepDraft) setPendingNote(current => current === requestId ? undefined : current);
     });
-  }, [pendingNote, showAgain, target]);
+  }, [chatId, pendingNote, showAgain, target]);
   const stopAt = useCallback(async (asked: RemoteHostPromptView, stop: () => Promise<boolean>) => {
     const { requestId } = asked;
     if (pendingNote === requestId) return;

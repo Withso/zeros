@@ -1,4 +1,7 @@
+import { sayInCorner } from "../next/around/corner";
 import { moderationNotice } from "@zeros/protocol/codex-chat";
+import { nextNotice, NoticeWords } from "../next/around/notice-line";
+import { helpline } from "../next/around/notice-words";
 import { AgentNotice } from "../agent-notice";
 import type { MessageDesignFrame } from "@zeros/protocol/agent-messages";
 import { DesignFramePill, validMessageDesignFrame } from "../design-frame-pill";
@@ -159,7 +162,7 @@ export async function handleMarkdownActivate(e: SyntheticEvent, ctx: RendererCon
       else ctx.openFile?.(target.path);
     }
     if (target?.kind === "finder") {
-      await revealInFinder(target.path).catch(() => toast.error("Couldn’t show this path in Finder."));
+      await revealInFinder(target.path).catch(() => sayInCorner({ red: true, title: "Finder didn’t open" }, () => toast.error("Couldn’t show this path in Finder.")));
     }
     return;
   }
@@ -302,6 +305,8 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
     // groupMessagesIntoTurns drops them before they reach
     // this renderer; this guard covers any other dispatch path.
     if (message.resumeBoundary || message.retracted) return null;
+    const notice = nextNotice(message, ctx);
+    if (notice !== undefined) return notice;
     if (message.moderation && message.moderation.mode !== "show") return <AgentNotice message={moderationNotice(message.moderation)} />;
     if (message.role === "system" && (message as RemoteHostNotice).hostNotice)
       return <AgentNotice tone="neutral" data-find-row={message.id} message={message.text} />;
@@ -472,7 +477,7 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
           (replay.ts), but compaction points get no visible boundary UI in the
           timeline. */}
         {message.moderation?.mode === "show" && message.moderation.annotation &&
-          <AgentNotice message={moderationNotice(message.moderation)} />}
+          (ctx.notices ? <NoticeWords words={helpline(message.moderation)!} /> : <AgentNotice message={moderationNotice(message.moderation)} />)}
       </AgentMessageHover>
     );
   },

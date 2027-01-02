@@ -3,6 +3,8 @@
 // a turn at each user text message; events before any prompt form a system
 // turn with a null prompt.
 
+import * as notes from "./next/around/chat-note-words";
+import { sayInChat } from "./next/around/chat-notes";
 import { Avatar, AvatarFallback, AvatarImage } from "@/renderer/shared/ui/primitives/avatar";
 import { initialsOf } from "@/renderer/shared/lib/initials";
 import type { PromptSender } from "./use-prompt-sender";
@@ -692,9 +694,9 @@ function TurnPromptEditor({
       // Truncation may already have removed this turn. Do not close a newer edit.
       if (mountedRef.current) onCancel();
     } catch (error) {
-      toast.error("Edited message wasn't sent", {
+      sayInChat(chatId, notes.changeNotSent(error), () => toast.error("Edited message wasn't sent", {
         description: error instanceof Error ? error.message : String(error),
-      });
+      }));
     } finally {
       submittingRef.current = false;
       if (mountedRef.current) {

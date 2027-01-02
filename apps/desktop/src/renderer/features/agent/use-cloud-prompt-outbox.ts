@@ -1,3 +1,5 @@
+import * as notes from "./next/around/chat-note-words";
+import { sayInChat } from "./next/around/chat-notes";
 import { useEffect, useMemo, useRef } from "react";
 import { toast } from "sonner";
 import { CloudV2PromptSchema, type CloudV2Prompt } from "@zeros/protocol/cloud-v2-prompts";
@@ -166,7 +168,7 @@ export class CloudPromptRuntime {
       if (this.withdrawals.has(key)) continue;
       this.withdrawals.add(key);
       void this.restoreEdit(chatId, channel, id).catch(() => {
-        if (this.coordinator.owns(channel)) toast.error("Couldn’t restore the message.");
+        if (this.coordinator.owns(channel)) sayInChat(chatId, notes.NOT_BACK_YET, () => toast.error("Couldn’t restore the message."));
       }).finally(() => this.withdrawals.delete(key));
     }
     const state = useSessionsStore.getState(), slot = state.sessions[chatId];
@@ -212,10 +214,11 @@ export class CloudPromptRuntime {
         if (ended) {
           const title = ended.state === "cancelled" ? "Plan decision cancelled"
             : ended.state === "interrupted" ? "Plan decision interrupted" : "Couldn’t deliver the plan decision";
-          toast.error(title, {
+          const still = parked?.id === ended.payload.planReview?.id;
+          sayInChat(chatId, notes.planAnswer(ended.state ?? "failed", still), () => toast.error(title, {
             id: `cloud-plan-delivery-${ended.payload.userMessageId}`,
-            description: parked?.id === ended.payload.planReview?.id ? "The plan is still available. Try again from the review." : undefined,
-          });
+            description: still ? "The plan is still available. Try again from the review." : undefined,
+          }));
         }
       }
       this.historyChanged(chatId);
@@ -303,11 +306,11 @@ export class CloudPromptRuntime {
       }
       if (!this.coordinator.owns(channel)) return;
       if (!removed) {
-        toast.error("That message was already sent.");
+        sayInChat(chatId, notes.ALREADY_SENT, () => toast.error("That message was already sent."));
         void channel.refresh().catch(() => {});
       } else if (edit) await this.restoreEdit(chatId, channel, id);
     } catch {
-      if (this.coordinator.owns(channel)) toast.error("Couldn’t take back the message. Try again.");
+      if (this.coordinator.owns(channel)) sayInChat(chatId, notes.notTakenBack(), () => toast.error("Couldn’t take back the message. Try again."));
     } finally {
       this.withdrawals.delete(key);
     }

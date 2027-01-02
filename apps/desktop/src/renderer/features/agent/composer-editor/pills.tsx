@@ -13,6 +13,8 @@
 // with × in its existing slot (atoms also delete on Backspace).
 // ──────────────────────────────────────────────────────────
 
+import { shortName } from "../next/around/chat-note-words";
+import { sayInCorner } from "../next/around/corner";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import {
   lazy,
@@ -454,7 +456,7 @@ function SingleAttachmentPill(props: NodeViewProps) {
             if (download.current) return;
             const controller = new AbortController(); download.current = controller; setDownloading(true);
             void downloadAttachment(att, ctx.cwd, controller.signal).catch(() => {
-              if (!controller.signal.aborted) toast.error("Couldn't download this file.");
+              if (!controller.signal.aborted) sayInCorner({ red: true, title: `${shortName(att.name)} not downloaded` }, () => toast.error("Couldn't download this file."));
             }).finally(() => { if (download.current === controller) { download.current = null; setDownloading(false); } });
           }}><Download className="size-3.5" />{downloading ? "Downloading…" : "Download"}</DropdownMenuItem>
           <DropdownMenuItem disabled={extracting || !ctx.attachVideoFrames || !att.validation.ok || att.unavailable} onSelect={() => {

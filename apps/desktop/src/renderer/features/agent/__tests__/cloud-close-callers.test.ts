@@ -13,6 +13,7 @@ import {
 import { messageToEditorContent } from "../composer-editor/reconstruct";
 import { textToDoc } from "../composer-editor/serialize";
 import { withoutAutomaticDesignFrames } from "../design-frame-attachment";
+import { CHAT_NOTES } from "./helpers/chat-notes";
 
 // Exercise the renderer callbacks and hold their runtime boundary.
 const file = new URL("../agent-chat.tsx", import.meta.url);
@@ -102,7 +103,7 @@ function harness(local = false, title = "Untitled", kind = "chat") {
     crypto: globalThis.crypto, buildHarnessSwitchMessage, transcriptPillLabel: () => title,
     loadTranscriptSnapshot, harnessSwitchTranscriptMode, recordSwitchRow,
     handoffContextPrefix, pickLabel, stagedPickOnSend, setSwitchSendTick: vi.fn(),
-    console: { error: vi.fn() }, toast,
+    console: { error: vi.fn() }, toast, ...CHAT_NOTES,
   });
   vm.runInContext(code, context);
   return { state, chat, slot, editor, confirm, closeSession, dispatch, update, hydrateChat, getCloseActivity,

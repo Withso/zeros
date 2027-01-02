@@ -1,3 +1,5 @@
+import { RotateCcw, Trash2, Undo2 } from "lucide-react";
+import { sayInCorner, type CornerNote } from "./next/around/corner";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { triggerGitRefresh } from "@/renderer/shell/use-git-refresh-key";
 import { turnUndoReset } from "@/renderer/platform/turns";
@@ -41,24 +43,28 @@ export function offerEditUndo(chatId: string, folder: string | null | undefined,
         triggerGitRefresh(folder);
       }
       if (!result.transcriptRestored) {
-        toast.error("Couldn’t undo the reset");
+        sayInCorner(NOT_UNDONE, () => toast.error("Couldn’t undo the reset"));
         return;
       }
       invalidateTurnRows();
       await hydrate();
       if (!action.isCurrent()) return;
       const kept = result.restored.filter(file => file.result === "conflict" || file.result === "skipped").length;
-      toast.success(`${subject} ${later === 1 ? "is" : "are"} back`, kept ? {
+      const back = `${subject} ${later === 1 ? "is" : "are"} back`;
+      sayInCorner({ sign: Undo2, title: back, more: kept ? filesLeft(kept) : undefined }, () => toast.success(back, kept ? {
         description: `${kept} file${kept === 1 ? "" : "s"} left as-is (edited after the reset).`,
-      } : undefined);
+      } : undefined));
     } catch {
-      if (action.isCurrent()) toast.error("Couldn’t undo the reset");
+      if (action.isCurrent()) sayInCorner(NOT_UNDONE, () => toast.error("Couldn’t undo the reset"));
     } finally { action.dispose(); }
   };
-  toast.success(`${subject} removed`, {
+  sayInCorner({ id, sign: Trash2, title: `${subject} removed`, stays: true, onClose: dismiss, also: { label: "Undo", onClick: () => void undo() } }, () => toast.success(`${subject} removed`, {
     id, duration: Infinity, onDismiss: dismiss, action: { label: "Undo", onClick: () => void undo() },
-  });
+  }));
 }
+/** A file that somebody changed since is never overwritten. */
+export const filesLeft = (count: number) => `${count} ${count === 1 ? "file" : "files"} left as ${count === 1 ? "it is" : "they are"}`;
+export const NOT_UNDONE: CornerNote = { red: true, title: "Reset not undone" };
 
 export function warnResetFiles(result: Pick<import("@/renderer/platform/turns").TurnResetResult, "applied" | "conflicts" | "skipped">,
   action?: { label: string; onClick: () => void }) {
@@ -68,12 +74,13 @@ export function warnResetFiles(result: Pick<import("@/renderer/platform/turns").
   if (restored) parts.push(`${restored} restored`);
   if (conflicts) parts.push(`${conflicts} conflicted`);
   if (skipped) parts.push(`${skipped} skipped`);
-  toast.warning(`Reset — ${parts.join(" · ")}`, {
+  // Why: somebody changed them at the same time, or nothing was kept of them.
+  sayInCorner({ sign: RotateCcw, title: "Chat reset", more: filesLeft(conflicts + skipped), also: action }, () => toast.warning(`Reset — ${parts.join(" · ")}`, {
     description:
       conflicts > 0
         ? "Conflicted files were left as-is (a concurrent edit overlapped); the conversation was still rolled back."
         : "Those files had no snapshot to restore from — only the conversation was rolled back.",
     action,
     duration: 8000,
-  });
+  }));
 }

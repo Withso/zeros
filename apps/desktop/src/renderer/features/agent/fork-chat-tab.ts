@@ -1,3 +1,4 @@
+import { sayInCorner } from "./next/around/corner";
 import type { ChatThread } from "../../state/store";
 import { isRemoteChatRow } from "../../state/remote-destination";
 import { useWorkspaceStore } from "../../state/workspace-store";
@@ -98,7 +99,7 @@ export function forkIntoNewTab(
     .catch((error) => {
       if (!destinationExists()) return;
       console.error("[Zeros] conversation fork transcript failed:", error);
-      toast.error("Couldn't fork this chat. Reopen it and try again.");
+      sayInCorner({ red: true, title: "Chat not copied", more: "Open it and try again" }, () => toast.error("Couldn't fork this chat. Reopen it and try again."));
     });
   trackPendingTextAttachmentDelivery(fresh.id, delivery);
 }

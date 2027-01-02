@@ -1,3 +1,5 @@
+import { NOT_WAITING } from "../agent/next/around/chat-note-words";
+import { sayInChat } from "../agent/next/around/chat-notes";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { AGENT_PROVIDERS, type AgentProviderId } from "@zeros/protocol/agent-providers";
 import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
@@ -87,12 +89,12 @@ export function HandoutApproval({ chatId, active, disabledReason }: { chatId: st
     const { askId } = asked;
     setSending(current => new Set(current).add(askId));
     const pressed = await activeRemoteHostBridge()?.pressHandout(askId, chosen === ALLOW || chosen === ALWAYS, chosen === ALWAYS) ?? "again";
-    if (pressed === "over") toast.info("That request is no longer waiting.", { id: `remote-answer-${askId}` });
+    if (pressed === "over") sayInChat(chatId, NOT_WAITING, () => toast.info("That request is no longer waiting.", { id: `remote-answer-${askId}` }));
     if (pressed === "paused") toast.error("Couldn't send your answer", { description: "Zeros has paused connections between computers. Try again later.", id: `remote-answer-${askId}` });
     if (pressed !== "again") return;
     setSending(current => new Set([...current].filter(id => id !== askId)));
     toast.error("Couldn't send your answer", { description: `${"hostId" in asked && asked.hostId !== null ? "The other computer" : "Zeros"} couldn't confirm your answer. Try again.`, id: `remote-answer-${askId}` });
-  }, []);
+  }, [chatId]);
   const refused = card?.refused && REFUSED[card.refused](card.computer), refusedId = refused && card.askId;
   useEffect(() => {
     if (!active || !refused || !refusedId || said.has(refusedId)) return;

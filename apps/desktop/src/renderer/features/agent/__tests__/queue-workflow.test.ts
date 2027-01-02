@@ -22,6 +22,7 @@ import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import { remoteGuardGlobals } from "./remote-guard-harness";
 import { useWorkspaceStore } from "../../../state/workspace-store";
 import type { ChatThread } from "../../../state/store";
+import { CHAT_NOTES } from "./helpers/chat-notes";
 // Loaded lazily so this suite still runs (and fails on its assertions) on a
 // tree without the journal, which is how its zstack replay proves the bug.
 const journalModule = await import("../local-queue-journal").catch(() => undefined);
@@ -236,7 +237,7 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     awaitComposerMode: vi.fn(() => undefined),
     cancelStalledAdmission: vi.fn(),
     evictUnretainedTranscripts: vi.fn(),
-    toast: { error: vi.fn() },
+    toast: { error: vi.fn() }, ...CHAT_NOTES,
     backgroundChatToast: (_chatId: string, options: object) => options,
     queueMicrotask,
     activeProviderTurnId: () => "A",
