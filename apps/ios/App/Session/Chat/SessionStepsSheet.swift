@@ -84,6 +84,7 @@ private struct SessionStepsList: View {
             }
             .accessibilityIdentifier("steps-sheet")
             .scrollEdgeEffectStyle(.soft, for: .top)
+            .overlay { SessionTitleGround(color: Color("bg3")) }
             .defaultScrollAnchor(work.isRunning ? .bottom : .top, for: .initialOffset)
             .defaultScrollAnchor(.top, for: .alignment)
             .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { visible = $1 }

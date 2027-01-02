@@ -28,3 +28,25 @@ struct SessionSheet<Content: View>: View {
         .presentationDragIndicator(.visible)
     }
 }
+
+/// What scrolls ends under the title, as on the boards. Apple's own edge only blurs what passes behind the bar, so large
+/// words stay readable between those of the title, and on iOS 27 an app built with Xcode 26 gets no blur at all there.
+struct SessionTitleGround: View {
+    static let fade: CGFloat = 14
+    let color: Color
+    /// Where the first line begins under the bar. The fade ends there, so that nothing at rest is under it.
+    var start: CGFloat = 0
+
+    var body: some View {
+        GeometryReader { space in
+            VStack(spacing: 0) {
+                color.frame(height: max(0, space.safeAreaInsets.top + start - Self.fade))
+                LinearGradient(colors: [color, color.opacity(0)], startPoint: .top, endPoint: .bottom).frame(height: Self.fade)
+                Spacer(minLength: 0)
+            }
+            // A row of photos runs into the margins beside the notch.
+            .ignoresSafeArea(edges: [.top, .horizontal])
+        }
+        .allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
