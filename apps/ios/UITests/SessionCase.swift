@@ -101,7 +101,7 @@ final class SessionFrameTests: SessionCase {
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         // Between the back button and the title's words, where the chat's lines pass.
         let beside = CGRect(x: back.frame.maxX + 6, y: title.frame.minY, width: 40, height: title.frame.height)
-        let list = app.collectionViews.firstMatch
+        let list = app.descendants(matching: .any)["session-timeline"].firstMatch
         var lightestInChat = 0
         for step in 1...6 {
             let from = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
