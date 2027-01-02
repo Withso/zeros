@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 import UIKit
 import UniformTypeIdentifiers
@@ -174,6 +175,31 @@ import ZerosCore
             "resolve": true, "base64": "",
         ], timeout: .seconds(5))
         #expect(saved.objectValue?["bytes"] == .integer(Int64(size)))
+        await bridge.close()
+    }
+
+    /// A refused connection ends the workspace's news. The next try listens again, so the photo goes once it runs.
+    @Test func aPhotoStillHearsThatTheWorkspaceRunsAfterARefusedConnection() async throws {
+        let sample = try #require(SessionSample.composer("composer-1")), opened = OSAllocatedUnfairLock(initialState: 0)
+        let asleep = CloudRefusal(status: 409, code: "cloud_workspace_not_running")
+        let bridge = WorkspaceBridge(pause: { if $0 > .seconds(5) { try await Task.sleep(for: $0) } }) {
+            switch opened.withLock({ $0 += 1; return $0 }) {
+            case 1, 3: throw asleep
+            case 2: throw CloudRefusal(status: 403, code: "cloud_workspace_access_denied")
+            default: return SessionSampleBridge(sample)
+            }
+        }
+        let model = ComposerModel(key: key(), files: files, bridge: bridge)
+        await model.load()
+        model.add(camera: Data(repeating: 42, count: 8))
+        await until("the connection is refused") { opened.withLock { $0 } == 2 && model.items.first?.state == .waiting }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(opened.withLock { $0 } == 2, "A refused connection isn't tried again by itself")
+        await model.retryFiles()
+        await until("the photo is in the workspace") {
+            if case .uploaded = model.items.first?.state { true } else { false }
+        }
+        model.invalidate()
         await bridge.close()
     }
 

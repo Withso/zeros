@@ -260,6 +260,34 @@ struct SendTests {
         #expect(await transport.posts.count == 1)
     }
 
+    /// After a gap in the account stream the chats that aren't on screen look too what became of their messages.
+    @Test func aGapInTheStreamSettlesALostAnswerInAnotherChat() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        await transport.failReads(true)
+        await transport.answer(.lost, butSave: true)
+        let first = sender(transport, journal: journal)
+        try await first.send("hello", options: SendOptions())
+        try await waitUntil { first.queue.entries.first?.state == .unconfirmed && !first.confirming }
+        await first.savesSettled()
+        first.invalidate()
+
+        let workspace = Self.key.workspace
+        let owner = OrganizationKey(account: workspace.account, organizationID: workspace.organizationID)
+        let registry = ChatRegistry(owner: owner, cache: journal, transport: transport, metadata: { _ in nil })
+        await registry.resumeSaved()
+        let store = try #require(registry.existing(Self.key))
+        try await waitUntil { store.sender.queue.entries.first?.state == .unconfirmed && !store.sender.confirming }
+        await transport.failReads(false)
+        // The chat on screen is read by whoever shows it.
+        registry.resynced(besides: store)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(store.sender.queue.entries.first?.state == .unconfirmed)
+        registry.resynced(besides: nil)
+        try await waitUntil { store.sender.queue.delivered?.text == "hello" }
+        #expect(await transport.posts.count == 1)
+    }
+
     /// Another message's receipt says nothing of one whose request may still be on its way.
     @Test func aReceiptDoesNotSettleARequestThatMayStillLand() async throws {
         let journal = GRDBChatCache.inMemory()
