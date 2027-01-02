@@ -189,6 +189,22 @@ final class ScreenTourTests: XCTestCase {
         shoot(pulled, "home-55-pull-to-refresh-loading")
     }
 
+    /// Back in an organization, Home shows its saved list while the server is asked again, which never answers here.
+    @MainActor func testSwitchingBackShowsTheSavedList() {
+        let app = launch(["-fixture-lists", "-fixture-slow-refresh"])
+        let row = workspace(app, "70000000-0000-4000-8000-000000000003")
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        for name in ["Empty organization", "Example organization"] {
+            app.buttons["Organization"].tap()
+            XCTAssertTrue(app.buttons[name].waitForExistence(timeout: 5))
+            app.buttons[name].tap()
+            if name == "Empty organization" { XCTAssertTrue(row.waitForNonExistence(timeout: 5)) }
+        }
+        XCTAssertTrue(row.waitForExistence(timeout: 3))
+        shoot(app, "home-04-switched-back")
+    }
+
     /// Home at the accessibility text sizes: names wrap, and the mic folded into the + menu.
     @MainActor func testHomeAtLargeText() {
         let app = launch(["-fixture-lists", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM"])

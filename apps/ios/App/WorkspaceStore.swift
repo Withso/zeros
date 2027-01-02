@@ -316,6 +316,8 @@ final class WorkspaceStore {
         }
     }
 
+    func isOnlySaved(_ key: ChatCacheKey.Workspace) -> Bool { confirmed[key.workspaceID]?.order == 0 }
+
     /// One page of a list, its rows confirmed, and the cursor of the next.
     private func read(_ filter: ListFilter, after cursor: String?) async throws -> (rows: [CloudWorkspaceDocument], next: String?) {
         let query = CloudWorkspaceListQuery(organizationId: owner.organizationID, archived: filter.archived,

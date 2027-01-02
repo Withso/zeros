@@ -44,24 +44,130 @@ struct SavedCopyTests {
         #expect(third.page?.value?.confirmedAt == Self.secondLaunch)
     }
 
-    /// A refusal is not a missing connection: the list never opens on what was saved when the server answers no.
-    @Test func aRefusedOrFailedReadNeverOpensOnTheSavedCopy() async throws {
+    /// A launch with saved rows, its list's answer still held: what every test below begins with.
+    private func opening(_ cache: GRDBChatCache, _ owner: OrganizationKey,
+                         _ transport: SwitchTransport) async throws -> (store: WorkspaceStore, reading: Task<Void, Never>) {
+        await transport.holdList()
+        let store = WorkspaceStore(owner: owner, transport: transport, now: { Self.secondLaunch }, saved: cache)
+        let reading = Task { await store.load() }
+        await transport.waitForList()
+        return (store, reading)
+    }
+
+    @Test func homeShowsTheSavedListUntilTheServerAnswers() async throws {
+        let cache = GRDBChatCache.inMemory(), owner = try await owner(), transport = SwitchTransport()
+        let first = WorkspaceStore(owner: owner, transport: transport, now: { Self.firstLaunch }, saved: cache)
+        await first.load()
+        let answer = first.documents
+        try #require(answer.count > 1)
+        await first.savesSettled()
+        // Saved before the others were made.
+        await SavedCopy(journal: cache, owner: owner).save([answer[1]], at: Self.firstLaunch, filter: first.activeFilter)
+
+        let (next, reading) = try await opening(cache, owner, transport)
+        try await sessionWait { next.page?.value != nil }
+        #expect(next.documents.map(\.id) == [answer[1].id])
+        #expect(next.page?.loading == true && next.page?.failed == false)
+        #expect(HomeNotice.of(next.page, online: true) == nil)
+        // Only what the server confirmed in this launch is followed, or offered outside the app.
+        #expect(next.followTargets(open: nil).isEmpty && next.shortcutRows.isEmpty)
+        #expect(next.isOnlySaved(owner.workspace(answer[1].id)))
+
+        await transport.releaseList()
+        await reading.value
+        #expect(next.documents.map(\.id) == answer.map(\.id))
+        #expect(next.page?.value?.confirmedAt == Self.secondLaunch)
+        #expect(!next.followTargets(open: nil).isEmpty && !next.shortcutRows.isEmpty)
+        #expect(!next.isOnlySaved(owner.workspace(answer[1].id)))
+    }
+
+    /// Refused while the saved list shows, as once your access ended: it leaves the screen, and the saved copy too.
+    @Test func aRefusalTakesTheSavedListAway() async throws {
         let cache = GRDBChatCache.inMemory(), owner = try await owner(), transport = SwitchTransport()
         let first = WorkspaceStore(owner: owner, transport: transport, now: { Self.firstLaunch }, saved: cache)
         await first.load()
         await first.savesSettled()
-        for answer in [SwitchTransport.Answer.refusing, .failing] {
-            await transport.set(answer)
-            let relaunched = WorkspaceStore(owner: owner, transport: transport, now: { Self.secondLaunch }, saved: cache)
-            await relaunched.load()
-            #expect(relaunched.page?.value == nil)
-            #expect(relaunched.page?.failed == true)
-        }
-        // Nothing is kept without a store for it.
+
+        let (next, reading) = try await opening(cache, owner, transport)
+        var refused = false
+        next.accessRefused = { refused = true }
+        try await sessionWait { next.page?.value != nil }
+        await transport.set(.refusing)
+        await transport.releaseList()
+        await reading.value
+        #expect(refused)
+        #expect(next.page?.value == nil && next.page?.failed == true)
+        #expect(next.documents.isEmpty)
+        await next.savesSettled()
+        let left = await SavedCopy(journal: cache, owner: owner).page(next.activeFilter)
+        #expect(left == nil)
+    }
+
+    /// An answer that can't be used says nothing about the list: it stays, as not up to date. Without a store nothing shows.
+    @Test func aFailedReadKeepsTheSavedListAsNotUpToDate() async throws {
+        let cache = GRDBChatCache.inMemory(), owner = try await owner(), transport = SwitchTransport()
+        let first = WorkspaceStore(owner: owner, transport: transport, now: { Self.firstLaunch }, saved: cache)
+        await first.load()
+        await first.savesSettled()
+        await transport.set(.failing)
+        let next = WorkspaceStore(owner: owner, transport: transport, now: { Self.secondLaunch }, saved: cache)
+        await next.load()
+        #expect(next.documents.map(\.id) == first.documents.map(\.id))
+        #expect(HomeNotice.of(next.page, online: true) == .notUpToDate)
+
         await transport.set(.unreachable)
         let unsaved = WorkspaceStore(owner: owner, transport: transport, now: { Self.secondLaunch })
         await unsaved.load()
         #expect(unsaved.page?.value == nil)
+    }
+
+    /// "No workspaces yet" is never said from the saved copy while the server is asked, and nobody sees another's list.
+    @Test func anEmptySavedListAndAnotherOwnersShowNothingEarly() async throws {
+        let cache = GRDBChatCache.inMemory(), owner = try await owner(), transport = SwitchTransport()
+        let first = WorkspaceStore(owner: owner, transport: transport, now: { Self.firstLaunch }, saved: cache)
+        await first.load()
+        await first.savesSettled()
+        let account = ChatCacheKey.Account(environment: owner.account.environment, accountID: "someone-else")
+        let others = [OrganizationKey(account: account, organizationID: owner.organizationID),
+                      OrganizationKey(account: owner.account, organizationID: "another-organization"), owner]
+        for other in others {
+            if other == owner { await SavedCopy(journal: cache, owner: owner).save([], at: Self.firstLaunch, filter: first.activeFilter) }
+            let (next, reading) = try await opening(cache, other, transport)
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(next.page?.value == nil && next.page?.loading == true)
+            await transport.releaseList()
+            await reading.value
+        }
+    }
+
+    @Test func switchingBackShowsTheSavedListUntilAccessEnds() async throws {
+        let cache = GRDBChatCache.inMemory(), transport = SwitchTransport()
+        let session = SessionStore(transport: transport, credentials: { FixtureTransport.account }, cache: cache,
+                                   now: { Self.firstLaunch }, uuid: UUID.init)
+        await session.open()
+        let first = try #require(session.scope)
+        await first.workspaces.load()
+        let shown = first.workspaces.documents.map(\.id)
+        try #require(!shown.isEmpty)
+        await first.workspaces.savesSettled()
+        session.select(try #require(session.organizations.first { $0.id != first.key.organizationID }).id)
+        session.select(first.key.organizationID)
+        let back = try #require(session.scope)
+        try #require(back !== first)
+        await transport.holdList()
+        let reading = Task { await back.workspaces.load() }
+        await transport.waitForList()
+        try await sessionWait { back.workspaces.page?.value != nil }
+        #expect(back.workspaces.documents.map(\.id) == shown)
+
+        await transport.leaveOrganizations()
+        await session.accessMayHaveEnded(first.key)
+        #expect(session.scope == nil && back.workspaces.documents.isEmpty)
+        await transport.releaseList()
+        await reading.value
+        #expect(back.workspaces.documents.isEmpty)
+        let left = await SavedCopy(journal: cache, owner: first.key).page(back.workspaces.activeFilter)
+        #expect(left == nil)
     }
 
     @Test func aRelaunchShowsTheSavedChatBeforeDetailAnswersAndStillRefreshesAfterNavigation() async throws {
@@ -412,6 +518,12 @@ actor SwitchTransport: ShellTransport {
     func waitForDetail() async { while held == nil { await Task.yield() } }
     func releaseDetail() { holding = false; held?.resume(); held = nil }
 
+    private var holdingList = false
+    private var heldList: CheckedContinuation<Void, Never>?
+    func holdList() { holdingList = true }
+    func waitForList() async { while heldList == nil { await Task.yield() } }
+    func releaseList() { holdingList = false; heldList?.resume(); heldList = nil }
+
     /// The account has left every organization since.
     private var left = false
     /// Session lists answer this way instead, when set.
@@ -443,6 +555,7 @@ actor SwitchTransport: ShellTransport {
     }
 
     func workspaces(_ owner: OrganizationKey, query: CloudWorkspaceListQuery) async throws -> CloudWorkspaceListResponse {
+        if holdingList { await withCheckedContinuation { heldList = $0 } }
         try check()
         return try await fixture.workspaces(owner, query: query)
     }
