@@ -198,12 +198,12 @@ export function replySendBlocker(input: {
   sendInFlight: boolean;
   provisioning: boolean;
   permission: "send" | "revise-plan" | "hold";
-}): { title: string; description: string } | null {
-  if (input.sendInFlight) return { title: "The last message is still sending.", description: "Send your reply again in a moment." };
+}): { why: "sending" | "starting" | "asked"; title: string; description: string } | null {
+  if (input.sendInFlight) return { why: "sending", title: "The last message is still sending.", description: "Send your reply again in a moment." };
   if (input.provisioning) {
-    return { title: "This workspace is still being set up.", description: "Add the reply to the chat instead, or send it once setup finishes." };
+    return { why: "starting", title: "This workspace is still being set up.", description: "Add the reply to the chat instead, or send it once setup finishes." };
   }
-  if (input.permission === "hold") return { title: "Answer the permission request first.", description: "Your reply can be sent after it." };
+  if (input.permission === "hold") return { why: "asked", title: "Answer the permission request first.", description: "Your reply can be sent after it." };
   return null;
 }
 

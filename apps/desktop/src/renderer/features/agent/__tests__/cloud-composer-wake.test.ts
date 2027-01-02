@@ -32,6 +32,7 @@ import { sessionOptionsBlockSend } from "../session-config-options";
 import { acceptsProvisionalLocalSend } from "../local-transcript-presentation";
 import { remoteGuardGlobals } from "./remote-guard-harness";
 import { appendComposerContent } from "../harness-switch";
+import { CHAT_NOTES } from "./helpers/chat-notes";
 
 const encoding = vi.hoisted(() => ({ run: vi.fn() }));
 const mocks = vi.hoisted(() => ({ failureToast: vi.fn() }));
@@ -172,7 +173,7 @@ function harness(cloud = true, status = "stopped", resident = true) {
     clearComposer: clear, clearComposerEditor: clear, composerEditor: { isDestroyed: false }, setLiveChatDraft: vi.fn(),
     // What leaves the box and what stays is the editor's, see composer-box-content.test.ts.
     followSent: () => { taken = current; following = true; }, unfollowSent: () => { following = false; },
-    takeOutSent: () => { following = false; return current === taken ? (clear(), { left: null }) : { left: current }; }, pendingSendScrollCountRef: { current: 0 }, sendInFlightRef: { current: false }, startCloudSubmitSpan: () => vi.fn(), toast: toasts,
+    takeOutSent: () => { following = false; return current === taken ? (clear(), { left: null }) : { left: current }; }, pendingSendScrollCountRef: { current: 0 }, sendInFlightRef: { current: false }, startCloudSubmitSpan: () => vi.fn(), toast: toasts, ...CHAT_NOTES,
     appendComposerContent, parkedTurnContent: (d: { json?: object | null; attachments: unknown[] }) => ({ json: d.json ?? null, attachments: d.attachments }),
     serializeComposerContent: (content: { json: { text?: string } | null }) => ({ isEmpty: false, displayText: content.json?.text ?? "", json: content.json,
       attachments: [], segments: [{ type: "text", text: content.json?.text ?? "" }] }),

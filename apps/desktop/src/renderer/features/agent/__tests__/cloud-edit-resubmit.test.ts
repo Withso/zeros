@@ -5,6 +5,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { cloudScopedId, cloudWorkspaceKey, isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
 import { editScope } from "../turn-reset-files";
 import { BLANK, useSessionsStore } from "../sessions-store";
+import { CHAT_NOTES } from "./helpers/chat-notes";
 
 const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
 const folder = cloudWorkspaceKey(target), cloudId = cloudScopedId(target, "chat");
@@ -37,7 +38,7 @@ function harness(cwd = folder, selection: unknown = null, cloudSelection?: () =>
   let current = true;
   const dispose = vi.fn();
   const context = { chatId, chatThread: { folder: cwd }, transcriptReadOnly: elsewhere, rewindable: elsewhere ? new Set(["old"]) : null, resendRemoteMessage: resend, useSessionsStore, isCloudWorkspace,
-    crypto: { randomUUID: () => "replacement" }, warnResetFiles: vi.fn(), turnUndoReset: undo, session: { hydrateChat, cwd, agentId: "codex", status: "ready", sendPrompt: send }, encodeAttachments, toast,
+    crypto: { randomUUID: () => "replacement" }, ...CHAT_NOTES, warnResetFiles: vi.fn(), turnUndoReset: undo, session: { hydrateChat, cwd, agentId: "codex", status: "ready", sendPrompt: send }, encodeAttachments, toast,
     trackCloudChatMutation: () => ({ isCurrent: () => current, dispose }),
     triggerGitRefresh, recordWorkspaceActivity: vi.fn(), reportSkippedAttachments: vi.fn(), toMessageSegments: () => [],
     turnReset: async (args: unknown) => {
