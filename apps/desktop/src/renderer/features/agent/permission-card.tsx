@@ -299,7 +299,7 @@ export const PermissionCard = memo(function PermissionCard({
   //     when the card mounts / a new request swaps in.
   const rootRef = useRef<HTMLDivElement | null>(null);
   const rejectRef = useRef<HTMLButtonElement | null>(null);
-  const arming = useCardArming(permissionId ?? request);
+  const arming = useCardArming(permissionId, request);
   useEffect(() => {
     const root = rootRef.current;
     if (!requiresExplicitApproval || !root || !isInFocusedPane(root)) return;

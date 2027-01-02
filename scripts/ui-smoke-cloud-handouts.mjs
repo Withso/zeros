@@ -18,8 +18,8 @@ export async function runCloudHandoutsSmoke({ page, harnessBase, check }) {
     probe.style.color = `var(${variable})`; document.body.append(probe);
     const value = getComputedStyle(probe).color; probe.remove(); return value;
   }, name);
-  // The card takes no key for a moment after it comes, so that one meant for something else can't answer it.
-  const armed = () => page.waitForTimeout(300);
+  // The card takes no key and no click for a moment after it comes, so that one meant for something else can't answer it.
+  const armed = () => page.waitForTimeout(600);
 
   for (const theme of ["dark", "light"]) {
     await page.goto(`${base}?theme=${theme}`);
@@ -38,6 +38,7 @@ export async function runCloudHandoutsSmoke({ page, harnessBase, check }) {
     await shoot(`card-${theme}`);
     check(`The question comes in the chat that waits for it, with No first and the draft kept in ${theme}`, draft.includes("Then compare them") && await box.innerText() === draft && (await told("alerts")).join() === "approval:first");
 
+    await armed();
     await yes.click();
     await expect(card).toHaveCount(0);
     await drive("ask", []);
@@ -50,6 +51,7 @@ export async function runCloudHandoutsSmoke({ page, harnessBase, check }) {
     await expect(always).toBeVisible();
     await expect(no).toBeFocused();
     await shoot(`always-${theme}`);
+    await armed();
     await always.click();
     await expect(card).toHaveCount(0);
     await drive("ask", []);
@@ -84,6 +86,7 @@ export async function runCloudHandoutsSmoke({ page, harnessBase, check }) {
       await expect(toast).toContainText("Your answer didn't count");
       await expect(no).toBeFocused();
       if (refused === "time") await shoot(`refused-${theme}`);
+      await armed();
       await yes.click();
       await expect(card).toHaveCount(0);
       expect((await told("calls")).at(-1)).toBe(`${refused}:true`);
@@ -120,6 +123,7 @@ export async function runCloudHandoutsSmoke({ page, harnessBase, check }) {
     check(`A card that this device can't answer says so and holds up nothing else in ${theme}`, true);
 
     await drive("answer", "paused");
+    await armed();
     await no.click();
     await expect(page.locator("[data-sonner-toast]").filter({ hasText: "Zeros has paused connections between computers. Try again later." })).toBeVisible();
     await drive("ask", []);
@@ -164,6 +168,7 @@ export async function runCloudHandoutsSmoke({ page, harnessBase, check }) {
     await expect(card).toHaveCount(0);
     await drive("goOn", null);
     await drive("goOn", "again");
+    await armed();
     await card.getByRole("button", { name: /^Continue/ }).click();
     await expect(card).toHaveCount(0);
     await drive("goOn", null);

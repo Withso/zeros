@@ -47,6 +47,7 @@ export async function runLocalCommandsSmoke({ page, harnessBase, check }) {
     await shoot(card, `local-command-card-${theme}`);
     await page.keyboard.press("Shift+Tab");
     expect(await page.evaluate(() => document.activeElement?.textContent?.trim())).toBe("Yes");
+    await page.waitForTimeout(300); // A card takes no key that was under way when it came.
     await page.keyboard.press("Enter");
     expect(await calls()).toEqual(["yes"]);
     check(`The local command approval card is keyboard reachable, decides only by a focused choice, and uses its tokens in ${theme}`, true);
@@ -77,6 +78,7 @@ export async function runLocalCommandsSmoke({ page, harnessBase, check }) {
     for (const said of ["Project folder", "Asleep. It wakes for this."]) await expect(other.getByText(said, { exact: true })).toBeVisible();
     await expect(other.getByRole("button")).toHaveText(["Deny", "Yes"]);
     await shoot(other, `local-command-card-workspace-${theme}`);
+    await page.waitForTimeout(300);
     await other.getByRole("button", { name: "Yes" }).focus(); await page.keyboard.press("Enter");
     expect(await calls()).toEqual(["yes"]);
     check(`A command for another workspace says that it wakes, and is allowed once only in ${theme}`, true);

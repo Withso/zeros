@@ -9,6 +9,7 @@ vi.mock("react", async (importOriginal) => ({
   useCallback: (callback: unknown) => callback,
   useEffect: (effect: () => () => void) => effects.push(effect()),
   useLayoutEffect: () => {},
+  useMemo: (make: () => unknown) => make(),
 }));
 
 import { PlanReviewCard } from "../plan-review-card";

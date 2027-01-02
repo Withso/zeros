@@ -152,6 +152,7 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await expect(goesOn.getByRole("button")).toHaveText([/^Continue/, /^Stop here/]);
   await expect(goesOn.getByRole("button", { name: /^Stop here/ })).toBeFocused();
   await shot("go-on");
+  await page.waitForTimeout(600); // A card takes no click that was under way when it came.
   await goesOn.getByRole("button", { name: /^Continue/ }).click();
   await expect(goesOn).toHaveCount(0);
   await drive("goOn", false);
@@ -282,6 +283,7 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await expect(box).toBeVisible();
   await shot("plan-ready");
   await expect(box).toHaveText("Not yet");
+  await page.waitForTimeout(600);
   await button("Approve with note").click();
   await expect(page.getByText("Plan ready for review")).toHaveCount(0);
   await expect(box).toHaveText("");

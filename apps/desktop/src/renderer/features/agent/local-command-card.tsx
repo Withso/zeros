@@ -42,7 +42,7 @@ export const LocalCommandApprovalCard = memo(function LocalCommandApprovalCard({
   deciding?: boolean;
   onDecide(decision: LocalCommandDecision): void;
 }) {
-  const arming = useCardArming(request.requestId);
+  const arming = useCardArming(request.requestId, request);
   const timeout = formatCommandTimeout(request.timeoutMs) + (request.extendedTimeoutReason ? ` · ${request.extendedTimeoutReason}` : "");
   const rows = [
     { label: "Directory", value: request.cwd ?? (request.target ? "Project folder" : "Home folder") },
