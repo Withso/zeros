@@ -392,8 +392,11 @@ final class WorkspaceStart: AttachmentComposer {
         progress.phase = .uncertain
         if progress.shared != true { progress.end = .failed }
         home?.changed()
-        if !presented || code == "repository_branch_not_found" { returnRefused() }
+        // Without a seat nothing here can be tapped, so the words go back to the draft at once.
+        if !presented || code == "repository_branch_not_found" || Self.seatEnded.contains(code) { returnRefused() }
     }
+
+    private static let seatEnded: Set = ["pro_required", "organization_member_on_hold"]
 
     private func returnRefused() {
         guard progress.shared != true, let refusal = progress.refusal, let home, !dictating,
@@ -575,11 +578,14 @@ final class WorkspaceStart: AttachmentComposer {
                 posted = true
                 guard let refusal = rejection else { throw error }
                 guard home === scope.newWorkspace, scope.authorizes(.starting(scope.key, id)) else { throw CancellationError() }
-                let denied = [401, 403].contains(refusal.status) || (refusal.status == 404 && refusal.code != "repository_branch_not_found")
+                // Pro or the seat ended. The server refuses that before it makes anything, and GitHub has no part in it.
+                let seatEnded = refusal.status == 403 && Self.seatEnded.contains(refusal.code)
+                let denied = !seatEnded && ([401, 403].contains(refusal.status)
+                    || (refusal.status == 404 && refusal.code != "repository_branch_not_found")
                     || ["github_authorization_expired", "github_authorization_changed", "github_authorization_required",
                         "github_connection_required", "github_reconnect_required", "github_refresh_uncertain",
                         "github_installation_required", "github_installation_suspended", "github_app_access_required",
-                        "github_sso_required", "actor_changed", "cloud_source_review_required"].contains(refusal.code)
+                        "github_sso_required", "actor_changed", "cloud_source_review_required"].contains(refusal.code))
                 if denied {
                     let repository = refusal.repository ?? (request.repositories == nil ? request.repository : nil)
                     workspaces.starts.deny(repository)
@@ -591,9 +597,10 @@ final class WorkspaceStart: AttachmentComposer {
                 }
                 // A replay can fail validation while the first POST is still committing.
                 let missing = refusal.code == "repository_branch_not_found" && refusal.status == 404
-                let rejected = ![403, 404].contains(refusal.status) && [
+                let rejected = seatEnded || ![403, 404].contains(refusal.status) && [
                     "repository_branch_required", "invalid_request", "repository_not_in_project", "repository_not_installed",
-                    "cloud_computer_build_required", "cloud_computer_rebuild_required", "cloud_computer_preparation_failed"
+                    "cloud_computer_build_required", "cloud_computer_rebuild_required", "cloud_computer_preparation_failed",
+                    "cloud_unavailable", "project_unavailable"
                 ].contains(refusal.code)
                 if fresh && (missing || rejected) {
                     if progress.end == .stopping {
@@ -602,6 +609,7 @@ final class WorkspaceStart: AttachmentComposer {
                         return
                     }
                     refuse(refusal.code, repository: refusal.repository, branch: refusal.branch)
+                    if seatEnded { await scope.recheckMembership() }
                     return
                 }
                 if denied || missing || rejected {

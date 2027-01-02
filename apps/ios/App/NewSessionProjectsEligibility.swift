@@ -10,7 +10,9 @@ nonisolated enum ProjectAccess: Codable, Equatable, Sendable {
         switch (refusal.status, refusal.code) {
         case (409, "github_authorization_expired"): self = .expired
         case (409, "github_connection_required"): self = connected ? .expired : .connect
-        case (403, "github_cloud_access_denied"), (404, "github_repository_unavailable"), (403, "cloud_source_access_denied"):
+        // 403 github_repository_unavailable: the repository is archived or disabled at GitHub.
+        case (403, "github_cloud_access_denied"), (403 ... 404, "github_repository_unavailable"), (403, "cloud_source_access_denied"),
+             (403, "github_sso_required"):
             guard let name = refusal.repository,
                   let source = project.repositories.first(where: { $0.repository.lowercased() == name.lowercased() }) else { return nil }
             self = .denied(source.repository)
