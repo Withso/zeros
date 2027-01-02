@@ -191,7 +191,11 @@ struct RemoteWindow {
             rows.append((id, entry.time, message))
         }
         if unrecorded > 0 { rows.append((prefix + "gap", entries.last?.time ?? 0, gap(unrecorded, entries.last?.turn))) }
-        return try rows.map { try $0.fields.row(id: $0.id, at: $0.time) }
+        return try rows.map { row in
+            var fields = row.fields
+            if fields["kind"] == "tool", fields["content"] == nil { fields["remoteOmittedFields"] = ["content"] }
+            return try fields.row(id: row.id, at: row.time)
+        }
     }
 
     private func gap(_ count: Int, _ turn: String?) -> RemoteFields {

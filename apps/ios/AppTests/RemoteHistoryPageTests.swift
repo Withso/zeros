@@ -109,3 +109,26 @@ extension RemoteHistoryPageTests {
         #expect(unavailable(window).count == 1)
     }
 }
+
+extension RemoteHistoryPageTests {
+    @Test func completedSearchUpdatesRetainContentAvailability() async throws {
+        let page = try await page(.windows) { chat in
+            ["chatId": .string(chat), "hasOlder": false, "entries": [
+                ["turnId": .string(chat), "seq": 1, "recordedAt": 1, "kind": "user", "text": "go"],
+                ["turnId": .string(chat), "seq": 2, "recordedAt": 2, "kind": "update", "update":
+                    ["sessionUpdate": "tool_call", "toolCallId": "a", "kind": "search", "title": "Find", "status": "in_progress"]],
+                ["turnId": .string(chat), "seq": 3, "recordedAt": 3, "kind": "update", "update":
+                    ["sessionUpdate": "tool_call_update", "toolCallId": "a", "status": "completed"]],
+                ["turnId": .string(chat), "seq": 4, "recordedAt": 4, "kind": "update", "update":
+                    ["sessionUpdate": "tool_call", "toolCallId": "b", "kind": "search", "title": "Find", "status": "completed", "content": []]]
+            ]]
+        }
+        let steps = page.items.flatMap { item -> [SessionStep] in
+            if case .work(let work) = item { return work.steps }
+            return []
+        }
+        try #require(steps.count == 2)
+        #expect(SessionStepBoxes.make(steps[0]).isEmpty)
+        #expect(SessionStepBoxes.make(steps[1]).count == 1)
+    }
+}
