@@ -1,11 +1,12 @@
 import {
+  DAY,
   HOLD_LABEL,
   LABELS,
   LIMITS,
   REGENERATE_LABEL,
   REPOSITORY,
 } from "./config.mjs";
-import { hash, invariant, timestamp } from "./contracts.mjs";
+import { hash, invariant, markdown, timestamp } from "./contracts.mjs";
 import { trustedComment } from "./github.mjs";
 import {
   BODY_END,
@@ -308,23 +309,44 @@ export async function publishHealth(github, number, findings, now) {
     "The watchdog tracking issue is unavailable.",
   );
   const prefix = "<!-- zeros-agent-runtime-health:v1 ";
-  const comments = (
+  const overdue = findings.filter(
+    (item) =>
+      item.severity === "warning" &&
+      Date.parse(now) - Date.parse(item.since) >= 14 * DAY,
+  );
+  // Search back to each outage even when its comment has aged out of the normal window.
+  const since = Math.min(
+    Date.parse(now) - 30 * DAY,
+    ...overdue.map((item) => Date.parse(item.since)),
+  );
+  const trusted = (
     await github.pages(
-      `/issues/${number}/comments?since=${encodeURIComponent(new Date(Date.parse(now) - 30 * 86_400_000).toISOString())}`,
+      `/issues/${number}/comments?since=${encodeURIComponent(new Date(since).toISOString())}`,
     )
-  )
-    .filter(
-      (comment) =>
-        trustedComment(comment, number) && comment.body?.startsWith(prefix),
-    )
+  ).filter((comment) => trustedComment(comment, number));
+  for (const item of overdue) {
+    const marker = `<!-- zeros-agent-runtime-notes:v1 ${hash([item.id, item.since])} -->`;
+    if (!trusted.some((comment) => comment.body?.startsWith(marker)))
+      await publishOnce(
+        github,
+        number,
+        `${marker}\n${markdown(item.message)} Please check this source. It has been unavailable for at least 14 days.`,
+        marker,
+        now,
+      );
+  }
+  const comments = trusted
+    .filter((comment) => comment.body?.startsWith(prefix))
     .sort((a, b) => b.id - a.id);
-  const digest = hash(findings),
-    marker = `${prefix}${digest} -->`;
+  const errors = findings
+    .filter((item) => item.severity === "error")
+    .map((item) => item.message);
+  const marker = `${prefix}${hash(errors)} -->`;
   if (
     comments[0]?.body?.startsWith(marker) ||
-    (!comments.length && findings.length === 0)
+    (!comments.length && !errors.length)
   )
     return;
-  const body = `${marker}\n${findings.length ? "Runtime notification health needs attention." : "Runtime notification health recovered."}\n\n${findings.map((finding) => `- ${finding}`).join("\n")}\n\nCheck the Agent runtime radar and model-discovery workflows. This independent watchdog does not repair or reset durable state.`;
+  const body = `${marker}\n${errors.length ? "Runtime notification health needs attention." : "The critical runtime notification checks have recovered."}\n\n${errors.map((message) => `- ${markdown(message)}`).join("\n")}\n\nCheck the Agent runtime radar and model-discovery workflows. This independent watchdog does not repair or reset durable state.`;
   await publishOnce(github, number, body, marker, now);
 }

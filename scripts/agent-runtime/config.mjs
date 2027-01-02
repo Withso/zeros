@@ -60,13 +60,13 @@ export const PUBLIC_NOTES = Object.freeze([
   {
     id: "cursor-sdk-notes",
     provider: "cursor",
-    url: "https://cursor.com/docs/release-notes/sdk",
-    advisory: false,
+    url: "https://docs.grok.com/build/agents-window/sdk/changelog.md",
+    advisory: true,
   },
   {
     id: "cursor-cli-notes",
     provider: "cursor",
-    url: "https://cursor.com/docs/cli/changelog",
+    url: "https://grok.com/product/build/changelog/rss.xml",
     advisory: true,
   },
 ]);

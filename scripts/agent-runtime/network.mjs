@@ -10,9 +10,13 @@ const PUBLIC_HOSTS = new Set([
   "objects.githubusercontent.com",
   "cursor.com",
   "www.cursor.com",
+  "docs.grok.com",
+  "grok.com",
   "developers.openai.com",
   "learn.chatgpt.com",
 ]);
+
+export class PublicSourceError extends Error {}
 
 export function publicUrl(input) {
   const url = new URL(input);
@@ -80,13 +84,22 @@ export async function publicFetch(
     });
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       await response.body?.cancel();
-      url = publicUrl(new URL(response.headers.get("location"), url).href);
+      const target = new URL(response.headers.get("location"), url);
+      try {
+        url = publicUrl(target.href);
+      } catch {
+        // Never retain redirect credentials, paths or signed query parameters.
+        const host = /^[a-z0-9.-]{1,253}$/.test(target.hostname)
+          ? target.hostname
+          : "unknown host";
+        throw new PublicSourceError(`blocked redirect to ${host}`);
+      }
       continue;
     }
     if (response.status === 304) return { notModified: true, etag };
     if (!response.ok) {
       await response.body?.cancel();
-      throw new Error(`Public source HTTP ${response.status}.`);
+      throw new PublicSourceError(`HTTP ${response.status}`);
     }
     const text = (await readBounded(response, maximum)).toString("utf8");
     return {
