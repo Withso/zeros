@@ -209,7 +209,11 @@ class AndroidsWindowsTest {
         keepPicture("Screenshot.png", samples.screenshot)
         openPlus("Photos")
 
-        fun tapPhoto(index: Int) = phone.tap(phone.waitForAll(PHOTO)[index])
+        // Android exposes the grid to accessibility while the keyboard can still take its taps.
+        fun tapPhoto(index: Int) {
+            val photos = phone.waitForAll(PHOTO) { it.size > index && keyboardHeight() <= 0 }
+            phone.tap(photos[index])
+        }
         tapPhoto(0)
         phone.waitFor("Remove .*")
         phone.save("windows-016")
@@ -297,9 +301,11 @@ class AndroidsWindowsTest {
         phone.press("KEYCODE_HOME")
         phone.waitWithout(HINT)
         phone.press("KEYCODE_SYSRQ")
-        phone.waitFor("Share.*")
-        phone.save("windows-024")
-        phone.tap("Share.*")
+        // Android dismisses the screenshot controls on a timer. Encode the PNG after tapping Share.
+        val share = phone.waitFor("Share.*")
+        val controls = phone.capture()
+        phone.tap(share)
+        Screenshots.save(controls, "windows-024")
         shareAgainUntilTheWorkspaceIsThere()
         phone.save("windows-031")
         phone.tap(WORKSPACE)

@@ -35,9 +35,11 @@ internal class WholePhone {
     fun run(command: String): String =
         AutoCloseInputStream(automation.executeShellCommand(command)).bufferedReader().use { it.readText() }
 
+    fun capture() = checkNotNull(automation.takeScreenshot())
+
     fun save(name: String) {
         SystemClock.sleep(SETTLED)
-        Screenshots.save(checkNotNull(automation.takeScreenshot()), name)
+        Screenshots.save(capture(), name)
     }
 
     /** The window on top comes first. */
@@ -167,11 +169,14 @@ internal class WholePhone {
     /** Where [words], a pattern for all of a text or a description, stand still. */
     fun waitFor(words: String): Rect = waitForAll(words).first()
 
-    fun waitForAll(words: String): List<Rect> {
+    fun waitForAll(
+        words: String,
+        ready: (List<Rect>) -> Boolean = { true },
+    ): List<Rect> {
         val pattern = Regex(words)
         var before = emptyList<Rect>()
         waitUntil({ "“$words” isn’t there, but ${shown().flatMap { it.words }.toSet()}" }) {
-            val now = places(pattern)
+            val now = places(pattern).takeIf(ready).orEmpty()
             (now.isNotEmpty() && now == before).also { before = now }
         }
         return before

@@ -23,6 +23,7 @@ import build.zeros.core.MeResponse
 import build.zeros.core.WireJson
 import build.zeros.core.WorkspaceState
 import build.zeros.core.auth.AccountKey
+import build.zeros.core.chat.ChatAddress
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.Tile
 import build.zeros.core.composer.TileContent
@@ -645,12 +646,7 @@ class WaitingUploadTest : AboveFlow() {
         compose.onNodeWithText("Undo", useUnmergedTree = true).performClick()
         finish()
         val address = home.chats.open(workspace.id, id).address
-        app.waitUntil {
-            app.drafts[address]
-                .tiles
-                .singleOrNull()
-                ?.state is TileState.Ready
-        }
+        waitForUpload(address)
         val rows =
             home
                 .desk(workspace.id, id)
@@ -802,17 +798,33 @@ class WaitingUploadTest : AboveFlow() {
         checkDraft(chat.id, words)
     }
 
+    private fun waitForUpload(address: ChatAddress) {
+        app.waitUntil {
+            app.drafts[address]
+                .tiles
+                .singleOrNull()
+                ?.state is TileState.Ready
+        }
+    }
+
     private fun checkDraft(
         id: String,
         words: String = "Read this",
     ) {
+        assertTrue(checkDraftContents(id, words).state is TileState.Ready)
+    }
+
+    private fun checkDraftContents(
+        id: String,
+        words: String,
+    ): Tile {
         val entry =
             app.drafts.all.value.entries
                 .single { it.key.chatId == id }
         assertEquals(words, entry.value.words.text)
         val tile = entry.value.tiles.single()
         assertEquals("notes.md", (tile.content as TileContent.File).name)
-        assertTrue(tile.state is TileState.Ready)
+        return tile
     }
 
     @Test
@@ -872,27 +884,30 @@ class WaitingUploadTest : AboveFlow() {
         compose.runOnIdle { app.cloud.wake(workspace) }
         app.waitUntil { app.cloud.isConnected(workspace) }
         finish()
-        app.waitUntil {
-            app.drafts[address]
-                .tiles
-                .singleOrNull()
-                ?.state is TileState.Ready
-        }
+        waitForUpload(address)
         assertTrue(texts.isEmpty())
         checkDraft(chat.id)
     }
 
     @Test
     fun restartWhileWaitingRestoresTheFieldWithoutSending() {
+        fun checkRestored(): Tile {
+            val tile = checkDraftContents(chat.id, "Read this")
+            assertTrue(texts.isEmpty())
+            field.assertTextContains("Read this")
+            return tile
+        }
+
         open()
         val finish = upload()
         tick()
         app.resetPhone()
         waitFor(hasText(workspace.name))
         open()
+        val address = home.chats.open(workspace.id, chat.id).address
         finish()
-        checkDraft(chat.id)
-        assertTrue(texts.isEmpty())
-        field.assertTextContains("Read this")
+        checkRestored()
+        waitForUpload(address)
+        assertTrue(checkRestored().state is TileState.Ready)
     }
 }
