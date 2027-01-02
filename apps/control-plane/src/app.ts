@@ -586,6 +586,9 @@ export function createApp(
         console.error("[cloud-v2] request failed", { code: CLOUD_DIAGNOSTIC_CODES.has(err.code) ? err.code : "unclassified", status: err.status });
         if (err.status === 503 && err.code === "agent_credentials_unavailable")
           return c.json({ error: { code: "agent_credentials_unavailable", message: "Execution credentials are temporarily unavailable" } }, 503);
+        // Nothing was saved: the sender can choose another speed, which an outage wouldn't tell it.
+        if (err.status === 503 && err.code === "prompt_speed_unavailable")
+          return c.json({ error: { code: "prompt_speed_unavailable", message: "Speed selection is unavailable. Try again after the worker update." } }, 503);
         if (err.status === 503 && err.code === "bot_source_unverified")
           return c.json({ error: { code: "bot_source_unverified", message: "Couldn’t verify repository access. Try again." } }, 503);
         return c.json({ error: { code: "cloud_workspace_unavailable", message: "The cloud workspace is temporarily unavailable" } }, err.status);
