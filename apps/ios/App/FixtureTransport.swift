@@ -295,6 +295,10 @@ actor FixtureTransport: ShellTransport {
             throw CloudRefusal(status: 404, code: "repository_branch_not_found",
                                repository: request.repository, branch: request.baseBranch)
         }
+        // Pro or the seat ends between the page's last look at the organization and the tap.
+        if let code = ["freeAtSubmit": "pro_required", "holdAtSubmit": "organization_member_on_hold"][projectScenario ?? ""] {
+            throw CloudRefusal(status: 403, code: code)
+        }
         try starts.check(request)
         if projectScenario == "many", request.repositories?.last?.baseBranch == "missing-api" {
             throw CloudRefusal(status: 404, code: "repository_branch_not_found",
