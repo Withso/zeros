@@ -47,8 +47,12 @@ enum ComposerSize {
 }
 
 struct ComposerPlus: View {
+    /// Grey in the field of a new session and a new chat, as on their boards.
+    var isQuiet = false
+
     var body: some View {
-        Image("lucide-plus").font(.system(size: ComposerSize.plusSize)).foregroundStyle(ZerosColor.ink)
+        Image("lucide-plus").font(.system(size: ComposerSize.plusSize))
+            .foregroundStyle(isQuiet ? ZerosColor.secondary : ZerosColor.ink)
             .frame(width: ComposerSize.touch, height: ComposerSize.touch)
             .contentShape(.rect)
     }
