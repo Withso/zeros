@@ -47,6 +47,7 @@ const originalOrder = [
   "chat-redraws",
   "live-answer",
   "resting-words",
+  "next-look",
   "context-gauge",
   "remote-chat-dock",
   "remote-create",
