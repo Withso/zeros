@@ -1,0 +1,284 @@
+{
+  "start": {
+    "chatId": "00000000-0000-4000-8000-000000000003",
+    "entries": [
+      {
+        "seq": 1,
+        "turnId": "00000000-0000-4000-8000-000000000004",
+        "recordedAt": 100,
+        "kind": "user",
+        "text": "go"
+      },
+      {
+        "seq": 2,
+        "turnId": "00000000-0000-4000-8000-000000000004",
+        "recordedAt": 101,
+        "kind": "text",
+        "text": "Looking at the workspace."
+      }
+    ],
+    "hasOlder": false
+  },
+  "tail": {
+    "chatId": "00000000-0000-4000-8000-000000000003",
+    "entries": [
+      {
+        "seq": 3,
+        "turnId": "00000000-0000-4000-8000-000000000004",
+        "recordedAt": 102,
+        "kind": "text",
+        "text": "go"
+      },
+      {
+        "seq": 4,
+        "turnId": "00000000-0000-4000-8000-000000000004",
+        "recordedAt": 103,
+        "kind": "text",
+        "text": "go"
+      },
+      {
+        "seq": 5,
+        "turnId": "00000000-0000-4000-8000-000000000004",
+        "recordedAt": 104,
+        "kind": "gap",
+        "missing": 1
+      },
+      {
+        "seq": 6,
+        "turnId": "00000000-0000-4000-8000-000000000004",
+        "recordedAt": 105,
+        "kind": "update",
+        "update": {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "a",
+          "title": "Read",
+          "kind": "read",
+          "content": [
+            {
+              "type": "text",
+              "text": "part"
+            }
+          ]
+        }
+      },
+      {
+        "seq": 7,
+        "turnId": "00000000-0000-4000-8000-000000000004",
+        "recordedAt": 106,
+        "kind": "update",
+        "update": {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "a",
+          "status": "completed"
+        }
+      }
+    ],
+    "hasOlder": true
+  },
+  "all": {
+    "chatId": "00000000-0000-4000-8000-000000000003",
+    "entries": [
+      {
+        "seq": 1,
+        "turnId": "00000000-0000-4000-8000-000000000004",
+        "recordedAt": 100,
+        "kind": "user",
+        "text": "go"
+      },
+      {
+        "seq": 2,
+        "turnId": "00000000-0000-4000-8000-000000000004",
+        "recordedAt": 101,
+        "kind": "text",
+        "text": "Looking at the workspace."
+      },
+      {
+        "seq": 3,
+        "turnId": "00000000-0000-4000-8000-000000000004",
+        "recordedAt": 102,
+        "kind": "text",
+        "text": "go"
+      },
+      {
+        "seq": 4,
+        "turnId": "00000000-0000-4000-8000-000000000004",
+        "recordedAt": 103,
+        "kind": "text",
+        "text": "go"
+      },
+      {
+        "seq": 5,
+        "turnId": "00000000-0000-4000-8000-000000000004",
+        "recordedAt": 104,
+        "kind": "gap",
+        "missing": 1
+      },
+      {
+        "seq": 6,
+        "turnId": "00000000-0000-4000-8000-000000000004",
+        "recordedAt": 105,
+        "kind": "update",
+        "update": {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "a",
+          "title": "Read",
+          "kind": "read",
+          "content": [
+            {
+              "type": "text",
+              "text": "part"
+            }
+          ]
+        }
+      },
+      {
+        "seq": 7,
+        "turnId": "00000000-0000-4000-8000-000000000004",
+        "recordedAt": 106,
+        "kind": "update",
+        "update": {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "a",
+          "status": "completed"
+        }
+      }
+    ],
+    "hasOlder": false
+  },
+  "middle": {
+    "chatId": "00000000-0000-4000-8000-000000000003",
+    "entries": [
+      {
+        "seq": 2,
+        "turnId": "00000000-0000-4000-8000-000000000004",
+        "recordedAt": 101,
+        "kind": "text",
+        "text": "Looking at the workspace."
+      }
+    ],
+    "hasOlder": true
+  },
+  "page": {
+    "chatId": "00000000-0000-4000-8000-000000000003",
+    "cursor": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "rows": [
+      {
+        "msgId": "answer",
+        "ord": 2,
+        "createdAt": 100,
+        "message": {
+          "turnId": "prompt",
+          "kind": "text",
+          "role": "agent",
+          "text": "updated"
+        }
+      }
+    ],
+    "turnOpening": {
+      "msgId": "prompt",
+      "ord": 1,
+      "createdAt": 100,
+      "message": {
+        "kind": "text",
+        "role": "user",
+        "text": "prompt"
+      }
+    },
+    "hasOlder": true
+  },
+  "omitted": {
+    "chatId": "00000000-0000-4000-8000-000000000003",
+    "cursor": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "rows": [
+      {
+        "msgId": "answer",
+        "ord": 2,
+        "createdAt": 100,
+        "message": {
+          "turnId": "prompt",
+          "kind": "text",
+          "role": "agent",
+          "text": "updated"
+        }
+      }
+    ],
+    "turnOpening": {
+      "msgId": "prompt",
+      "ord": 1,
+      "createdAt": 100,
+      "message": {
+        "kind": "omitted",
+        "userTurn": true
+      }
+    },
+    "hasOlder": true
+  },
+  "older": {
+    "chatId": "00000000-0000-4000-8000-000000000003",
+    "rows": [
+      {
+        "msgId": "prompt",
+        "ord": 1,
+        "createdAt": 100,
+        "message": {
+          "kind": "text",
+          "role": "user",
+          "text": "prompt"
+        }
+      }
+    ],
+    "hasOlder": false
+  },
+  "running": {
+    "chatId": "00000000-0000-4000-8000-000000000003",
+    "cursor": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "rows": [
+      {
+        "msgId": "prompt",
+        "ord": 1,
+        "createdAt": 100,
+        "message": {
+          "turnId": "00000000-0000-4000-8000-000000000004",
+          "kind": "text",
+          "role": "user",
+          "text": "prompt"
+        }
+      }
+    ],
+    "more": true
+  },
+  "changed": {
+    "chatId": "00000000-0000-4000-8000-000000000003",
+    "cursor": "cccccccccccccccccccccccccccccccc",
+    "rows": [
+      {
+        "msgId": "steer",
+        "ord": 3,
+        "createdAt": 100,
+        "message": {
+          "turnId": "00000000-0000-4000-8000-000000000004",
+          "kind": "text",
+          "role": "user",
+          "text": "steer",
+          "steeredTurnId": "prompt"
+        }
+      },
+      {
+        "msgId": "answer",
+        "ord": 2,
+        "createdAt": 100,
+        "message": {
+          "turnId": "prompt",
+          "kind": "text",
+          "role": "agent",
+          "text": "answer"
+        }
+      }
+    ],
+    "more": false
+  },
+  "reset": {
+    "chatId": "00000000-0000-4000-8000-000000000003",
+    "reset": true
+  }
+}
