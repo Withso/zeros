@@ -91,7 +91,9 @@ struct ComposerListCard: View {
         }
     }
 
-    private var nothing: String { String(localized: "No matches") }
+    private var nothing: String {
+        picking.list == .commands ? String(localized: "No commands match") : String(localized: "No matches")
+    }
 
     private var failure: String {
         switch picking.list {

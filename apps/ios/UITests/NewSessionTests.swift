@@ -348,7 +348,7 @@ final class NewSessionTests: SessionCase {
         XCTAssertTrue(check.waitForExistence(timeout: 5))
         XCTAssertTrue(check.isEnabled)
         XCTAssertTrue(card.label.contains("keep my choice"))
-        XCTAssertTrue(app.staticTexts["Claude Code"].exists)
+        XCTAssertFalse(app.staticTexts["Claude Code"].exists, "The sliders name the agent, the card doesn’t")
         XCTAssertFalse(pick.exists)
         XCTAssertFalse(card.label.contains("Codex") || card.label.contains("branch"))
         XCTAssertFalse(app.buttons["session-title"].exists)
@@ -1377,6 +1377,16 @@ extension NewSessionTests {
 }
 
 extension NewSessionTests {
+    @MainActor func testOneWaitingMessageIsCountedWhenItOpens() {
+        let app = home(["-fixture-create-preparing"])
+        begin(app, words: "First")
+        let card = app.buttons["pending-card"]
+        XCTAssertTrue(card.wait(for: \.label, toEqual: "First, Preparing the Cloud Computer…", timeout: 10))
+        card.tap()
+        XCTAssertTrue(card.wait(for: \.label, toEqual: "1 queued message, Preparing the Cloud Computer…", timeout: 5), card.label)
+        shoot(app, "after-one-queued", settled: card)
+    }
+
     @MainActor func testStopFromMoreKeepsOneQueueAndUnsentWords() {
         let app = home(["-fixture-create-preparing"])
         begin(app, words: "First")

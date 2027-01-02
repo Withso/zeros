@@ -62,7 +62,7 @@ extension SessionQueuedMessage {
 
 private extension SessionQueueWords {
     init(count: Int, reason: String, moving: Bool, error: Bool) {
-        title = count == 1 ? String(localized: "Queued messages") : sessionCounted("^[\(count) queued message](inflect: true)")
+        title = sessionCounted("^[\(count) queued message](inflect: true)")
         line = reason
         isReason = true
         loads = moving
