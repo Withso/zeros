@@ -25,6 +25,7 @@ struct SessionHelperPage: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .sessionFollowsEnd(helper?.state == .running)
+        .endsUnderTitle(ZerosColor.canvas)
         .background(ZerosColor.canvas)
         .navigationTitle(Text(verbatim: helper?.name ?? ""))
         .navigationBarTitleDisplayMode(.inline)

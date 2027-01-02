@@ -46,7 +46,8 @@ struct SessionShownPageSheet: View {
     @State private var since = Date()
 
     var body: some View {
-        SessionSheet(title: page.title, detents: [.large]) {
+        // A page scrolls in its own frame and begins right under the title, often in white.
+        SessionSheet(title: page.title, detents: [.large], endsItself: true) {
             shown.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .task(id: SessionPictureAsk(key: page.id, tries: tries, runs: model.isRunning)) { await load() }

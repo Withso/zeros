@@ -22,6 +22,7 @@ struct SessionClosedChats: View {
         .overlay { if found.isEmpty, !query.isEmpty { SessionNothingFound(words: query) } }
         .searchable(text: $words, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
         .autocorrectionDisabled()
+        .endsUnderTitle()
         .navigationTitle("Closed chats")
         .navigationBarTitleDisplayMode(.inline)
     }

@@ -21,7 +21,7 @@ final class SessionChangesTests: SessionCase {
     }
 
     /// 108: the finished chat with the files it changed and its pull request.
-    @MainActor func testFinishedChatShowsItsPullRequest() {
+    @MainActor func testFinishedChatShowsItsPullRequest() throws {
         let app = launch("changes")
         let pill = line(app, "Pull request open")
         XCTAssertTrue(pill.label.contains("1598"), pill.label)
@@ -49,6 +49,9 @@ final class SessionChangesTests: SessionCase {
         last.tap()
         XCTAssertTrue(app.navigationBars["puzzle-vectors.json"].waitForExistence(timeout: 5))
         XCTAssertTrue(words(app, "File 4 of 4").waitForExistence(timeout: 10))
+        // A file stands on the chat's ground, darker than its sheet.
+        try checkEndsUnderTitle(app, in: app.scrollViews["file-lines"], after: app.navigationBars.buttons["Close"].firstMatch,
+                                pulling: -60, picture: "session-110-under-the-title")
     }
 
     /// 109 and 110: every changed file, the lines of one, and the way from file to file.

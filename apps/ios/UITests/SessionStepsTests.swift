@@ -102,13 +102,14 @@ final class SessionStepsTests: SessionCase {
         shoot(app, "session-35-failed", settled: close)
     }
 
-    @MainActor func testEveryKindOfStepHasItsRow() {
+    @MainActor func testEveryKindOfStepHasItsRow() throws {
         let app = launch("every-36")
         let any = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'work-'")).firstMatch
         let close = open(any, in: app)
         pullUp(app, by: close)
         XCTAssertTrue(step(app, "Deleted OldLoader.swift").exists)
         shoot(app, "session-36-every-step", settled: close)
+        try checkEndsUnderTitle(app, in: app.scrollViews["steps-sheet"], after: close, pulling: -50)
         app.swipeUp()
         XCTAssertTrue(step(app, "Waited for 2 background tasks").waitForExistence(timeout: 5))
         shoot(app, "session-36-every-step-end", settled: close)

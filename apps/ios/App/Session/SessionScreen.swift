@@ -61,10 +61,8 @@ struct SessionScreen: View {
         ZStack { SessionTimeline(model: model) }
             .environment(\.sessionLoaderMoves, model.movesChatLoader)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // iOS 27 draws a lighter band with a line under the bar otherwise.
-            .scrollEdgeEffectStyle(.soft, for: .top)
             .scrollEdgeEffectHidden(true, for: .bottom)
-            .overlay { SessionTitleGround() }
+            .endsUnderTitle(ZerosColor.canvas)
             .safeAreaInset(edge: .top, spacing: 0) { SessionNoticeBar(model: model) }
             // Not a safeAreaBar: on iOS 26.5 the field in one never learns that it has the keyboard.
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -171,26 +169,5 @@ extension BottomGap {
     @MainActor static var ofWindow: CGFloat {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         return scenes.first?.keyWindow?.safeAreaInsets.bottom.rounded() ?? 0
-    }
-}
-
-/// The chat ends under its title, as on the boards. Apple's own edge only blurs what scrolls behind the bar, so large
-/// words stay readable between those of the title, and on iOS 27 an app built with Xcode 26 gets no blur at all there.
-private struct SessionTitleGround: View {
-    static let fade: CGFloat = 14
-
-    var body: some View {
-        GeometryReader { space in
-            VStack(spacing: 0) {
-                // The fade ends where the chat begins, so that nothing at rest at its top is under it.
-                ZerosColor.canvas.frame(height: max(0, space.safeAreaInsets.top + SessionChatMetrics.top - Self.fade))
-                LinearGradient(colors: [ZerosColor.canvas, ZerosColor.canvas.opacity(0)], startPoint: .top, endPoint: .bottom)
-                    .frame(height: Self.fade)
-                Spacer(minLength: 0)
-            }
-            // A row of photos runs into the margins beside the notch.
-            .ignoresSafeArea(edges: [.top, .horizontal])
-        }
-        .allowsHitTesting(false).accessibilityHidden(true)
     }
 }

@@ -32,7 +32,8 @@ struct SessionFileViewer: View {
     }
 
     var body: some View {
-        SessionSheet(title: name, detents: [.large]) {
+        // A picture never passes the title; only the lines of a text do.
+        SessionSheet(title: name, detents: [.large], endsItself: true) {
             Group {
                 if let folder { page.navigationSubtitle(Text(verbatim: folder)) } else { page }
             }
@@ -55,6 +56,7 @@ struct SessionFileViewer: View {
         case .text(let text):
             SessionCodeView(text: text, language: SessionFilePlaces.language(of: path), line: line)
                 .ignoresSafeArea(edges: .bottom)
+                .endsUnderTitle()
         case .picture(let image):
             SessionZoom(image: image, name: name, isShown: true, tap: {}).ignoresSafeArea(edges: .bottom)
         case nil:

@@ -2,7 +2,7 @@ import SwiftUI
 import ZerosCore
 
 struct SessionPullRequestSheet: View {
-    private static let ground = Color(uiColor: .systemGroupedBackground)
+    static let ground = Color(uiColor: .systemGroupedBackground)
     let model: SessionModel
     @State private var path: [Route]
     @State private var detent: PresentationDetent
@@ -24,12 +24,16 @@ struct SessionPullRequestSheet: View {
     var body: some View {
         NavigationStack(path: $path) {
             summary(model.work.orderedPulls)
+                .endsUnderTitle(Self.ground)
                 .navigationTitle("Workspace status")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) { Button(role: .close) { dismiss() } }
                 }
-                .navigationDestination(for: Route.self) { destination($0) }
+                .navigationDestination(for: Route.self) { route in
+                    // A file has the chat's darker ground.
+                    if case .file = route { destination(route) } else { destination(route).endsUnderTitle(Self.ground) }
+                }
         }
         .presentationDetents([.medium, .large], selection: $detent)
         .presentationDragIndicator(.visible)

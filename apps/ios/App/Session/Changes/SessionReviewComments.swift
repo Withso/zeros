@@ -90,6 +90,7 @@ struct SessionReviewComments: View {
         HStack(alignment: .top, spacing: 4) {
             NavigationLink {
                 SessionReviewThread(model: model, row: row, pull: pull)
+                    .endsUnderTitle(SessionPullRequestSheet.ground)
                     .navigationTitle(Text(verbatim: row.title))
                     .onAppear { held = page }
                     .onDisappear { held = nil }
