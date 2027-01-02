@@ -15,6 +15,7 @@ struct BoundRefresh: Codable, Sendable {
     /// The server turned this sign-in down at its last check, its refresh or who it belongs to, without ending it. It
     /// is kept for Try again, but opens nothing from the saved copy until a check lets it in.
     var refused: Bool? = nil
+    var deviceBinding: Data? = nil
 }
 
 struct PendingRevoke: Codable, Sendable {

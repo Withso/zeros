@@ -37,6 +37,8 @@ public actor AuthSession {
     }
 
     private let wire: NativeAuthWire
+    private let keys: DeviceKeyStore?
+    private var deviceBinding: Data?
     private let vault: any AuthVault
     private let cache: any ChatCache
     private let now: @Sendable () -> Date
@@ -97,15 +99,39 @@ public actor AuthSession {
     init(config: NativeAuthConfig, vault: any AuthVault, cache: any ChatCache, send: @escaping @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse),
          events: (@Sendable (URLRequest, EventObserver) async throws -> SecurityEventEnd)? = nil,
          now: @escaping @Sendable () -> Date, sleep: @escaping @Sendable (TimeInterval) async throws -> Void,
-         savedIdentity: @escaping @Sendable (ChatCacheKey.Account) async -> CloudMeResponse? = { _ in nil },
+         keys: DeviceKeyStore? = nil, savedIdentity: @escaping @Sendable (ChatCacheKey.Account) async -> CloudMeResponse? = { _ in nil },
          signedOut: @escaping @Sendable () async -> Void = {}) {
         wire = NativeAuthWire(config: config, send: send, sleep: sleep)
+        self.keys = keys
         self.vault = vault
         self.cache = cache
         self.now = now
         self.savedIdentity = savedIdentity
         self.signedOut = signedOut
         self.events = events
+    }
+
+    func deviceSigner() throws -> DeviceSigner {
+        let started = generation
+        let (keys, bound) = try deviceScope(started)
+        return DeviceSigner(publicKey: try keys.publicKey(for: bound)) { [weak self] message in
+            guard let self else { throw DeviceKeyError.unavailable }
+            return try await self.sign(message, generation: started)
+        }
+    }
+
+    private func sign(_ message: Data, generation started: UUID) throws -> Data {
+        let (keys, bound) = try deviceScope(started)
+        return try keys.sign(message, for: bound)
+    }
+
+    private func deviceScope(_ started: UUID) throws -> (DeviceKeyStore, BoundRefresh) {
+        guard let keys, let deviceBinding, let current, generation == started, !transitioning,
+              !needsRefresh, terminal == nil, current.expiry > now(), !Task.isCancelled,
+              let bound = try? vault.read()?.active, bound.deviceBinding == deviceBinding,
+              bound.account.environment == wire.config.environment, bound.account.accountID == current.me.user.id,
+              bound.refused != true else { throw DeviceKeyError.unavailable }
+        return (keys, bound)
     }
 
     public func begin(fresh: Bool = false) async throws -> URL {
@@ -156,9 +182,16 @@ public actor AuthSession {
             let me = try await wire.me(reply, expected: nil)
             let owner = ChatCacheKey.Account(environment: wire.config.environment, accountID: me.user.id)
             try await cache.activate(owner)
-            let bound = BoundRefresh(account: owner, sub: hints.sub, sid: hints.sid, refresh: reply.refresh_token,
+            var bound = BoundRefresh(account: owner, sub: hints.sub, sid: hints.sid, refresh: reply.refresh_token,
                                      method: method, since: since)
-            try saveActive(bound)
+            do {
+                bound.deviceBinding = try keys?.create(for: bound)
+                try saveActive(bound)
+            } catch {
+                try? keys?.remove()
+                throw error
+            }
+            deviceBinding = bound.deviceBinding
             publish(reply, hints, me)
             wait(as: nil, sid: hints.sid)
             return me
@@ -667,6 +700,7 @@ public actor AuthSession {
             // Checked, the sign-in opens on the saved copy again when the server can't be reached.
             if refusedSession == bound.sid { refusedSession = nil }
             if bound.refused != nil { try? changeRefused(of: bound, to: nil) }
+            if current == nil { deviceBinding = bound.deviceBinding }
             publish(reply, hints, me)
             return Access(value: reply.access_token, expiry: Date(timeIntervalSince1970: hints.exp), me: me)
         }
@@ -912,6 +946,8 @@ public actor AuthSession {
         wake?.cancel()
         wake = nil
         current = nil
+        deviceBinding = nil
+        let removed = (try? keys?.remove()) != nil || keys == nil
         saved = nil
         unsaved = nil
         checked = nil
@@ -935,5 +971,6 @@ public actor AuthSession {
         await signedOut()
         try await cache.purge(bound.account)
         try changeVault { $0.cleanup.remove(bound.account) }
+        guard removed else { throw AuthFailure.storage }
     }
 }

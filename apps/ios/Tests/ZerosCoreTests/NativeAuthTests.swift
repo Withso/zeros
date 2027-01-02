@@ -260,14 +260,14 @@ private struct Harness {
     let script = Script()
     let vault = TestVault()
     let cache = GRDBChatCache.inMemory()
-    func actor(now: @escaping @Sendable () -> Date = Date.init,
+    func actor(keys: DeviceKeyStore? = nil, now: @escaping @Sendable () -> Date = Date.init,
                events: (@Sendable (URLRequest, EventObserver) async throws -> SecurityEventEnd)? = nil,
                sleep: (@Sendable (TimeInterval) async throws -> Void)? = nil,
                savedIdentity: @escaping @Sendable (ChatCacheKey.Account) async -> CloudMeResponse? = { _ in nil }) -> AuthSession {
         AuthSession(config: .init(channel: .alpha, version: "1.2.3", clientID: script.client),
                     vault: vault, cache: cache, send: script.send, events: events, now: now,
                     sleep: sleep ?? { await script.slept($0) },
-                    savedIdentity: savedIdentity)
+                    keys: keys, savedIdentity: savedIdentity)
     }
 
     /// Who the saved copy says this iPhone's sign-in belongs to.
@@ -1605,5 +1605,164 @@ struct NativeAuthTests {
         try await waitUntil { waits.count == 1 }
         #expect(try await session.signOutOutcome(.current) == .revoked)
         await #expect(throws: AuthFailure.signedOut) { _ = try await read.value }
+    }
+}
+
+private final class DeviceStorage: DeviceKeyStorage, @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Data?
+    private var blocked = false
+    var empty: Bool { lock.withLock { value == nil } }
+    func block(_ flag: Bool) { lock.withLock { blocked = flag } }
+    func load() throws -> Data {
+        try lock.withLock {
+            guard !blocked, let value else { throw AuthFailure.storage }
+            return value
+        }
+    }
+    func save(_ data: Data?) throws {
+        try lock.withLock {
+            guard !blocked else { throw AuthFailure.storage }
+            value = data
+        }
+    }
+}
+
+struct DeviceKeyTests {
+    @Test func followsBoundSignInOnly() async throws {
+        let h = Harness(), storage = DeviceStorage()
+        let keys = DeviceKeyStore(storage: storage)
+        let first = h.actor(keys: keys)
+        try await h.login(first)
+        let signer = try await first.deviceSigner()
+        let message = Data(UUID().uuidString.utf8)
+        let signature = try await signer.sign(message)
+        let key = try Curve25519.Signing.PublicKey(rawRepresentation: signer.publicKey)
+        let verified = key.isValidSignature(signature, for: message)
+        #expect(verified)
+        #expect(Mirror(reflecting: signer).children.isEmpty)
+        #expect(Mirror(reflecting: keys).children.isEmpty)
+        let hidden = String(reflecting: signer) == String(describing: signer) && signer.description == "<private>"
+        #expect(hidden)
+        _ = try await first.afterUnauthorized(first.access())
+        let restarted = h.actor(keys: keys)
+        _ = try await restarted.restore()
+        let same = try await restarted.deviceSigner().sign(message) == signature
+        #expect(same)
+        _ = try await restarted.signOut(.current)
+        #expect(storage.empty)
+        try await h.login(restarted)
+        let different = try await restarted.deviceSigner().publicKey != signer.publicKey
+        #expect(different)
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await signer.sign(message) }
+        _ = try await restarted.signOut(.all)
+        #expect(storage.empty)
+    }
+
+    @Test func signOutFencesSigningBeforeRevokeReturns() async throws {
+        let h = Harness(), storage = DeviceStorage()
+        let session = h.actor(keys: DeviceKeyStore(storage: storage))
+        try await h.login(session)
+        let signer = try await session.deviceSigner()
+        await h.script.holdRevokes(true)
+        let ending = Task { try await session.signOut(.current) }
+        while await h.script.waitingRevokes == 0 { await Task.yield() }
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await signer.sign(Data()) }
+        await h.script.releaseRevokes()
+        _ = try await ending.value
+        #expect(storage.empty)
+    }
+
+    @Test func corruptOrForeignBinding() throws {
+        let storage = DeviceStorage(), keys = DeviceKeyStore(storage: storage)
+        var bound = BoundRefresh(account: .init(environment: "alpha", accountID: UUID().uuidString),
+                                 sub: UUID().uuidString, sid: UUID().uuidString, refresh: UUID().uuidString)
+        bound.deviceBinding = try keys.create(for: bound)
+        var other = BoundRefresh(account: .init(environment: "alpha", accountID: UUID().uuidString),
+                                 sub: bound.sub, sid: bound.sid, refresh: bound.refresh)
+        other.deviceBinding = bound.deviceBinding
+        #expect(throws: DeviceKeyError.unavailable) { _ = try keys.sign(Data(), for: other) }
+        try storage.save(Data())
+        #expect(throws: DeviceKeyError.unavailable) { _ = try keys.sign(Data(), for: bound) }
+    }
+
+    @Test func disabledOrUnbound() async throws {
+        let h = Harness(), session = h.actor()
+        try await h.login(session)
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await session.deviceSigner() }
+        let storage = DeviceStorage()
+        let restored = h.actor(keys: DeviceKeyStore(storage: storage))
+        _ = try await restored.restore()
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await restored.deviceSigner() }
+        #expect(storage.empty)
+    }
+
+    @Test func failsClosed() async throws {
+        let h = Harness(), storage = DeviceStorage()
+        let session = h.actor(keys: DeviceKeyStore(storage: storage))
+        storage.block(true)
+        await #expect(throws: AuthFailure.binding) { try await h.login(session) }
+        storage.block(false)
+        try await h.login(session)
+        let signer = try await session.deviceSigner()
+        storage.block(true)
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await signer.sign(Data()) }
+        storage.block(false)
+        try storage.save(Data(repeating: 0, count: 32))
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await signer.sign(Data()) }
+        storage.block(true)
+        await #expect(throws: AuthFailure.storage) { _ = try await session.signOut(.current) }
+        storage.block(false)
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await session.deviceSigner() }
+    }
+}
+
+private final class AuthTrace: AuthVault, @unchecked Sendable {
+    private let lock = NSLock()
+    private let vault = TestVault()
+    private var trace: [String] = []
+    var events: [String] { lock.withLock { trace } }
+    func record(_ event: String) { lock.withLock { trace.append(event) } }
+    func read() throws -> AuthRecord? { try vault.read() }
+    func write(_ value: AuthRecord?) throws {
+        record(value == nil ? "delete" : "save")
+        try vault.write(value)
+    }
+}
+
+extension DeviceKeyTests {
+    @Test func disabledSignInKeepsCloudRecordAndWriteOrder() async throws {
+        let h = Harness(), trace = AuthTrace()
+        let session = AuthSession(config: .init(channel: .alpha, version: "1.2.3", clientID: h.script.client),
+                                  vault: trace, cache: h.cache, send: { request in
+            trace.record(request.url?.path ?? "")
+            return try await h.script.send(request)
+        }, now: Date.init, sleep: { _ in })
+        try await h.login(session)
+        let auth = "/user_management/authenticate"
+        #expect(trace.events == [auth, "/v1/me", "save"])
+        _ = try await session.afterUnauthorized(session.access())
+        let record = try trace.read()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let encoded = try encoder.encode(record)
+        guard let active = record?.active else { throw AuthFailure.storage }
+        struct Legacy: Encodable {
+            let account: ChatCacheKey.Account
+            let sub, sid, refresh: String
+            let method: String?
+            let since: Date?
+        }
+        struct Envelope: Encodable {
+            let active: Legacy
+            let pending: [PendingRevoke] = []
+            let cleanup: Set<ChatCacheKey.Account> = []
+        }
+        let old = Envelope(active: Legacy(account: active.account, sub: active.sub, sid: active.sid,
+                                         refresh: active.refresh, method: active.method, since: active.since))
+        let same = try encoder.encode(old) == encoded
+        #expect(same)
+        _ = try await session.signOut(.current)
+        #expect(trace.events == [auth, "/v1/me", "save", auth, "save", "/auth/ios-revoke", "save", "delete"])
     }
 }
