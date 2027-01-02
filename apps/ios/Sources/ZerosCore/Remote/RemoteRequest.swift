@@ -9,11 +9,10 @@ enum RemoteOperation: String, CaseIterable, Sendable {
     case window = "messages.window", search = "messages.search", agent = "chats.agent", agents = "agents.list", steer = "AGENT_STEER"
     case history = "chats.history", changes = "chats.historyChanges"
 
-    func supported(on kind: RemoteHostKind) -> Bool {
+    var requiresAuthority: Bool {
         switch self {
-        case .window, .search, .agent, .agents, .steer: kind != .mac
-        case .history, .changes: kind == .mac
-        default: true
+        case .queue, .attachments, .attachment, .attach, .detach, .unqueue, .resume, .steer: true
+        default: false
         }
     }
 

@@ -24,10 +24,10 @@ actor RemoteHistory {
         self.sleep = sleep
     }
 
-    private var mac: Bool { source.capabilities.kind == .mac }
+    private var usesStoredHistory: Bool { source.capabilities.usesStoredHistory }
 
     func newest(limit: Int = 200) async throws -> TranscriptSnapshot {
-        if mac {
+        if usesStoredHistory {
             try await refreshStored(limit: limit)
             try await changed()
         } else {
@@ -56,7 +56,7 @@ actor RemoteHistory {
     }
 
     func older(limit: Int = 200) async throws -> TranscriptSnapshot {
-        if mac {
+        if usesStoredHistory {
             guard !refreshing, let before = stored.before else { throw RemoteError.unavailable }
             try stored.beginPaging()
             let started = epoch
@@ -81,7 +81,7 @@ actor RemoteHistory {
         let started = epoch
         let value = try await source.request(request)
         guard epoch == started, value["chatId"] == .string(source.scope.chatID) else { throw RemoteError.stale }
-        if mac { try value.fits(256 * 1024) }
+        if usesStoredHistory { try value.fits(256 * 1024) }
         return value
     }
 
@@ -98,7 +98,7 @@ actor RemoteHistory {
               value["workspaceId"] == .string(scope.workspaceID), value["chatId"] == .string(scope.chatID) else {
             throw RemoteError.stale
         }
-        if mac {
+        if usesStoredHistory {
             if value["kind"] == "text", value["text"] == "" {
                 _ = try value.fields("kind workspaceId chatId turnId text").id("turnId")
                 lastSequence = sequence
@@ -187,9 +187,9 @@ actor RemoteHistory {
     func snapshot() throws -> TranscriptSnapshot {
         try source.check()
         var availability = stored.availability
-        let messages = try mac ? stored.messages : window.messages(source.scope, availability: &availability)
+        let messages = try usesStoredHistory ? stored.messages : window.messages(source.scope, availability: &availability)
         // Reserve one unloaded index while the beginning is unknown.
-        let first = (mac ? stored.before != nil : window.before != nil) ? 1 : 0
+        let first = (usesStoredHistory ? stored.before != nil : window.before != nil) ? 1 : 0
         var rows = [Int: CloudIndexedMessage]()
         for (offset, row) in messages.enumerated() {
             let index = first + offset

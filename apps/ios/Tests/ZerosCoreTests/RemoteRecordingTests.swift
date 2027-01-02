@@ -30,13 +30,16 @@ private struct Recording {
         examples = try JSONDecoder().decode(File.self, from: Data(contentsOf: url)).examples
         guard let first = examples.first(where: { $0.call == "event.message" })?.gets.first,
               let cursor = first["cursor"], let event = first["event"],
-              let accepted = examples.first?.gets.first?["result"]?["result"]?["accepted"]?.array,
               let catalog = examples.first(where: { $0.call == "session.operations" })?.result else { throw RemoteError.invalid }
         let fields = try cursor.fields("hostId profileId controllerId grantEpoch bootId sequence")
         identity = try RemoteIdentity(profileID: fields.id("profileId"), controllerID: fields.id("controllerId"),
                                       grantEpoch: fields.int("grantEpoch"), bootID: fields.id("bootId"))
         scope = try RemoteScope(hostID: fields.id("hostId"), workspaceID: event["workspaceId"]?.string ?? "",
                                 chatID: event["chatId"]?.string ?? "", generation: 1)
+        let accepted = try examples.filter { $0.call == "session.capabilities" }.flatMap { round -> [Value] in
+            guard let values = round.gets.first?["result"]?["result"]?["accepted"]?.array else { throw RemoteError.invalid }
+            return values
+        }
         capabilities = try RemoteCapabilities(kind: kind, catalog: catalog, accepted: Set(accepted.compactMap(\.string)))
     }
 }
@@ -63,13 +66,22 @@ struct RemoteRecordingTests {
 // Check the typed call before returning the complete recorded result on its lane.
 private final class Replay: @unchecked Sendable {
     private let lock = NSLock()
-    private let principal: Value
+    private var principal: Value
     private var example: Example?
     private var calls = 0
 
     init(_ recording: Recording) {
         principal = ["hostId": .string(recording.scope.hostID), "profileId": .string(recording.identity.profileID),
                      "controllerId": .string(recording.identity.controllerID), "grantEpoch": .integer(Int64(recording.identity.grantEpoch))]
+    }
+
+    func bind(_ identity: RemoteIdentity) {
+        lock.withLock {
+            if case .object(var fields) = principal {
+                fields["controllerId"] = .string(identity.controllerID)
+                principal = .object(fields)
+            }
+        }
     }
 
     func expect(_ next: Example) { lock.withLock { example = next } }
@@ -133,7 +145,7 @@ extension RemoteRecordingTests {
             if let request = example.request, !call.hasPrefix("session.") {
                 replay.expect(example)
                 let reset = example.result?["reset"] == true
-                let permitted = reset || (example.right && request["response"]?["optionId"] == nil)
+                let permitted = reset || example.right
                 do {
                     if call == "answer" {
                         guard let prompt, let response = request["response"] else { throw RemoteError.invalid }
@@ -166,10 +178,11 @@ extension RemoteRecordingTests {
                 let reply = RemoteReply(scope: scope, lane: lane, frame: frame)
                 let pushed: RemotePush
                 if let controller = frame["cursor"]?["controllerId"]?.string, controller != recording.identity.controllerID {
-                    // The final options belong to another controller. Neither can grant persistent access.
+                    // The final options belong to another controller.
                     await #expect(throws: RemoteError.stale) { _ = try await source.receive(reply) }
                     let identity = try RemoteIdentity(profileID: recording.identity.profileID, controllerID: controller,
                                                       grantEpoch: recording.identity.grantEpoch, bootID: recording.identity.bootID)
+                    replay.bind(identity)
                     responder = RemoteRequestPolicy(scope: scope, capabilities: recording.capabilities, current: { true },
                                                     identity: identity, now: { 0 }, nextID: { replay.id }, send: replay.reply)
                     pushed = try await responder.receive(reply)

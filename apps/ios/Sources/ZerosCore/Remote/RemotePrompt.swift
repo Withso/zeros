@@ -112,8 +112,7 @@ struct RemotePrompt: Equatable, Sendable {
         switch response {
         case .option(let id):
             guard event["kind"] == "permission", capabilities.permissionOptions,
-                  let offered = event["options"]?.array?.first(where: { $0["optionId"]?.string?.utf8.elementsEqual(id.utf8) == true }),
-                  offered["kind"] == "allow_once" || offered["kind"] == "reject_once" else { throw RemoteError.invalid }
+                  event["options"]?.array?.contains(where: { $0["optionId"]?.string?.utf8.elementsEqual(id.utf8) == true }) == true else { throw RemoteError.invalid }
             return ["optionId": .string(id)]
         case .decision(let decision):
             guard event["kind"] == "permission", event["options"] == nil else { throw RemoteError.invalid }

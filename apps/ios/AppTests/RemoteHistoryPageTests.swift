@@ -10,7 +10,7 @@ struct RemoteHistoryPageTests {
         let capabilities = try RemoteCapabilities(kind: .mac, catalog: ["operations": [
             ["operation": "chats.history", "revision": 1, "state": "available"],
             ["operation": "chats.historyChanges", "revision": 1, "state": "available"]
-        ]])
+        ]], accepted: ["operation-catalog"])
         let source = RemoteRequestPolicy(scope: scope, capabilities: capabilities, current: { true }) { call in
             RemoteReply(call, result: ["chatId": .string(scope.chatID), "cursor": .string(String(repeating: "a", count: 32)),
                 "turnOpening": ["msgId": "prompt", "ord": 1, "createdAt": 100,
@@ -57,11 +57,11 @@ extension RemoteHistoryPageTests {
     private func page(_ kind: RemoteHostKind, _ make: @Sendable (String) -> CloudJSONValue) async throws -> SessionPage {
         let scope = try RemoteScope(hostID: "00000000-0000-4000-8000-000000000001", workspaceID: "00000000-0000-4000-8000-000000000002",
                                     chatID: "00000000-0000-4000-8000-000000000003", generation: 1)
-        let capabilities = try RemoteCapabilities(kind: kind, catalog: ["operations": [
-            ["operation": "messages.window", "revision": 1, "state": "available"],
-            ["operation": "chats.history", "revision": 1, "state": "available"],
-            ["operation": "chats.historyChanges", "revision": 1, "state": "available"]
-        ]])
+        let names = kind == .mac ? ["chats.history", "chats.historyChanges"] : ["messages.window"]
+        let catalog: CloudJSONValue = ["operations": .array(names.map {
+            ["operation": .string($0), "revision": 1, "state": "available"]
+        })]
+        let capabilities = try RemoteCapabilities(kind: kind, catalog: catalog, accepted: ["operation-catalog"])
         let reply = make(scope.chatID)
         let policy = RemoteRequestPolicy(scope: scope, capabilities: capabilities, current: { true }) { RemoteReply($0, result: reply) }
         let snapshot = try await RemoteHistory(policy).newest()

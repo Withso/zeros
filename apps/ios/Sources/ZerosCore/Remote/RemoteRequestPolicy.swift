@@ -29,6 +29,8 @@ struct RemoteCapabilities: Sendable {
     let questions: Bool
     let questionNotes: Bool
     let permissionOptions: Bool
+    fileprivate let withoutReceipts: Set<String>
+    var usesStoredHistory: Bool { offers("chats.history") && offers("chats.historyChanges") }
     private let revisions: [String: Int]
 
     init(kind: RemoteHostKind, catalog: CloudJSONValue, accepted: Set<String> = []) throws {
@@ -37,7 +39,7 @@ struct RemoteCapabilities: Sendable {
         permissionOptions = accepted.contains("permission-options")
         self.kind = kind
         let rows = try catalog.fields("operations").list("operations", max: 256)
-        var seen = Set<String>(), available = [String: Int]()
+        var seen = Set<String>(), none = Set<String>(), available = [String: Int]()
         for row in rows {
             let offered = row["state"] == "available"
             let item = try row.fields(offered ? "operation revision state receipt" : "operation revision state reason detail")
@@ -46,13 +48,17 @@ struct RemoteCapabilities: Sendable {
             guard seen.insert(name).inserted else { throw RemoteError.invalid }
             if offered {
                 guard item["receipt"] == nil || item["receipt"] == "none" else { throw RemoteError.invalid }
-                if RemoteOperation(rawValue: name)?.supported(on: kind) == true { available[name] = revision }
+                guard accepted.contains("operation-catalog"), let operation = RemoteOperation(rawValue: name),
+                      !operation.requiresAuthority || accepted.contains("authority") else { continue }
+                available[name] = revision
+                if item["receipt"] == "none" { none.insert(name) }
             } else {
                 guard item["state"] == "unavailable" else { throw RemoteError.invalid }
                 try item.one("reason", "not-in-this-version not-set-up not-on-this-placement")
             }
         }
         revisions = available
+        withoutReceipts = none
     }
 
     func offers(_ name: String, revision: Int = 1) -> Bool { revision > 0 && (revisions[name] ?? 0) >= revision }
@@ -166,6 +172,7 @@ actor RemoteRequestPolicy {
               let body = frame["result"] else { throw RemoteError.invalid }
         let answer = try body.fields("ok result replayed")
         guard answer["ok"] == true, answer["replayed"] == nil || answer["replayed"] == true else { throw RemoteError.unavailable }
+        if answer["replayed"] == true, capabilities.withoutReceipts.contains(call.operation) { throw RemoteError.invalid }
         return answer["result"] ?? .null
     }
 
@@ -189,7 +196,7 @@ actor RemoteRequestPolicy {
         let pushed: RemotePush
         switch event["kind"] {
         case "permission", "question":
-            guard event["questions"] == nil || capabilities.questions,
+            guard capabilities.offers("AGENT_PROMPT"), event["questions"] == nil || capabilities.questions,
                   event["options"] == nil || capabilities.permissionOptions else { throw RemoteError.unavailable }
             let prompt = try RemotePrompt(scope: scope, identity: identity, event: event)
             guard prompt.resolverEpoch > (epochs[prompt.id] ?? 0), prompt.expiresAt > now() else { throw RemoteError.stale }

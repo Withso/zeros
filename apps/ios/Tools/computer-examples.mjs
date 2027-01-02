@@ -3,13 +3,12 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const calls = new Set([
-  "session.operations", "chats.list", "AGENT_CANCEL", "AGENT_STEER", "answer",
+  "session.capabilities", "session.operations", "chats.list", "AGENT_CANCEL", "AGENT_STEER", "answer",
   "event.permission", "event.question", "event.message", "event.text", "event.update",
   "event.done", "event.history", "messages.window", "chats.history", "chats.historyChanges",
 ]);
 
 function selected({ call, right, sends, gets }) {
-  if (call === "session.capabilities") return gets[0].result.result.accepted.includes("questions");
   if (call === "chats.upsert") return !!sends.params.chat.title;
   if (call === "AGENT_PROMPT") {
     const result = gets.at(-1).result;

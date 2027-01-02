@@ -1,6 +1,28 @@
 {
   "examples": [
     {
+      "name": "what this device can read, the first eight", "call": "session.capabilities", "right": true,
+      "sends": {
+        "type": "read", "id": "request-1",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "session.capabilities",
+          "params": {"announce":["authority","agent-sessions","transcript-binding","repository-preparation","grant-updates","operation-catalog","relay-recovery","publish-requests"]}
+        }
+      },
+      "gets": [
+        {
+          "type": "result", "id": "request-1",
+          "result": {"ok":true,"result":{"accepted":["agent-sessions","relay-recovery","transcript-binding","grant-updates","operation-catalog","publish-requests","authority"]}}
+        },
+        {
+          "type": "access", "account": {"accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","name":"Sam Example"}, "machine": {"kind":"personal","offlineHistory":"prohibited"}, "expiresInMs": null,
+          "changed": [], "removed": []
+        },
+        {"type":"grant","grant":{"grantEpoch":1,"repositories":{"web":["read","edit","create-workspace","commit-local","push-publish","run-agent","terminal"]}},"prepares":false}
+      ]
+    },
+    {
       "name": "what this device can read, the rest", "call": "session.capabilities", "right": true,
       "sends": {
         "type": "read", "id": "request-2",
