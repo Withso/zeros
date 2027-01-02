@@ -151,8 +151,8 @@ final class LiveAskConnection {
     nonisolated static let refusalTime: Duration = .seconds(5)
 
     /// Keeps the socket open until the task is cancelled. A workspace that refuses the phone ends the run; one that is
-    /// stopped is asked again later without waking it, in case it is started elsewhere; anything else retries after
-    /// 1 s, doubling to a minute.
+    /// stopped or didn't start is asked again later without waking it, in case it is started elsewhere; anything else
+    /// retries after 1 s, doubling to a minute.
     func run(_ key: ChatCacheKey, agentId: String) async {
         owner += 1
         let run = owner
@@ -178,7 +178,7 @@ final class LiveAskConnection {
                 break
             } catch is BridgeTicketInvalid {
                 break
-            } catch let refusal as CloudRefusal where refusal.code != Self.notRunning {
+            } catch let refusal as CloudRefusal where refusal.code != Self.notRunning && refusal.code != Self.notStarted {
                 break
             } catch CloudReadFailure.unavailable {
                 break
@@ -199,6 +199,8 @@ final class LiveAskConnection {
 
     /// The control plane's answer for a workspace that isn't running; it may be started from the Mac at any time.
     nonisolated static let notRunning = "cloud_workspace_not_running"
+    /// Its start failed, which can be tried again in the same way.
+    nonisolated static let notStarted = "workspace_unavailable"
 
     private func pump(_ socket: any BridgeSocket, run: Int, connected: () -> Void) async throws {
         while true {
