@@ -182,6 +182,43 @@ final class SessionAsksTests: SessionAsksCase {
         }
     }
 
+    /// Two commands wait: the second card has to open at its command too, not where the first was left.
+    @MainActor func testTheSecondCommandIsReadBeforeItsButtonsAtTheLargestText() {
+        let app = launch("asks-62", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        let card = element(app, "ask-approval"), command = element(app, "ask-detail"), allow = app.buttons["ask-allow"]
+        XCTAssertTrue(card.waitForExistence(timeout: 10) && command.waitForExistence(timeout: 5))
+        shoot(app, "session-62-largest-first", settled: card)
+        let first = command.label
+        for _ in 0..<6 where !allow.isHittable { card.swipeUp(velocity: .slow) }
+        shoot(app, "session-62-largest-first-end", settled: allow)
+        press(allow)
+        let next = NSPredicate(format: "label != %@", first)
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: next, evaluatedWith: command)], timeout: 10), .completed)
+        sleep(1)
+        shoot(app, "session-62-largest-second", settled: card)
+        XCTAssertFalse(allow.isHittable, "The second card opens with Allow once under the finger")
+        XCTAssertGreaterThanOrEqual(command.frame.minY, card.frame.minY, "The second command begins above the card's edge")
+    }
+
+    /// The lines of a changed file scroll with the card as a command does, not in a box of their own that hides most of them.
+    @MainActor func testAChangeIsReadBeforeItsButtonsAtTheLargestText() {
+        let app = launch("asks-54", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        let card = element(app, "ask-approval"), lines = element(app, "ask-lines"), allow = app.buttons["ask-allow"]
+        XCTAssertTrue(card.waitForExistence(timeout: 10) && lines.waitForExistence(timeout: 5))
+        shoot(app, "session-54-largest", settled: card)
+        XCTAssertFalse(allow.isHittable, "The card opens with Allow once under the finger")
+        card.swipeUp(velocity: .slow)
+        shoot(app, "session-54-largest-lines", settled: card)
+        for _ in 0..<12 where !allow.isHittable { card.swipeUp(velocity: .slow) }
+        XCTAssertTrue(allow.isHittable, "The buttons can't be reached")
+        let last = lines.descendants(matching: .any)["Added: .animation(nil, value: on)"]
+        XCTAssertTrue(last.exists && last.frame.maxY <= lines.frame.maxY + 1, "The last line is hidden in a box of its own")
+        XCTAssertGreaterThanOrEqual(app.buttons["ask-deny"].frame.minY, lines.frame.maxY, "A button stands over the lines")
+        shoot(app, "session-54-largest-buttons", settled: allow)
+        press(allow)
+        goes(app, "ask-approval")
+    }
+
     // MARK: Messages that wait
 
     @MainActor func testWaitingReasons() {

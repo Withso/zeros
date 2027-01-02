@@ -39,7 +39,8 @@ struct SessionAskCards: SessionDockCard {
         switch desk.front {
         case .question(let question): SessionAskQuestion(desk: desk, question: question, place: place, maxHeight: maxHeight)
         case let .page(question, option, url):
-            SessionOpenPageCard(server: question.form?.server, page: url, state: desk.state, place: place, maxHeight: maxHeight) {
+            SessionOpenPageCard(ask: question.id, server: question.form?.server, page: url, state: desk.state, place: place,
+                                maxHeight: maxHeight) {
                 desk.open(option, at: url, of: question)
             } leave: {
                 desk.leave(question, question.allowsDecline ? .decline : .skip)

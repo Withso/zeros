@@ -244,15 +244,16 @@ extension View {
 /// scroll and the buttons stay in sight.
 struct SessionCardFit<Words: View, Buttons: View>: View {
     let maxHeight: CGFloat
-    /// The words say what a button allows. At the largest text sizes the buttons then come behind them in the same scroll:
-    /// in sight they would leave no room for a command, and nobody may allow what they can't read.
-    var readsFirst = false
+    /// The ask whose words say what a button allows. At the largest text sizes the buttons then come behind them in the same
+    /// scroll: in sight they would leave no room for a command, and nobody may allow what they can't read. The next ask
+    /// begins at its own words, not where the last one was scrolled to.
+    var readsFirst: String?
     @ViewBuilder let words: Words
     @ViewBuilder let buttons: Buttons
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        let behind = readsFirst && typeSize.isAccessibilitySize
+        let behind = readsFirst != nil && typeSize.isAccessibilitySize
         VStack(alignment: .leading, spacing: SessionCardMetrics.gap) {
             ScrollView {
                 VStack(alignment: .leading, spacing: SessionCardMetrics.gap) {
@@ -263,6 +264,7 @@ struct SessionCardFit<Words: View, Buttons: View>: View {
             }
             .scrollBounceBehavior(.basedOnSize)
             .scrollIndicatorsFlash(onAppear: behind)
+            .id(behind ? readsFirst : nil)
             if !behind { buttons }
         }
         .frame(maxHeight: maxHeight - 2 * SessionCardMetrics.padding)

@@ -32,6 +32,7 @@ private struct SessionFileRow: View {
     let lines: SessionFileLines?
     let open: Bool
     let show: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         if lines == nil || open {
@@ -42,13 +43,20 @@ private struct SessionFileRow: View {
     }
 
     private var words: some View {
-        HStack(spacing: 8) {
+        // Beside the largest counts a name would be two letters long, so they stand under it there.
+        let isLarge = typeSize.isAccessibilitySize
+        let layout = isLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
             SessionFileTag(name: file.label)
-            Spacer(minLength: 4)
-            if let lines { counts(lines) }
-            if lines != nil, !open { RowChevron() }
+            if !isLarge { Spacer(minLength: 4) }
+            if let lines {
+                HStack(spacing: 8) {
+                    counts(lines)
+                    if !open { RowChevron() }
+                }
+            }
         }
-        .frame(minHeight: 44)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .contentShape(.rect)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: file.path))
@@ -90,39 +98,51 @@ private struct SessionLinesBox: View {
     /// The only file. Beside others the box is lower, so that all of them stay in sight.
     let isOne: Bool
     @ScaledMetric(relativeTo: .footnote) private var line: CGFloat = 18.5
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        let numbered = lines.lines.contains { $0.number != nil }
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                ScrollView(.horizontal) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(lines.lines.enumerated()), id: \.offset) { _, line in
-                            SessionLineRow(line: line, numbered: numbered)
-                        }
-                    }
-                }
-                .scrollIndicators(.hidden)
-                if lines.more > 0 {
-                    Text("… ^[\(lines.more) more line](inflect: true)").foregroundStyle(ZerosColor.secondary)
-                        .padding(.horizontal, 12).padding(.top, 4)
-                }
+        Group {
+            // The largest lines scroll with their card, as a command does.
+            if typeSize.isAccessibilitySize {
+                words
+            } else {
+                ScrollView { words }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(maxHeight: 6 + line * (isOne ? 8 : 3)).fixedSize(horizontal: false, vertical: true)
             }
-            .boardFont(13, design: .monospaced, relativeTo: .footnote)
-            .padding(.top, 6).padding(.bottom, 8)
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(maxHeight: 6 + line * (isOne ? 8 : 3)).fixedSize(horizontal: false, vertical: true)
         .background(Color.black.opacity(0.3))
         .clipShape(.rect(cornerRadius: SessionCardMetrics.codeRadius))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ask-lines")
+    }
+
+    private var words: some View {
+        let numbered = lines.lines.contains { $0.number != nil }
+        return VStack(alignment: .leading, spacing: 0) {
+            ScrollView(.horizontal) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(lines.lines.enumerated()), id: \.offset) { _, line in
+                        SessionLineRow(line: line, numbered: numbered)
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+            if lines.more > 0 {
+                Text("… ^[\(lines.more) more line](inflect: true)").foregroundStyle(ZerosColor.secondary)
+                    .padding(.horizontal, 12).padding(.top, 4)
+            }
+        }
+        .boardFont(13, design: .monospaced, relativeTo: .footnote)
+        .padding(.top, 6).padding(.bottom, 8)
     }
 }
 
 private struct SessionLineRow: View {
     let line: ToolDiff.Line
     let numbered: Bool
+    @ScaledMetric(relativeTo: .footnote) private var largeMark: CGFloat = 12
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
@@ -130,7 +150,8 @@ private struct SessionLineRow: View {
                 Text(verbatim: line.number.map(String.init) ?? "").foregroundStyle(ZerosColor.secondary)
                     .frame(minWidth: 30, alignment: .trailing).padding(.trailing, 8)
             }
-            Text(verbatim: mark).foregroundStyle(tone).frame(width: 12, alignment: .leading).padding(.leading, numbered ? 0 : 12)
+            Text(verbatim: mark).foregroundStyle(tone).frame(width: typeSize.isAccessibilitySize ? largeMark : 12, alignment: .leading)
+                .padding(.leading, numbered ? 0 : 12)
             Text(verbatim: line.text.isEmpty ? " " : line.text)
                 .foregroundStyle(line.change == .context ? ZerosColor.secondary : ZerosColor.ink)
                 .fixedSize().padding(.trailing, 12)
