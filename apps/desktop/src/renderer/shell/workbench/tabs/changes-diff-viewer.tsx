@@ -111,6 +111,7 @@ import {
   peekChangesDiffData,
   retainChangesDiffData,
   placeholderFileContents,
+  TOO_BIG,
   type ChangesDiffData,
 } from "./changes-diff-data";
 import {
@@ -202,14 +203,17 @@ interface Props {
   reviewExternal?: CodeReviewExternalSource;
   /** Only a caller displaying a confirmed published PR-head diff supplies this. */
   reviewPrRevision?: string;
+  /** Reads everything Changes shows again. */
+  onRefresh?: () => void;
 }
 
 /** Review threads, plus a conflicted card's accept rows and notice, or a
- *  card's rendered page or pictures. */
+ *  card's rendered page, pictures or one sentence. */
 type ChangesAnnotationPayload = ReviewAnnotationPayload & {
   conflict?: ConflictAnnotation;
   markdown?: { path: string; text: string };
   images?: { path: string; images: ChangesImages };
+  sentence?: string;
 };
 
 /** A Markdown or SVG card in Preview is an empty file whose one file-level
@@ -262,24 +266,25 @@ function markdownPreviewItem(
   };
 }
 
-/** A changed image is, like a Markdown page, an empty file whose one
- *  file-level annotation is its pictures. `identity` is its read's cache key. */
-function imagePreviewItem(
+/** A changed image, or a file that's too big, is like a Markdown page: an empty file whose one
+ *  file-level annotation is its pictures or its sentence. `identity` tells one from the next. */
+function annotationOnlyItem(
   ownerKey: string,
   path: string,
+  kind: "image-preview" | "too-big",
   identity: string,
-  images: ChangesImages,
+  payload: Pick<ChangesAnnotationPayload, "images" | "sentence">,
   collapsed: boolean,
 ): Extract<CodeViewItem<ChangesAnnotationPayload>, { type: "file" }> {
   const key = markdownPreviewKey(ownerKey, path);
-  const text = `\0image:${identity}`;
+  const text = `\0${kind}:${identity}`;
   let entry = markdownPreviewItems.get(key);
   if (entry?.text !== text) {
-    const version = `image-preview:${identity}`;
+    const version = `${kind}:${identity}`;
     entry = {
       text,
-      file: placeholderFileContents(path, "", `image-preview:${hashString(identity)}`),
-      annotations: [{ lineNumber: 0, metadata: { id: "image-preview", threads: [], images: { path, images } } }],
+      file: placeholderFileContents(path, "", `${kind}:${hashString(identity)}`),
+      annotations: [{ lineNumber: 0, metadata: { id: kind, threads: [], ...payload } }],
       versions: [diffViewVersion(version, "open"), diffViewVersion(version, "collapsed")],
     };
     markdownPreviewItems.delete(key);
@@ -545,6 +550,7 @@ export function ChangesDiffViewer({
   toolbarContainer,
   reviewExternal,
   reviewPrRevision,
+  onRefresh,
 }: Props) {
   const view = useRef<CodeViewHandle<ChangesAnnotationPayload, undefined>>(null);
   // Kept in a ref so a tab-list change doesn't rebuild every card header.
@@ -1078,7 +1084,12 @@ export function ChangesDiffViewer({
         if (value?.images)
           return retainReviewCodeViewItem(
             retainedReviewItems,
-            imagePreviewItem(ownerKey, file.path, key ?? current?.key ?? file.path, value.images, collapsed(file.path)),
+            annotationOnlyItem(ownerKey, file.path, "image-preview", key ?? current?.key ?? file.path, { images: { path: file.path, images: value.images } }, collapsed(file.path)),
+          );
+        if (value?.message === TOO_BIG)
+          return retainReviewCodeViewItem(
+            retainedReviewItems,
+            annotationOnlyItem(ownerKey, file.path, "too-big", file.path, { sentence: TOO_BIG }, collapsed(file.path)),
           );
         if (value?.conflictFile) {
           const sourceFile = value.conflictFile;
@@ -1473,6 +1484,8 @@ export function ChangesDiffViewer({
           />
         );
       }
+      if (annotation.metadata.sentence)
+        return <p className="bg-bg1-raised text-fg2 m-0 px-3 py-4 font-sans text-xs">{annotation.metadata.sentence}</p>;
       const conflict = annotation.metadata.conflict;
       if (!conflict) return inlineReview.renderAnnotation(annotation);
       return (
@@ -1901,6 +1914,7 @@ export function ChangesDiffViewer({
                 </IconButton>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="min-w-56">
+                {onRefresh && <DropdownMenuItem inset onSelect={() => onRefresh()}>Refresh</DropdownMenuItem>}
                 <DropdownMenuCheckboxItem
                   checked={hideWhitespace}
                   onCheckedChange={(checked) => setHideWhitespace(checked === true)}

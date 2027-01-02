@@ -969,6 +969,7 @@ export function ChangesSurface({
                 refreshKey={refreshKey}
                 queryForFile={queryForFile}
                 toolbarContainer={headerContainer}
+                onRefresh={() => onChanged(cwd)}
               />
             )}
             {/* A pre-existing unsaved editor remains mounted until saved. New

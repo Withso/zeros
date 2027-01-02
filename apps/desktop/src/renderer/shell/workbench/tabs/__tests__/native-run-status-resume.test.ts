@@ -127,7 +127,7 @@ describe("native Run status resume", () => {
       workspaceId: "ws-native-resume-cloud",
       placement: "cloud",
     },
-  ])("keeps one Run read for a visible/focus pair after the probe in $label", async ({
+  ])("keeps one Run read for a visible/focus pair in $label", async ({
     folderKey,
     workspaceId,
     placement,
@@ -306,6 +306,7 @@ describe("native Run status resume", () => {
         reads[1].resolve({ actions: { [action.id]: finished } });
         await reads[1].promise;
         await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(5_000);
       });
 
       Object.defineProperty(document, "visibilityState", {
@@ -332,7 +333,7 @@ describe("native Run status resume", () => {
       });
 
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(751);
+        await vi.advanceTimersByTimeAsync(5_000);
       });
       Object.defineProperty(document, "visibilityState", {
         configurable: true,
@@ -358,7 +359,7 @@ describe("native Run status resume", () => {
       });
 
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(751);
+        await vi.advanceTimersByTimeAsync(5_000);
         window.dispatchEvent(new Event("focus"));
         await vi.advanceTimersByTimeAsync(50);
         await Promise.resolve();

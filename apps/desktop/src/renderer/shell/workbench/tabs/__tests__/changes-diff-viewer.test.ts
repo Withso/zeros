@@ -45,6 +45,8 @@ vi.mock("@pierre/diffs/react", async () => {
             { "data-testid": `diff-item-${item.id}` },
             item.type === "file" ? item.file.contents : "",
           ),
+          (item.annotations ?? []).map((annotation: any, index: number) =>
+            React.createElement(React.Fragment, { key: index }, props.renderAnnotation?.(annotation, item))),
           props.renderCustomHeader?.(item),
         ),
       ),
@@ -114,6 +116,7 @@ vi.mock("@/renderer/shared/ui/primitives/icon-button", async () => {
 vi.mock("@/renderer/shared/ui/primitives", async () => {
   const React = await import("react");
   return {
+    ...(await import("@/renderer/shared/ui/primitives/dropdown-menu")),
     Badge: () => null,
     Button: ({ children, ...props }: any) =>
       React.createElement("button", props, children),
@@ -184,8 +187,9 @@ describe("ChangesDiffViewer cold output-limit placeholder", () => {
   it.each([
     ["Local", "/tmp/zeros"],
     ["Cloud", "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"],
+    ["other computer's", "remote://33333333-3333-4333-8333-333333333333/44444444-4444-4444-8444-444444444444"],
   ])("shows the %s size explanation after a cold expanded no-patch load", async (_placement, workspaceId) => {
-    const message = "This change is too large to show.";
+    const message = "This file is too big to show here.";
     doubles.result = { message };
     const file = {
       path: "rewrite.txt",
@@ -229,9 +233,34 @@ describe("ChangesDiffViewer cold output-limit placeholder", () => {
     expect(doubles.loadChangesDiffData).toHaveBeenCalledTimes(1);
     expect(doubles.loadChangesDiffData.mock.calls[0]?.[4]).toBe("patch");
     expect(container.querySelector('[aria-expanded="true"]')).not.toBeNull();
-    expect(container.textContent).toContain(message);
+    // A sentence of its own, not a line of code with a number.
+    expect(container.querySelector("p")?.textContent).toBe(message);
+    expect(container.querySelector('[data-testid="diff-item-rewrite.txt"]')?.textContent).toBe("");
     expect(container.textContent).not.toContain("Loading diff…");
     expect(container.querySelector('[aria-label="Retry rewrite.txt"]')).toBeNull();
+  });
+});
+
+describe("ChangesDiffViewer view options", () => {
+  it("offers Refresh first, with nothing changed too", async () => {
+    const onRefresh = vi.fn(), toolbar = document.createElement("div"), container = document.createElement("div");
+    document.body.append(toolbar, container);
+    containers.push(toolbar, container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => {
+      root.render(createElement(ChangesDiffViewer, {
+        active: true, files: [], selected: null, selectionRequest: 0, workspaceId: "w", cwd: "/repo", ownerKey: "w",
+        refreshKey: 0, queryForFile: () => ({}) as never, toolbarContainer: toolbar, onRefresh,
+      }));
+    });
+    await act(async () => {
+      toolbar.querySelector('[aria-label="View options"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    const items = [...document.querySelectorAll<HTMLElement>('[role^="menuitem"]')];
+    expect(items.slice(0, 2).map((item) => item.textContent)).toEqual(["Refresh", "Hide whitespace"]);
+    await act(async () => items[0]!.click());
+    expect(onRefresh).toHaveBeenCalledExactlyOnceWith();
   });
 });
 

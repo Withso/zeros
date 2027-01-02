@@ -236,6 +236,8 @@ function TargetBranchPopover({
 interface TargetBranchButtonProps {
   workspace: Workspace;
   emptyBranch?: string;
+  /** The repository has no remote, as far as is known. */
+  noRemote?: boolean;
   /** Inert while the native bridge isn't ready (the popover needs it to list
    *  remote branches). */
   disabled?: boolean;
@@ -248,11 +250,12 @@ export function TargetBranchButton({
   workspace,
   disabled,
   emptyBranch,
+  noRemote,
   onChanged,
 }: TargetBranchButtonProps) {
   const branch = <span className="text-fg2 min-w-0 truncate text-xs tabular-nums">{workspace.branch}</span>;
   // Another computer doesn't say what its workspace merges into.
-  if (!emptyBranch && !workspace.baseBranch) return branch;
+  if (!emptyBranch && (noRemote || !workspace.baseBranch)) return branch;
   return (
     <Inline gap={2} align="center" className="min-w-0">
       {branch}
