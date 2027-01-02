@@ -177,7 +177,12 @@ describe("CI and Preflight job parity", () => {
       expect(parts).toEqual([1, 2, 3, 4]);
       expect(job.strategy?.["fail-fast"]).toBe(false);
       expect(job.name).toBe("tests-vitest (${{ matrix.part }}/4)");
-      const steps = job.steps!;
+      expect(job.steps!.at(-1)).toMatchObject({
+        uses: "./.github/actions/upload-test-retries",
+        if: "${{ !cancelled() }}",
+        with: { suffix: "${{ github.job }}-${{ strategy.job-index }}" },
+      });
+      const steps = job.steps!.slice(0, -1);
       const shared = steps.filter((step) => !step.if);
       expect(shared.map((step) => step.name)).toEqual([
         ...(file === "ci.yml" ? ["Verify scope result"] : []),

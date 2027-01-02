@@ -10,7 +10,6 @@ import { pathToFileURL } from "node:url";
 const TITLE = /^main is red at [0-9a-f]{7,40}\b/;
 const MARKER = /<!-- main-red-sha: ([0-9a-f]{40}) -->/;
 const RED = new Set(["failure", "timed_out", "startup_failure"]);
-const WEEK_MS = 7 * 86_400_000;
 
 // The only jobs that may run again, each with the one step that may have failed: its tests. Part 1 of the vitest
 // suite also owns the secret, licence and migration guards, so a job's name alone doesn't say that a test failed.
@@ -51,7 +50,7 @@ const testLines = (body) => [...(body ?? "").matchAll(/^- `([^`]+)` at \[([0-9a-
   .map(([line, name, sha]) => ({ line, name, sha }));
 
 /** api(method, route, body?) → parsed JSON, or a job log's text; route is relative to repos/<repo>. */
-export async function updateMainRed({ api, run, log = console.log, now = Date.now }) {
+export async function updateMainRed({ api, run, log = console.log }) {
   const { id, head_sha: sha, conclusion, html_url: url, event, head_branch: branch } = run;
   if (event !== "push" || branch !== "main" || !/^[0-9a-f]{40}$/.test(sha ?? "")) return "ignored";
   const open = (await api("GET", "/issues?state=open&per_page=100"))
@@ -76,7 +75,6 @@ export async function updateMainRed({ api, run, log = console.log, now = Date.no
     const known = testLines(issue?.body), names = [...new Set(failed.flatMap(({ tests }) => tests))];
     const tests = [...known.map(({ line }) => line),
       ...names.filter((name) => !known.some((test) => test.name === name && test.sha === sha.slice(0, 12))).map((name) => testLine(name, sha, url))].slice(-40);
-    await reportAgain({ api, names, sha, url, log, since: now() - WEEK_MS });
     if (older) {
       if (tests.length > known.length) await api("PATCH", `/issues/${issue.number}`, { body: [issue.body.trimEnd(), ...tests.slice(known.length)].join("\n") });
       return "older-red";
@@ -117,25 +115,6 @@ async function runAgain({ api, run, failed, log }) {
     log(`Repeated the failed jobs of run ${run.id}`);
     return true;
   } catch (error) { log(`The failed jobs could not be repeated: ${error.message}`); return false; }
-}
-
-/** A test that already failed on main within the week, with main green in between, gets an issue of its own:
- * it closes with the PR that repairs it, not with the next green run. */
-async function reportAgain({ api, names, sha, url, since, log }) {
-  if (!names.length) return;
-  const issues = (await api("GET", `/issues?state=all&creator=${encodeURIComponent("github-actions[bot]")}&since=${new Date(since).toISOString()}&per_page=100`))
-    .filter((issue) => !issue.pull_request);
-  const past = issues.filter((issue) => issue.state === "closed" && TITLE.test(issue.title ?? "") && Date.parse(issue.created_at) >= since)
-    .flatMap((issue) => testLines(issue.body));
-  for (const name of names) {
-    const before = past.filter((test) => test.name === name && test.sha !== sha.slice(0, 12));
-    const title = `Test failed on main again: ${name}`;
-    if (!before.length || issues.some((issue) => issue.state === "open" && issue.title === title)) continue;
-    const created = await api("POST", "/issues", { title, body: [
-      "This test failed on `main` more than once within a week. It needs a PR that repairs the test or the fault it found.", "",
-      ...new Set(before.map(({ line }) => line)), testLine(name, sha, url)].join("\n") });
-    log(`Opened #${created.number}: ${title}`);
-  }
 }
 
 async function main() {

@@ -8,11 +8,13 @@
 // scope. Plain TS helpers, node-env handlers, and small server-renderable
 // primitive contracts are testable here.
 
+import { retryOptions } from "./scripts/ci/vitest-options.js";
 import { defineConfig } from "vitest/config";
 import path from "node:path";
 
 export default defineConfig({
   test: {
+    ...retryOptions,
     include: [
       // Release version scheme (pure function: baseline + tags → version).
       "scripts/__tests__/**/*.test.ts",

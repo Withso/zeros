@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import Database from "better-sqlite3";
@@ -39,11 +39,12 @@ async function enroll(host, identity, devices, cleanup) {
 }
 
 it.runIf(!!process.env.ZEROS_SHARED_RUN)("proves C on a signed standalone host", async () => {
-  const root = realpathSync.native(process.env.ZEROS_SHARED_RUN);
+  const runDirectory = realpathSync.native(process.env.ZEROS_SHARED_RUN);
+  const root = mkdtempSync(join(runDirectory, "try-"));
   let failed = false;
   const checks = { failures: [] }, cleanup = [], devices = [], commands = [];
   const trace = journeyTrace();
-  const save = error => writeFileSync(join(root, "checks.json"), JSON.stringify({ ...checks, failure: trace.failure(error) }), { mode: 0o600 });
+  const save = error => writeFileSync(join(runDirectory, "checks.json"), JSON.stringify({ ...checks, failure: trace.failure(error) }), { mode: 0o600 });
   const step = name => { trace.step(name); save(); };
   const mark = (key, value = true) => {
     if (!phases.includes(key) && key !== "ssh") throw Error("Unknown check");

@@ -345,6 +345,11 @@ jobs:
           else
             echo "No changed files to format-check."
           fi
+      - name: Upload test retries
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/upload-test-retries
+        with:
+          suffix: ${{ github.job }}
 
   # The required quality context reports on every PR, including documentation
   # changes with no selected quality work.
@@ -592,6 +597,11 @@ jobs:
         # in PR diff review (regenerate with the repository toolchain when changing schema.ts).
         if: matrix.part == 1
         run: pnpm schemas:build
+      - name: Upload test retries
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/upload-test-retries
+        with:
+          suffix: ${{ github.job }}-${{ strategy.job-index }}
 
   runtime-qualification:
     name: runtime-qualification
@@ -763,6 +773,11 @@ jobs:
           set -euo pipefail
           node scripts/build-internal-host.mjs "$RUNNER_TEMP/internal-host"
           node scripts/check-internal-host.mjs "$RUNNER_TEMP/internal-host"
+      - name: Upload test retries
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/upload-test-retries
+        with:
+          suffix: ${{ github.job }}
 
   source-sync-workload:
     name: source-sync workload (macOS)
@@ -943,6 +958,11 @@ jobs:
           pnpm exec vitest run --config vitest.config.ts
           apps/desktop/electron/ipc/commands/__tests__/files.test.ts
           apps/desktop/electron/ipc/commands/__tests__/image-dimensions.test.ts
+      - name: Upload test retries
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/upload-test-retries
+        with:
+          suffix: ${{ github.job }}
 
   # The repository ruleset already requires `source-sync (macOS)`, so keep that
   # context as an explicit aggregate for the workload job. `always()` ensures a
@@ -1162,7 +1182,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: >-
           pnpm exec vitest run --shard="${SHARD}/8"
-          --reporter=default --reporter=json
+          --reporter=default --reporter=json --reporter=../../scripts/ci/vitest-retries.mjs
           --outputFile.json="${RUNNER_TEMP}/control-plane-report/shard-${SHARD}.json"
       - name: Upload the shard's test report
         if: always()
@@ -1174,6 +1194,11 @@ jobs:
           # A missing report is reported by the `control-plane` job instead.
           if-no-files-found: warn
           retention-days: 7
+      - name: Upload test retries
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/upload-test-retries
+        with:
+          suffix: ${{ github.job }}-${{ strategy.job-index }}
 
   # The repository ruleset requires `control plane`. `always()` ensures a failed
   # dependency produces a red required check rather than a skipped one. The
@@ -1279,6 +1304,11 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
         run: pnpm test:ui-smoke --shard="${SHARD}/3"
+      - name: Upload test retries
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/upload-test-retries
+        with:
+          suffix: ${{ github.job }}-${{ strategy.job-index }}
 
   ui-smoke:
     name: ui-smoke (composer)
@@ -1338,6 +1368,11 @@ jobs:
           pnpm --filter @zeros/cloud-worker run typecheck
           pnpm --filter @zeros/cloud-worker run lint
           pnpm --filter @zeros/cloud-worker run test
+      - name: Upload test retries
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/upload-test-retries
+        with:
+          suffix: ${{ github.job }}
 
   secret-scan:
     name: secret scan (PR commit range)

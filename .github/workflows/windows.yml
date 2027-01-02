@@ -111,3 +111,8 @@ jobs:
             apps/desktop/electron/remote-hosts/__tests__/{internal,host-install,relay-host}* --exclude "$account" --exclude "$setup" "--shard=$PART"; fi
       - if: steps.tests.outcome == 'failure'
         run: echo "::warning title=Windows::Tests of the host fail on Windows. They don't count yet."
+      - name: Upload test retries
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/upload-test-retries
+        with:
+          suffix: ${{ github.job }}-${{ strategy.job-index }}

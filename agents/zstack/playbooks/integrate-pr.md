@@ -46,9 +46,10 @@ session itself.
    login, which arms auto-merge; several PRs may be armed at once. On an
    all-green PR GitHub may merge at once, or refuse to arm; then merge with
    `gh pr merge <n> --squash` once the required checks pass.
-   `main` has no merge queue, so PRs that pass alone can break `main`
-   together: watch the "main is red at <sha>" issue after your
-   merge and fix forward if it names your change.
+   If a test passed on retry, check whether your change caused the failure.
+   Fix it if so, otherwise carry on without waiting for more checks.
+   After merging, watch "main is red at <sha>" and fix forward if it names
+   your change.
    Apply `ci:*` labels when you open the PR (`gh pr create --label`) or before
    the final push. Label events start no CI run; a label added after CI started
    needs `gh run rerun <run-id>` (whole run) or a push.

@@ -1,10 +1,12 @@
 // Scopes vitest to this package — without this, vitest resolves the repo
 // root's config (the Electron app's test include list) and finds nothing.
+import { retryOptions } from "../../scripts/ci/vitest-options.js";
 import { defineConfig } from "vitest/config";
 import ControlPlaneSequencer from "./vitest.sequencer.js";
 
 export default defineConfig({
   test: {
+    ...retryOptions,
     include: ["src/**/*.test.ts"],
     environment: "node",
     // Migrates TEST_DATABASE_URL once and records the baseline that

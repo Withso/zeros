@@ -31,7 +31,8 @@ describe.skipIf(process.platform !== "linux")("signals in the worker's tests", (
     expect(refusedSignals()).toHaveLength(1);
   });
 
-  it.fails("fail a test that caught the error", () => {
+  // Vitest retries before inverting an expected failure, which would mark every run flaky.
+  it.fails("fail a test that caught the error", { retry: 0 }, () => {
     try { process.kill(NO_PROCESS, "SIGCONT"); } catch { /* As product code does. */ }
   });
 
