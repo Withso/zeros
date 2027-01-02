@@ -162,7 +162,7 @@ final class NewSessionProjectsTests: SessionCase {
         let field = write(app)
         app.buttons["add-attachment"].tap()
         app.buttons["Files"].tap()
-        let file = app.buttons["remove-attachment"]
+        let file = app.buttons["composer-tile-remove"]
         XCTAssertTrue(file.waitForExistence(timeout: 5))
         app.buttons["repository-chip"].tap()
         row(app, "All projects").tap()
