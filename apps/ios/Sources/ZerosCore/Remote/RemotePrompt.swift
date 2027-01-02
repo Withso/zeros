@@ -108,11 +108,11 @@ struct RemotePrompt: Equatable, Sendable {
         expiresAt = try fields.int("expiresAt")
     }
 
-    func validate(_ response: RemoteAnswer) throws -> CloudJSONValue {
+    func validate(_ response: RemoteAnswer, capabilities: RemoteCapabilities) throws -> CloudJSONValue {
         switch response {
         case .option(let id):
-            guard event["kind"] == "permission",
-                  let offered = event["options"]?.array?.first(where: { $0["optionId"] == .string(id) }),
+            guard event["kind"] == "permission", capabilities.permissionOptions,
+                  let offered = event["options"]?.array?.first(where: { $0["optionId"]?.string?.utf8.elementsEqual(id.utf8) == true }),
                   offered["kind"] == "allow_once" || offered["kind"] == "reject_once" else { throw RemoteError.invalid }
             return ["optionId": .string(id)]
         case .decision(let decision):
@@ -122,14 +122,16 @@ struct RemotePrompt: Equatable, Sendable {
             guard event["kind"] == "question", event["questions"] == nil, text.utf16.count <= 4096 else { throw RemoteError.invalid }
             return ["text": .string(text)]
         case .answers(let answers):
-            guard event["kind"] == "question", let questions = event["questions"]?.array, questions.count == answers.count else {
+            guard event["kind"] == "question", capabilities.questions, let questions = event["questions"]?.array, questions.count == answers.count else {
                 throw RemoteError.invalid
             }
-            return ["answers": .array(try zip(questions, answers).map(Self.selection))]
+            return ["answers": .array(try zip(questions, answers).map {
+                try Self.selection($0, $1, notes: capabilities.questionNotes)
+            })]
         }
     }
 
-    private static func selection(_ question: CloudJSONValue, _ answer: RemoteAnswer.Selection) throws -> CloudJSONValue {
+    private static func selection(_ question: CloudJSONValue, _ answer: RemoteAnswer.Selection, notes: Bool) throws -> CloudJSONValue {
         let choices = answer.choices
         let several = question["several"] == true
         guard let offered = question["choices"]?.array, choices.count <= offered.count,
@@ -140,6 +142,9 @@ struct RemotePrompt: Equatable, Sendable {
             let prefix = !several ? choices.compactMap { offered[$0]["label"]?.string }.map { $0 + ", " }.joined() : ""
             guard question["other"] == true, !text.allSatisfy(\.isWhitespace), (prefix + text).utf16.count <= 4096 else {
                 throw RemoteError.invalid
+            }
+            if !notes, !several, !choices.isEmpty {
+                return ["choices": [], "text": .string(prefix + text)]
             }
             fields["text"] = .string(text)
         }

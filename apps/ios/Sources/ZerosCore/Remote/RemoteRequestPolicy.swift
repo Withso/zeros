@@ -26,9 +26,15 @@ struct RemoteScope: Equatable, Sendable {
 
 struct RemoteCapabilities: Sendable {
     let kind: RemoteHostKind
+    let questions: Bool
+    let questionNotes: Bool
+    let permissionOptions: Bool
     private let revisions: [String: Int]
 
-    init(kind: RemoteHostKind, catalog: CloudJSONValue) throws {
+    init(kind: RemoteHostKind, catalog: CloudJSONValue, accepted: Set<String> = []) throws {
+        questions = accepted.contains("questions")
+        questionNotes = questions && accepted.contains("question-notes")
+        permissionOptions = accepted.contains("permission-options")
         self.kind = kind
         let rows = try catalog.fields("operations").list("operations", max: 256)
         var seen = Set<String>(), available = [String: Int]()
@@ -172,6 +178,8 @@ actor RemoteRequestPolicy {
         let pushed: RemotePush
         switch event["kind"] {
         case "permission", "question":
+            guard event["questions"] == nil || capabilities.questions,
+                  event["options"] == nil || capabilities.permissionOptions else { throw RemoteError.unavailable }
             let prompt = try RemotePrompt(scope: scope, identity: identity, event: event)
             guard prompt.resolverEpoch > (epochs[prompt.id] ?? 0), prompt.expiresAt > now() else { throw RemoteError.stale }
             epochs[prompt.id] = prompt.resolverEpoch
@@ -193,7 +201,7 @@ actor RemoteRequestPolicy {
         try check()
         guard capabilities.offers("AGENT_PROMPT"), let pending = prompts[shown.id], pending == shown,
               pending.expiresAt > now() else { throw RemoteError.stale }
-        let call = try RemoteCall(prompt: pending, response: pending.validate(response))
+        let call = try RemoteCall(prompt: pending, response: pending.validate(response, capabilities: capabilities))
         guard urgent.count < 256 else { throw RemoteError.unavailable }
         // A second tap or an uncertain completion cannot issue a second answer.
         prompts.removeValue(forKey: pending.id)

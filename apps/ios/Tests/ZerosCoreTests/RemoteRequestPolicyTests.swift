@@ -34,9 +34,10 @@ struct RemoteRequestPolicyTests {
     private var all: [String] { common + window + stored + denied }
 
     private func policy(_ kind: RemoteHostKind, _ outbox: Outbox, catalog: CloudJSONValue? = nil,
-                        grant: Int = 1, now: Int = 100) throws -> RemoteRequestPolicy {
+                        grant: Int = 1, now: Int = 100,
+                        accepted: Set<String> = ["questions", "permission-options"]) throws -> RemoteRequestPolicy {
         let identity = try RemoteIdentity(profileID: F.workspace, controllerID: F.turn, grantEpoch: grant, bootID: F.chat)
-        return try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(kind: kind, catalog: catalog ?? F.catalog(all)),
+        return try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(kind: kind, catalog: catalog ?? F.catalog(all), accepted: accepted),
                                        current: { true }, identity: identity, now: { now }) { await outbox.send($0) }
     }
 
@@ -245,7 +246,7 @@ extension RemoteRequestPolicyTests {
     @Test func anAnswerCannotBorrowAnotherLaneOrSurviveTheTurn() async throws {
         let sink = Outbox()
         let identity = try RemoteIdentity(profileID: F.workspace, controllerID: F.turn, grantEpoch: 1, bootID: F.chat)
-        let policy = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(kind: .linux, catalog: F.catalog(all)),
+        let policy = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(kind: .linux, catalog: F.catalog(all), accepted: ["permission-options"]),
                                              current: { true }, identity: identity, now: { 100 }) { call in
             let sent = await sink.send(call)
             return RemoteReply(scope: sent.scope, lane: .bulk, frame: sent.frame)
@@ -297,5 +298,56 @@ extension RemoteRequestPolicyTests {
         _ = try await source.request(.init(operation: "git.diff", params: ["path": "dir/file"]))
         _ = try await source.request(.init(operation: "chats.queue", params: ["chatId": .string(F.chat), "includeReason": true]))
         #expect(await sink.calls.count == 2)
+    }
+}
+
+extension RemoteRequestPolicyTests {
+    @Test func approvalOptionsRequireExactASCII() async throws {
+        let sink = Outbox(), source = try policy(.linux, sink)
+        guard case .object(var event) = prompt() else { throw RemoteError.invalid }
+        event["options"] = [["name": "Allow", "kind": "allow_once", "optionId": "K"]]
+        let pending = try await shown(source, .object(event))
+        await #expect(throws: RemoteError.self) { _ = try await source.answer(pending, .option("\u{212A}")) }
+        #expect(await sink.calls.isEmpty)
+        _ = try await source.answer(pending, .option("K"))
+        #expect(await sink.calls.count == 1)
+    }
+
+    private func noteQuestion(several: Bool = false) throws -> CloudJSONValue {
+        guard case .object(var event) = prompt(question: true) else { throw RemoteError.invalid }
+        event["questions"] = [["prompt": "Pick", "choices": [["label": "First"], ["label": "Second"]],
+                               "several": .bool(several), "other": true]]
+        return .object(event)
+    }
+
+    @Test func singleChoiceAndNoteForEarlierHost() async throws {
+        let sink = Outbox(), source = try policy(.mac, sink)
+        let pending = try await shown(source, noteQuestion())
+        _ = try await source.answer(pending, .answers([.init(choices: [1], text: "extra")]))
+        let answer = await sink.calls.first?.params["response"]
+        #expect(answer == ["answers": [["choices": [], "text": "Second, extra"]]])
+    }
+}
+
+extension RemoteRequestPolicyTests {
+    @Test func structuredPromptsRequireNegotiation() async throws {
+        let sink = Outbox()
+        let identity = try RemoteIdentity(profileID: F.workspace, controllerID: F.turn, grantEpoch: 1, bootID: F.chat)
+        let source = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(kind: .mac, catalog: F.catalog(all)),
+                                             current: { true }, identity: identity, now: { 100 }) { await sink.send($0) }
+        await #expect(throws: RemoteError.self) { _ = try await shown(source, prompt()) }
+        await #expect(throws: RemoteError.self) { _ = try await shown(source, prompt(2, question: true), sequence: 2) }
+        #expect(await sink.calls.isEmpty)
+    }
+}
+
+extension RemoteRequestPolicyTests {
+    @Test(arguments: [false, true])
+    func notesRemainSeparateWhenSupportedOrMultiple(several: Bool) async throws {
+        let sink = Outbox()
+        let source = try policy(.linux, sink, accepted: several ? ["questions"] : ["questions", "question-notes"])
+        let pending = try await shown(source, noteQuestion(several: several))
+        _ = try await source.answer(pending, .answers([.init(choices: [0], text: "extra")]))
+        #expect(await sink.calls.first?.params["response"] == ["answers": [["choices": [0], "text": "extra"]]])
     }
 }
