@@ -15,7 +15,6 @@ import { composerDraftHasPayload } from "../../state/composer-draft-payload";
 import { MAX_PARKED_TURNS, newParkedTurnId } from "../../state/parked-turns";
 import { commandRuns } from "../command-runs/runs";
 import { useHandoutAsks } from "../remote-hosts/handout-approval";
-import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { getFollowUpBehavior, type FollowUpBehavior } from "../settings/follow-up-behavior";
 import { notifyAgentSendFailure } from "./agent-send-failure-toast";
 // AgentChat keeps no message state of its own: everything it renders comes
@@ -107,12 +106,11 @@ import { useQueuedEdit, useQueueRows, type QueueActions } from "./use-queued-edi
 import { openBackgroundCommand } from "../../shell/workbench/open-background-command";
 import { cloudQueuedPrompt } from "./cloud-queued-prompt";
 import { textFileAttachment } from "./composer-editor/attachment-io";
-import { chatAttachmentName, copyFormulaSources, deliverReply, formatReply, replyMessage, replySendBlocker } from "./chat-selection";
+import { chatAttachmentName, deliverReply, formatReply, replyMessage, replySendBlocker } from "./chat-selection";
 import { stageChatText } from "./chat-selection-popup";
 import { agentActivity, chatAgentActivity } from "./agent-activity";
 import { backgroundBlocksPrompt } from "./background-task-state";
 import { ChatAsks } from "./chat-asks";
-import { PermissionCard } from "./permission-card";
 import { useComposerKeyboard, useStopTurnKeys } from "./use-composer-keyboard";
 import { askPillAgentName } from "./ask-pill-label";
 import {
@@ -137,7 +135,6 @@ import { useProjects } from "../../state/use-projects";
 import { readTurnRow, turnRowCache, turnRowKey } from "../../state/read-caches";
 import { useCachedRead } from "../../state/use-cached-read";
 import { findProjectForFolder } from "../../state/workspace-resolution";
-import { Bot, ArrowLeft } from "lucide-react";
 import {
   encodeAttachments,
   reportSkippedAttachments,
@@ -162,7 +159,6 @@ import { trackCloudChatMutation } from "./cloud-chat-mutation";
 import {
   toast,
 } from "@/renderer/shared/ui/primitives/elements";
-import { Tooltip } from "@/renderer/shared/ui/primitives";
 import {
   beginCloudComposerSend,
   registerLiveChatDraftRestorer,
@@ -277,7 +273,6 @@ import {
   rememberPermissionMode,
 } from "./new-chat-defaults";
 import { resolveModelConfiguration } from "./model-preferences";
-import { ProjectContextChip } from "./project-context-chip";
 import {
   hasConfirmedAgents,
   invalidateAgentsCache,
@@ -312,8 +307,7 @@ import {
   type TranscriptTurnTail,
 } from "./transcript-turn";
 import { shareMap, shareMessageBuckets, shareSet } from "./transcript-stability";
-import { Tabs, TabsList, TabsTrigger } from "@/renderer/shared/ui/primitives/tabs";
-import { SubagentCard } from "./renderers/tool-subagent";
+import { ChatHeader } from "./chat-header";
 import { AgentSessionOptions } from "./agent-session-options";
 import { isSessionPlanMode, sessionComposerOptions } from "./session-config-options";
 import { useLatestCallback } from "@/renderer/shared/lib/use-latest-callback";
@@ -5164,19 +5158,6 @@ function AgentChatBody({
     }));
   };
 
-  const childTabs = childTool && (
-    <Tabs value={childActive ? "child" : "parent"} onValueChange={(tab) => {
-      setChildTab((current) => current && { ...current, selected: tab === "child" });
-    }}>
-      <TabsList variant="chrome" aria-label="Conversation tabs">
-        <TabsTrigger variant="chrome" value="parent" id={`${childTabId}-parent-tab`} aria-controls={`${childTabId}-parent`}>Conversation</TabsTrigger>
-        <TabsTrigger variant="chrome" value="child" id={`${childTabId}-child-tab`} aria-controls={`${childTabId}-child`} ref={childTabTriggerRef}>
-          <span className="max-w-60 truncate">{childTool.title || "Agent"}</span>
-        </TabsTrigger>
-      </TabsList>
-    </Tabs>
-  );
-
   return (
     <div
       // Runtime-generated markdown and scrollbars require this style scope.
@@ -5186,53 +5167,29 @@ function AgentChatBody({
       data-composer-pane=""
       className="zeros-agent-surface text-fg1 [container-type:inline-size] flex h-full min-h-0 flex-col bg-transparent text-sm [container-name:agent-chat]"
     >
-      {childTabs}
-      {/* The Conversation pane passes headerActions (even an empty fragment) and
-          hides this header; the legacy agent-mode surface keeps it. */}
-      {headerActions === undefined && (
-        <header className="border-border1 flex h-11 shrink-0 items-center gap-2 border-b px-3">
-          <Tooltip label="Back to agents">
-            <IconButton
-              size="standard"
-              type="button"
-              onClick={onBack}
-              label="Back to agents"
-            >
-              <ArrowLeft className="size-3.5" />
-            </IconButton>
-          </Tooltip>
-          <Bot className="text-fg2 size-4 shrink-0" />
-          <div className="flex min-w-0 flex-1 items-baseline gap-2">
-            <div className="text-fg1 truncate text-sm font-medium tracking-tight">
-              {chatThread?.title ??
-                session.agentName ??
-                session.agentId ??
-                "Agent"}
-            </div>
-          </div>
-          <ProjectContextChip
-            agentId={session.agentId ?? chatThread?.agentId ?? null}
-            cwd={chatFolder ?? null}
-          />
-        </header>
-      )}
-
-      {childTool && <section id={`${childTabId}-child`} role="tabpanel" aria-labelledby={`${childTabId}-child-tab`}
-        className={childActive ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
-        {childActive && hostSurfaceActive && <>
-          <div className="zeros-agent-scrollbar min-h-0 flex-1 overflow-y-auto" onCopy={copyFormulaSources}>
-            <div className="mx-auto w-full max-w-(--chat-column) px-7 py-6">
-              <SubagentCard inTab message={childTool} ctx={{ ...transcriptCtx, attachmentImagesActive: true }} />
-            </div>
-          </div>
-          {permissionCardActive && permissionRequest && !readOnly && (
-            <div className="mx-auto w-full max-w-(--chat-column) px-7 pb-4">
-              <PermissionCard request={permissionRequest} onRespond={respondToVisiblePermission}
-                onRecordPolicy={recordPolicy} chatId={chatId} cwd={session.cwd ?? chatThread?.folder ?? null} />
-            </div>
-          )}
-        </>}
-      </section>}
+      <ChatHeader
+        own={headerActions === undefined ? {
+          title: chatThread?.title ?? session.agentName ?? session.agentId ?? "Agent",
+          agentId: session.agentId ?? chatThread?.agentId ?? null,
+          cwd: chatFolder ?? null,
+          onBack,
+        } : null}
+        opened={childTool ? {
+          tabId: childTabId,
+          tool: childTool,
+          active: childActive,
+          onSelect: (opened) => setChildTab((current) => current && { ...current, selected: opened }),
+          tabRef: childTabTriggerRef,
+          ctx: childActive && hostSurfaceActive ? { ...transcriptCtx, attachmentImagesActive: true } : null,
+          permission: permissionCardActive && permissionRequest && !readOnly ? {
+            request: permissionRequest,
+            onRespond: respondToVisiblePermission,
+            onRecordPolicy: recordPolicy,
+            chatId,
+            cwd: session.cwd ?? chatThread?.folder ?? null,
+          } : null,
+        } : null}
+      />
 
       <ChatTurns
         chatId={chatId}
