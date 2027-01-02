@@ -66,7 +66,7 @@ function PastLine({ words, ways }: { words: FailureWords | PastWords; ways: Endi
   const { press, busy } = useWays(ways);
   return (
     <Said agent={past.agent} sign={past.sign} more={past.more} words={own && <Words words={own} page={placed?.page} />}
-      main={ways.again && { label: "Try again", busy: busy === "again", onClick: () => void press("again") }}>{past.title}</Said>
+      main={placed && ways.again ? { label: "Try again", busy: busy === "again", onClick: () => void press("again") } : undefined}>{past.title}</Said>
   );
 }
 
