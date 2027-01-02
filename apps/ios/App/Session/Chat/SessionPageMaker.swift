@@ -51,9 +51,11 @@ actor SessionPageMaker {
         all.reserveCapacity(ids.count)
         func add(_ id: String, _ kind: String, _ payload: String, _ createdAt: Int, permission: String? = nil) {
             guard next[id] == nil else { return }
+            let availability = snapshot.availability[id] ?? .available
             var held = rows[id]
-            if held?.payload != payload || held?.kind != kind || held?.row.permission != permission {
-                let row = SessionRow(id: id, kind: kind, payload: payload, createdAt: createdAt, permission: permission)
+            if held?.payload != payload || held?.kind != kind || held?.row.permission != permission || held?.row.availability != availability {
+                let row = SessionRow(id: id, kind: kind, payload: payload, createdAt: createdAt, permission: permission,
+                                     availability: availability)
                 held = Held(kind: kind, payload: payload, row: row)
                 reads += 1
             }

@@ -50,8 +50,9 @@ nonisolated struct SessionDiff: Equatable, Sendable {
         let changes = (input["changes"]?.arrayValue ?? []).compactMap(\.objectValue).compactMap(file)
         if !changes.isEmpty { return changes }
         let blocks = (row.fields["content"]?.arrayValue ?? []).compactMap(\.objectValue).filter { $0["type"]?.text == "diff" }
-        let written = blocks.compactMap { block in
-            block["newText"]?.text.map { new in
+        let written = blocks.compactMap { block -> File? in
+            if row.availability == .missingOriginal && block["oldText"] == nil { return nil }
+            return block["newText"]?.text.map { new in
                 File(path: block["path"]?.text ?? path, lines: ToolDiff.compare(old: block["oldText"]?.text ?? "", new: new))
             }
         }

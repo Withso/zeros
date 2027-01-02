@@ -175,7 +175,8 @@ actor RemoteHistory {
 
     func snapshot() throws -> TranscriptSnapshot {
         try source.check()
-        let messages = try mac ? stored.messages : window.messages(source.scope)
+        var availability = stored.availability
+        let messages = try mac ? stored.messages : window.messages(source.scope, availability: &availability)
         // Reserve one unloaded index while the beginning is unknown.
         let first = (mac ? stored.before != nil : window.before != nil) ? 1 : 0
         var rows = [Int: CloudIndexedMessage]()
@@ -183,7 +184,9 @@ actor RemoteHistory {
             let index = first + offset
             rows[index] = CloudIndexedMessage(index: index, msgId: row.msgId, kind: row.kind, payload: row.payload, createdAt: row.createdAt)
         }
-        return TranscriptSnapshot(revision: revision, messageCount: first + messages.count, rows: rows, historyState: nil,
+        var snapshot = TranscriptSnapshot(revision: revision, messageCount: first + messages.count, rows: rows, historyState: nil,
                                   turnOpenings: stored.turnOpening.map { [first: $0] } ?? [:])
+        snapshot.availability = availability
+        return snapshot
     }
 }

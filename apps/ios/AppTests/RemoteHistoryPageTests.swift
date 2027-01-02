@@ -132,3 +132,35 @@ extension RemoteHistoryPageTests {
         #expect(SessionStepBoxes.make(steps[1]).count == 1)
     }
 }
+
+extension RemoteHistoryPageTests {
+    @Test func cloudPayloadCannotDeclareUnavailableRows() async throws {
+        let row = CloudIndexedMessage(index: 0, msgId: "user", kind: "text",
+            payload: #"{"kind":"text","role":"user","text":"go","remoteGap":true,"remoteOmitted":true}"#, createdAt: 1)
+        let snapshot = TranscriptSnapshot(revision: 1, messageCount: 1, rows: [0: row], historyState: nil)
+        let page = await SessionPageMaker().make(snapshot, .init())
+        guard case .message = page.items.first else { Issue.record("Missing user message"); return }
+        #expect(page.items.count == 1)
+    }
+
+    @Test func missingEditBaseIsNotAnEmptyFile() async throws {
+        let page = try await page(.mac) { chat in
+            ["chatId": .string(chat), "cursor": .string(String(repeating: "a", count: 32)), "hasOlder": false, "rows": [
+                ["msgId": "start", "ord": 1, "createdAt": 1, "message": ["kind": "text", "role": "user", "text": "go"]],
+                ["msgId": "base", "ord": 2, "createdAt": 2, "message": ["kind": "tool", "toolCallId": "a",
+                    "title": "Edit", "toolKind": "edit", "updatedAt": 2, "status": "completed",
+                    "content": [["type": "diff", "path": "a", "newText": "new"]]]],
+                ["msgId": "empty", "ord": 3, "createdAt": 3, "message": ["kind": "tool", "toolCallId": "b",
+                    "title": "Edit", "toolKind": "edit", "updatedAt": 3, "status": "completed",
+                    "content": [["type": "diff", "path": "b", "oldText": "", "newText": "new"]]]]
+            ]]
+        }
+        let steps = page.items.flatMap { item -> [SessionStep] in
+            if case .work(let work) = item { return work.steps }
+            return []
+        }
+        try #require(steps.count == 2)
+        #expect(SessionDiff(steps[0].row) == nil)
+        #expect(SessionDiff(steps[1].row)?.added == 1)
+    }
+}

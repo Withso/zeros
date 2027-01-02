@@ -7,12 +7,15 @@ nonisolated struct SessionRow: Identifiable, Equatable, Sendable {
     let kind: String
     let fields: [String: CloudJSONValue]
     let permission: String?
+    let availability: TranscriptSnapshot.Availability
     /// When it was stored, in milliseconds since 1970.
     let createdAt: Int?
     private let payload: String
 
     /// Nil when the payload isn't an object: a newer kind of message, or a broken one.
-    init(id: String, kind: String, payload: String, createdAt: Int?, permission: String? = nil) {
+    init(id: String, kind: String, payload: String, createdAt: Int?, permission: String? = nil,
+         availability: TranscriptSnapshot.Availability = .available) {
+        self.availability = availability
         self.id = id
         self.kind = kind
         self.payload = payload
@@ -23,6 +26,7 @@ nonisolated struct SessionRow: Identifiable, Equatable, Sendable {
 
     static func == (left: Self, right: Self) -> Bool {
         left.id == right.id && left.kind == right.kind && left.payload == right.payload && left.permission == right.permission
+            && left.availability == right.availability
     }
 }
 

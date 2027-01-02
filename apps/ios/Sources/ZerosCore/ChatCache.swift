@@ -39,6 +39,8 @@ public struct ChatCacheKey: Hashable, Codable, Sendable {
 }
 
 public struct TranscriptSnapshot: Equatable, Sendable {
+    public enum Availability: Sendable { case available, missingContent, missingOriginal, unavailable }
+    public internal(set) var availability = [String: Availability]()
     public let revision: Int
     public let messageCount: Int
     // Only these indices are loaded, even when revision is current.

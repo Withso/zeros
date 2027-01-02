@@ -75,3 +75,14 @@ extension Dictionary where Key == String, Value == CloudJSONValue {
         return try CloudMessageRow(msgId: id, kind: text("kind"), payload: String(decoding: bytes, as: UTF8.self), createdAt: at)
     }
 }
+
+extension Dictionary where Key == String, Value == CloudJSONValue {
+    var availability: TranscriptSnapshot.Availability {
+        if self["remoteOmitted"] == true || self["remoteGap"] == true { return .unavailable }
+        if self["kind"] == "tool", self["content"] == nil { return .missingContent }
+        if self["content"]?.array?.contains(where: { $0["type"] == "diff" && $0["oldText"] == nil }) == true {
+            return .missingOriginal
+        }
+        return .available
+    }
+}

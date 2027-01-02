@@ -5,6 +5,7 @@ struct RemoteStoredHistory {
         let ord: Int
         let message: CloudMessageRow
         let startsTurn: Bool
+        let availability: TranscriptSnapshot.Availability
 
         init(_ value: CloudJSONValue) throws {
             try value.fits(100_000)
@@ -18,6 +19,7 @@ struct RemoteStoredHistory {
                 fields["kind"] = "text"
                 fields["role"] = fields["userTurn"] == true ? "user" : "agent"
             }
+            availability = fields.availability
             startsTurn = fields["role"] == "user" && fields["steeredTurnId"] == nil
             message = try fields.row(id: id, at: row.int("createdAt"))
         }
@@ -38,6 +40,12 @@ struct RemoteStoredHistory {
 
     var before: String? { hasOlder ? rows.first?.message.msgId : nil }
     var messages: [CloudMessageRow] { rows.map(\.message) }
+    var availability: [String: TranscriptSnapshot.Availability] {
+        var values = [String: TranscriptSnapshot.Availability]()
+        for row in rows where row.availability != .available { values[row.message.msgId] = row.availability }
+        if let opening, opening.availability != .available { values[opening.message.msgId] = opening.availability }
+        return values
+    }
     var turnOpening: CloudMessageRow? { opening?.message }
 
     private func decode(_ page: RemoteFields) throws -> [Row] {

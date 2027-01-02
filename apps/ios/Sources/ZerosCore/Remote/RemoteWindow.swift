@@ -117,7 +117,7 @@ struct RemoteWindow {
         return true
     }
 
-    func messages(_ scope: RemoteScope) throws -> [CloudMessageRow] {
+    func messages(_ scope: RemoteScope, availability: inout [String: TranscriptSnapshot.Availability]) throws -> [CloudMessageRow] {
         let prefix = "\(scope.hostID):\(scope.workspaceID):\(scope.generation):\(scope.chatID):"
         var rows = [(id: String, time: Int, fields: RemoteFields)]()
         var starts = [String: Int]()
@@ -194,6 +194,7 @@ struct RemoteWindow {
         return try rows.map { row in
             var fields = row.fields
             if fields["kind"] == "tool", fields["content"] == nil { fields["remoteOmittedFields"] = ["content"] }
+            if fields.availability != .available { availability[row.id] = fields.availability }
             return try fields.row(id: row.id, at: row.time)
         }
     }
