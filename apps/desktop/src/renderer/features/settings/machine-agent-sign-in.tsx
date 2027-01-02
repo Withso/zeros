@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
 import type { RemoteAgentSignInLink, RemoteAgentSignInOutcome } from "@zeros/protocol/remote-agents";
 import type { HostAgentRow } from "@zeros/protocol/remote-host-agents";
@@ -7,7 +7,6 @@ import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge
 import type { TerminalAgent } from "../../platform/bridge/remote-host-agents";
 import { isRemoteUnavailableError, RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
 import { Button } from "../../shared/ui/primitives/button";
-import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../shared/ui/primitives/dialog";
 import { toast } from "../../shared/ui/primitives/elements";
 import { SkeletonLine } from "../../shared/ui/primitives/skeleton";
 import { CopyableCode } from "./copyable-code";
@@ -21,29 +20,29 @@ const lost = (error: unknown) => isRemoteUnavailableError(error) || (error insta
 export type SignInEnd = { outcome: RemoteAgentSignInOutcome } | { error: unknown };
 type SignIn = { hostId: string; provider: HostAgentRow["provider"]; onEnd(end: SignInEnd): void };
 
-/** Signs an agent in on someone's own computer. Closing it cancels there. `onEnd` hears how it ended by itself, `onClose` that it was closed. */
+/** Escape typed in the terminal belongs to the sign-in there, and in its find bar to the bar. */
+const keepEscape = (event: KeyboardEvent) => {
+  if (event.key === "Escape" && event.target instanceof Element && event.target.closest(".xterm, [data-find-bar]")) event.preventDefault();
+};
+
+/** Signs an agent in on someone's own computer, as a step of its drawer. Leaving it cancels there. `onEnd` hears how it ended by itself, `onClose` that it was closed. */
 export function MachineAgentSignIn({ hostId, row, computer, onEnd, onClose }: { hostId: string; row: HostAgentRow; computer: string; onEnd: SignIn["onEnd"]; onClose(): void }) {
-  const { provider, ways } = row, link = ways.includes("link"), done = useRef(onEnd);
+  const { provider, ways } = row, done = useRef(onEnd);
   done.current = onEnd;
   const signIn = useMemo<SignIn>(() => ({ hostId, provider, onEnd: end => done.current(end) }), [hostId, provider]);
-  return (
-    <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
-      <DialogContent size={link ? "md" : "lg"} onEscapeKeyDown={event => {
-        // Escape typed in the terminal belongs to the sign-in there, and in its find bar to the bar.
-        if (event.target instanceof Element && event.target.closest(".xterm, [data-find-bar]")) event.preventDefault();
-      }}>
-        <DialogHeader>
-          <DialogTitle>Sign in to {AGENT_PROVIDERS[provider].name} on {computer}</DialogTitle>
-          <DialogDescription>Agents on {computer} use this sign-in.</DialogDescription>
-        </DialogHeader>
-        {link ? <LinkSignIn {...signIn} computer={computer} onClose={onClose} />
-          : <DialogBody><TerminalSignIn {...signIn} provider={provider as TerminalAgent} before={row.lastSignIn?.at} onClose={onClose} /></DialogBody>}
-      </DialogContent>
-    </Dialog>
+  const use = <p className={LINE}>Agents on <bdi>{computer}</bdi> use this sign-in.</p>;
+  return ways.includes("link") ? <LinkSignIn {...signIn} computer={computer} use={use} onClose={onClose} /> : (
+    <div className="flex flex-col gap-3" onKeyDown={keepEscape}>
+      {use}
+      <TerminalSignIn {...signIn} provider={provider as TerminalAgent} before={row.lastSignIn?.at} onClose={onClose} />
+      <div className="flex justify-end"><Button variant="ghost" onClick={onClose}>Cancel</Button></div>
+    </div>
   );
 }
 
-function LinkSignIn({ hostId, provider, computer, onEnd, onClose }: SignIn & { computer: string; onClose(): void }) {
+const LINE = "text-fg2 m-0 text-xs leading-4.5";
+
+function LinkSignIn({ hostId, provider, computer, use, onEnd, onClose }: SignIn & { computer: string; use: ReactNode; onClose(): void }) {
   const [link, setLink] = useState<RemoteAgentSignInLink | null>(null);
   useEffect(() => {
     let live = true, running: string | null = null;
@@ -71,22 +70,22 @@ function LinkSignIn({ hostId, provider, computer, onEnd, onClose }: SignIn & { c
       if (running) cancel(running);
     };
   }, [hostId, provider, onEnd]);
-  const code = link && "code" in link ? link.code : null, coded = provider === "codex", site = coded ? "ChatGPT" : "Cursor";
+  const code = link && "code" in link ? link.code : null, coded = provider === "codex";
   return (
-    <>
-      <DialogBody aria-busy={!link}>
-        <p className="text-fg2 m-0 text-xs">{coded ? "Enter this code in ChatGPT." : "Continue with your Cursor account in your browser."}</p>
-        {code ? <CopyableCode value={code} /> : coded && <SkeletonLine className="h-8 w-full" />}
-        <p className="text-fg2 m-0 text-xs">Only continue if you started this sign-in on {computer}.</p>
-      </DialogBody>
-      <DialogFooter>
-        <Button variant="secondary" onClick={onClose}>Cancel</Button>
+    <div aria-busy={!link} className="bg-bg1-raised border-border1 flex flex-col gap-3 rounded-lg border px-4 py-3">
+      {use}
+      {coded && <p className={LINE}>Enter this code in ChatGPT.</p>}
+      {code ? <CopyableCode value={code} /> : coded && <SkeletonLine className="h-8 w-full" />}
+      <p className={LINE}>Only continue if you started this sign-in on <bdi>{computer}</bdi>.</p>
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <span role="status" className="text-fg3 mr-auto text-xs">Waiting for {AGENT_PROVIDERS[provider].name}…</span>
+        <Button variant="ghost" onClick={onClose}>Cancel</Button>
         <Button variant="primary" disabled={!link} onClick={() => {
           if (code) void navigator.clipboard.writeText(code).catch(() => toast.error("Could not copy code"));
-          void shellOpenUrl(link!.url).catch(() => toast.error(`Could not open ${site}`));
-        }}>{coded ? "Copy code and open ChatGPT" : "Open Cursor"}</Button>
-      </DialogFooter>
-    </>
+          void shellOpenUrl(link!.url).catch(() => toast.error(`Could not open ${coded ? "ChatGPT" : "Cursor"}`));
+        }}>{coded ? "Copy code and open ChatGPT" : "Open browser"}</Button>
+      </div>
+    </div>
   );
 }
 

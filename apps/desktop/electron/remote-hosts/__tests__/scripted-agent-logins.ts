@@ -4,7 +4,6 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join } from "node:path";
 
 const VERSIONS = { claude: "2.1.353", codex: "0.179.0" };
-export const AGENT_LINES = { claude: (state: string) => `${state} · ${VERSIONS.claude}`, codex: (state: string) => `${state} · ${VERSIONS.codex}` };
 
 /** `slow`: the first check after its sign-in takes that long, as a real one can. */
 const claude = (code: string, slow: number) => String.raw`const fs = require("node:fs"), path = require("node:path"), at = name => path.join(process.env.HOME, name), args = process.argv.slice(2).join(" ");

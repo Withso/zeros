@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { OrganizationSummary } from "../../team/control-plane";
 import { getCloudReadyCopy, removeCloudProject, type CloudProjects } from "../../../platform/cloud-github-levels";
 import { notifyCloudWorkspaceRefresh } from "../../../state/cloud-workspace-catalog";
@@ -249,7 +249,7 @@ describe("unified Settings rail", () => {
     act(() => section("Machines")!.click());
     expect(heading()).toBe("Machines");
     const group = container.querySelector('section[aria-label="Machines"]');
-    expect(group?.textContent).toBe("MachinesAdd machine");
+    expect(group?.textContent).toBe("Add machine");
   });
 
   it("keeps Machines off the rail of an account that may not, staff or not, whatever an older version saved", () => {
@@ -278,6 +278,44 @@ describe("unified Settings rail", () => {
     render();
     expect(heading()).not.toBe("Machines");
     expect(container.textContent).not.toContain("studio-linux");
+  });
+
+  /** Opens Machines on a page this wide, and the machine in its first row. */
+  function openMachine(width: number) {
+    const measured = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(width);
+    onTestFinished(() => measured.mockRestore());
+    state.computers = true;
+    render();
+    act(() => section("Machines")!.click());
+    const row = container.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
+    act(() => row.click());
+    const drawer = () => container.querySelector<HTMLElement>("[data-side-drawer]");
+    return { row, drawer, covered: () => !!row.closest("[inert]") };
+  }
+
+  it("opens a machine beside the list, and Escape closes it before it leaves Settings", () => {
+    const { row, drawer, covered } = openMachine(1_100);
+    const escape = () => act(() => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    expect([heading(), drawer()!.querySelector("h2")!.textContent, drawer()!.dataset.sideDrawer, covered()]).toEqual(["Machines", "studio-linux", "side", false]);
+    // The focus is nowhere, as after a button that went away.
+    (document.activeElement as HTMLElement).blur();
+    escape();
+    expect([!!drawer(), state.dispatch.mock.calls]).toEqual([false, []]);
+    escape();
+    expect(state.dispatch).toHaveBeenCalledWith({ type: "RETURN_FROM_SETTINGS" });
+    // Another section has no drawer, and Machines opens with its list again.
+    act(() => row.click());
+    act(() => section("Agents")!.click());
+    expect(!!drawer()).toBe(false);
+    act(() => section("Machines")!.click());
+    expect(!!drawer()).toBe(false);
+  });
+
+  it("opens a machine in place of the list where the page is narrow", () => {
+    const { row, drawer, covered } = openMachine(620);
+    expect([drawer()!.dataset.sideDrawer, covered(), !!drawer()!.closest("[inert]")]).toEqual(["full", true, false]);
+    act(() => drawer()!.querySelector<HTMLButtonElement>('[aria-label="Back"]')!.click());
+    expect([!!drawer(), covered(), document.activeElement === row]).toEqual([false, false, true]);
   });
 
   it("returns Back to the page that opened Settings", () => {

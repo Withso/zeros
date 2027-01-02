@@ -12,7 +12,7 @@ import { heardOfUpdate } from "../remote-hosts/updating-computers";
 import { getOrganizationStoreGeneration } from "../team/team-store";
 import { Action } from "./machine-agents";
 import { agentsRefusalText, installOutcomeText } from "./machine-agents-model";
-import { SettingsGroup, SettingsRow } from "./settings-ui";
+import { SettingsRow } from "./settings-ui";
 
 const updates = new KeyedAsyncCache<HostUpdate | "none">({ maxEntries: 16 });
 const POLL_MS = 3_000;
@@ -45,9 +45,9 @@ export function machineUpdateView({ version: now, available, state, blockers }: 
   return { line: `${version(now)} · ${available} available`, offers: "update", ...(state === "by-hand" && { off: "Update it on that computer." }) };
 }
 
-/** Zeros itself on a computer, for whoever may manage it. Nothing at all where it can't say. */
-export function MachineUpdate({ machine, computer, surfaceActive }: { machine: RemoteMachine; computer: string; surfaceActive: boolean }) {
-  const { hostId, pairing, connected } = machine, account = getOrganizationStoreGeneration(), key = JSON.stringify([account, hostId, pairing]);
+/** What a computer says of its own Zeros, read once for its row in the list and for its drawer. */
+function useHostUpdate({ hostId, pairing, connected }: RemoteMachine, enabled: boolean) {
+  const account = getOrganizationStoreGeneration(), key = JSON.stringify([account, hostId, pairing]);
   const ask = async () => {
     const bridge = activeRemoteHostBridge();
     if (!bridge) throw remoteUnavailableError();
@@ -55,8 +55,20 @@ export function MachineUpdate({ machine, computer, surfaceActive }: { machine: R
     heardOfUpdate(hostId, pairing, account, said);
     return said;
   };
-  const read = useRecoveringRead(updates, key, ask, { enabled: surfaceActive, connected, maxAgeMs: 1_000 });
-  const shown = typeof read.data === "object" ? read.data : undefined, active = useDocumentActive(surfaceActive);
+  const read = useRecoveringRead(updates, key, ask, { enabled, connected, maxAgeMs: 1_000 });
+  return { account, key, ask, shown: typeof read.data === "object" ? read.data : undefined };
+}
+
+/** What its row says beside "Online". */
+export function useUpdateNews(machine: RemoteMachine, enabled: boolean): string | null {
+  const { shown } = useHostUpdate(machine, enabled);
+  if (!enabled || !shown?.available) return null;
+  return shown.state === "updating" ? `Updating to ${shown.available}…` : `${shown.available} available`;
+}
+
+/** Zeros itself on a computer, for whoever may manage it. Nothing at all where it can't say. */
+export function MachineUpdate({ machine, computer, surfaceActive }: { machine: RemoteMachine; computer: string; surfaceActive: boolean }) {
+  const { hostId, pairing, connected } = machine, { account, key, ask, shown } = useHostUpdate(machine, surfaceActive), active = useDocumentActive(surfaceActive);
   const [busy, setBusy] = useState(false);
   const reload = () => updates.load(key, ask, { force: true }).catch(() => undefined);
 
@@ -110,12 +122,10 @@ export function MachineUpdate({ machine, computer, surfaceActive }: { machine: R
   };
   const { line, offers, off } = machineUpdateView(shown), reason = connected ? off : NOT_CONNECTED;
   return (
-    <SettingsGroup aria-label="Zeros">
-      <SettingsRow label="Zeros" hint={line}>
-        {offers === "update" && <Action label="Update" name="Zeros" off={reason} disabled={busy} onPress={() => void start()} />}
-        {(offers === "cancel" || offers === "now") && <Action label="Cancel" name="Zeros" off={reason} disabled={busy} quiet={offers === "now"} onPress={() => void cancel()} />}
-        {offers === "now" && <Action label="Update now" name="Zeros" off={reason} disabled={busy} onPress={() => void start()} />}
-      </SettingsRow>
-    </SettingsGroup>
+    <SettingsRow label="Zeros" hint={line}>
+      {offers === "update" && <Action label="Update" name="Zeros" off={reason} disabled={busy} onPress={() => void start()} />}
+      {(offers === "cancel" || offers === "now") && <Action label="Cancel" name="Zeros" off={reason} disabled={busy} quiet={offers === "now"} onPress={() => void cancel()} />}
+      {offers === "now" && <Action label="Update now" name="Zeros" off={reason} disabled={busy} onPress={() => void start()} />}
+    </SettingsRow>
   );
 }

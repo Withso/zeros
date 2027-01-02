@@ -18,6 +18,7 @@ import { hostEnvironment } from "./fixtures/host-environment";
 import { livePreview } from "./fixtures/live-preview";
 import { installedDirectHost } from "./installed-direct-host";
 import { installOpenCode } from "./installed-opencode";
+import { chooseInDrawer, machineRow } from "./machine-clicks";
 import { peer } from "./live-shared-peer";
 import { localRelay } from "./recovery-fixture";
 import { promptFor } from "./scripted-opencode-model";
@@ -164,8 +165,7 @@ async function walk({ page, step, terminal, spaces, host, commands, main, previe
   await step("it is connected once added", async () => { await machines().getByText("Online", { exact: true }).waitFor({ timeout: 6_000 }); });
   await step("connect it", async () => {
     if (await machines().getByText("Online", { exact: true }).isVisible()) return "already";
-    await page.getByRole("button", { name: /^More actions for/ }).click();
-    await page.getByRole("menuitem", { name: "Connect", exact: true }).click();
+    await chooseInDrawer(page, machineRow(page, "Offline"), "Connect");
     await machines().getByText("Online", { exact: true }).waitFor({ timeout: 20_000 });
   });
   const { hosts } = await commands.remote_hosts_list!({} as never) as { hosts: { hostId: string }[] };
@@ -290,8 +290,7 @@ async function walk({ page, step, terminal, spaces, host, commands, main, previe
   await step("disconnect", async () => {
     await page.getByText("Machines", { exact: true }).first().click();
     await page.getByRole("button", { name: "Add machine" }).waitFor();
-    await page.getByRole("button", { name: /^More actions for/ }).click();
-    await page.getByRole("menuitem", { name: "Disconnect" }).click();
+    await chooseInDrawer(page, machineRow(page, "Online"), "Disconnect");
     await machines().getByText("Offline", { exact: true }).waitFor({ timeout: 10_000 });
   });
   await step("reopen the app, and find the workspace again", async () => {
@@ -317,8 +316,7 @@ async function walk({ page, step, terminal, spaces, host, commands, main, previe
   await step("connect again from Machines", async () => {
     await settings();
     await page.getByText("Machines", { exact: true }).first().click();
-    await page.getByRole("button", { name: /^More actions for/ }).click();
-    await page.getByRole("menuitem", { name: "Connect", exact: true }).click();
+    await chooseInDrawer(page, machineRow(page, "Offline"), "Connect");
     await machines().getByText("Online", { exact: true }).waitFor({ timeout: 20_000 });
   });
   const button = (name: string) => page.getByRole("button", { name, exact: true });
@@ -530,8 +528,7 @@ async function walk({ page, step, terminal, spaces, host, commands, main, previe
     await settings();
     await page.getByText("Machines", { exact: true }).first().click();
     await page.getByText("Saved chats", { exact: true }).waitFor({ timeout: 10_000 });
-    await page.getByRole("button", { name: /^More actions for/ }).click();
-    await page.getByRole("menuitem", { name: "Disconnect", exact: true }).click();
+    await chooseInDrawer(page, machineRow(page, "Online"), "Disconnect");
     await inView("Offline").waitFor({ timeout: 10_000 });
     await page.reload({ timeout: 60_000 });
     await page.getByRole("button", { name: "Back", exact: true }).click({ timeout: 20_000 });
@@ -562,8 +559,7 @@ async function createWithTrouble({ page, step, commands, settings }: Pick<Day, "
   const machine = async (action: "Connect" | "Disconnect", then: string) => {
     await settings();
     await page.getByText("Machines", { exact: true }).first().click();
-    await page.getByRole("button", { name: /^More actions for/ }).click();
-    await page.getByRole("menuitem", { name: action, exact: true }).click();
+    await chooseInDrawer(page, machineRow(page, action === "Connect" ? "Offline" : "Online"), action);
     await state.getByText(then, { exact: true }).waitFor({ timeout: 20_000 });
     await page.getByRole("button", { name: "Back", exact: true }).click();
   };

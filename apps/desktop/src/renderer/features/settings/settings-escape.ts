@@ -13,7 +13,8 @@ const ESCAPE_OWNERS = [
   "[data-radix-popper-content-wrapper]",
 ].join(", ");
 const OPEN_ESCAPE_OWNERS = [
-  '[role="dialog"][data-state="open"]',
+  // A drawer leaves the page beside it usable, and its Back is the page's.
+  '[role="dialog"][data-state="open"]:not([data-side-drawer])',
   '[role="alertdialog"][data-state="open"]',
   '[aria-modal="true"]',
   '[role="menu"]',

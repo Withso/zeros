@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { act, cloneElement, createElement, type ReactElement } from "react";
+import { act, cloneElement, createElement, Fragment, type ReactElement, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
 import type { HostAgentRow } from "@zeros/protocol/remote-host-agents";
 
 const hostAgents = vi.hoisted(() => ({ install: vi.fn(), cancelInstall: vi.fn(), list: vi.fn(), allow: vi.fn(), cancel: vi.fn(), startLink: vi.fn(), linkState: vi.fn() }));
@@ -12,7 +13,7 @@ vi.mock("../../../platform/app", () => ({ shellOpenUrl: page.open }));
 vi.mock("../../../shared/ui/primitives/tooltip", async original => ({ ...await original<object>(),
   Tooltip: ({ label, children }: { label: string; children: ReactElement }) => cloneElement(children, { "data-reason": label }) }));
 vi.mock("../../../shared/ui/primitives/elements", () => ({ toast: { error: (text: string) => page.said("error", text), success: (text: string) => page.said("success", text) } }));
-vi.mock("../inline-login-terminal", () => ({ InlineLoginTerminal: (props: { onExit(): void; onClose(): void }) => { page.terminal = props; return createElement("div", { className: "xterm", tabIndex: 0 }); } }));
+vi.mock("../inline-login-terminal", () => ({ InlineLoginTerminal: (props: { onExit(): void; onClose(): void }) => { page.terminal = props; return createElement("div", { className: "xterm", tabIndex: 0 }, createElement("textarea", { className: "xterm-helper-textarea" })); } }));
 
 import { RemoteRefusedError } from "../../../platform/bridge/remote-unavailable";
 import { MachineAgents } from "../machine-agents";
@@ -45,6 +46,14 @@ beforeEach(() => {
 });
 afterEach(() => { vi.useRealTimers(); });
 
+/** The drawer around the list: a sign-in stands in it as a step of its own, while the list waits behind it. */
+function Drawer(props: Omit<Parameters<typeof MachineAgents>[0], "signIn">) {
+  const [row, set] = useState<HostAgentRow | null>(null), [place, setPlace] = useState<HTMLElement | null>(null);
+  return createElement(Fragment, null,
+    createElement("div", { hidden: !!row }, createElement(MachineAgents, { ...props, signIn: { place, row, set } })),
+    row && createElement("div", { role: "dialog" }, createElement("h2", { tabIndex: -1 }, `Sign in to ${AGENT_PROVIDERS[row.provider].name} on Studio`), createElement("div", { ref: setPlace }),
+      createElement("button", { "aria-label": "Back", onClick: () => set(null) })));
+}
 const settle = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 async function show(change: object = {}, own = true, surface = { active: true }) {
   const parent = document.createElement("div");
@@ -52,7 +61,7 @@ async function show(change: object = {}, own = true, surface = { active: true })
   const root = createRoot(parent);
   onTestFinished(() => { act(() => root.unmount()); parent.remove(); document.body.innerHTML = ""; });
   const draw = async (next: object) => {
-    await act(async () => { root.render(createElement(MachineAgents, { machine: { ...machine, ...next }, computer: "Studio", own, surfaceActive: surface.active })); });
+    await act(async () => { root.render(createElement(Drawer, { machine: { ...machine, ...next }, computer: "Studio", own, surfaceActive: surface.active })); });
     await settle();
   };
   await draw(change);
@@ -67,14 +76,14 @@ const dialog = () => document.querySelector<HTMLElement>("[role=dialog]");
 it("lists the agents Zeros runs there, in Local's order, with what each offers", async () => {
   const { parent } = await show();
   for (const icon of parent.querySelectorAll("[aria-hidden]")) icon.remove();
-  expect(parent.textContent).toBe("AgentsClaudeSigned in · 2.1.353CodexNot signed in · 2.1.353Sign inOpenCodeSigned in · 2.1.353");
+  expect(parent.textContent).toBe("AgentsClaudeSigned inCodexNot signed inSign inOpenCodeSigned in");
   await menu("Claude");
   expect([...document.querySelectorAll("[role=menuitem]")].map(row => row.textContent)).toEqual(["Sign in again", "Don’t allow here"]);
 });
 
 it.each<[string, Partial<HostAgentRow>, object]>([
-  ["ready", {}, { line: "Signed in · 2.1.353", offers: "menu" }],
-  ["signed out", out, { line: "Not signed in · 2.1.353", offers: "sign-in" }],
+  ["ready", {}, { line: "Signed in", offers: "menu" }],
+  ["signed out", out, { line: "Not signed in", offers: "sign-in" }],
   ["signed out where no sign-in runs", { ...out, ways: [] }, { line: "Sign in on that computer", offers: null, command: "zeros agents login claude" }],
   ["not for Windows yet", { installed: null, runtime: null, signIn: "unavailable", unavailable: ["unsupported-platform"], ways: [] }, { line: "Zeros can’t run Claude on Windows yet", offers: null }],
   ["signing in here", { ...out, signingIn: { by: "this-device", signInId: "x" } }, { line: "Signing in…", offers: "cancel" }],
@@ -96,8 +105,8 @@ it.each<[string, Partial<HostAgentRow>, object]>([
   ["there without a program, since the disk was full", { ...none, lastInstall: { outcome: "no-space", at: 1 } }, { line: "Not enough space there", offers: "retry-install" }],
   ["there without a program, since the download failed", { ...none, lastInstall: { outcome: "download-failed", at: 1 } }, { line: "The download failed", offers: "retry-install" }],
   ["there without a program, since it didn't start", { ...none, lastInstall: { outcome: "not-started", at: 1 } }, { line: "It didn’t start there", offers: "retry-install" }],
-  ["there, though a later version didn't start", { runtime: { source: "managed", version: "2.1.353", supported: true }, installable: "2.1.357", lastInstall: { outcome: "not-started", at: 1 } }, { line: "Signed in · 2.1.353", offers: "menu" }],
-  ["Zeros' own with a newer one", { runtime: { source: "managed", version: "2.1.353", supported: true }, installable: "2.1.357", newer: "2.1.357" }, { line: "Signed in · 2.1.353", offers: "menu", newer: "2.1.357" }],
+  ["there, though a later version didn't start", { runtime: { source: "managed", version: "2.1.353", supported: true }, installable: "2.1.357", lastInstall: { outcome: "not-started", at: 1 } }, { line: "Signed in", offers: "menu" }],
+  ["Zeros' own with a newer one", { runtime: { source: "managed", version: "2.1.353", supported: true }, installable: "2.1.357", newer: "2.1.357" }, { line: "Signed in", offers: "menu", newer: "2.1.357" }],
   ["being updated", { runtime: { source: "managed", version: "2.1.353", supported: true }, installable: "2.1.357", newer: "2.1.357", installing: { percent: 7 } }, { line: "Updating… 7%", offers: "cancel-install" }],
   ["turned off while it is installed", { allowed: false, installable: "2.1.353", installing: { percent: 7 } }, { line: "Not allowed here", offers: "allow" }],
 ])("names an agent that is %s", (_, change, expected) => {
@@ -129,7 +138,7 @@ it("names no command where the computer didn't say how it is started there", asy
 it("keeps what it last knew while the computer is offline, and changes nothing", async () => {
   const { parent, draw } = await show();
   await draw({ connected: false });
-  expect(parent.textContent).toContain("Not signed in · 2.1.353");
+  expect(parent.textContent).toContain("Not signed in");
   expect(named("Sign in: Codex")?.dataset.reason).toBe("Connect to that computer first.");
   await click(named("Sign in: Codex"));
   await menu("Claude");
@@ -171,7 +180,7 @@ it("holds the rows' place while loading, and offers to try again once it failed"
   expect(parent.textContent).toContain("Couldn’t load this computer’s agents.");
   hostAgents.list.mockImplementation(async () => list());
   await click([...parent.querySelectorAll("button")].find(button => button.textContent === "Retry"));
-  expect(parent.textContent).toContain("Signed in · 2.1.353");
+  expect(parent.textContent).toContain("Signed in");
 });
 
 it("never shows an earlier pairing's list, or another account's", async () => {
@@ -212,7 +221,7 @@ it("follows another device's sign-in until it is done", async () => {
   expect(named("Sign in: Codex")?.dataset.reason).toContain("Another device is signing in.");
   rows[1] = agent("codex");
   await settle(3_000);
-  expect(parent.textContent).toContain("CodexSigned in · 2.1.353");
+  expect(parent.textContent).toContain("CodexSigned in");
   const { length } = hostAgents.list.mock.calls;
   await settle(9_000);
   expect(hostAgents.list.mock.calls.length).toBe(length);
@@ -241,7 +250,7 @@ it("signs in with a code, and says who it is for", async () => {
   await settle(1_000);
   expect(dialog()).toBeNull();
   expect(page.said.mock.calls).toEqual([["success", "Signed in to Codex on Studio."]]);
-  expect(parent.textContent).toContain("CodexSigned in · 2.1.353");
+  expect(parent.textContent).toContain("CodexSigned in");
   expect(hostAgents.cancel).not.toHaveBeenCalled();
 });
 
@@ -254,21 +263,24 @@ it("signs in to Cursor with a link, which has no code", async () => {
   await show();
   await click(named("Sign in: Cursor"));
   expect(hostAgents.startLink).toHaveBeenCalledExactlyOnceWith("h", "cursor");
-  expect(item("Open Cursor")).toHaveProperty("disabled", true);
+  expect(item("Open browser")).toHaveProperty("disabled", true);
   state = { state: "waiting", expiresAt: 1, link: { provider: "cursor", url } };
   await settle(1_000);
   expect(dialog()?.querySelector("[aria-busy=true]")).toBeNull();
-  expect(dialog()?.textContent).toBe("Sign in to Cursor on StudioAgents on Studio use this sign-in.Continue with your Cursor account in your browser."
-    + "Only continue if you started this sign-in on Studio.CancelOpen Cursor");
-  await click(item("Open Cursor"));
+  expect(dialog()?.textContent).toBe("Sign in to Cursor on StudioAgents on Studio use this sign-in."
+    + "Only continue if you started this sign-in on Studio.Waiting for Cursor…CancelOpen browser");
+  await click(item("Open browser"));
   expect(page.open).toHaveBeenCalledExactlyOnceWith(url);
+  // It waits here while the person is in the browser.
+  await settle(5_000);
+  expect([!!dialog(), hostAgents.cancel.mock.calls]).toEqual([true, []]);
   expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
   page.open.mockRejectedValueOnce(new Error("no browser"));
-  await click(item("Open Cursor"));
+  await click(item("Open browser"));
   expect(page.said.mock.calls).toEqual([["error", "Could not open Cursor"]]);
 });
 
-it("ends the sign-in there when the dialog is closed, also before it had an id", async () => {
+it("ends the sign-in there when it is cancelled, also before it had an id", async () => {
   hostAgents.linkState.mockResolvedValue({ state: "starting", expiresAt: 1 });
   let started!: (id: string) => void;
   hostAgents.startLink.mockReturnValueOnce(new Promise(resolve => { started = resolve; }));
@@ -306,20 +318,42 @@ it("signs in through a terminal, and takes the computer's word for how it ended"
   expect(page.said.mock.calls[0]![1]).toContain("Studio's login Keychain is locked");
 });
 
-it("leaves Escape to the sign-in's own terminal and its find bar", async () => {
+it("keeps Escape from the drawer where the sign-in's own terminal or its find bar takes it", async () => {
   rows[0] = agent("claude", out);
   await show();
   await click(named("Sign in: Claude"));
-  const press = (element: Element) => act(async () => { element.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+  const press = async (element: Element) => { const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }); await act(async () => { element.dispatchEvent(event); }); return event.defaultPrevented; };
   const terminal = document.querySelector(".xterm")!;
-  await press(terminal);
+  expect(await press(terminal)).toBe(true);
   const bar = terminal.appendChild(document.createElement("div"));
   bar.dataset.findBar = "";
   terminal.classList.remove("xterm");
-  await press(bar);
-  expect(dialog()).not.toBeNull();
-  await press(dialog()!);
-  expect(dialog()).toBeNull();
+  expect(await press(bar)).toBe(true);
+  expect(await press(item("Cancel")!)).toBe(false);
+});
+
+it("takes the focus to the step and back to that agent, and asks the computer again once it is left", async () => {
+  hostAgents.startLink.mockResolvedValue("sign-in-1");
+  hostAgents.linkState.mockResolvedValue({ state: "starting", expiresAt: 1 });
+  await show();
+  const focused = () => document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.textContent;
+  await click(named("Sign in: Codex"));
+  expect(focused()).toBe("Sign in to Codex on Studio");
+  const before = hostAgents.list.mock.calls.length;
+  await click(named("Back"));
+  expect([focused(), hostAgents.cancel.mock.calls, hostAgents.list.mock.calls.length]).toEqual(["Sign in: Codex", [["h", { signInId: "sign-in-1" }]], before + 1]);
+  // From a menu, whose button is hidden by then. What is typed next belongs to the terminal.
+  await menu("Claude");
+  await click(item("Sign in again"));
+  await settle(1_000);
+  expect(document.activeElement?.className).toBe("xterm-helper-textarea");
+  rows[1] = agent("codex");
+  await click(named("Back"));
+  expect(focused()).toBe("More actions for Claude");
+  await menu("Codex");
+  await click(item("Sign in again"));
+  await settle(1_000);
+  expect(focused()).toBe("Sign in to Codex on Studio");
 });
 
 it("cancels a sign-in this device left running", async () => {
@@ -328,7 +362,7 @@ it("cancels a sign-in this device left running", async () => {
   const { parent } = await show();
   await click(named("Cancel: Claude"));
   expect(hostAgents.cancel).toHaveBeenCalledExactlyOnceWith("h", { terminalId: "t" });
-  expect(parent.textContent).toContain("ClaudeNot signed in · 2.1.353");
+  expect(parent.textContent).toContain("ClaudeNot signed in");
 });
 
 it("keeps another agent's sign-in open when the last one's outcome arrives", async () => {
@@ -368,7 +402,7 @@ it("signs in where no program is yet: it is installed first, and shows how far i
   rows[0] = agent("claude", missing);
   hostAgents.install.mockImplementation(async () => { rows[0] = agent("claude", { ...missing, installing: { percent: null } }); });
   const { parent } = await show();
-  await click(named("Sign in: Claude"));
+  await click(named("Install: Claude"));
   expect(hostAgents.install).toHaveBeenCalledExactlyOnceWith("h", "claude");
   expect(parent.textContent).toContain("Installing…Cancel");
   expect(dialog()).toBeNull();
@@ -377,7 +411,7 @@ it("signs in where no program is yet: it is installed first, and shows how far i
   expect(parent.textContent).toContain("Installing… 42%");
   rows[0] = agent("claude", { ...out, installable: "2.1.353", lastInstall: { outcome: "installed", at: 9 } });
   await settle(1_000);
-  expect(parent.textContent).toContain("ClaudeNot signed in · 2.1.353");
+  expect(parent.textContent).toContain("ClaudeNot signed in");
   expect(page.signIn).toHaveBeenCalledExactlyOnceWith("h", "claude", expect.any(Function));
   expect(dialog()?.textContent).toContain("Sign in to Claude on Studio");
   expect(page.said).not.toHaveBeenCalled();
@@ -390,7 +424,7 @@ it("says that it is there when somebody is signed in already", async () => {
   rows[0] = agent("claude", missing);
   hostAgents.install.mockImplementation(async () => { rows[0] = agent("claude", { installable: "2.1.353", lastInstall: { outcome: "installed", at: 9 } }); });
   await show();
-  await click(named("Sign in: Claude"));
+  await click(named("Install: Claude"));
   expect([dialog(), page.said.mock.calls]).toEqual([null, [["success", "Installed Claude on Studio."]]]);
 });
 
@@ -398,7 +432,7 @@ it("says how it ended where nobody can sign in from here", async () => {
   rows[0] = agent("claude", missing);
   hostAgents.install.mockImplementation(async () => { rows[0] = agent("claude", { ...out, ways: [], installable: "2.1.353", lastInstall: { outcome: "installed", at: 9 } }); });
   await show();
-  await click(named("Sign in: Claude"));
+  await click(named("Install: Claude"));
   expect([dialog(), page.said.mock.calls]).toEqual([null, [["success", "Installed Claude on Studio."]]]);
 });
 
@@ -432,7 +466,7 @@ it("opens no sign-in once the page was left while its program came", async () =>
   rows[0] = agent("claude", missing);
   hostAgents.install.mockImplementation(async () => { rows[0]!.installing = { percent: 1 }; });
   const surface = { active: true }, { draw } = await show({}, true, surface);
-  await click(named("Sign in: Claude"));
+  await click(named("Install: Claude"));
   surface.active = false;
   await draw({});
   rows[0] = agent("claude", { ...out, installable: "2.1.353", lastInstall: { outcome: "installed", at: 9 } });
@@ -446,7 +480,7 @@ it("says why it isn't there, and tries again with the sign-in after it", async (
   rows[0] = agent("claude", missing);
   hostAgents.install.mockImplementationOnce(async () => { rows[0] = agent("claude", { ...missing, lastInstall: { outcome: "no-space", at: 9 } }); });
   const { parent } = await show();
-  await click(named("Sign in: Claude"));
+  await click(named("Install: Claude"));
   expect([dialog(), page.said.mock.calls]).toEqual([null, [["error", "Not enough space on Studio."]]]);
   expect(parent.textContent).toContain("ClaudeNot enough space thereRetry");
   hostAgents.install.mockImplementationOnce(async () => { rows[0] = agent("claude", { ...out, installable: "2.1.353", lastInstall: { outcome: "installed", at: 10 } }); });
@@ -468,7 +502,7 @@ it("says how the second of two installations ended, though a list from before it
   let answer!: () => void;
   hostAgents.install.mockImplementation(() => new Promise<void>(resolve => { answer = () => { rows[1]!.installing = { percent: 0 }; resolve(); }; }));
   await show();
-  await click(named("Sign in: Codex"));
+  await click(named("Install: Codex"));
   await settle(1_000);
   answer();
   await settle(1_000);
@@ -481,7 +515,7 @@ it("takes nothing another device installs later for its own, once its press was 
   rows[0] = agent("claude", missing);
   hostAgents.install.mockRejectedValue(new RemoteRefusedError("host-operation-failed"));
   await show();
-  await click(named("Sign in: Claude"));
+  await click(named("Install: Claude"));
   expect(page.said).toHaveBeenCalledOnce();
   rows[0] = agent("claude", { ...missing, installing: { percent: 50 } });
   await act(async () => { window.dispatchEvent(new Event("focus")); });
@@ -496,10 +530,10 @@ it("says nothing about one that was cancelled, or that another device or the com
   hostAgents.install.mockImplementation(async () => { rows[0]!.installing = { percent: 1 }; });
   hostAgents.cancelInstall.mockImplementation(async () => { delete rows[0]!.installing; });
   const { parent } = await show();
-  await click(named("Sign in: Claude"));
+  await click(named("Install: Claude"));
   await click(named("Cancel: Claude"));
   expect(hostAgents.cancelInstall).toHaveBeenCalledExactlyOnceWith("h", "claude");
-  expect(parent.textContent).toContain("ClaudeNot installedSign in");
+  expect(parent.textContent).toContain("ClaudeNot installedInstall");
   rows[0]!.installing = { percent: 50 };
   await settle(30_000);
   await act(async () => { window.dispatchEvent(new Event("focus")); });
@@ -528,7 +562,7 @@ it("lets nobody install while the computer is offline", async () => {
   rows[0] = agent("claude", missing);
   const { draw } = await show();
   await draw({ connected: false });
-  expect(named("Sign in: Claude")?.dataset.reason).toBe("Connect to that computer first.");
-  await click(named("Sign in: Claude"));
+  expect(named("Install: Claude")?.dataset.reason).toBe("Connect to that computer first.");
+  await click(named("Install: Claude"));
   expect(hostAgents.install).not.toHaveBeenCalled();
 });

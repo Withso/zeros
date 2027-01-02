@@ -27,6 +27,7 @@ const OWN_PARTS: Record<string, string> = {
   "features/settings/machine-agent-sign-in.tsx": SETTINGS,
   "features/settings/machine-agents.tsx": SETTINGS,
   "features/settings/machine-controls.tsx": SETTINGS,
+  "features/settings/machine-drawer.tsx": SETTINGS,
   "features/settings/machine-pairing.tsx": SETTINGS,
   "features/settings/machine-people-page.tsx": SETTINGS,
   "features/settings/machine-permission-prompt.tsx": SETTINGS,

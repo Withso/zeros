@@ -11,6 +11,7 @@ import type { Page } from "@playwright/test";
 import Database from "better-sqlite3";
 import { runningMacHosts } from "../../../src/engine/host/direct-registration";
 import { openCodeState, packagedEngine, packagedWriter, showMachines, visibleLocalChat } from "./installed-own-mac";
+import { machineRow } from "./machine-clicks";
 import { offlineOpenCode } from "./scripted-opencode-model";
 
 export function connectorPid(listing: string, parent: number, engine: string) {
@@ -301,7 +302,7 @@ export async function runOwnMacProof(input: {
     stage("pair");
     await invite(page, engine);
     // A computer that was just added connects by itself, and tries again when the Relay asks it to wait.
-    await page.getByText("Online", { exact: true }).waitFor({ timeout: 90_000 });
+    await machineRow(page, "Online").waitFor({ timeout: 90_000 });
     await back(page);
     stage("open");
     // The Mac's own row can hold a comma too, before its line counts. This one ends with the computer.
@@ -369,7 +370,7 @@ export async function runOwnMacProof(input: {
     await until(() => runningMacHosts().some(host => host.profileRoot === join(data, "remote") && host.writerBootId === owner.bootId), 120_000);
     await showMachines(page);
     if (!await toggle.isChecked()) throw new Error("The switch went off");
-    await page.getByText("Online", { exact: true }).waitFor({ timeout: 90_000 });
+    await machineRow(page, "Online").waitFor({ timeout: 90_000 });
     await back(page);
     await openRemote();
     await dock.waitFor({ timeout });

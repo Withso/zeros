@@ -67,6 +67,16 @@ describe("Escape on the Settings page", () => {
     expect(onBack).not.toHaveBeenCalled();
   });
 
+  it("goes back beside an open side drawer once the focus is nowhere", () => {
+    const onBack = vi.fn();
+    const host = mount(true, onBack, '<div role="dialog" data-side-drawer="side" data-state="open"><button>OK</button></div>');
+    escape();
+    expect(onBack).toHaveBeenCalledTimes(1);
+    // Inside it, the drawer closes itself.
+    escape(host.querySelector("button")!);
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
   it("does not leave when a field's own Escape already blurred it", () => {
     const onBack = vi.fn();
     const host = mount(true, onBack, '<input aria-label="Branch prefix" />');
