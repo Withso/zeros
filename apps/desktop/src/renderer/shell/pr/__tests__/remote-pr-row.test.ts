@@ -39,7 +39,7 @@ const lists = new Map<unknown, unknown>();
 const EVERYTHING = ["read", "edit", "commit-local", "push-publish", "run-agent"];
 /** What the computer answers. */
 let c: { connected: boolean; key: number; capabilities: string[]; github: string | null; uncommitted: number; all: number; tracking: { ahead: number; behind: number } | null; agentsPush: boolean; operation?: { kind: string }; choice: object;
-  revision: number; fails: boolean; works: boolean; acts: unknown[]; operated: unknown[]; refuses: boolean; failing: string; agents: unknown[]; base: string; published: string; front: boolean; archives: string | null };
+  revision: number; fails: boolean; works: boolean; acts: unknown[]; operated: unknown[]; refuses: boolean; failing: string; agents: unknown[]; base: string; published: string; front: boolean; archives: string | null; branches: string[] };
 const CLAUDE = { provider: "claude", allowed: true, runtime: { source: "installed", version: "1.0.0", supported: true }, signIn: "signed-in", unavailable: [] };
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -52,12 +52,13 @@ beforeEach(() => {
   KEY = `remote://${HOST}/${workspaceId}`;
   h.chat = `remote:${HOST}:${workspaceId}:55555555-5555-4555-8555-555555555555`;
   c = { connected: true, key: 1, capabilities: EVERYTHING, github: "acme/web", uncommitted: 0, all: 1, tracking: { ahead: 0, behind: 0 }, agentsPush: true, revision: 3, fails: false, works: false, acts: [], operated: [], refuses: false, failing: "",
-    agents: [CLAUDE], base: "main", published: "fix-login", front: true, archives: null, choice: { modeId: "plan", modelId: null } };
+    agents: [CLAUDE], base: "main", published: "fix-login", front: true, archives: null, branches: ["origin/HEAD", "origin/main"], choice: { modeId: "plan", modelId: null } };
   const answers: Record<string, (params: Record<string, unknown>) => unknown> = {
     "git.hasChanges": () => ({ changed: c.uncommitted > 0 }), "git.status": () => ({ operation: c.operation ?? null, indexFingerprint: "i", files: [], untracked: [], truncated: false }),
     "git.changeCounts": () => ({ all: c.all, uncommitted: c.uncommitted, staged: 0, unstaged: 0 }),
     "git.target": params => ({ base: c.base, ...(params.published === true && { published: c.published }), ...(params.tracking === true && { tracking: c.tracking, agentsPush: c.agentsPush }) }),
   };
+  answers["git.remoteBranches"] = () => ({ names: c.branches });
   const host = {
     target: { hostId: HOST, workspaceId },
     supports: async (operation: string, revision: number) => operation !== "git.target" || revision <= c.revision,
@@ -109,6 +110,17 @@ it("has this Mac's row without a pull request: its branch, the target and Create
   expect([shown.parent.textContent, shown.target!.textContent, shown.text, shown.off]).toEqual(["fix-loginorigin/mainCreate PR", "origin/main", "Create PR", null]);
   await shown.press();
   expect(c.acts).toMatchObject([{ do: "save", text: "Open a pull request.", modeId: "plan" }]);
+});
+
+it("names the target branch only where the repository there has an origin", async () => {
+  // GitHub isn't its remote, but it has one.
+  Object.assign(c, { github: null });
+  const shown = await show();
+  expect(shown.target?.textContent).toBe("origin/main");
+  await shown.after({ branches: [] });
+  expect([shown.parent.textContent, shown.target]).toEqual(["fix-login", null]);
+  await shown.after({ branches: ["upstream/main"] });
+  expect(shown.target).toBeNull();
 });
 
 it("has its menu with what works there: a draft by the agent, and GitHub's own page", async () => {

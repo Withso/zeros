@@ -16,6 +16,8 @@
 //
 //   3. triggerGitRefresh() — a renderer/native write that bypassed the bridge
 //      (the workbench editor save, or a completed workbench Discard flow).
+//   4. The window coming back to the front, for the workspace on screen
+//      (use-project-capabilities-refresh.ts paces it).
 //
 // Every publisher invalidates the affected exact cwd (or all cwd keys when the
 // engine can only provide a coarse signal) before counters bump. All Files and

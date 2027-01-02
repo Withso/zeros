@@ -1,3 +1,4 @@
+import { personalPreferencesSchema } from "@zeros/protocol/personal-preferences";
 import {
   readPreferenceCache,
   writePreferenceCache,
@@ -24,29 +25,31 @@ export function useIsInternalUser(): boolean {
   return currentStaff(useTeams());
 }
 
-export type InternalFeature = "bots";
+export type InternalFeature = "bots" | "agentChat";
 
 // This persisted key also identifies the preference in the shared cache.
 const STORAGE_KEY = "zeros.internalFeatures";
 
+/** What counts while nothing is stored. */
+const DEFAULT_ON: Record<InternalFeature, boolean> = { bots: true, agentChat: false };
+
 // A stored retired key must never read as on.
 function flagOn(persisted: PersistedShape, feature: InternalFeature): boolean {
-  if (feature !== "bots") return false;
+  if (!Object.hasOwn(DEFAULT_ON, feature)) return false;
   const value = persisted[feature];
-  return value === true || value === undefined;
+  return value === true || (value === undefined && DEFAULT_ON[feature]);
 }
 
 // Read the retired key for serialized compatibility; it grants no access.
 type PersistedShape = Partial<Record<InternalFeature | "cloudComputerV2", boolean>>;
 
+// One unreadable flag makes the whole record unset, as it does when the store is read.
 function readPersisted(): PersistedShape {
   try {
     const raw = readPreferenceCache(STORAGE_KEY);
     if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    return parsed && typeof parsed === "object"
-      ? (parsed as PersistedShape)
-      : {};
+    const parsed = personalPreferencesSchema.shape.internal.safeParse(JSON.parse(raw));
+    return (parsed.success && parsed.data) || {};
   } catch {
     return {};
   }
