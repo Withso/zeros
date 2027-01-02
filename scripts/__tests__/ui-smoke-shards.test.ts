@@ -45,6 +45,7 @@ const originalOrder = [
   "workbench-status",
   "simulator-tab",
   "chat-redraws",
+  "chat-asks",
   "live-answer",
   "resting-words",
   "context-gauge",

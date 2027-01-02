@@ -113,7 +113,9 @@ describe("composer chrome", () => {
     const agentChat = code("../chat-box.tsx").replace(/\{place\.(beside|asks)\}/g, (_, name: string) => {
       const from = chat.indexOf(`            ${name}: (`);
       expect(from, name).toBeGreaterThan(0);
-      return chat.slice(from, chat.indexOf("\n            ),", from));
+      // What the agent asks and what runs beside the chat are drawn by files of their own.
+      return chat.slice(from, chat.indexOf("\n            ),", from))
+        .replace(/<Chat(Asks|Beside)\b/, (_, part: string) => code(`../chat-${part.toLowerCase()}.tsx`));
     });
     const column = agentChat.indexOf(
       '"relative mx-auto box-border flex w-full max-w-(--chat-column) min-w-0 shrink-0 flex-col gap-2 border-t-0 bg-transparent px-7 pt-0 pb-4"',

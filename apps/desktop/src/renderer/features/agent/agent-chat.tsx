@@ -13,9 +13,8 @@ import { layoutScrollHeight } from "@/renderer/shared/ui/motion/soft-motion";
 import { editChat } from "../../state/cloud-chat-edits";
 import { composerDraftHasPayload } from "../../state/composer-draft-payload";
 import { MAX_PARKED_TURNS, newParkedTurnId } from "../../state/parked-turns";
-import { LocalCommandChatApprovals } from "./local-command-approvals";
 import { commandRuns } from "../command-runs/runs";
-import { HandoutApproval, useHandoutAsks } from "../remote-hosts/handout-approval";
+import { useHandoutAsks } from "../remote-hosts/handout-approval";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { getFollowUpBehavior, type FollowUpBehavior } from "../settings/follow-up-behavior";
 import { notifyAgentSendFailure } from "./agent-send-failure-toast";
@@ -114,6 +113,7 @@ import { stageChatText } from "./chat-selection-popup";
 import { agentActivity, chatAgentActivity } from "./agent-activity";
 import { backgroundBlocksPrompt } from "./background-task-state";
 import { EmbeddedTerminalCommand } from "./embedded-terminal-command";
+import { ChatAsks } from "./chat-asks";
 import { PermissionCard } from "./permission-card";
 import { useComposerKeyboard, useStopTurnKeys } from "./use-composer-keyboard";
 import { askPillAgentName } from "./ask-pill-label";
@@ -128,9 +128,7 @@ import {
   nextNativeConfirmation,
   respondToNativeConfirmation,
 } from "../agent-control/native-confirmation";
-import { PlanReviewCard } from "./plan-review-card";
 import { GoalCard } from "./goal-card";
-import { QuestionCard } from "./question-card";
 import { readPlan, isPlanReviewRequest } from "./renderers/plan-body";
 import { workOver } from "./renderers/handover-presentation";
 import { readParkedCloudPlan } from "./cloud-plan-review";
@@ -5453,74 +5451,64 @@ function AgentChatBody({
               startFailureCard={turns.at(-1)?.userPrompt?.recoveryFailure?.kind === WORKSPACE_START_FAILED}
               reasonShown={session.cloudSendWait?.state === "failed" && dockQueue.length > 0} />,
             asks: (
-              <>
-                {/* The only permission gate: it docks above the still-usable composer.
-                    Claude's plan review is not a gate and uses PlanReviewCard. */}
-                {!childActive && permissionCardActive && permissionRequest && (
-                  <PermissionCard
-                    request={permissionRequest}
-                    onRespond={respondToVisiblePermission}
-                    onRecordPolicy={recordPolicy}
-                    chatId={chatId}
-                    cwd={session.cwd ?? chatThread?.folder ?? null}
-                  />
-                )}
-                {/* A cloud agent's command for this Mac; main holds the decision. */}
-                <LocalCommandChatApprovals chatId={chatId} active={surfaceActive} />
-                {chatId && isCloudWorkspace(session.cwd) &&
-                  <HandoutApproval chatId={chatId} active={surfaceActive && !permissionCardActive && !questionCardActive} />}
-                {/* Shared question card. Blocking asks resolve a parked turn;
-                  optional answers follow the ordinary prompt/steering path. */}
-                {!childActive && questionCardActive && pendingQuestion && (
-                  <QuestionCard
-                    key={pendingQuestion.questionId}
-                    request={pendingQuestion.request}
-                    onRespond={(response) => session.respondToQuestion(response)}
-                    onStop={() => void session.cancel()}
-                    expiryStops={isCloudWorkspace(session.cwd)}
-                  />
-                )}
-                {/* Plan review (Claude's ExitPlanMode): a standalone card above the
-                  still-live composer. Approve allows the gate + exits
-                  Plan mode; typing a follow-up below refines the plan (see
-                  handleSend's plan-review branch). */}
-                {!childActive && interactive && !transcriptReadOnly && !composerStreaming && !nativePermissionCardActive && !asksForComputer && !pendingQuestion &&
-                  codexPlan && codexPlanKey && chatThread && agentFamily(chatThread.agentId) === "codex" && (
-                    <PlanReviewCard codex planText={codexPlan.text} withNote={!composerEmpty}
-                      onReject={() => dismissPlan(codexPlanKey)}
-                      onApprove={async () => {
-                        if (planAction.current === codexPlanKey) return;
-                        planAction.current = codexPlanKey;
-                        try {
-                          await implementCodexPlanHere({
-                            exitPlanMode,
-                            stillActive: () => useWorkspaceStore.getState().activeChatId === chatThread.id,
-                            // With a note, the composer is the message and the
-                            // instruction leads it on the wire.
-                            send: () => composerEmpty
-                              ? handleSend("Implement the approved plan.", { keepDraft: true, onCommitted: () => dismissPlan(codexPlanKey) })
-                              : handleSend(undefined, { handoffContext: "Implement the approved plan.\n\n", onCommitted: () => dismissPlan(codexPlanKey) }),
-                            failed: message => toast.error(message),
-                          });
-                        } finally { planAction.current = null; }
-                      }}
-                      onImplementInNewChat={() => {
-                        if (planAction.current === codexPlanKey) return;
-                        planAction.current = codexPlanKey;
-                        if (handPlanToNewChat(codexPlan.text)) dismissPlan(codexPlanKey);
-                        planAction.current = null;
-                      }} />
-                  )}
-                {!childActive && (planReview || parkedPlanReview) && !nativePermissionCardActive && !asksForComputer && (
-                  <PlanReviewCard
-                    planText={claudeReviewPlan}
-                    withNote={!composerEmpty}
-                    onApprove={approvePlanWithNote}
-                    onReject={rejectPlan}
-                    onImplementInNewChat={claudeReviewPlan ? () => handPlanToNewChat(claudeReviewPlan) : undefined}
-                  />
-                )}
-              </>
+              <ChatAsks
+                chatId={chatId}
+                surfaceActive={surfaceActive}
+                permission={!childActive && permissionCardActive && permissionRequest ? {
+                  request: permissionRequest,
+                  onRespond: respondToVisiblePermission,
+                  onRecordPolicy: recordPolicy,
+                  chatId,
+                  cwd: session.cwd ?? chatThread?.folder ?? null,
+                } : null}
+                handouts={chatId && isCloudWorkspace(session.cwd)
+                  ? { chatId, active: surfaceActive && !permissionCardActive && !questionCardActive } : null}
+                question={!childActive && questionCardActive && pendingQuestion ? {
+                  id: pendingQuestion.questionId,
+                  card: {
+                    request: pendingQuestion.request,
+                    onRespond: (response) => session.respondToQuestion(response),
+                    onStop: () => void session.cancel(),
+                    expiryStops: isCloudWorkspace(session.cwd),
+                  },
+                } : null}
+                codexPlan={!childActive && interactive && !transcriptReadOnly && !composerStreaming && !nativePermissionCardActive && !asksForComputer && !pendingQuestion &&
+                  codexPlan && codexPlanKey && chatThread && agentFamily(chatThread.agentId) === "codex" ? {
+                    codex: true,
+                    planText: codexPlan.text,
+                    withNote: !composerEmpty,
+                    onReject: () => dismissPlan(codexPlanKey),
+                    onApprove: async () => {
+                      if (planAction.current === codexPlanKey) return;
+                      planAction.current = codexPlanKey;
+                      try {
+                        await implementCodexPlanHere({
+                          exitPlanMode,
+                          stillActive: () => useWorkspaceStore.getState().activeChatId === chatThread.id,
+                          // With a note, the composer is the message and the
+                          // instruction leads it on the wire.
+                          send: () => composerEmpty
+                            ? handleSend("Implement the approved plan.", { keepDraft: true, onCommitted: () => dismissPlan(codexPlanKey) })
+                            : handleSend(undefined, { handoffContext: "Implement the approved plan.\n\n", onCommitted: () => dismissPlan(codexPlanKey) }),
+                          failed: message => toast.error(message),
+                        });
+                      } finally { planAction.current = null; }
+                    },
+                    onImplementInNewChat: () => {
+                      if (planAction.current === codexPlanKey) return;
+                      planAction.current = codexPlanKey;
+                      if (handPlanToNewChat(codexPlan.text)) dismissPlan(codexPlanKey);
+                      planAction.current = null;
+                    },
+                  } : null}
+                claudePlan={!childActive && (planReview || parkedPlanReview) && !nativePermissionCardActive && !asksForComputer ? {
+                  planText: claudeReviewPlan,
+                  withNote: !composerEmpty,
+                  onApprove: approvePlanWithNote,
+                  onReject: rejectPlan,
+                  onImplementInNewChat: claudeReviewPlan ? () => handPlanToNewChat(claudeReviewPlan) : undefined,
+                } : null}
+              />
             ),
             notice: session.rejectedConfigOption && modelOption?.id === session.rejectedConfigOption && (
               <div className="flex flex-wrap items-center gap-2 text-xs">

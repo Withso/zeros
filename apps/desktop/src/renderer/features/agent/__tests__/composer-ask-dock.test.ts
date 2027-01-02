@@ -16,7 +16,8 @@ function cardsAboveComposer(): string {
   const column = box.slice(start, end).replace(/\{place\.(beside|asks)\}/g, (_, name: string) => {
     const from = chat.indexOf(`            ${name}: (`), to = chat.indexOf("\n            ),", from);
     expect(from, name).toBeGreaterThan(0);
-    return chat.slice(from, to);
+    // What the agent asks and what runs beside the chat are drawn by files of their own.
+    return chat.slice(from, to).replace(/<Chat(Asks|Beside)\b/, (_, part: string) => read(`features/agent/chat-${part.toLowerCase()}.tsx`));
   });
   expect(column).not.toContain("{place.beside}");
   return column;

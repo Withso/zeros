@@ -85,7 +85,7 @@ describe("plan wiring", () => {
 
   it("approves with the composer's note and sends it once the review leaves", () => {
     const chat = source("agent-chat.tsx");
-    expect(chat).toContain("onApprove={approvePlanWithNote}");
+    expect(chat).toContain("onApprove: approvePlanWithNote,");
     expect(chat).toContain("if (!noteAfterPlan || noteAfterPlan === reviewId) return;");
     expect(chat).toContain('handleSend(undefined, { handoffContext: "Implement the approved plan.\\n\\n"');
   });

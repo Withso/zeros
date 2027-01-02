@@ -138,7 +138,12 @@ const actions = {
   setConfigOption: (id, option, value) => changeSessionConfigOption(bridge, getStore, id, option, value),
   respondToPermission: (id, response) => {
     decisions.push({ id, response });
-    getStore().settlePendingPermission(id, "fixture-permission");
+    // As the app does: the first in line is answered and goes.
+    getStore().settlePendingPermission(id, getStore().sessions[id].pendingPermission?.permissionId ?? "");
+  },
+  respondToQuestion: (id, response) => {
+    decisions.push({ id, response });
+    getStore().patchSession(id, { pendingQuestions: getStore().sessions[id].pendingQuestions.slice(1) });
   },
   cancel: async id => { getStore().patchSession(id, { status: "ready" }); },
   sendPrompt: async (id, text, _display, _attachments, _bubble, _segments, _auto, accepted, _outbox, _wake, preferred, _committed, admitEdit) => {

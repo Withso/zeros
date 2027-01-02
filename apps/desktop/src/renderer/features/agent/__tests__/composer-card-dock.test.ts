@@ -14,6 +14,10 @@ const KEYBOARD = readFileSync(
   resolve(process.cwd(), "apps/desktop/src/renderer/features/agent/use-composer-keyboard.ts"),
   "utf8",
 );
+const CHAT_ASKS = readFileSync(
+  resolve(process.cwd(), "apps/desktop/src/renderer/features/agent/chat-asks.tsx"),
+  "utf8",
+);
 const CHAT_BOX = readFileSync(
   resolve(process.cwd(), "apps/desktop/src/renderer/features/agent/chat-box.tsx"),
   "utf8",
@@ -115,10 +119,9 @@ describe("AgentChat wiring", () => {
     };
     // The chat hands them to its box together, and the box puts them above the composer.
     const asks = at("            asks: ("), end = AGENT_CHAT.indexOf("\n            ),", asks);
-    for (const card of ["<PermissionCard\n", "<QuestionCard\n", "<PlanReviewCard\n"]) {
-      expect(at(card), card).toBeGreaterThan(asks);
-      expect(at(card), card).toBeLessThan(end);
-    }
+    expect(at("<ChatAsks\n")).toBeGreaterThan(asks);
+    expect(at("<ChatAsks\n")).toBeLessThan(end);
+    for (const card of ["<PermissionCard ", "<QuestionCard ", "<PlanReviewCard "]) expect(CHAT_ASKS, card).toContain(card);
     const composer = CHAT_BOX.indexOf("<ComposerConcealedContext.Provider value={composerConcealed || askCollapsed}>");
     expect(CHAT_BOX.indexOf("{place.asks}")).toBeGreaterThan(-1);
     expect(CHAT_BOX.indexOf("{place.asks}")).toBeLessThan(composer);
