@@ -11,6 +11,7 @@ actor RemoteHistory {
     private var revision = 0
     private var lastSequence = -1
     private var nextChange: Duration?
+    private var newestLimit = 200
     private var refreshing = false
     private var changing: Int?
     private var waiting: [(RemoteFields, Int)]?
@@ -44,7 +45,7 @@ actor RemoteHistory {
         revision += 1
     }
 
-    private func refreshStored(limit: Int = 200) async throws {
+    private func refreshStored(limit: Int) async throws {
         epoch += 1
         let started = epoch
         refreshing = true
@@ -52,6 +53,7 @@ actor RemoteHistory {
         defer { if epoch == started { refreshing = false } }
         let value = try await read(.history, ["limit": .integer(Int64(limit))])
         try stored.read(value, older: false)
+        newestLimit = limit
         revision += 1
     }
 
@@ -63,7 +65,7 @@ actor RemoteHistory {
             defer { if started == epoch { stored.endPaging() } }
             let value = try await read(.history, ["limit": .integer(Int64(limit)), "beforeMsgId": .string(before)])
             guard before == stored.before else { throw RemoteError.stale }
-            if try reset(value) { return try await newest() }
+            if try reset(value) { return try await newest(limit: newestLimit) }
             try stored.read(value, older: true)
         } else {
             guard let before = window.before else { throw RemoteError.unavailable }
@@ -181,7 +183,7 @@ actor RemoteHistory {
             revision += 1
             if !more { return }
         }
-        try await refreshStored()
+        try await refreshStored(limit: newestLimit)
     }
 
     func snapshot() throws -> TranscriptSnapshot {

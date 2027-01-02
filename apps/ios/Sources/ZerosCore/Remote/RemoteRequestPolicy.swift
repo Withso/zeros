@@ -1,6 +1,6 @@
 import Foundation
 
-enum RemoteError: Error { case invalid, stale, unavailable }
+enum RemoteError: Error { case invalid, stale, unavailable, directoryExpired }
 enum RemoteHostKind: Sendable { case linux, windows, mac }
 
 struct RemoteScope: Equatable, Sendable {
@@ -170,6 +170,7 @@ actor RemoteRequestPolicy {
         let frame = try reply.frame.fields("type id result")
         guard reply.scope == scope, reply.lane == call.lane, frame["type"] == "result", frame["id"] == .string(call.id),
               let body = frame["result"] else { throw RemoteError.invalid }
+        if body == ["ok": false, "reason": "directory-expired"] { throw RemoteError.directoryExpired }
         let answer = try body.fields("ok result replayed")
         guard answer["ok"] == true, answer["replayed"] == nil || answer["replayed"] == true else { throw RemoteError.unavailable }
         if answer["replayed"] == true, capabilities.withoutReceipts.contains(call.operation) { throw RemoteError.invalid }

@@ -230,3 +230,95 @@ extension RemoteRecordingTests {
         }
     }
 }
+
+extension RemoteRecordingTests {
+    @Test(arguments: ["chats.history", "chats.historyChanges"])
+    func successfulResetReloadsTheNewestPage(_ operation: String) async throws {
+        let recording = try Recording(.mac), scope = recording.scope
+        let examples = recording.examples
+        let reset = try #require(examples.first { $0.call == operation && $0.result?["reset"] == true })
+        let fresh = try #require(examples.first { $0.call == "chats.history" && $0.right })
+        let notices = examples.filter { $0.call == "event.history" }
+        let changes = try #require(examples.first { $0.call == "chats.historyChanges" && $0.right })
+        let missing = try #require(examples.first { $0.result?["reset"] == true }?.params?["beforeMsgId"])
+        let unknown = try #require(examples.last { $0.result?["reset"] == true }?.params?["since"])
+        let validReset = !reset.right && reset.gets.last?["result"]?["ok"] == true
+        #expect(validReset)
+        let replay = Replay(recording)
+        let source = RemoteRequestPolicy(scope: scope, capabilities: recording.capabilities, current: { true },
+                                         identity: recording.identity, nextID: { replay.id.isEmpty ? "seed" : replay.id }) { call in
+            if call.id == "seed" {
+                return RemoteReply(call, result: ["chatId": .string(scope.chatID), "cursor": unknown, "hasOlder": true,
+                    "rows": [["ord": 42, "msgId": missing, "createdAt": 0,
+                              "message": ["kind": "text", "role": "agent", "text": "old"]]]])
+            }
+            let reply = try replay.reply(call)
+            if reply.frame["result"]?["result"]?["reset"] == true { replay.expect(fresh) }
+            return reply
+        }
+        let history = RemoteHistory(source, now: { .seconds(replay.count) }, sleep: { _ in throw RemoteError.invalid })
+        _ = try await history.newest(limit: 2)
+        replay.expect(reset)
+        if operation == "chats.history" { _ = try await history.older(limit: 20) }
+        else {
+            let notice: Value = ["kind": "history", "workspaceId": .string(scope.workspaceID),
+                                 "chatId": .string(scope.chatID), "cursor": HistoryFixture.cursor("b")]
+            try await history.receive(notice, from: scope, sequence: 0, at: 0)
+        }
+        let page = try await history.snapshot()
+        #expect(page.rows.count == 2)
+        let replaced = page.rows.values.allSatisfy { Value.string($0.msgId) != missing }
+        #expect(replaced)
+        replay.expect(changes)
+        guard let frame = notices.first?.gets.first,
+              case .event(let event, let sequence) = try await source.receive(.init(scope: scope, lane: .bulk, frame: frame)) else {
+            throw RemoteError.invalid
+        }
+        try await history.receive(event, from: scope, sequence: sequence, at: sequence)
+        #expect(replay.count == 3)
+        let updated = try await history.snapshot()
+        #expect(updated.rows.count == 3)
+    }
+}
+
+private actor Directory {
+    private var time = 0
+    private(set) var calls = 0
+
+    func advance(_ seconds: Int) { time += seconds }
+    func send(_ call: RemoteCall) throws -> RemoteReply {
+        calls += 1
+        if time == 900 {
+            return RemoteReply(scope: call.scope, lane: call.lane, frame: ["type": "result", "id": .string(call.id),
+                "result": ["ok": false, "reason": "directory-expired"]])
+        }
+        return try RemoteReply(call, result: HistoryFixture.read("start"))
+    }
+}
+
+extension RemoteRecordingTests {
+    @Test func directoryExpiryRetainsHistoryUntilExplicitRetry() async throws {
+        let recording = try Recording(.linux), directory = Directory()
+        let source = RemoteRequestPolicy(scope: try HistoryFixture.scope(), capabilities: recording.capabilities, current: { true },
+                                         identity: recording.identity) { try await directory.send($0) }
+        let history = RemoteHistory(source)
+        let initial = try await history.newest()
+        await directory.advance(15 * 60)
+        do {
+            _ = try await history.newest()
+            Issue.record("Expected a refusal")
+        } catch RemoteError.directoryExpired {}
+        for lane in [RemoteLane.bulk, .control] {
+            await #expect(throws: RemoteError.invalid) {
+                _ = try await source.receive(.init(scope: source.scope, lane: lane, frame: ["type": "access-ended", "reason": "revoked"]))
+            }
+        }
+        #expect(await directory.calls == 2)
+        let retained = try await history.snapshot()
+        #expect(retained == initial)
+        await directory.advance(1)
+        let retried = try await history.newest()
+        #expect(retried.rows == initial.rows)
+        #expect(await directory.calls == 3)
+    }
+}
