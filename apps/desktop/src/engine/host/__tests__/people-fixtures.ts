@@ -14,15 +14,19 @@ import { generateDeviceKey, newRemoteNonce, nodeRemoteCrypto } from "../device-k
 import { HostDirectoryStore } from "../directory-store";
 import { askDirectoryAt } from "../directory-requests";
 import { ensureHostIdentity } from "../host-db";
-import { composeHostServices, hostServeSteps, serveHost, type HostHandoverOptions } from "../serve";
+import { composeHostServices, hostServeSteps, serveHost, type HostDeviceAdmissionOptions, type HostHandoverOptions } from "../serve";
 import { loopbackDirectory } from "./directory-fixtures";
 import { onWindows, profileRoot } from "./profile-fixtures";
 
 export const EVERYTHING: RemoteCapability[] = ["read", "edit", "create-workspace", "commit-local", "push-publish", "run-agent", "terminal"];
 type Member = RemoteDirectory["members"][number];
 const env = { PATH: onWindows ? process.env.PATH : "/usr/bin:/bin", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-export const git = (cwd: string, ...args: string[]) =>
-  execFileSync("git", ["-c", "user.name=Owner", "-c", "user.email=owner@example.test", "-c", "commit.gpgsign=false", ...args], { cwd, env, encoding: "utf8" }).trim();
+/** Commits at the test's own time: where that stands still, a commit has the same name in every run. */
+export const git = (cwd: string, ...args: string[]) => {
+  const date = `@${Math.floor(Date.now() / 1000)} +0000`;
+  return execFileSync("git", ["-c", "user.name=Owner", "-c", "user.email=owner@example.test", "-c", "commit.gpgsign=false", ...args],
+    { cwd, env: { ...env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date }, encoding: "utf8" }).trim();
+};
 
 /** A device's own connection to the host, admitted by its key, speaking what it announces. */
 export async function connectDevice(socketPath: string, key: ReturnType<typeof generateDeviceKey>["signer"], principal: RemotePrincipal, hostKey: string, announce: string[]) {
@@ -47,6 +51,7 @@ export async function peopleOnOneHost<N extends string>(names: readonly N[], aft
     handovers?: (audience: RemoteDirectory["audience"]) => HostHandoverOptions;
     /** Where Zeros serves such work from the origin the computer was enrolled with. None: it answers 404 there. */
     handoversAt?: string;
+    relay?: HostDeviceAdmissionOptions["relay"];
   } = {}) {
   const parent = fs.realpathSync.native(tempDir("zhp-")), repo = path.join(parent, "web"), remote = path.join(parent, "origin.git"), root = profileRoot(path.join(parent, "host"));
   after(() => fs.rmSync(parent, { recursive: true, force: true, ...(onWindows && { maxRetries: 40, retryDelay: 100 }) }));
@@ -92,7 +97,7 @@ export async function peopleOnOneHost<N extends string>(names: readonly N[], aft
 
   // The steps that a program which runs by itself serves with.
   const boot = (runtime = { serveHost, hostServeSteps }) => runtime.serveHost(runtime.hostServeSteps({
-    root, deviceAdmission: () => ({ store }), createPort: options.createPort, directory: { ask: askDirectoryAt(plane.origin), timing: { look: 50, held: 50 } },
+    root, deviceAdmission: () => ({ store, relay: options.relay }), createPort: options.createPort, directory: { ask: askDirectoryAt(plane.origin), timing: { look: 50, held: 50 } },
     ...(handovers ? { handovers } : {}),
   }));
   const running = await boot();
