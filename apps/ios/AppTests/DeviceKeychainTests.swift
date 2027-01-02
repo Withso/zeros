@@ -41,13 +41,18 @@ extension DeviceKeychainTests {
         let folder = URL.applicationSupportDirectory.appending(path: slot, directoryHint: .isDirectory)
         defer {
             try? store.remove()
-            try? FileManager.default.removeItem(at: folder)
+            if FileManager.default.fileExists(atPath: folder.path) {
+                do { try FileManager.default.removeItem(at: folder) }
+                catch { XCTFail("cleanup") }
+            }
         }
         var bound = BoundRefresh(account: .init(environment: "alpha", accountID: UUID().uuidString),
                                  sub: UUID().uuidString, sid: UUID().uuidString, refresh: UUID().uuidString)
         bound.deviceBinding = try store.create(for: bound)
-        try store.markRemoval()
-        XCTAssertTrue(try folder.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+        do { try store.markRemoval() }
+        catch { return XCTFail("mark") }
+        guard let attributes = try? folder.resourceValues(forKeys: [.isExcludedFromBackupKey]) else { return XCTFail("attributes") }
+        XCTAssertTrue(attributes.isExcludedFromBackup == true)
         let reopened = try DeviceKeyStore(sharedGroup: shared, account: slot)
         XCTAssertTrue(try reopened.removalPending())
         let available = (try? reopened.sign(Data(), for: bound)) != nil
@@ -55,6 +60,7 @@ extension DeviceKeychainTests {
         try reopened.remove()
         try reopened.finishRemoval()
         XCTAssertFalse(try store.removalPending())
+        XCTAssertFalse(try reopened.removalPending())
     }
 }
 
