@@ -138,7 +138,7 @@ private struct ComposerPictureTile: View {
     @ViewBuilder private var cover: some View {
         switch face.status {
         case .preparing: veil(0.62) { ComposerTileLoader(side: 16, isWhite: true) }
-        case .turn: veil(0.5) { Image("lucide-clock").font(.system(size: 17, weight: .semibold)) }
+        case .turn, .preparingStill: veil(0.5) { Image("lucide-clock").font(.system(size: 17, weight: .semibold)) }
         case .sending(let words, _):
             veil(0.62) { Text(verbatim: words).boardFont(14, weight: .semibold).monospacedDigit() }
         case .ready, .waits, .wrong: EmptyView()
@@ -233,7 +233,7 @@ private struct ComposerWideTile: View {
     @ViewBuilder private var words: some View {
         switch face.status {
         case .preparing: ComposerTileLoader(side: 12)
-        case .turn: Image("lucide-clock").font(.footnote).foregroundStyle(ZerosColor.quiet)
+        case .turn, .preparingStill: Image("lucide-clock").font(.footnote).foregroundStyle(ZerosColor.quiet)
         case .wrong(let words): Text(verbatim: words).font(.footnote).foregroundStyle(Color("red-text"))
         case .ready, .sending, .waits:
             Text(verbatim: face.words).font(.footnote).monospacedDigit().foregroundStyle(ZerosColor.quiet)

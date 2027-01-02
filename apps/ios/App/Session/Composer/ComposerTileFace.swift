@@ -11,6 +11,8 @@ nonisolated struct ComposerTileFace: Equatable {
         case ready
         /// Being read or copied on this iPhone, only for a moment.
         case preparing
+        /// The same on a page where something moves already: a clock that stands still.
+        case preparingStill
         /// Waits only for its turn, which needs no words.
         case turn
         case sending(words: String, share: Double)
@@ -68,7 +70,7 @@ nonisolated struct ComposerTileFace: Equatable {
     var words: String {
         switch status {
         case .ready: [length, detail].compactMap(\.self).joined(separator: ", ")
-        case .preparing, .turn: ""
+        case .preparing, .preparingStill, .turn: ""
         case .sending(let words, _), .waits(let words), .wrong(let words): words
         }
     }
@@ -85,7 +87,7 @@ nonisolated struct ComposerTileFace: Equatable {
     var spokenWords: String {
         let kind: String? = if case .kind(let kind) = lead { kind.letters } else { nil }
         let state = switch status {
-        case .preparing: String(localized: "Being made ready")
+        case .preparing, .preparingStill: String(localized: "Being made ready")
         case .turn: String(localized: "Waits for its turn")
         case .ready where isPicture: length ?? ""
         case .ready, .sending, .waits, .wrong: words
@@ -131,7 +133,7 @@ nonisolated extension ComposerTileFace {
     /// A photo or a text file of a session or a chat that isn't made yet. `moves`: nothing else moves on the page.
     init(_ file: DraftAttachment, moves: Bool = true, canRemove: Bool = true) {
         let status: Status = switch file.state {
-        case .preparing: moves ? .preparing : .turn
+        case .preparing: moves ? .preparing : .preparingStill
         case .ready: .ready
         case .tooLarge: .wrong(String(localized: "Too large"))
         case .unsupported: .wrong(String(localized: "Not allowed"))
@@ -171,7 +173,7 @@ nonisolated extension ComposerTileFace.Status {
     var needsWords: Bool {
         switch self {
         case .waits, .wrong: true
-        case .ready, .preparing, .turn, .sending: false
+        case .ready, .preparing, .preparingStill, .turn, .sending: false
         }
     }
 }

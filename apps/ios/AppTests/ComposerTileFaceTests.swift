@@ -141,7 +141,8 @@ struct ComposerTileFaceTests {
         #expect(face(.tooLarge).status == .wrong("Too large") && face(.unsupported).status == .wrong("Not allowed"))
         #expect(face(.wontFit(notes)).status == .wrong("Won’t be sent") && face(.failed).status == .wrong("Won’t be sent"))
         // A page with a moving mark of its own gets no second one.
-        #expect(ComposerTileFace(DraftAttachment(id: "a", name: "a.jpg", state: .preparing), moves: false).status == .turn)
+        let still = ComposerTileFace(DraftAttachment(id: "a", name: "a.jpg", state: .preparing), moves: false)
+        #expect(still.status == .preparingStill && still.isPicture && still.spokenWords == face(.preparing).spokenWords)
     }
 
     @Test func aNewChatShowsTheOneItGoesOnFrom() {
