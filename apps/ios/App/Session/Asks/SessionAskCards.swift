@@ -7,6 +7,8 @@ struct SessionAskCards: SessionDockCard {
     let desk: SessionDesk
     /// Any field's keyboard, a card's own field included.
     @State private var hasKeyboard = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.sessionCardRoom) private var room
 
     init(model: SessionModel) { self.init(desk: model.desk) }
 
@@ -27,8 +29,13 @@ struct SessionAskCards: SessionDockCard {
             }
     }
 
+    /// As drawn, or at the largest text sizes what the screen has, less the message field and a few lines of the chat.
+    private var maxHeight: CGFloat {
+        if hasKeyboard { 260 } else if typeSize.isAccessibilitySize, room > 0 { max(200, room - 150) } else { 380 }
+    }
+
     @ViewBuilder private var card: some View {
-        let place = desk.place.map { Text(verbatim: $0) }, maxHeight: CGFloat = hasKeyboard ? 260 : 380
+        let place = desk.place.map { Text(verbatim: $0) }
         switch desk.front {
         case .question(let question): SessionAskQuestion(desk: desk, question: question, place: place, maxHeight: maxHeight)
         case let .page(question, option, url):
@@ -52,6 +59,16 @@ struct SessionAskCards: SessionDockCard {
             case nil: EmptyView()
             }
         }
+    }
+}
+
+private struct SessionCardRoomKey: EnvironmentKey { static let defaultValue: CGFloat = 0 }
+
+extension EnvironmentValues {
+    /// The chat's height between its bar and the screen's end, at the largest text sizes only.
+    var sessionCardRoom: CGFloat {
+        get { self[SessionCardRoomKey.self] }
+        set { self[SessionCardRoomKey.self] = newValue }
     }
 }
 

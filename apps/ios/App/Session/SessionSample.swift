@@ -209,7 +209,7 @@ actor SessionSampleTransport: ShellTransport {
     }
 
     private func answer<T: Decodable>(_ object: [String: CloudJSONValue]) throws -> T {
-        try JSONDecoder().decode(T.self, from: TourWords.change(JSONEncoder().encode(CloudJSONValue.object(object))))
+        try JSONDecoder().decode(T.self, from: TourWords.change(FixtureLongNames.put(JSONEncoder().encode(CloudJSONValue.object(object)))))
     }
 
     func identity(for account: ChatCacheKey.Account) async throws -> CloudMeResponse { try await base.identity(for: account) }

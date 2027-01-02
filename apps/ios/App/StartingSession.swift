@@ -47,7 +47,10 @@ struct StartingSession: View {
                     ComposerInlineDictation(voice: voice, text: item.words, selection: item.selection,
                                              tiles: item.attachments.isEmpty ? nil : AttachmentStrip(store: item, session: true, moving: false),
                                              cancel: { item.cancelDictation(voice, in: scope) }, finish: finishVoice)
-                } else { field.disabled(!item.editable) }
+                } else {
+                    // Locked for the moment in which the workspace takes over. `disabled` would turn it grey for that blink.
+                    field.allowsHitTesting(item.editable)
+                }
                 if let problem = voice.problem { VoiceProblemNotice(problem: problem) { voice.dismissProblem() } }
             }
         }
@@ -280,9 +283,6 @@ struct StartingSession: View {
         } else if let options = correction, !options.offeredAgents.isEmpty {
             replacement(options) { SessionCardButtonLabel(title: Text("Pick another"), small: true) }.sessionCardSmallMenu()
         } else if progress.phase == .uncertain || progress.manualRetry == true || (progress.end == nil && item.receipt.correctionWorkspaceID != nil) {
-            if progress.end == nil, item.receipt.workspace != nil, item.receipt.correctionWorkspaceID == nil, let name = item.receipt.agentName {
-                Text(verbatim: name).font(.footnote)
-            }
             SessionCardButton(title: Text("Check again"), small: true, id: "retry-create") { item.retry(in: scope) }
                 .disabled(!allowed || item.flight != nil || (!scope.chats.online && progress.refusal == nil))
         }
@@ -331,10 +331,6 @@ struct StartingSession: View {
         .disabled(!allowed || item.flight != nil)
     }
 
-    private var showsStop: Bool {
-        item.canStop && progress.phase != .offline && progress.phase != .uncertain
-    }
-
     private var field: some View {
         @Bindable var item = item
         return VStack(spacing: 0) {
@@ -369,7 +365,7 @@ struct StartingSession: View {
     }
 
     private var actions: some View {
-        let working = showsStop
+        let working = item.showsStop
         let side = working && hasDraft ? ComposerSize.workingButton : ComposerSize.fieldButton
         return HStack(spacing: 0) {
             if !(working && hasDraft) {

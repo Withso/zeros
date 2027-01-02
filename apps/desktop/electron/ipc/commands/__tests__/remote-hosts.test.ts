@@ -46,7 +46,7 @@ import { testHostKey } from "../../../remote-hosts/__tests__/ssh-keys";
 import { RemoteHostsService } from "../../../remote-hosts/service";
 import { RemoteHostsEntitlements } from "../../../remote-hosts/entitlement";
 import type { RemoteHostController } from "../../../remote-hosts/controller";
-import { fakePairedHost, fakeOverdue, fakeReconnects } from "../../../remote-hosts/__tests__/fake-host";
+import { fakePairedHost, fakeOverdue, fakeEndings, fakeReconnects } from "../../../remote-hosts/__tests__/fake-host";
 
 const HOST = "00000000-0000-4000-8000-000000000001";
 const WORKSPACE = "00000000-0000-4000-8000-000000000002";
@@ -95,7 +95,7 @@ function fixtureController() {
       return { ok: true, session: { closed: false, close: () => {}, watch: () => {}, ended: new Promise(() => {}), pending: async () => ({ ok: true, result: { requests: [] } }) } };
     },
     shutdown: () => {},
-    noAccess: fakeReconnects(), addedAgain: fakeReconnects(), takenOff: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(),
+    noAccess: fakeReconnects(), addedAgain: fakeReconnects(), takenOff: fakeReconnects(), endings: fakeEndings(), reconnects: fakeReconnects(), overdue: fakeOverdue(),
   } as unknown as RemoteHostController;
   return { state, controller };
 }
@@ -854,7 +854,7 @@ describe("remote_hosts_* Add a Mac", () => {
       forget: (hostId: string) => void calls.forgot.push(hostId),
       clearFiles: () => {},
       shutdown: () => {},
-      noAccess: fakeReconnects(), addedAgain: fakeReconnects(), takenOff: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(),
+      noAccess: fakeReconnects(), addedAgain: fakeReconnects(), takenOff: fakeReconnects(), endings: fakeEndings(), reconnects: fakeReconnects(), overdue: fakeOverdue(),
     } as unknown as RemoteHostController;
     setRemoteHostsServiceForTests(new RemoteHostsService({
       controller: () => controller,

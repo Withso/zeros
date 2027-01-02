@@ -54,6 +54,39 @@ export class ReconnectList extends PairingList {
   constructor(root: string) { super(root, "reconnect.json"); }
 }
 
+/**
+ * How this device's access to the person's own computer ended. `refused` and
+ * `revoked`: only the computer's word so far, that this device isn't one of its
+ * own any more or that somebody there ended it. Zeros' list then tells which one
+ * the person hears: `computer` ended it, or it left the `account`.
+ */
+export type Ending = "refused" | "revoked" | "computer" | "account";
+const Endings = z.array(z.tuple([z.string().regex(PAIRING_ALIAS), z.enum(["refused", "revoked", "computer", "account"])])).max(PAIRED_HOSTS_LIMIT);
+
+export class EndingList {
+  constructor(private readonly root: string) {}
+
+  /** None on a list that can't be read. */
+  of(alias: string): Ending | undefined { return this.read().get(alias); }
+
+  /** `paired`: every alias still in use. Any other is dropped. */
+  set(alias: string, ending: Ending | undefined, paired: readonly string[]): void {
+    const rows = this.read();
+    if (rows.get(alias) === ending) return;
+    rows.delete(alias);
+    if (ending) rows.set(alias, ending);
+    writePrivateFile(this.root, "endings.json", JSON.stringify([...rows].filter(([key]) => paired.includes(key))), { exclusive: false });
+  }
+
+  private read(): Map<string, Ending> {
+    try {
+      return new Map(Endings.parse(JSON.parse(readPrivateFile(this.root, "endings.json", 16 * 1024) ?? "[]")));
+    } catch {
+      return new Map();
+    }
+  }
+}
+
 const Registered = z.strictObject({ session: z.string().min(1).max(512), aliases: Aliases });
 
 /** The pairings whose own key Zeros has named for their computer. One that it no longer names was removed there. */

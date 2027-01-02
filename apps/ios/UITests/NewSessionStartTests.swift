@@ -233,9 +233,9 @@ final class NewSessionStartTests: SessionCase {
 
     @MainActor private func checkPhoto(_ app: XCUIApplication) {
         let photo = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier == 'attachment' AND value == 'Photo'")).firstMatch
+            .matching(NSPredicate(format: "identifier == 'composer-tile' AND NOT value CONTAINS 'made ready'")).firstMatch
         XCTAssertTrue(photo.waitForExistence(timeout: 5))
-        XCTAssertEqual(photo.value as? String, "Photo")
+        XCTAssertEqual(photo.value as? String ?? "", "", "The picture has something to say")
     }
 
     @MainActor private func recovery(_ app: XCUIApplication, _ line: String, _ action: String, shot: String) -> XCUIElement {

@@ -229,7 +229,8 @@ struct NewChatPage: View {
             if let menu {
                 HStack(spacing: 11) {
                     Image("lucide-sliders-horizontal").font(.system(size: 20)).rotationEffect(.degrees(90))
-                    Text(verbatim: menu.name).font(.body).lineLimit(1).minimumScaleFactor(0.5)
+                    Text(verbatim: menu.name).font(.body).lineLimit(1)
+                        .minimumScaleFactor(typeSize.isAccessibilitySize ? 0.5 : 1)
                 }
                 .foregroundStyle(ZerosColor.secondary)
                 .padding(.horizontal, 4).frame(minHeight: 44).contentShape(.rect)
@@ -307,21 +308,9 @@ private struct NewChatTile: View {
     let remove: () -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image("lucide-message-square").foregroundStyle(ZerosColor.secondary).accessibilityHidden(true)
-            VStack(alignment: .leading) {
-                Text(verbatim: context.title).font(.subheadline).lineLimit(1)
-                if context.throughAnswer { Text("Up to this answer").font(.footnote).foregroundStyle(ZerosColor.secondary) }
-            }
-            Button(action: remove) {
-                Image("lucide-x").frame(width: 44, height: 44).contentShape(.rect)
-            }
-            .accessibilityLabel("Remove").accessibilityIdentifier("new-chat-context-remove")
-        }
-        .padding(.leading, 14).padding(.vertical, 6)
-        .background(ZerosColor.surface, in: .rect(cornerRadius: 16))
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 12).padding(.top, 12)
+        ComposerDraftTile(id: "chat", face: ComposerTileFace(chat: context.title, throughAnswer: context.throughAnswer), remove: remove)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14).padding(.top, 12)
     }
 }
 

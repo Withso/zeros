@@ -19,7 +19,7 @@ final class SideChatTests: SessionAsksCase {
         XCTAssertTrue(app.textViews["workspace-draft"].waitForExistence(timeout: 5))
         XCTAssertTrue(answer.waitForNonExistence(timeout: 10))
         XCTAssertFalse(element(app, "message-text").exists)
-        XCTAssertEqual(app.buttons.matching(identifier: "new-chat-context-remove").count, 1)
+        XCTAssertEqual(app.buttons.matching(identifier: "composer-tile-remove").count, 1)
         type("Show the examples", into: app.textViews["workspace-draft"])
         XCTAssertTrue(eventually { app.buttons["create-workspace"].isEnabled })
         press(app.buttons["create-workspace"])

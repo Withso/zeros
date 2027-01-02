@@ -4,9 +4,9 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RemoteHostController } from "../controller";
 import { remoteHostRefused } from "../connection-state";
-import { ListedPairings, OverdueList, ReconnectList } from "../reconnect-list";
+import { EndingList, ListedPairings, OverdueList, ReconnectList } from "../reconnect-list";
 import { RemoteHostsService, type RemoteHostsCaller } from "../service";
-import { fakePairedHost, fakeOverdue, fakeReconnects } from "./fake-host";
+import { fakePairedHost, fakeOverdue, fakeEndings, fakeReconnects } from "./fake-host";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const alias = (n: number) => `zeros-${id(n)}`;
@@ -54,6 +54,25 @@ describe("the pairings Zeros has named", () => {
     expect([list.registered("second", alias(2)), list.registered("second", alias(1)), list.registered("first", alias(1)), list.has(alias(1))]).toEqual([true, false, false, true]);
     writeFileSync(path.join(root, "registered.json"), "[", { mode: 0o600 });
     expect(list.registered("second", alias(2))).toBe(false);
+  });
+});
+
+describe("how this device's access ended", () => {
+  let root: string;
+  beforeEach(() => { root = mkdtempSync(path.join(tmpdir(), "zeros-endings-")); });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it("is kept for one pairing, also over a restart, until it changes or the pairing is gone", () => {
+    const list = new EndingList(root), paired = [alias(1), alias(2)];
+    expect(list.of(alias(1))).toBeUndefined();
+    list.set(alias(1), "revoked", paired);
+    list.set(alias(2), "account", paired);
+    list.set(alias(1), "computer", paired);
+    expect([1, 2].map(n => new EndingList(root).of(alias(n)))).toEqual(["computer", "account"]);
+    list.set(alias(2), undefined, [alias(2)]);
+    expect([1, 2].map(n => list.of(alias(n)))).toEqual([undefined, undefined]);
+    writeFileSync(path.join(root, "endings.json"), "[", { mode: 0o600 });
+    expect(new EndingList(root).of(alias(1))).toBeUndefined();
   });
 });
 
@@ -166,7 +185,7 @@ describe("several computers", () => {
     const hosts = Array.from({ length: count }, (_, n) => ({ ...fakePairedHost(id(n + 1), { web: ["read"] }), pairingAlias: alias(n + 1) }));
     const controller = {
       paired: () => hosts, repositoryLabels: () => ({}), status: (hostId: string) => ({ paired: true, connected: false, reading: readings.get(hostId) ?? null }),
-      noAccess: fakeReconnects(), takenOff: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(...hosts.map(host => host.pairingAlias)), overdue: fakeOverdue(),
+      noAccess: fakeReconnects(), takenOff: fakeReconnects(), endings: fakeEndings(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(...hosts.map(host => host.pairingAlias)), overdue: fakeOverdue(),
       connect: (hostId: string) => new Promise(resolve => {
         const end = (reading: object) => { readings.set(hostId, reading); return reading; };
         tries.push({

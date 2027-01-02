@@ -162,6 +162,10 @@ final class SessionPullStateTests: SessionAsksCase {
         }
         let steps = zip(greys, greys.dropFirst()).map { abs(Int($0) - Int($1)) }
         XCTAssertLessThan(steps.max() ?? 0, 4, "An edge above the button: \(greys)", line: line)
+        // Half high a row stands there. At the whole height there is only the ground.
+        if app.navigationBars["Workspace status"].frame.midY > app.frame.height * 0.36 {
+            XCTAssertGreaterThan(greys.max() ?? 0, 36, "No row above the button, so nothing was tested", line: line)
+        }
     }
 
     @MainActor func testStatusSummaries() {

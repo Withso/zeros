@@ -15,7 +15,7 @@ import {
   RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity, type RemotePairingProgress,
 } from "../service";
 import { SSH, SSH_PIN, socketCarrier, testController, type CarrierScript, type DropGate, type TestController } from "./controller-fixtures";
-import { fakeOverdue, fakeReconnects } from "./fake-host";
+import { fakeOverdue, fakeEndings, fakeReconnects } from "./fake-host";
 import { testHostKey } from "./ssh-keys";
 import { readSshIdentity, sshKeyFingerprint, type SshHostScanner } from "../ssh-enrollment";
 
@@ -303,7 +303,7 @@ describe("the SSH steps before pairing", () => {
     key.fingerprint = sshKeyFingerprint(key.key);
     const scanned: Array<{ host: string; port: number }> = [];
     const service = (controller: boolean) => new RemoteHostsService({
-      controller: () => (controller ? ({ paired: () => [], noAccess: fakeReconnects(), takenOff: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue() } as never) : null), authorizer: { entitled: () => true }, identity: () => A,
+      controller: () => (controller ? ({ paired: () => [], noAccess: fakeReconnects(), takenOff: fakeReconnects(), endings: fakeEndings(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue() } as never) : null), authorizer: { entitled: () => true }, identity: () => A,
       emit: () => {}, scanSshHost: async target => {
         scanned.push(target);
         return { ok: true, keys: [key] };
