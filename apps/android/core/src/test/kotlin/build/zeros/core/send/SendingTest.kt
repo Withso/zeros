@@ -351,8 +351,12 @@ class SendingTest {
         val refusals =
             mapOf(
                 Fault.Answer(400) to SendProblem.Refused,
-                Fault.Answer(403) to SendProblem.NoAccess,
-                Fault.Answer(404) to SendProblem.NoAccess,
+                refusal(404, "not_found") to SendProblem.NoAccess,
+                refusal(403, "member_access_revoked") to SendProblem.NoAccess,
+                refusal(403, "organization_member_on_hold") to SendProblem.OnHold,
+                refusal(403, "pro_required") to SendProblem.Refused,
+                refusal(403, "something_new") to SendProblem.Refused,
+                Fault.Answer(403, "<html>") to SendProblem.Refused,
                 Fault.Answer(413, "Payload Too Large") to SendProblem.TooLarge,
                 conflict("workspace_unavailable") to SendProblem.WorkspaceDidNotStart,
                 conflict("agent_login_required", ""","agent":"claude","loginRequiredFrom":"self"""") to
@@ -398,7 +402,7 @@ class SendingTest {
                     phone.start()
                     var requests = 0
                     phone.server.way = { request, reply ->
-                        if (requests++ >= answered) phone.server.faults += Fault.Answer(status)
+                        if (requests++ >= answered) phone.server.faults += gone(status)
                         reply(request)
                     }
                     phone.type("hello")
@@ -419,7 +423,7 @@ class SendingTest {
                 phone.server.faults += Fault.After
                 var isGone = true
                 phone.server.way = { request, reply ->
-                    if (isGone && phone.server.texts.isNotEmpty()) phone.server.faults += Fault.Answer(status)
+                    if (isGone && phone.server.texts.isNotEmpty()) phone.server.faults += gone(status)
                     reply(request)
                 }
                 phone.type("hello")
@@ -432,6 +436,88 @@ class SendingTest {
             }
         }
     }
+
+    /** Only what is about access says so. Who is on hold, or needs Pro, would else turn to the wrong person. */
+    @Test
+    fun `waking, and looking before it, tell the refusals of the server apart`() {
+        val refusals =
+            listOf(
+                refusal(404, "not_found") to List(2) { SendProblem.NoAccess },
+                refusal(403, "member_access_revoked") to List(2) { SendProblem.NoAccess },
+                refusal(403, "organization_member_on_hold") to List(2) { SendProblem.OnHold },
+                refusal(403, "pro_required") to listOf(SendProblem.WorkspaceDidNotStart, SendProblem.Refused),
+            )
+        for ((fault, problems) in refusals) {
+            val (waking, looking) = problems
+            phone { phone ->
+                phone.become(WorkspaceState.Stopped)
+                phone.server.faults += fault
+                // Only for files does the phone wake a workspace itself.
+                phone.tap { send(MessageContent("hello", waitsForFiles = true), OPTIONS) }
+                phone.wait(1.minutes)
+                assertEquals(listOf("refused"), phone.server.asked, fault.body)
+                assertEquals(listOf("hello: $waking"), phone.card, fault.body)
+            }
+            // The workspace is read first, then the count of its Stops.
+            for (before in 0..1) {
+                phone { phone ->
+                    phone.stillOpen = { true }
+                    phone.start()
+                    val methods = mutableListOf<String>()
+                    phone.server.way = { request, reply ->
+                        if (methods.size == before) phone.server.faults += fault
+                        methods += request.method
+                        reply(request)
+                    }
+                    phone.type("hello")
+                    phone.wait(1.minutes)
+                    assertEquals(listOf("hello: $looking"), phone.card, fault.body)
+                    assertEquals(List(before + 1) { "GET" }, methods, fault.body)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a message whose workspace may not be started again doesn't wait for it`() {
+        for (fault in listOf(refusal(403, "pro_required"), refusal(409, "conflict"), Fault.Before(IOException()))) {
+            phone { phone ->
+                phone.become(WorkspaceState.Stopped)
+                val id = phone.type("hello")
+                phone.live(LiveState.Queued)
+                phone.become(WorkspaceState.Failed)
+                assertEquals(listOf("hello: WorkspaceDidNotStart"), phone.card)
+                phone.server.faults += fault
+                phone.tap { retry(id) }
+                assertEquals(listOf("hello: WorkspaceDidNotStart"), phone.card, "$fault")
+                phone.tap { retry(id) }
+                assertEquals(listOf("hello: Workspace"), phone.card, "$fault")
+                phone.become(WorkspaceState.Running)
+                assertEquals(listOf("hello"), phone.bubbles)
+            }
+        }
+    }
+
+    @Test
+    fun `a check that is refused for another reason than access stays a check`() =
+        phone { phone ->
+            phone.server.faults += Fault.After
+            phone.server.way = { request, reply ->
+                if (phone.server.texts.isNotEmpty()) phone.server.faults += refusal(403, "pro_required")
+                reply(request)
+            }
+            phone.type("hello")
+            phone.wait(10.minutes)
+            assertEquals(listOf("hello: Unsure"), phone.card)
+        }
+
+    private fun refusal(
+        status: Int,
+        code: String,
+    ) = Fault.Answer(status, """{"error":{"code":"$code","message":"no"}}""")
+
+    /** What the server says when a workspace is gone, or this person was removed. */
+    private fun gone(status: Int) = refusal(status, if (status == 404) "not_found" else "member_access_revoked")
 
     private fun conflict(
         code: String,

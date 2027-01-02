@@ -199,6 +199,7 @@ public class AccountHome(
             OrganizationHome(
                 account = account,
                 organizationId = organization.id,
+                name = organization.name,
                 slug = organization.slug,
                 client = client,
                 streams = streams,

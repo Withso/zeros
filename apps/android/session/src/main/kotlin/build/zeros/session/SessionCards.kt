@@ -420,6 +420,7 @@ internal fun SessionCards.Show(
     /** The model that isn't there. */
     model: String?,
     creator: String?,
+    organization: String,
     card: AboveCard?,
     active: Boolean,
 ) {
@@ -435,7 +436,7 @@ internal fun SessionCards.Show(
         names =
             AboveNames(
                 trouble = TroubleNames(asked, creator, model, failure),
-                queue = QueueNames(creator, failure),
+                queue = QueueNames(creator, failure, organization),
                 root = workspace?.sharedCheckoutPath,
             ),
         card = card,

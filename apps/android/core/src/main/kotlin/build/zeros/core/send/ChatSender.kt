@@ -1274,7 +1274,7 @@ public class ChatSender internal constructor(
             if (failure.reason ==
                 CloudFailure.Reason.Refused
             ) {
-                if (message.isHere) fail(message, SendProblem.NoAccess)
+                if (message.isHere) fail(message, failure.problem)
             } else {
                 hold(failure.hold)
             }
@@ -1651,12 +1651,8 @@ public class ChatSender internal constructor(
                 if (!failure.mayHaveArrived) change(mustSave = false) { it.withWake(false) }
             }
 
-            failure.endsAccess -> {
-                fail(waking, SendProblem.NoAccess)
-            }
-
             else -> {
-                fail(waking, SendProblem.WorkspaceDidNotStart)
+                fail(waking, failure.problem.takeIf { it != SendProblem.Refused } ?: SendProblem.WorkspaceDidNotStart)
             }
         }
     }
@@ -1667,11 +1663,7 @@ public class ChatSender internal constructor(
                 // It has just fallen asleep, and is woken again.
                 code == LinkProtocol.NOT_RUNNING
 
-    /** The workspace is gone, or this person may not use it any more. Trying again alone would only be refused again. */
-    private val CloudFailure.endsAccess: Boolean get() = status == 403 || status == 404
-
-    private val CloudFailure.problem: SendProblem
-        get() = if (endsAccess) SendProblem.NoAccess else SendProblem.Refused
+    private val CloudFailure.problem: SendProblem get() = problemOf(code)
 
     private val CloudFailure.hold: Hold
         get() =
@@ -1721,7 +1713,7 @@ public class ChatSender internal constructor(
                     .find { it.receipt.userMessageId == message.id }
                     ?.receipt
             } catch (failure: CloudFailure) {
-                hasNoAccess = failure.endsAccess
+                hasNoAccess = failure.problem == SendProblem.NoAccess
                 return asking.begin()
             }
         hasNoAccess = false
@@ -1876,6 +1868,7 @@ public class ChatSender internal constructor(
         count: String?,
     ): CloudFailure? {
         val isRecovery = workspace?.state?.known == WorkspaceState.Failed && workspace.recoverable == true
+        val before = workspaceBefore
         isStarting = true
         workspaceBefore = workspace
         publish()
@@ -1888,6 +1881,8 @@ public class ChatSender internal constructor(
             }
         if (failure != null) {
             isStarting = false
+            // Nothing was started, so nothing waits for it.
+            if (workspaceBefore === workspace) workspaceBefore = before
             publish()
             return failure
         }

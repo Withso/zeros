@@ -77,6 +77,7 @@ import java.time.Instant
 public class OrganizationHome internal constructor(
     private val account: AccountKey,
     public val organizationId: String,
+    public val name: String,
     /** Its name in addresses. */
     public val slug: String?,
     private val client: CloudClient,

@@ -121,6 +121,18 @@ class ConnectionFlowTest : AboveFlow() {
     }
 
     @Test
+    fun aMessageWhileOnHoldSaysWhoCanHelp() {
+        app.cloud.routes[POST] = { throw SampleRefusal(403, "organization_member_on_hold") }
+        open()
+        send("Run the parity tests again")
+        app.closeKeyboard()
+        waitFor(hasText("You’re on hold in Zeros. Ask an owner to free a seat."))
+        compose.onNodeWithText("You have no access").assertDoesNotExist()
+        save("on-hold")
+        app.cloud.routes -= POST
+    }
+
+    @Test
     fun maintenance() {
         open()
         val post = app.cloud.routes.getValue(POST)

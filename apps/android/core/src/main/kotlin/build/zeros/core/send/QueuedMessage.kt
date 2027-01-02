@@ -64,6 +64,9 @@ public enum class SendProblem {
     OtherAgent,
     SessionDeleted,
     NoAccess,
+
+    /** This person has no seat in the organization at the moment. */
+    OnHold,
     Archived,
     TooLarge,
     FilesFailed,

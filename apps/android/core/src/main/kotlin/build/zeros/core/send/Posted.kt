@@ -84,7 +84,7 @@ internal sealed interface Posted {
             when (answer.status) {
                 401 -> NotNow(Hold.SignIn)
                 400, 422 -> Refused(SendProblem.Refused)
-                403, 404 -> Refused(SendProblem.NoAccess)
+                403, 404 -> Refused(problemOf(answer.code))
                 409 -> conflict(answer)
                 413 -> Refused(SendProblem.TooLarge)
                 429 -> NotNow(Hold.Busy, answer.retryAfter)
@@ -103,8 +103,7 @@ internal sealed interface Posted {
                 "chat_agent_mismatch" -> Refused(SendProblem.OtherAgent)
                 "conversation_deleted" -> Refused(SendProblem.SessionDeleted)
                 "workspace_archived" -> Refused(SendProblem.Archived)
-                "workspace_read_only" -> Refused(SendProblem.NoAccess)
-                else -> Refused(SendProblem.Refused)
+                else -> Refused(problemOf(answer.code))
             }
 
         private val HttpException.missingLogin
@@ -127,3 +126,11 @@ internal sealed interface Posted {
             }
     }
 }
+
+/** What a refusal for good means. Only a lack of access is called that, or the person would ask the wrong one for help. */
+internal fun problemOf(code: String?): SendProblem =
+    when (code) {
+        "not_found", "member_access_revoked", "workspace_read_only" -> SendProblem.NoAccess
+        "organization_member_on_hold" -> SendProblem.OnHold
+        else -> SendProblem.Refused
+    }

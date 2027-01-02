@@ -89,6 +89,7 @@ internal class HomePhone(
             OrganizationHome(
                 account = account,
                 organizationId = ORGANIZATION,
+                name = "Zeros",
                 slug = "zeros",
                 client = client,
                 streams = machine.streams,

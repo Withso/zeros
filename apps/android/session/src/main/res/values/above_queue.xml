@@ -41,6 +41,7 @@
     <string name="above_queue_chat_deleted">This chat was deleted</string>
     <string name="above_queue_archived">Workspace archived</string>
     <string name="above_queue_no_access">You have no access</string>
+    <string name="above_queue_hold">You’re on hold in %1$s. Ask an owner to free a seat.</string>
 
     <!-- What to do about it. -->
     <string name="above_queue_resume">Resume</string>

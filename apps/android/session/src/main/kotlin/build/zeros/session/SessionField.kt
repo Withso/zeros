@@ -71,6 +71,7 @@ internal class SessionField(
     private val workspace: Workspace?,
     private val room: Room,
     private val creator: String?,
+    private val organization: String,
 ) {
     val notice: (@Composable () -> Unit)?
         get() = look.notice?.let { { ComposerPill(it, composer) } } ?: abovePill(desk, cards.above, cards)
@@ -88,7 +89,7 @@ internal class SessionField(
         active: Boolean,
     ) {
         val model = desk.trouble?.modelName(look.agent, room.last)
-        cards.Show(desk, composer, chat, workspace, model, creator, card, active)
+        cards.Show(desk, composer, chat, workspace, model, creator, organization, card, active)
     }
 
     @Composable
@@ -211,6 +212,7 @@ internal fun rememberField(
         workspace,
         room,
         creator,
+        home.name,
     )
 }
 
