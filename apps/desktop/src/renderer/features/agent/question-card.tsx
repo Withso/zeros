@@ -261,7 +261,7 @@ function McpFormCard({ request, onRespond, expiryStops }: QuestionCardProps) {
   );
   const rootRef = useRef<HTMLDivElement | null>(null);
   const respondedRef = useRef(false);
-  const arming = useCardArming(request.questionId);
+  const arming = useCardArming(request.questionId, request);
   const imeRef = useRef<ReturnType<typeof createImeEnterGuard> | null>(null);
   const ime = imeRef.current ??= createImeEnterGuard();
   const answers = questions.map((question) => mcpFieldAnswer(question, values[question.id] ?? { selected: [], text: "" }));
@@ -594,7 +594,7 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
     if (previous.index !== index || previous.active || !qs.otherActive) return;
     optionsRef.current?.querySelector("[data-question-other]")?.scrollIntoView({ block: "nearest" });
   }, [qs.otherActive, index]);
-  const arming = useCardArming(request.questionId);
+  const arming = useCardArming(request.questionId, request);
   const stateRef = useRef({ q, multi, questionsLen: questions.length });
   stateRef.current = { q, multi, questionsLen: questions.length };
   useEffect(() => {
@@ -940,7 +940,7 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
                 size={showNext ? "standard" : "icon"}
                 variant="primary"
                 onMouseDown={suppressFocusOnClick}
-                onClick={arming.click(submit)}
+                onClick={showNext ? submit : arming.click(submit)}
                 disabled={!answered[current] && !disabledReason}
                 aria-disabled={!!disabledReason || undefined}
                 aria-label={showNext ? "Next" : "Submit answer"}
@@ -974,7 +974,7 @@ function OneClickApprovalCard({
 }: QuestionCardProps & { question: QuestionSpec }) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const respondedRef = useRef(false);
-  const arming = useCardArming(request.questionId);
+  const arming = useCardArming(request.questionId, request);
   const [responded, setResponded] = useState(false);
   const skipRemainingMs = useSkipCountdown(request.expiresAt);
   const showCountdown = skipRemainingMs !== null && skipRemainingMs > 0;

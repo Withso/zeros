@@ -34,7 +34,7 @@ export function PlanReviewCard({
 }: PlanReviewCardProps) {
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<number | null>(null);
-  const arming = useCardArming(planId);
+  const arming = useCardArming(planId, planText);
 
   const copy = useCallback(() => {
     if (!planText) return;
