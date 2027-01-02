@@ -637,6 +637,50 @@ extension WorkspaceStartTests {
         #expect(await server.sentAttachments.isEmpty)
     }
 
+    /// A project keeps the name its repository had when it joined. GitHub renamed it since, and the workspace says so.
+    @Test func aRenamedRepositoryStillGetsItsFirstMessage() async throws {
+        let scope = try await launch()
+        let home = scope.newWorkspace
+        home.text = "Goes to the renamed one"
+        let request = try #require(home.startRequest(in: scope.workspaces, verify: true))
+        await server.rename(request.repository, to: "example/renamed", number: nil)
+        let item = try #require(home.begin(in: scope, sending: true))
+        await item.flight?.value
+        #expect(item.opened != nil && item.opened == item.destination)
+        #expect(await server.sentAttachments.count == 1)
+    }
+
+    /// Only GitHub's number tells a renamed repository of several from one that took another's place in the project.
+    @Test func aRenamedRepositoryOfSeveralIsKnownByItsNumber() async throws {
+        await server.scenario("many")
+        let scope = try await launch()
+        let home = scope.newWorkspace
+        await home.projects.refresh(in: scope)
+        await home.projects.agents.waitForLoad()
+        let project = try #require(home.projects.rows?.first { $0.repositories.count > 1 })
+        home.projects.choose(project)
+        await home.recheckStarts(in: scope.workspaces)
+        home.text = "Original only"
+        let source = try #require(project.repositories.last)
+        await server.rename(source.repository, to: "example/renamed", number: nil)
+        let item = try #require(home.begin(in: scope, sending: true))
+        await item.flight?.value
+        #expect(item.opened == nil && item.progress.phase == .creating)
+
+        await server.rename(source.repository, to: "example/renamed", number: "404")
+        item.retry(in: scope)
+        await item.flight?.value
+        #expect(item.opened == nil && item.progress.phase == .uncertain)
+        #expect(await server.sentAttachments.isEmpty)
+
+        await server.rename(source.repository, to: "example/renamed", number: source.repositoryId)
+        item.retry(in: scope)
+        await item.flight?.value
+        #expect(item.opened != nil && item.opened == item.destination)
+        #expect(await server.sentAttachments.count == 1)
+        #expect(await server.startAttempts.count == 1)
+    }
+
     @Test func freshRefusalWithOccupiedHomeSurvivesRelaunchWithoutReposting() async throws {
         let scope = try await launch()
         await server.scenario("missingAtSubmit")
