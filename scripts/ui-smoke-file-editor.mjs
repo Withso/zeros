@@ -136,15 +136,14 @@ export async function runFileEditorSmoke({ page, check = () => {} }) {
         // Each header action is 24px around a 14px glyph, a pixel from the
         // next, and the open column's toggle brightens without a fill.
         const boxes = [];
-        for (const name of ["File options", "Search files", "Hide file tree"]) {
+        for (const name of ["File options", "Close file", "Search files", "Hide file tree"]) {
           const button = fixture.getByRole("button", { name, exact: true });
           const box = await button.boundingBox();
           const glyph = await button.locator("svg").boundingBox();
           expect([box.width, box.height, glyph.width, glyph.height]).toEqual([24, 24, 14, 14]);
           boxes.push(box);
         }
-        expect(boxes[1].x - (boxes[0].x + boxes[0].width)).toBeCloseTo(1, 1);
-        expect(boxes[2].x - (boxes[1].x + boxes[1].width)).toBeCloseTo(1, 1);
+        for (const [at, box] of boxes.slice(1).entries()) expect(box.x - (boxes[at].x + boxes[at].width)).toBeCloseTo(1, 1);
         const tree = fixture.getByRole("button", { name: "Hide file tree", exact: true });
         await expect(tree).toHaveAttribute("aria-pressed", "true");
         await source().hover();
