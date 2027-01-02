@@ -8,6 +8,7 @@ import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.onParent
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
@@ -300,18 +301,33 @@ class CreationBlockerFramesTest {
             assertEquals(1, noticeLayout().lineCount)
         }
 
+    private fun CreationStage.switchCloudOff() =
+        membership(
+            "workspaceCapabilities",
+            buildJsonObject {
+                put("local", true)
+                put("cloud", false)
+            },
+        )
+
+    /** What was said stays readable, and there is nothing to write into. */
+    @Test
+    fun aChatWhileCloudIsDisabled() =
+        with(stage) {
+            start { switchCloudOff() }
+            see(cloud.running.name)
+            tap(cloud.running.name)
+            app.waitUntil { button("More").isDisplayed() }
+            see("Cloud workspaces are off")
+            field().assertDoesNotExist()
+            button("Add photos or files").assertDoesNotExist()
+            screenshot("session-127", keyboard = false)
+        }
+
     @Test
     fun cloudDisabled() =
         with(stage) {
-            start {
-                membership(
-                    "workspaceCapabilities",
-                    buildJsonObject {
-                        put("local", true)
-                        put("cloud", false)
-                    },
-                )
-            }
+            start { switchCloudOff() }
             see(cloud.running.name)
             val message = "Cloud workspaces are off"
             see(message)

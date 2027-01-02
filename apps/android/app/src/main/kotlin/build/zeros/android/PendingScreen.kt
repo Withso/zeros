@@ -1,12 +1,8 @@
 package build.zeros.android
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -39,12 +35,12 @@ import build.zeros.core.create.canMoveToDraft
 import build.zeros.core.home.OrganizationHome
 import build.zeros.core.send.SendQueue
 import build.zeros.design.ZerosColors
-import build.zeros.design.ZerosLoader
 import build.zeros.design.ZerosMenu
 import build.zeros.design.ZerosMenuItem
 import build.zeros.design.ZerosPill
 import build.zeros.design.ZerosType
 import build.zeros.design.withShortWords
+import build.zeros.session.CreatingPill
 import build.zeros.session.SessionFrame
 import build.zeros.session.SessionTitle
 import build.zeros.session.above.WaitingButton
@@ -238,21 +234,9 @@ private fun StartingCard(
             else -> null
         }
     if (item.messages.isEmpty() && item.active && item.stage == CreateStage.Creating && seconds < 90) {
-        Box(Modifier.fillMaxWidth().padding(bottom = 8.dp), Alignment.Center) {
-            Row(
-                Modifier.background(ZerosColors.bg2, CircleShape).padding(horizontal = 16.dp, vertical = 10.dp),
-                Arrangement.spacedBy(8.dp),
-                Alignment.CenterVertically,
-            ) {
-                ZerosLoader(size = 15.dp, color = ZerosColors.fg2)
-                Text(
-                    stringResource(R.string.creating_only),
-                    Modifier.weight(1f, fill = false),
-                    color = ZerosColors.fg1,
-                    style = ZerosType.text,
-                )
-                Text(time, color = ZerosColors.fg3, style = ZerosType.text, softWrap = false)
-            }
+        // The pill keeps 48 for a finger, so 4 of the 8 above the field are its own.
+        Box(Modifier.fillMaxWidth().padding(bottom = 4.dp), Alignment.Center) {
+            CreatingPill(stringResource(R.string.creating_only), time)
         }
     } else {
         WaitingCard(
