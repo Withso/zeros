@@ -83,6 +83,53 @@ struct SessionTimelineTests {
         #expect(model.startNoticeLine(for: id) == notice.line)
     }
 
+    /// The server lists a chat as soon as it takes the first message, before any of its rows, and the agent may have
+    /// written some by the time they are read.
+    @MainActor @Test func aNewChatShowsItsFirstMessageFromSendOn() async throws {
+        let app = AppDependencies.fixture()
+        await app.session.open()
+        let scope = try #require(app.session.scope)
+        let options = SendOptions(agent: .claude, model: "opus")
+        func summary(_ messages: Int) throws -> CloudChatSummary {
+            try JSONDecoder().decode(CloudChatSummary.self, from: Data(
+                #"{"id":"chat","agentId":"claude","historyCache":{"revision":\#(messages),"messageCount":\#(messages)}}"#.utf8))
+        }
+        let listing = Listing()
+        let server = SessionTestServer()
+        func chat() -> ChatStore {
+            ChatStore(key: SessionTestServer.key, cache: SessionTestJournal(), transport: server, metadata: { _ in listing.summary })
+        }
+
+        let new = chat(), model = SessionModel(store: new, scope: scope)
+        try await new.sender.send("Check the examples", options: options)
+        await new.sender.posting?.value
+        await new.summaryLookup?.value
+        #expect(new.transcript.value == nil)
+        #expect(SessionTimelineState.current(model) == .chat)
+        for messages in [0, 1, 4] {
+            listing.summary = try summary(messages)
+            #expect(SessionTimelineState.current(model) == .chat, "listed with \(messages) messages")
+        }
+        #expect(!model.isBehind)
+        // Its first page doesn't come: the message stays, and the line under the title says that there is more.
+        await server.loseNextOpening()
+        await new.open()
+        #expect(new.transcript.missed && new.transcript.value == nil)
+        #expect(SessionTimelineState.current(model) == .chat && model.isBehind)
+
+        // In an older chat the message waits for what stands above it.
+        let old = chat(), older = SessionModel(store: old, scope: scope)
+        try await old.sender.send("Check the build", options: options)
+        await old.sender.posting?.value
+        #expect(!SessionOutgoing.messages(older).isEmpty)
+        #expect(SessionTimelineState.current(older) == .loading)
+        await server.loseNextOpening()
+        await old.open()
+        #expect(SessionTimelineState.current(older) == .failed && !older.isBehind, "The page says it itself")
+    }
+
+    @MainActor private final class Listing { var summary: CloudChatSummary? }
+
     @Test func aDeletedChatIsGoneWithItsCopy() {
         let gone = state { $0.isListed = false; $0.isDeleted = true; $0.items = 4; $0.isRead = true }
         #expect(gone == .gone && gone.isQuiet)

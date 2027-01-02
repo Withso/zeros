@@ -225,6 +225,8 @@ final class ChatSender {
 
     /// Before the first server summary arrives, the first queued message already has the chat's agent.
     private(set) var firstAgent: CloudAgentID?
+    /// The message this chat began with, when it began here.
+    private(set) var opening: String?
     @ObservationIgnored var resumeUpload: @MainActor (WaitingUpload) async -> Void = { _ in }
     private(set) var loaded = false
     private(set) var stop = StopState.idle
@@ -538,7 +540,9 @@ final class ChatSender {
 
     /// A refused first request can be replaced under the same id before the server creates the chat.
     private func rememberFirstAgent(_ agent: CloudAgentID, for id: String) {
-        if newest == nil, queue.delivered == nil, queue.entries.first?.id == id { firstAgent = agent }
+        guard newest == nil, queue.delivered == nil, queue.entries.first?.id == id else { return }
+        firstAgent = agent
+        if chatAgent() == nil { opening = id }
     }
 
     /// Throws what `send` would before it saves the message, for something that is done first and can't stay without it.
@@ -1314,6 +1318,7 @@ final class ChatSender {
         guard let entry = queue.entries.first(where: { $0.id == id }), entry.spent else { return id }
         let fresh = uuid().uuidString.lowercased()
         guard let body = Self.renamed(entry.body, fresh, at: now()), queue.renew(id, as: fresh, body: body) else { return nil }
+        if opening == id { opening = fresh }
         return fresh
     }
 
