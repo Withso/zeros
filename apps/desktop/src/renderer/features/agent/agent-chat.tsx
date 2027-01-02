@@ -105,14 +105,12 @@ import { ChatTurns } from "./chat-turns";
 import { useKeptQueuedEdit } from "./queued-edits";
 import { useQueuedEdit, useQueueRows, type QueueActions } from "./use-queued-edit";
 import { openBackgroundCommand } from "../../shell/workbench/open-background-command";
-import { BackgroundTasksCard } from "./background-task-activity";
 import { cloudQueuedPrompt } from "./cloud-queued-prompt";
 import { textFileAttachment } from "./composer-editor/attachment-io";
 import { chatAttachmentName, copyFormulaSources, deliverReply, formatReply, replyMessage, replySendBlocker } from "./chat-selection";
 import { stageChatText } from "./chat-selection-popup";
 import { agentActivity, chatAgentActivity } from "./agent-activity";
 import { backgroundBlocksPrompt } from "./background-task-state";
-import { EmbeddedTerminalCommand } from "./embedded-terminal-command";
 import { ChatAsks } from "./chat-asks";
 import { PermissionCard } from "./permission-card";
 import { useComposerKeyboard, useStopTurnKeys } from "./use-composer-keyboard";
@@ -128,7 +126,7 @@ import {
   nextNativeConfirmation,
   respondToNativeConfirmation,
 } from "../agent-control/native-confirmation";
-import { GoalCard } from "./goal-card";
+import { ChatBeside } from "./chat-beside";
 import { readPlan, isPlanReviewRequest } from "./renderers/plan-body";
 import { workOver } from "./renderers/handover-presentation";
 import { readParkedCloudPlan } from "./cloud-plan-review";
@@ -5376,40 +5374,31 @@ function AgentChatBody({
               />
             ),
             beside: (
-              <>
-                {/* Embedded-terminal command (Claude /mcp, /login, …): a banner →
-                  inline ephemeral PTY mounted directly above the composer. Only
-                  present while a terminal command is active; requires a cwd. */}
-                {terminalCommand && terminalCwd && terminalAgentId && (
-                  <EmbeddedTerminalCommand
-                    // Key by command so switching to a different command (e.g. /mcp →
-                    // /login) remounts fresh — the old instance's unmount effect reaps
-                    // its ephemeral PTY rather than stranding it under a stale label.
-                    key={terminalCommand}
-                    command={terminalCommand}
-                    cwd={terminalCwd}
-                    agentId={terminalAgentId}
-                    onClose={() => setTerminalCommand(null)}
-                  />
-                )}
-                {goalsAvailable && <GoalCard
-                  goal={session.goal}
-                  editing={goalEditorOpen}
-                  onEditingChange={setGoalEditorOpen}
-                  onSave={saveGoal}
-                  onStatus={setGoalStatus}
-                  onDelete={deleteGoal}
-                />}
-                <BackgroundTasksCard
-                  key={chatId}
-                  tasks={session.backgroundTasks}
-                  waiting={waitingForBackgroundTasks}
-                  cloud={isCloudWorkspace(session.cwd)}
-                  active={surfaceActive}
-                  onStop={stopBackgroundTask}
-                  onOpen={openCommandOutput}
-                />
-              </>
+              <ChatBeside
+                chatId={chatId}
+                terminal={terminalCommand && terminalCwd && terminalAgentId ? {
+                  command: terminalCommand,
+                  cwd: terminalCwd,
+                  agentId: terminalAgentId,
+                  onClose: () => setTerminalCommand(null),
+                } : null}
+                goal={goalsAvailable ? {
+                  goal: session.goal,
+                  editing: goalEditorOpen,
+                  onEditingChange: setGoalEditorOpen,
+                  onSave: saveGoal,
+                  onStatus: setGoalStatus,
+                  onDelete: deleteGoal,
+                } : null}
+                tasks={{
+                  tasks: session.backgroundTasks,
+                  waiting: waitingForBackgroundTasks,
+                  cloud: isCloudWorkspace(session.cwd),
+                  active: surfaceActive,
+                  onStop: stopBackgroundTask,
+                  onOpen: openCommandOutput,
+                }}
+              />
             ),
             queue: {
               messages: dockQueue,

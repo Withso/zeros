@@ -122,6 +122,7 @@ describe("design workspace agent isolation", () => {
       "apps/desktop/src/renderer/features/agent/agent-chat.tsx",
       "apps/desktop/src/renderer/features/agent/chat-turns.tsx",
       "apps/desktop/src/renderer/features/agent/chat-asks.tsx",
+      "apps/desktop/src/renderer/features/agent/chat-beside.tsx",
       "apps/desktop/src/renderer/features/agent/turn-footer.tsx",
     ]
       .map(read)
