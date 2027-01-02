@@ -303,7 +303,7 @@ final class WorkspaceStart: AttachmentComposer {
     /// place a moment later.
     var showsStop: Bool {
         let handsOver = progress.end == nil && (admittingFirst || progress.admitted == true)
-        return (canStop || handsOver) && progress.phase != .offline && progress.phase != .uncertain
+        _ = handsOver; return canStop && progress.phase != .offline && progress.phase != .uncertain
     }
 
     var awaitingDecision: Bool { progress.end != nil && progress.end != .stopping }
