@@ -11,7 +11,9 @@ import type { BridgeMessage } from "@zeros/protocol/messages";
 import { brokerRequest } from "../credentials/client";
 import { workerChildEnvironment } from "../drivers/shared/agent-environment";
 import { CloudWorker } from "../worker";
+import { commandRunner } from "../workspace/commands";
 import { WorkspaceScope } from "../workspace/scope";
+import { WorkspaceService } from "../workspace/service";
 import { CLIENT_A, CLIENT_B, FakeDriver, FakeRelay, WORKSPACE_ID, WORKSPACE_KEY, browserFrame, config } from "./worker-fixtures";
 
 const exec = promisify(execFile);
@@ -54,21 +56,23 @@ describe("the names of a workspace's repositories", () => {
   });
 });
 
-async function start(repositoryNames?: Names, whilePreparing?: (broker: string, repository: string) => void) {
-  const directory = await mkdtemp(join(tmpdir(), "worker-repository-names-")), root = join(directory, "app");
-  cleanups.push(() => rm(directory, { recursive: true, force: true }));
-  for (const name of ["api", "web"]) {
+/** `again`: the directory of an earlier start, as the same machine finds it when it wakes. */
+async function start(repositoryNames?: Names, whilePreparing?: (broker: string, repository: string, checkout: string) => unknown, again?: string) {
+  const directory = again ?? await mkdtemp(join(tmpdir(), "worker-repository-names-")), root = join(directory, "app");
+  if (!again) cleanups.push(() => rm(directory, { recursive: true, force: true }));
+  if (!again) for (const name of ["api", "web"]) {
     await mkdir(join(root, name), { recursive: true });
     await writeFile(join(root, name, "readme.txt"), `${name}\n`);
-    for (const args of [["init", "-q", "--initial-branch=main"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "initial"]])
+    for (const args of [["init", "-q", "--initial-branch=main"], ["remote", "add", "origin", `https://github.com/withso/${name}.git`], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "initial"]])
       await exec("git", args, { cwd: join(root, name), env: workerChildEnvironment() });
   }
   const reportGithubPullRequest = vi.fn(async (_value: unknown) => "delivered" as const), reportGithubCheckout = vi.fn(async (_value: unknown) => {});
   const relay = Object.assign(new FakeRelay(), { reportGithubPullRequest, reportGithubCheckout }), drivers: FakeDriver[] = [];
   let broker = "";
-  const worker = new CloudWorker({ directory: join(directory, "state"), homeDirectory: directory, transport: relay, workspaceServices: { watch: false },
+  const cloneCheckout = vi.fn(async (_workspace: unknown, _repository: string) => false);
+  const worker = new CloudWorker({ cloneCheckout, directory: join(directory, "state"), homeDirectory: directory, transport: relay, workspaceServices: { watch: false },
     githubFetch: async () => new Response(null, { status: 200 }),
-    prepareCheckout: async (workspace, environment) => { broker = environment.GH_ZEROS_BROKER_SOCKET!; whilePreparing?.(broker, workspace.repository); },
+    prepareCheckout: async (workspace, environment) => { broker = environment.GH_ZEROS_BROKER_SOCKET!; await whilePreparing?.(broker, workspace.repository, workspace.checkoutPath); },
     drivers: { codex: () => { const driver = new FakeDriver(); drivers.push(driver); return driver; } } });
   cleanups.push(() => worker.dispose());
   worker.start();
@@ -79,7 +83,9 @@ async function start(repositoryNames?: Names, whilePreparing?: (broker: string, 
   await relay.receive({ t: "open", clientId: CLIENT_A });
   await relay.receive({ t: "open", clientId: CLIENT_B, reader: true });
   const tokenRequests = () => relay.frames.filter(frame => frame.t === "request" && frame.kind === "github-token") as { id: string; repository?: string }[];
-  return { root, relay, worker, drivers, configure, reportGithubPullRequest, tokenRequests, broker: () => broker,
+  const git = async (name: string, ...args: string[]) => (await exec("git", args, { cwd: join(root, name), env: workerChildEnvironment() })).stdout.trim();
+  return { directory, root, relay, worker, drivers, configure, cloneCheckout, git,
+    addresses: () => Promise.all(["api", "web"].map(name => git(name, "remote", "get-url", "origin"))), reportGithubPullRequest, tokenRequests, broker: () => broker,
     ask: async (clientId: string, op: string, params: Record<string, unknown>) => {
       const frame = browserFrame("WORKSPACE_REQUEST", { op, params });
       await relay.request(clientId, frame);
@@ -174,3 +180,96 @@ it.skipIf(process.platform !== "linux")("leaves a running command in a terminal 
   await expect.poll(output, { timeout: 8000 }).toContain("heard-still-here");
   expect(f.relay.bridge("PTY_EXIT")).toEqual([]);
 }, 20_000);
+
+describe("the Git address of a later repository renamed on GitHub", () => {
+  const github = (name: string) => `https://github.com/withso/${name}.git`;
+  const web = (...names: string[]): Names => [{ repositoryId: "43", names: names.map(name => `withso/${name}`) }];
+
+  it("follows a rename while the machine runs, and the first repository's stays the control plane's", async () => {
+    const f = await start();
+    await f.configure(web("site", "web"), "1");
+    expect(await f.addresses()).toEqual([github("api"), github("site")]);
+  });
+  it("follows one learned at a start, also when another repository has the stored name by now", async () => {
+    expect(await (await start(WEB_RENAMED)).addresses()).toEqual([github("api"), github("site")]);
+    expect(await (await start(WEB_NAME_TAKEN)).addresses()).toEqual([github("api"), github("site")]);
+  });
+  it("is right before a start prepares the checkout, which may fetch", async () => {
+    const seen: string[] = [];
+    await start(WEB_NAME_TAKEN, async (_broker, _repository, cwd) => { seen.push((await exec("git", ["remote", "get-url", "origin"], { cwd, env: workerChildEnvironment() })).stdout.trim()); });
+    expect(seen).toEqual([github("api"), github("site")]);
+  });
+  it("follows a second rename from the name in between, while it runs and over a stop", async () => {
+    const f = await start();
+    await f.configure(web("site", "web"), "1");
+    await f.configure(web("page", "web"), "2");
+    expect((await f.addresses())[1]).toBe(github("page"));
+    await f.worker.dispose();
+    // The control plane knows only the newest name and the stored one.
+    const woken = await start(web("shop", "web"), undefined, f.directory);
+    expect((await woken.addresses())[1]).toBe(github("shop"));
+  });
+  /** The repository the control plane is asked a token for, by a request under that name; the first one's names none. */
+  const tokenFor = async (f: Awaited<ReturnType<typeof start>>, repository: string) => {
+    const before = f.tokenRequests().length, token = brokerRequest(f.broker(), "token", undefined, repository);
+    await Promise.race([token, vi.waitFor(() => expect(f.tokenRequests()).toHaveLength(before + 1))]);
+    const request = f.tokenRequests().at(-1)!;
+    await f.relay.receive({ t: "reply", id: request.id, token: "synthetic-token", expiresAt: Date.now() + 120_000 });
+    expect(await token).toMatchObject({ token: "synthetic-token" });
+    return request.repository;
+  };
+  it("goes back with a repository renamed back while another has a new name, and its token is given", async () => {
+    const f = await start(WEB_RENAMED), core: Names = [{ repositoryId: "42", names: ["withso/core", "withso/api"] }];
+    expect((await f.addresses())[1]).toBe(github("site"));
+    await f.configure(core, "1");
+    const address = (await f.addresses())[1]!;
+    expect(await tokenFor(f, address.slice("https://github.com/".length, -".git".length))).toBe("withso/web");
+    expect(address).toBe(github("web"));
+    await f.configure(WEB_RENAMED, "2");
+    await f.worker.dispose();
+    expect((await (await start(core, undefined, f.directory)).addresses())[1]).toBe(github("web"));
+  });
+  it("is left where it is by a control plane that sends no names", async () => {
+    const f = await start(web("site", "web"));
+    await f.configure(undefined, "1");
+    expect((await f.addresses())[1]).toBe(github("site"));
+    // Not refused: the sign-in the first repository's token carries is the person's, and opens this one too.
+    expect(await tokenFor(f, "withso/site")).toBeUndefined();
+  });
+  it("is left where a person put it when no names are sent", async () => {
+    const f = await start(web("site", "web"));
+    await f.git("web", "remote", "set-url", "origin", github("web"));
+    await f.configure(undefined, "1");
+    expect((await f.addresses())[1]).toBe(github("web"));
+  });
+  it("is the one a branch is published to, also once no names are sent", async () => {
+    const f = await start();
+    await f.git("web", "switch", "-q", "-c", "work");
+    const pushed: string[] = [], run = commandRunner(join(f.root, "web"));
+    // GitHub's part of a push, answered here.
+    const service = (names?: Names) => { const scope = new WorkspaceScope(workspaceIn(f.root, names)); return WorkspaceService.open(scope.forRepository(scope.repositories[1]!), join(f.directory, "publish"), { watch: false, run: async (program, args, options) => {
+      if (args[0] === "ls-remote") return { stdout: `${"0".repeat(40)}\trefs/heads/main\n`, code: 0 };
+      if (args[0] === "push") { pushed.push(args[3]!); return { stdout: "", code: 0 }; }
+      return run(program, args, options);
+    } }); };
+    for (const names of [WEB_NAME_TAKEN, undefined]) {
+      const opened = await service(names);
+      await opened.handle("git.prepareGithub", { branch: "work", baseBranch: "main" });
+      await opened.dispose();
+    }
+    expect(pushed).toEqual([github("site"), github("site")]);
+  });
+  it("leaves a person's own address and push address alone", async () => {
+    const f = await start(), fork = "git@github.com:someone/web.git";
+    await f.git("web", "remote", "set-url", "--push", "origin", fork);
+    await f.configure(web("site", "web"), "1");
+    expect([await f.git("web", "remote", "get-url", "origin"), await f.git("web", "remote", "get-url", "--push", "origin")]).toEqual([github("site"), fork]);
+    await f.git("web", "remote", "set-url", "origin", "https://git.example.test/withso/site.git");
+    await f.configure(web("page", "web"), "2");
+    expect(await f.git("web", "remote", "get-url", "origin")).toBe("https://git.example.test/withso/site.git");
+  });
+  it("clones a folder that is missing at a start by the name now, never by one another repository may have", async () => {
+    const f = await start(WEB_NAME_TAKEN);
+    expect(f.cloneCheckout.mock.calls.map(([, repository]) => repository)).toEqual(["withso/site"]);
+  });
+});

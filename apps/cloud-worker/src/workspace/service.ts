@@ -27,7 +27,11 @@ export function canArchiveMergedCheckouts(checkouts: Awaited<ReturnType<Workspac
 
 export interface PrSummary { prNumber: number | null; prState: "draft" | "ready" | "merged" | "closed" | null; prUrl: string | null }
 const EMPTY_PR: PrSummary = { prNumber: null, prState: null, prUrl: null };
-interface State { workspaceId: string; root: string; baseBranch: string; configuredBase: string; createdAt: number; ownedBranch?: string; publishedBranch?: { branch: string; repository: string; id: string } }
+interface State {
+  workspaceId: string; root: string; baseBranch: string; configuredBase: string; createdAt: number; ownedBranch?: string; publishedBranch?: { branch: string; repository: string; id: string };
+  /** A later repository's names on GitHub this machine was told, newest first. */
+  githubNames?: string[];
+}
 export interface WorkspaceServiceOptions {
   attachmentBudget?: AttachmentBudget;
   /** Order 3: the watcher saw content change, or lost events. */
@@ -212,12 +216,25 @@ export class WorkspaceService {
     await this.update(state => state.configuredBase === workspace.baseBranch ? state : { ...state, configuredBase: workspace.baseBranch, baseBranch: workspace.baseBranch });
     recordStartupTiming("worker_workspace_metadata", metadataStarted, timing);
     const remoteStarted = performance.now();
-    if (workspace.github) await reconcileGithubRemote(this.scope.root,workspace.github,this.run,() => !this.disposed && epoch === this.configurationEpoch);
+    const { github, follow } = await this.githubBinding(workspace);
+    if (github && follow) await reconcileGithubRemote(this.scope.root, github, this.run, () => !this.disposed && epoch === this.configurationEpoch);
     recordStartupTiming("worker_workspace_remote", remoteStarted, timing);
     if (!this.disposed && epoch === this.configurationEpoch) {
-      this.githubRepository = workspace.github?.repository;
+      this.githubRepository = github?.repository;
       this.devFixtureUrl = workspace.devFixture?.url;
     }
+  }
+
+  /** A later repository of several is told only its name now and its stored one, so the names it was told before are kept
+   * here: its origin may still be on one of them. Names sent without its own mean it has its stored name. With none sent
+   * at all (also by an older control plane) it stays on the last, as the stored name may be another repository's by now. */
+  private async githubBinding(workspace: WorkerConfig["workspace"]): Promise<{ github: WorkerConfig["workspace"]["github"]; follow: boolean }> {
+    const github = workspace.github;
+    if (!github || this.scope.several) return { github, follow: true };
+    const told = workspace.repositoryNames !== undefined;
+    if (told) await this.update(state => ({ ...state, githubNames: [github.repository, ...(state.githubNames ?? []).filter(name => name !== github.repository)] }));
+    const [name, ...earlier] = this.state.githubNames ?? [];
+    return name ? { github: { ...github, repository: name, previousRepositories: [...github.previousRepositories, ...earlier] }, follow: told } : { github, follow: true };
   }
 
   private async settingsText(file: string): Promise<string | null> {

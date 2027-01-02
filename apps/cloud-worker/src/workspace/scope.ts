@@ -89,8 +89,11 @@ export class WorkspaceScope {
     const { root: _root, repositories: _repositories, ...rest } = this.workspace;
     const { github, baseCommit, setup, setupScript, builtCommit, behavior } = entry;
     const { github: _github, baseCommit: _baseCommit, setup: _setup, setupScript: _setupScript, builtCommit: _builtCommit, behavior: _behavior, ...shared } = rest;
+    // Renamed on GitHub: it is bound to its name now, so its checkout's origin follows, as the first repository's does.
+    const names = rest.repositoryNames?.find(list => list.repositoryId === github?.repositoryId)?.names;
+    const bound = github && names ? { ...github, repository: names[0]!, previousRepositories: [...github.previousRepositories, ...names.slice(1)] } : github;
     return new WorkspaceScope({ ...shared, repository: entry.repository, checkoutPath: entry.checkoutPath, branch: entry.branch, baseBranch: entry.baseBranch,
-      ...(behavior ? { behavior } : {}), ...(github ? { github } : {}), ...(baseCommit ? { baseCommit } : {}), ...(setup !== undefined ? { setup } : {}), ...(setupScript ? { setupScript } : {}),
+      ...(behavior ? { behavior } : {}), ...(bound ? { github: bound } : {}), ...(baseCommit ? { baseCommit } : {}), ...(setup !== undefined ? { setup } : {}), ...(setupScript ? { setupScript } : {}),
       ...(builtCommit ? { builtCommit } : {}) });
   }
 
