@@ -199,7 +199,7 @@ describe("repository layout contracts", () => {
       '"apps/desktop/src/engine/__tests__/**/*.test.ts"',
     );
     expect(config).toContain(
-      '"apps/desktop/src/renderer/features/agent/__tests__/**/*.test.ts"',
+      '"apps/desktop/src/renderer/features/agent/**/__tests__/**/*.test.ts"',
     );
     expect(config).not.toMatch(/exclude:.*(?:gateway|containment|agent)/);
     const automaticallyRequired = [

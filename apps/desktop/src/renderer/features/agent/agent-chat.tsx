@@ -100,6 +100,7 @@ import {
   type ComposerSerialized,
 } from "./composer-editor";
 import { ChatAsks, ChatBeside, ChatBox, ChatHeader, ChatTurns } from "./chat-places";
+import { FrameProvider } from "./next/look/in-frame";
 import { useKeptQueuedEdit } from "./queued-edits";
 import { useQueuedEdit, useQueueRows, type QueueActions } from "./use-queued-edit";
 import { openBackgroundCommand } from "../../shell/workbench/open-background-command";
@@ -5154,7 +5155,7 @@ function AgentChatBody({
     }));
   };
 
-  return (
+  return (<FrameProvider>
     <div
       // Runtime-generated markdown and scrollbars require this style scope.
       // Own it here so saved history matches chats mounted through ChatDeck.
@@ -5533,5 +5534,5 @@ function AgentChatBody({
         onClose={() => setTranscriptPickerOpen(false)}
       />
     </div>
-  );
+  </FrameProvider>);
 }

@@ -229,6 +229,8 @@
    *   --radius-2xl 18px — the composer family (Create, chat, inline edit)
    *   --radius-panel 10px — the window's island panel (shell-frame.tsx), set
    *                      inside the 6px window inset; nothing else uses it
+   *   --radius-frame 24px — the frame around the new message box: its 18px
+   *                      plus the 6px between them; nothing else uses it
    * Plus rounded-full (circles, capsules, scrollbars, switch) and
    * rounded-none (nested resets). xs/3xl/4xl are reset to `initial` ON
    * PURPOSE, so a class that won't compile beats a sixth radius sneaking in.
@@ -241,6 +243,7 @@
   --radius-xl: 12px;
   --radius-2xl: 18px;
   --radius-panel: 10px;
+  --radius-frame: 24px;
 
   /* ── DURATIONS — three named steps (P8) ──
    * fast 120 for colour, fill and border changes; base 150 for anchored

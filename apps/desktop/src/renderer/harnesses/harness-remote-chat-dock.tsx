@@ -8,6 +8,7 @@ import { parseRemoteScopedId, remoteScopedId, remoteWorkspaceKey } from "@zeros/
 import type { RemoteChatQueue } from "@zeros/protocol/remote-authority";
 import { REMOTE_AGENT_CAPABILITIES, type RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import { useSessionsStore } from "../features/agent/sessions-store";
+import { FrameProvider } from "../features/agent/next/look";
 import { RemoteChatDock } from "../features/remote-hosts/remote-chat-dock";
 import type { RemoteDraftAction } from "../platform/bridge/remote-chat-drafts";
 import { changedChoice, type RemoteChatChoice, type RemoteChoiceChange, type RemotePromptAction, type SentChoice } from "../platform/bridge/remote-chat-queues";
@@ -263,7 +264,7 @@ const fixture = {
 const thread = isNew ? newRemoteChat(remoteWorkspaceKey(chat)) : { id: chatKey, folder: remoteWorkspaceKey(chat), agentId: "claude", title: "" } as ChatThread;
 useWorkspaceStore.getState().dispatch({ type: "ADD_CHAT", chat: thread });
 function Dock() {
-  return <RemoteChatDock chat={useWorkspaceStore(state => state.chats.find(({ id: at }) => at === thread.id)) ?? thread} surfaceActive />;
+  return <FrameProvider><RemoteChatDock chat={useWorkspaceStore(state => state.chats.find(({ id: at }) => at === thread.id)) ?? thread} surfaceActive /></FrameProvider>;
 }
 function Create() {
   const machine = useRemoteMachines()[0];
