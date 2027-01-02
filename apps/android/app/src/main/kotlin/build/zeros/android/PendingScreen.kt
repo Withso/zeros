@@ -40,6 +40,7 @@ import build.zeros.design.ZerosMenuItem
 import build.zeros.design.ZerosPill
 import build.zeros.design.ZerosType
 import build.zeros.design.withShortWords
+import build.zeros.home.create.creationRefusal
 import build.zeros.session.CreatingPill
 import build.zeros.session.SessionFrame
 import build.zeros.session.SessionTitle
@@ -166,7 +167,7 @@ internal fun PendingScreen(
                 if (look.problem != null) {
                     ComposerAbove(look, field, field.dictation)
                 } else {
-                    StartingCard(item, clock, editor, draftFree)
+                    StartingCard(item, organization, clock, editor, draftFree)
                 }
             },
             field = { ComposerField(look, state, field, field.dictation) },
@@ -200,6 +201,7 @@ internal fun PendingScreen(
 @Composable
 private fun StartingCard(
     item: PendingCreate,
+    organization: Organization,
     clock: Clock,
     editor: PendingEditor,
     draftFree: Boolean,
@@ -213,11 +215,15 @@ private fun StartingCard(
     val time = "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
     val checking = item.stage == CreateStage.Unknown || (item.stopped && !item.nothingMade)
     val failed = item.stage == CreateStage.Failed
+    // Once there is a workspace, the same problem has other reasons.
+    val refusal =
+        creationRefusal(item.problem, organization, item.selection.project?.name)
+            .takeIf { item.workspaceId == null }
     val line =
         when {
             item.nothingMade -> stringResource(R.string.creating_stopped)
             checking -> stringResource(R.string.creating_unknown)
-            failed -> stringResource(R.string.creating_failure)
+            failed -> refusal ?: stringResource(R.string.creating_failure)
             item.stage == CreateStage.Waiting -> stringResource(R.string.creating_wait)
             item.stage == CreateStage.Preparing -> stringResource(R.string.creating_preparing, time)
             item.stage == CreateStage.Longer || seconds >= 90 -> stringResource(R.string.creating_longer, time)

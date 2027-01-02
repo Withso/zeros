@@ -2,10 +2,9 @@ package build.zeros.core.create
 
 import build.zeros.core.composer.Draft
 
+/** Nothing was made, and the same request can't work before something else is chosen or changed. */
 private val PendingCreate.refusedBeforeAllocation: Boolean get() =
-    stage == CreateStage.Failed && workspaceId == null &&
-        problem in
-        setOf(CreateProblem.BranchGone, CreateProblem.ChooseProject, CreateProblem.Rebuild, CreateProblem.CloudOff)
+    stage == CreateStage.Failed && workspaceId == null && problem != null && problem != CreateProblem.Failed
 
 /** Only a known outcome can release the original content. Unknown receipts still need their original key. */
 public val PendingCreate.canMoveToDraft: Boolean get() =

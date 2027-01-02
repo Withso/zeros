@@ -87,7 +87,8 @@ private data class ProjectTarget(
     val repositories: List<CreateRepository>,
 )
 
-private val CreateProject.target get() = ProjectTarget(key, repositories)
+/** Drafts of earlier versions have no numbers, and stay with their project. */
+private val CreateProject.target get() = ProjectTarget(key, repositories.map { it.copy(repositoryId = null) })
 
 internal class SessionEditor(
     private val account: AccountHome,
@@ -276,13 +277,12 @@ internal class SessionEditor(
         }
     }
 
+    /** Why the server turned down what is chosen here. */
+    val refused: CreateProblem?
+        get() = state?.takeIf { it.draft.project == draft.project && it.draft.starts == draft.starts }?.problem
+
     fun problem(organization: Organization): CreateProblem? {
-        val refused = state
-        if (refused?.problem == CreateProblem.BranchGone &&
-            refused.draft.project == draft.project && refused.draft.starts == draft.starts
-        ) {
-            return CreateProblem.BranchGone
-        }
+        if (refused == CreateProblem.BranchGone) return CreateProblem.BranchGone
         if (draft.project == null && deniedRepository != null) return CreateProblem.NoAccess
         val list = projects ?: CreateProjects(listOfNotNull(draft.project))
         return list.problem(organization, draft, offered.options, draft.project?.let(::access).orEmpty())

@@ -97,7 +97,7 @@ public class WorkspaceCreates internal constructor(
                     mutable.value = read
                     storage.value = false
                     read.pending.values
-                        .filter { it.active }
+                        .filter { it.active || (it.stage == CreateStage.Unknown && !it.stopped) }
                         .forEach(::run)
                     break
                 } catch (_: IOException) {

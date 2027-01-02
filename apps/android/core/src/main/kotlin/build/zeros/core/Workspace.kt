@@ -163,6 +163,8 @@ public data class WorkspacePullRequest(
     @Serializable(with = EmptyForNull::class)
     val branch: String? = null,
     val baseBranch: String? = null,
+    /** GitHub's number, once the checkout is reported. */
+    val repositoryId: String? = null,
 )
 
 /** Keeps an explicit null apart from an absent field, even after saving with explicitNulls off. */

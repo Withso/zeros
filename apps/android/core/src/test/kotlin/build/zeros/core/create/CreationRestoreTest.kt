@@ -214,7 +214,7 @@ class CreationRestoreTest :
                         selection,
                         words,
                         emptyList(),
-                        CreateStage.Unknown,
+                        CreateStage.Failed,
                         body = body,
                         key = "original",
                         dispatched = true,

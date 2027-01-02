@@ -321,6 +321,66 @@ class CreateSendFlowTest {
     }
 
     @Test
+    fun aRefusalForProReturnsTheWordsAndSaysSo() = refused(403, "pro_required", "New workspaces need Pro.")
+
+    @Test
+    fun aRefusalForTheSeatReturnsTheWordsAndSaysSo() =
+        refused(403, "organization_member_on_hold", "You’re on hold in Zeros. Ask an owner to free a seat.")
+
+    @Test
+    fun anUnavailableRepositoryReturnsTheWordsAndNamesIt() =
+        refused(403, "github_repository_unavailable", "Your GitHub access doesn’t include Library.")
+
+    @Test
+    fun aRefusalForSingleSignOnReturnsTheWordsAndSaysSo() =
+        refused(403, "github_sso_required", "Authorize GitHub for your organization.")
+
+    @Test
+    fun aProjectThatIsGoneReturnsTheWords() = refused(404, "not_found", "The workspace couldn’t be made.")
+
+    private fun refused(
+        status: Int,
+        code: String,
+        line: String,
+    ) {
+        app.cloud.routes[create] = { throw SampleRefusal(status, code) }
+        open()
+        send().performClick()
+        await(line)
+        field().assertTextContains(words)
+        receipt()
+        ready()
+        send().performClick()
+        await("New workspace")
+        app.waitUntil { app.cloud.requests.count { it.route == create } == 2 }
+        val keys =
+            app.cloud.requests
+                .filter { it.route == create }
+                .map { it.headers.getValue("Idempotency-Key") }
+        assertEquals(1, keys.distinct().size)
+    }
+
+    @Test
+    fun aRefusalBesideLaterWordsSaysItsReason() {
+        val answer = CompletableDeferred<Unit>()
+        app.cloud.routes[create] = {
+            answer.await()
+            throw SampleRefusal(403, "pro_required")
+        }
+        open()
+        send().performClick()
+        await("New workspace")
+        field().performTextInput("Further edits")
+        compose.waitForIdle()
+        answer.complete(Unit)
+        await("New workspaces need Pro.")
+        text("Not sure if it was made").assertDoesNotExist()
+        text("Move to draft").assertIsDisplayed()
+        text(words).assertIsDisplayed()
+        field().assertTextContains("Further edits")
+    }
+
+    @Test
     fun failureAfterLeavingReturnsTheOriginalField() {
         val answer = CompletableDeferred<Unit>()
         app.cloud.routes[create] = {
