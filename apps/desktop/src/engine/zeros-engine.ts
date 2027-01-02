@@ -2712,16 +2712,18 @@ export class ZerosEngine {
 
   /** One at a time: explicit saves need the other places for a confirmation. */
   private async saveVaultInBackground(): Promise<void> {
+    const revision = this.pendingVaultRevision;
     this.vaultSaving = true;
-    const saved = await this.flushVaultPersist().then(() => true, () => false);
+    const saved = await this.flushVaultPersist(false).then(() => true, () => false);
     this.vaultSaving = false;
     if (saved) this.scheduleVaultPersist();
-    else this.retryVaultPersist();
+    else this.retryVaultPersist(this.pendingVaultRevision !== revision);
   }
 
-  private retryVaultPersist(): void {
+  private retryVaultPersist(changed = false): void {
     if (this.pendingVaultRevision === undefined || !this.hasDesktop() || this.teardown || this.mcpGatewayRetired) return;
     if (!this.vaultSaveFailures++) console.warn("[Zeros] The sign-ins of connected services could not be stored yet; trying again.");
+    if (changed) return this.scheduleVaultPersist();
     const pause = Math.min(5000 * 2 ** (this.vaultSaveFailures - 1), 300_000);
     // Until the stored sign-ins arrive, this vault may hold less than the desktop does.
     void this.mcpVaultSeeded.then(() => this.scheduleVaultPersist(pause));
@@ -2732,19 +2734,12 @@ export class ZerosEngine {
    *  never logs and the relay never sees, so the plaintext token blob stays off
    *  stdout/main.log AND off the renderer. The pipe keeps the order, so a
    *  snapshot sent later is also stored later, whatever happens to its answer. */
-  private async flushVaultPersist(): Promise<void> {
+  private async flushVaultPersist(limited = true): Promise<void> {
     const revision = this.pendingVaultRevision;
     if (!this.mcpVault || this.vaultTransactionCount || revision === undefined) return;
-    await this.vaultConfirmation.persist(this.mcpVault.snapshot());
+    await this.vaultConfirmation.persist(this.mcpVault.snapshot(), limited);
     this.vaultSaveFailures = 0;
     if (this.pendingVaultRevision === revision) this.pendingVaultRevision = undefined;
-  }
-
-  /** A desktop that quits stops answering right away, so a stop sends what is
-   *  still unconfirmed and doesn't wait. */
-  private sendLastVault(): void {
-    if (!this.mcpVault || this.vaultTransactionCount || this.pendingVaultRevision === undefined) return;
-    this.publishPrivateHostControl(vaultControlLine(this.mcpVault.snapshot()));
   }
 
   private async checkpointProfile(): Promise<void> {
@@ -3707,12 +3702,13 @@ export class ZerosEngine {
     await previewsRetired;
     await settle(() => this.agents.dispose());
     if (this.vaultPersistTimer) {
-      // Flush a pending debounced persist so a clean stop never drops a token.
       clearTimeout(this.vaultPersistTimer);
       this.vaultPersistTimer = null;
-      if (this.independent) await settle(() => this.flushVaultPersist());
+      // The window's engine writes the waiting save and doesn't ask for an answer: a desktop
+      // that began this stop already ignores the line, one that didn't still stores it.
+      await settle(() => this.independent ? this.flushVaultPersist()
+        : this.publishPrivateHostControl(vaultControlLine(this.ensureMcpVault().snapshot())));
     }
-    if (!this.independent) await settle(() => this.sendLastVault());
     await settle(() => this.scopedMcpGateways.stop());
     await settle(() => this.mcpCallback?.stop());
     this.mcpHost.close();
@@ -11205,7 +11201,7 @@ export class ZerosEngine {
     } catch {
       return;
     }
-    if (this.mcpHost.accept(msg) || this.handoverLine.accept(msg) || this.vaultConfirmation.accept(msg)) return;
+    if (this.vaultConfirmation.accept(msg) || this.mcpHost.accept(msg) || this.handoverLine.accept(msg)) return;
     if (msg.type === "host.mcp.accountChanged") {
       this.mcpHost.reset();
       void this.retireOrganizationMcp().catch(() => {});

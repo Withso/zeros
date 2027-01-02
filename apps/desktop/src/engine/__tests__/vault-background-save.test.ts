@@ -147,21 +147,70 @@ describe("a renewed sign-in that the desktop can't store at once", () => {
     expect(warn).toHaveBeenCalledOnce();
   });
 
-  it("is sent again when the desktop never answers, and a late answer to an earlier try doesn't count", async () => {
-    const { engine, vault, host, saves, held } = connect();
+  it.each([false, true])("is sent once while the desktop doesn't answer, whatever changes meanwhile (independent: %s)", async independent => {
+    const { vault, host, saves, stored, held, accept } = connect({ independent });
     host.silent = true;
     vault.setTokens(SERVICE, token("renewed"));
-    await vi.advanceTimersByTimeAsync(16_000);
-    expect(saves).toHaveLength(2);
-    expect(saves[1]!.data).toEqual(signedIn("renewed"));
-    engine.handleHostControlLine(held[0]!);
-    await vi.advanceTimersByTimeAsync(5 * MINUTE);
-    expect(saves.length).toBeGreaterThan(3);
+    await vi.advanceTimersByTimeAsync(10 * MINUTE);
+    for (let change = 0; change < 5; change++) {
+      vault.setTokens(SERVICE, token(`change-${change}`));
+      await vi.advanceTimersByTimeAsync(10 * MINUTE);
+    }
+    expect(saves).toHaveLength(1);
     host.silent = false;
-    await vi.advanceTimersByTimeAsync(6 * MINUTE);
+    accept(held[0]!);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(stored).toEqual([signedIn("renewed"), signedIn("change-4")]);
+    await vi.advanceTimersByTimeAsync(60 * MINUTE);
+    expect(saves).toHaveLength(2);
+  });
+
+  it("is done when the answer comes late, and tried again when that is a refusal", async () => {
+    const { engine, vault, host, saves, stored, held } = connect();
+    host.silent = true;
+    vault.setTokens(SERVICE, token("renewed"));
+    await vi.advanceTimersByTimeAsync(10 * MINUTE);
+    engine.handleHostControlLine(held.pop()!);
+    await vi.advanceTimersByTimeAsync(60 * MINUTE);
+    expect(saves).toHaveLength(1);
+    host.refuse = 1;
+    vault.setTokens(SERVICE, token("next"));
+    await vi.advanceTimersByTimeAsync(10 * MINUTE);
+    expect(saves).toHaveLength(2);
+    host.silent = false;
+    engine.handleHostControlLine(held.pop()!);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(saves).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(stored).toEqual([signedIn("renewed"), signedIn("next")]);
+  });
+
+  it.each(["another line", "the answer to a save by the person", "an answer for an organization's server"])("is tried again when it got lost and the desktop shows with %s that it is there", async sign => {
+    const { engine, vault, host, saves, stored } = connect();
+    host.silent = true;
+    vault.setTokens(SERVICE, token("renewed"));
+    await vi.advanceTimersByTimeAsync(10 * MINUTE);
+    expect(saves).toHaveLength(1);
+    host.silent = false;
+    stored.length = 0;
+    if (sign === "another line") engine.handleHostControlLine(JSON.stringify({ type: "host.unknown" }));
+    else if (sign.includes("organization")) engine.handleHostControlLine(JSON.stringify({ type: "host.mcp.response", requestId: randomUUID() }));
+    else await engine.vaultConfirmation.persist(signedIn("explicit"));
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(stored.at(-1)).toEqual(signedIn("renewed"));
     const settled = saves.length;
     await vi.advanceTimersByTimeAsync(60 * MINUTE);
     expect(saves).toHaveLength(settled);
+  });
+
+  it("is sent only once more when the desktop says something and then hangs", async () => {
+    const { engine, vault, host, saves } = connect();
+    host.silent = true;
+    vault.setTokens(SERVICE, token("renewed"));
+    await vi.advanceTimersByTimeAsync(250);
+    engine.handleHostControlLine(JSON.stringify({ type: "host.unknown" }));
+    await vi.advanceTimersByTimeAsync(60 * MINUTE);
+    expect(saves).toHaveLength(2);
   });
 
   it("leaves room for what the person saves, with one try at a time on its way", async () => {
@@ -192,6 +241,22 @@ describe("a renewed sign-in that the desktop can't store at once", () => {
     expect(warn).toHaveBeenCalledOnce();
   });
 
+  it.each([0, 6])("doesn't hold up a change made during a try that fails (after %s refusals)", async earlier => {
+    const { engine, vault, host, saves, stored, held } = connect();
+    host.refuse = earlier + 1;
+    vault.setTokens(SERVICE, token("older"));
+    for (let quarter = 0; saves.length < earlier && quarter < 4000; quarter++) await vi.advanceTimersByTimeAsync(250);
+    host.silent = true;
+    for (let quarter = 0; saves.length < earlier + 1 && quarter < 4000; quarter++) await vi.advanceTimersByTimeAsync(250);
+    vault.clear(SERVICE);
+    host.silent = false;
+    engine.handleHostControlLine(held[0]!);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(stored).toEqual([{}]);
+    await vi.advanceTimersByTimeAsync(60 * MINUTE);
+    expect(stored).toHaveLength(1);
+  });
+
   it("is followed by a change made while it was on its way", async () => {
     const { engine, vault, host, saves, stored, held } = connect();
     host.silent = true;
@@ -208,7 +273,7 @@ describe("a renewed sign-in that the desktop can't store at once", () => {
     expect(stored).toHaveLength(2);
   });
 
-  it("never comes after a newer one, even when its time ran out on the way", async () => {
+  it("never comes after a newer one, even when the pipe was blocked for a while", async () => {
     const { vault, host, saves, stored, unblock } = connect();
     host.blocked = true;
     vault.setTokens(SERVICE, token("older"));
@@ -221,10 +286,10 @@ describe("a renewed sign-in that the desktop can't store at once", () => {
     expect(saves).toHaveLength(2);
   });
 
-  it.each(["refused", "unanswered"])("is sent once more at a stop, which waits for no answer (%s)", async scenario => {
+  // A desktop that began the stop itself ignores this line; only one that didn't still stores it.
+  it("is written once more at a stop if it was refused, without waiting for an answer", async () => {
     const { engine, vault, host, saves } = connect();
-    if (scenario === "refused") host.refuse = 1;
-    else host.silent = true;
+    host.refuse = 1;
     vault.setTokens(SERVICE, token("last"));
     await vi.advanceTimersByTimeAsync(250);
     expect(saves).toHaveLength(1);
@@ -238,6 +303,19 @@ describe("a renewed sign-in that the desktop can't store at once", () => {
     warn.mockClear();
     await vi.advanceTimersByTimeAsync(60 * MINUTE);
     expect(saves).toHaveLength(2);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each(["last", "newer"])("isn't written again at or after a stop while a try has no answer (%s)", async state => {
+    const { engine, vault, host, saves } = connect();
+    host.silent = true;
+    vault.setTokens(SERVICE, token("last"));
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    vault.setTokens(SERVICE, token(state));
+    engine.running = true;
+    await engine.stop();
+    await vi.advanceTimersByTimeAsync(60 * MINUTE);
+    expect(saves).toHaveLength(1);
     expect(warn).not.toHaveBeenCalled();
   });
 
@@ -332,6 +410,26 @@ describe("sign-ins stored before this start", () => {
     expect(stored).toEqual([signedIn("saved")]);
   });
 
+  it("aren't replaced at a stop while they haven't arrived", async () => {
+    const { engine, vault, host, saves, stored } = connect({ seed: null });
+    host.refuse = 1;
+    vault.setTokens(SERVICE, token("new"));
+    await vi.advanceTimersByTimeAsync(60 * MINUTE);
+    engine.running = true;
+    await engine.stop();
+    await vi.advanceTimersByTimeAsync(60 * MINUTE);
+    expect(saves).toHaveLength(1);
+    expect(stored).toEqual([]);
+  });
+
+  it("don't keep a change of the last moment from being written at a stop", async () => {
+    const { engine, vault, saves } = connect({ seed: null });
+    vault.setTokens(SERVICE, token("new"));
+    engine.running = true;
+    await engine.stop();
+    expect(saves.map(save => save.data)).toEqual([signedIn("new")]);
+  });
+
   it("are stored again when a save from before their arrival was still on its way", async () => {
     const { engine, vault, host, stored, held } = connect({ seed: null });
     host.silent = true;
@@ -381,4 +479,14 @@ it("saves a change made during such a switch without waiting for the pause", asy
   await change;
   await vi.advanceTimersByTimeAsync(250);
   expect(stored).toEqual([signedIn("newer")]);
+});
+
+it("doesn't let such a switch wait longer than usual for a desktop that doesn't answer", async () => {
+  const { engine, vault, host } = connect();
+  engine.running = true;
+  host.silent = true;
+  vault.setTokens(SERVICE, token("renewed"));
+  const change = expect(switchLifetime(engine, vi.fn())).rejects.toThrow();
+  await vi.advanceTimersByTimeAsync(10_000);
+  await change;
 });
