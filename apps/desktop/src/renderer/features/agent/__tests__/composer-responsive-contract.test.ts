@@ -21,7 +21,7 @@ function read(relativePath: string): string {
 
 describe("chat composer responsive contract", () => {
   const agentChat = read("../agent-chat.tsx");
-  const chatBox = read("../chat-box.tsx");
+  const chatBox = read("../chat-box.tsx") + read("../chat-box-card.tsx");
   const pills = read("../composer-pills.tsx");
   const pillStyles = read("../composer-pills.css");
   const promptInput = read(
@@ -151,7 +151,7 @@ describe("chat composer first-turn placeholder", () => {
 
 describe("composer attachment menu interaction path", () => {
   const agentChat = read("../agent-chat.tsx");
-  const chatBox = read("../chat-box.tsx");
+  const chatBox = read("../chat-box.tsx") + read("../chat-box-card.tsx");
   const attachmentMenu = read("../composer-attachment-menu.tsx");
   const summaries = read("../use-chat-transcript-summaries.ts");
   const summaryCache = read("../chat-transcript-summaries-cache.ts");

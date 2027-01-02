@@ -9,8 +9,8 @@ import { composerSubmitState } from "../composer-submit-action";
 const agentChat = readFileSync(new URL("../agent-chat.tsx", import.meta.url), "utf8");
 const keyboard = readFileSync(new URL("../use-composer-keyboard.ts", import.meta.url), "utf8");
 const chatBoxAst = ts.createSourceFile(
-  "chat-box.tsx",
-  readFileSync(new URL("../chat-box.tsx", import.meta.url), "utf8"),
+  "chat-box-card.tsx",
+  readFileSync(new URL("../chat-box-card.tsx", import.meta.url), "utf8"),
   ts.ScriptTarget.Latest,
   true,
   ts.ScriptKind.TSX,

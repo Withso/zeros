@@ -58,7 +58,7 @@ describe("composer chrome", () => {
   it("keeps one bg1-raised + composer-border edge whether or not it is focused", () => {
     // Clicking in and typing change nothing: the border never moves on focus
     // and the card carries no stock shadow.
-    const agentChat = code("../chat-box.tsx");
+    const agentChat = code("../chat-box-card.tsx");
     expect(agentChat).toContain('"relative flex w-full min-w-0 flex-col border px-3.5 py-3",');
     // The edge and fill only ease; the Ask pill's morph (composer-ask.tsx)
     // owns the card's transitions.
@@ -67,7 +67,7 @@ describe("composer chrome", () => {
   });
 
   it("keeps the drag and guarded states off the focus border", () => {
-    const agentChat = code("../chat-box.tsx");
+    const agentChat = code("../chat-box-card.tsx");
 
     // Dragging files over the card and the guarded (plan/ask) frame both
     // override the border with `!`, so a focused composer looks identical to an
@@ -91,7 +91,7 @@ describe("composer chrome", () => {
     );
     expect(editor).toContain("{dragActive && <ComposerDropVeil />}");
     expect(editor).toContain("className={COMPOSER_SEND_CLS}");
-    expect(code("../chat-box.tsx")).toContain("className={COMPOSER_SEND_CLS}");
+    expect(code("../chat-box-card.tsx")).toContain("className={COMPOSER_SEND_CLS}");
     expect(code("../composer-shell.tsx")).toContain(
       'export const COMPOSER_SEND_CLS =\n  "disabled:bg-bg2-hover disabled:text-fg2 aria-disabled:bg-bg2-hover aria-disabled:text-fg2 size-7 disabled:opacity-100"',
     );
@@ -110,7 +110,7 @@ describe("composer chrome", () => {
     // alone and moves above the highest card once cards dock over it.
     const chat = code("../agent-chat.tsx");
     // The cards stand in the column where the chat's place hands them in.
-    const agentChat = code("../chat-box.tsx").replace(/\{place\.(beside|asks)\}/g, (_, name: string) => {
+    const agentChat = code("../chat-box.tsx").replace("<ChatBoxCard {...card} />", () => code("../chat-box-card.tsx")).replace(/\{place\.(beside|asks)\}/g, (_, name: string) => {
       const from = chat.indexOf(`            ${name}: (`);
       expect(from, name).toBeGreaterThan(0);
       // What the agent asks and what runs beside the chat are drawn by files of their own.
@@ -146,7 +146,7 @@ describe("composer chrome", () => {
     expect(code("../composer-shell.tsx")).toContain(
       'export const COMPOSER_SURFACE_RADIUS = "rounded-2xl"',
     );
-    expect(code("../chat-box.tsx")).toContain("COMPOSER_SURFACE_RADIUS");
+    expect(code("../chat-box-card.tsx")).toContain("COMPOSER_SURFACE_RADIUS");
     expect(code("../../../shell/dispatcher/create-box.tsx")).toContain("COMPOSER_SURFACE_RADIUS");
     expect(code("../composer-pills.tsx")).toContain('rx="17.5"');
     expect(code("../composer-shell.tsx")).toContain(
@@ -163,9 +163,9 @@ describe("composer chrome", () => {
       'export const COMPOSER_SURFACE_CLS = `border-(--composer-border) bg-bg1-raised ${PILL_GROUND.composer}`',
     );
     expect(code("../turn-container.tsx")).not.toContain(": COMPOSER_SURFACE_CLS,");
-    expect(code("../chat-box.tsx")).toContain("COMPOSER_SURFACE_CLS,");
+    expect(code("../chat-box-card.tsx")).toContain("COMPOSER_SURFACE_CLS,");
     expect(code("../../../shell/dispatcher/create-box.tsx")).toContain("COMPOSER_SURFACE_CLS,");
     // Focusing or typing changes nothing.
-    for (const file of ["../agent-chat.tsx", "../chat-box.tsx"]) expect(code(file)).not.toContain("focus-within:border-border2");
+    for (const file of ["../agent-chat.tsx", "../chat-box.tsx", "../chat-box-card.tsx"]) expect(code(file)).not.toContain("focus-within:border-border2");
   });
 });

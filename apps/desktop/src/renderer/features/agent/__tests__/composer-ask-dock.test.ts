@@ -6,11 +6,12 @@ import { describe, expect, it } from "vitest";
 const read = (path: string) => readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer", path), "utf8");
 const agentChat = () => read("features/agent/agent-chat.tsx");
 const chatBox = () => read("features/agent/chat-box.tsx");
+const boxCard = () => read("features/agent/chat-box-card.tsx");
 
 /** The dock column's JSX from its fade up to the composer itself, with the cards the chat puts there. */
 function cardsAboveComposer(): string {
   const box = chatBox(), chat = agentChat();
-  const start = box.indexOf("data-composer-dock-fade"), end = box.indexOf("<ComposerConcealedContext.Provider", start);
+  const start = box.indexOf("data-composer-dock-fade"), end = box.indexOf("<ChatBoxCard", start);
   expect(start).toBeGreaterThan(0);
   expect(end).toBeGreaterThan(start);
   const column = box.slice(start, end).replace(/\{place\.(beside|asks)\}/g, (_, name: string) => {
@@ -31,7 +32,7 @@ describe("the composer dock in an unfocused split pane", () => {
     const src = agentChat();
     // A composer shown over the Design canvas is never the pill.
     expect(src).toContain("const askCollapsed = interactive && composerCollapsed && !canvasComposerSlot;");
-    const box = chatBox();
+    const box = boxCard();
     expect(box).toContain('data-composer-ask={askCollapsed ? "pill" : "composer"}');
     // After the surface radius, so the pill's corners win.
     expect(box).toMatch(/COMPOSER_SURFACE_RADIUS,\s*composerAskCardClasses\(askCollapsed\),/);
@@ -48,7 +49,7 @@ describe("the composer dock in an unfocused split pane", () => {
   });
 
   it("parks the composer's contents, draft and attachments included, out of reach while collapsed", () => {
-    const src = chatBox();
+    const src = boxCard();
     expect(src).toContain("className={composerAskContentClasses(askCollapsed)} {...(askCollapsed ? { inert: \"\" } : {})}>");
     const wrapper = src.indexOf("composerAskContentClasses(askCollapsed)");
     expect(src.indexOf("<PromptInput", wrapper)).toBeGreaterThan(wrapper);
@@ -64,7 +65,7 @@ describe("the composer dock in an unfocused split pane", () => {
   it("focuses its pane from the pill, a drop on it, or the keyboard", () => {
     const src = agentChat();
     expect(src).toMatch(/const activateAskPane = useCallback\(\(\) => \{[\s\S]{0,200}dispatch\(\{ type: "SET_ACTIVE_CHAT", id: chatId \}\)/);
-    expect(chatBox()).toContain("onDrop: (event: DragEvent) => { dragHandlers.onDrop(event); activateAskPane(); }");
+    expect(boxCard()).toContain("onDrop: (event: DragEvent) => { dragHandlers.onDrop(event); activateAskPane(); }");
     expect(src).toMatch(/useComposerKeyboard\(\{[^}]*\n {4}askCollapsed,/);
     expect(read("features/agent/use-composer-keyboard.ts")).toMatch(/useComposerAskMorph\(\{[\s\S]{0,400}onPillFocusHandoff: \(\) => composerFocusRef\.current\(\)/);
   });

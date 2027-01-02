@@ -122,7 +122,8 @@ describe("AgentChat wiring", () => {
     expect(at("<ChatAsks\n")).toBeGreaterThan(asks);
     expect(at("<ChatAsks\n")).toBeLessThan(end);
     for (const card of ["<PermissionCard ", "<QuestionCard ", "<PlanReviewCard "]) expect(CHAT_ASKS, card).toContain(card);
-    const composer = CHAT_BOX.indexOf("<ComposerConcealedContext.Provider value={composerConcealed || askCollapsed}>");
+    const composer = CHAT_BOX.indexOf("<ChatBoxCard {...card} />");
+    expect(composer).toBeGreaterThan(-1);
     expect(CHAT_BOX.indexOf("{place.asks}")).toBeGreaterThan(-1);
     expect(CHAT_BOX.indexOf("{place.asks}")).toBeLessThan(composer);
   });

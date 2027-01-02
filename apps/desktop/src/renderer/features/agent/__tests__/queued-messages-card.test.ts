@@ -17,7 +17,7 @@ function render(overrides: Partial<QueuedMessagesCardProps> = {}) {
 const header = (html: string) => /aria-expanded="[^"]*"[^>]*>([\s\S]*?)<svg/.exec(html)?.[1]?.split(/<[^>]*>/).join("") ?? "";
 /** What the chat hands its box for this card. */
 function queueOf(chat: string): string {
-  const box = readFileSync(new URL("../chat-box.tsx", import.meta.url), "utf8");
+  const box = ["chat-box", "chat-box-card"].map((file) => readFileSync(new URL(`../${file}.tsx`, import.meta.url), "utf8")).join("");
   expect(box.match(/<QueuedMessagesCard[\s\S]*?\/>/g)).toEqual(["<QueuedMessagesCard {...place.queue} />"]);
   return /\n {12}queue: \{[\s\S]*?\n {12}\},/.exec(chat)?.[0] ?? "";
 }

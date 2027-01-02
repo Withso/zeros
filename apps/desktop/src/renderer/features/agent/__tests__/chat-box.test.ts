@@ -1,10 +1,12 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-const box = readFileSync(new URL("../chat-box.tsx", import.meta.url), "utf8");
+const read = (file: string) => readFileSync(new URL(`../${file}.tsx`, import.meta.url), "utf8");
+const card = read("chat-box-card");
 
 describe("the message box", () => {
-  it("never asks which place its chat is in, and reads nothing by itself", () => {
+  it.each(["chat-box", "chat-box-card"])("never asks which place its chat is in, and reads nothing by itself (%s)", (file) => {
+    const box = read(file);
     expect(box).not.toMatch(/cloud|remote|machine|isLocal|chatThread|useSessionsStore|useWorkspaceStore/i);
     const from = [...box.matchAll(/from "([^"]+)"/g)].map(([, path]) => path!);
     expect(from.length).toBeGreaterThan(10);
@@ -13,7 +15,7 @@ describe("the message box", () => {
   });
 
   it("draws only what the chat's place answers", () => {
-    for (const part of ["directories", "ports", "context"]) expect(box).toContain(`{place.${part} && <`);
-    for (const part of ["attach", "tools"]) expect(box).toContain(`{${part} && <`);
+    for (const part of ["directories", "ports", "context"]) expect(card).toContain(`{place.${part} && <`);
+    for (const part of ["attach", "tools"]) expect(card).toContain(`{${part} && <`);
   });
 });

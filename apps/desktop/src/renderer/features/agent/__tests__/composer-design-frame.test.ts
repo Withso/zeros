@@ -204,7 +204,7 @@ describe("composer selection at send", () => {
 
   it("keeps Queue-click intent distinct from Enter's saved behavior", () => {
     const source = readFileSync(new URL("../agent-chat.tsx", import.meta.url), "utf8");
-    const box = readFileSync(new URL("../chat-box.tsx", import.meta.url), "utf8");
+    const box = readFileSync(new URL("../chat-box-card.tsx", import.meta.url), "utf8");
     const clickStart = box.indexOf("onSubmit={(e) => {");
     const clickEnd = box.indexOf("<PromptInputBody", clickStart);
     expect(box.slice(clickStart, clickEnd)).toContain("composerSubmit.followUpBehaviorOverride");
