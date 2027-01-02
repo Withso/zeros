@@ -135,6 +135,22 @@ import Testing
         }
     }
 
+    /// At the largest text, over the keyboard of an iPhone with a home button: the words scroll before the card passes the title.
+    @Test func aSmallCardTakesOnlyTheRoomUnderTheTitle() {
+        func height(_ room: CGFloat) -> CGFloat {
+            let view = SessionSmallCard {
+                Text(verbatim: "Do you want to run this command?").boardFont(15, weight: .semibold).fixedSize(horizontal: false, vertical: true)
+            } button: {
+                SessionCardButton(title: Text(verbatim: "Answer"), fits: true, small: true) {}
+            }
+            let host = UIHostingController(rootView: view.environment(\.sessionSmallCardRoom, room).environment(\.dynamicTypeSize, .accessibility5))
+            return host.sizeThatFits(in: CGSize(width: 355, height: 1000)).height
+        }
+        let whole = height(0)
+        #expect(whole > 200 && height(260) == whole)
+        #expect(height(168) <= 168 && height(168) > 140)
+    }
+
     @Test func arrowOnlyMovesPillsWhenTheyWouldTouch() {
         #expect(SessionPillRow.leading(width: 358, pills: 180, arrow: true) == 89)
         #expect(SessionPillRow.leading(width: 358, pills: 300, arrow: true) == 6)

@@ -197,7 +197,7 @@ struct SessionQuestionSmall: View {
 
     var body: some View {
         if typeSize.isAccessibilitySize {
-            SessionCard(padding: padding) { SessionLargeWords { button { lines } } }
+            SessionCard(padding: padding) { SessionLargeWords(rest: 24) { button { lines } } }
         } else {
             button { SessionCard(padding: padding) { lines } }
         }

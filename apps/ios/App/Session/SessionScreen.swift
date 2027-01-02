@@ -20,6 +20,10 @@ struct SessionScreen: View {
     @State private var safeBottom = BottomGap.ofWindow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var heightClass
+    @State private var cardRoom: CGFloat = 0
+    @State private var fieldHeight: CGFloat = 0
 
     init(store: ChatStore, scope: OrganizationStores, showStatus: @escaping () -> Void,
          select: @escaping (ChatCacheKey) -> Void, focused: Bool = false) {
@@ -71,6 +75,9 @@ struct SessionScreen: View {
             }
             .readsBottomInset(into: $safeBottom)
             .ignoresSafeArea(model.field.isAbovePanel ? .keyboard : [], edges: .bottom)
+            .environment(\.sessionCardRoom, needsRoom ? cardRoom : 0)
+            // Measured always: a phone that turns has its new height before it says that it lies on its side.
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardRoom = $0 }
             .background(ZerosColor.canvas)
             .sessionDrop(model: model)
             // The bar shows the title menu; the name is for VoiceOver and the back button's menu.
@@ -131,6 +138,8 @@ struct SessionScreen: View {
         Task { await model.workspaces.loadAgentOptions(model.workspace, again: true) }
     }
 
+    private var needsRoom: Bool { typeSize.isAccessibilitySize || heightClass == .compact }
+
     private var bottom: some View {
         let showsField = model.canWrite && !model.desk.blocksWriting
         let gap = showsField && !model.field.voice.active ? model.field.gap(safeBottom) : BottomGap.of(safeBottom)
@@ -138,9 +147,14 @@ struct SessionScreen: View {
             // The field takes the whole height while it is large.
             if !showsField || !model.field.isFull {
                 SessionDock(model: model)
+                    .environment(\.sessionSmallCardRoom, !needsRoom || cardRoom == 0 ? 0
+                        : max(1, cardRoom - fieldHeight - gap - SessionMetrics.dockGap - SessionDock.cardGap))
                     .environment(\.sessionLoaderMoves, model.movesQueueLoader)
             }
-            if showsField { SessionComposer(model: model) }
+            if showsField {
+                SessionComposer(model: model)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fieldHeight = $0 }
+            }
         }
         .padding(.horizontal, model.fieldIsOpen ? SessionMetrics.dockMarginWriting : SessionMetrics.dockMargin)
         .padding(.top, model.field.isFull ? SessionField.edge : SessionMetrics.dockGap)

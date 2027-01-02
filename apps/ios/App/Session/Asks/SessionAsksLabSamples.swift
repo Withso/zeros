@@ -874,6 +874,12 @@ nonisolated extension SessionAsksSample {
      {"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["pnpm","test:ios"]}}]}}
     """#
 
+    private static let rebasing = #"""
+    {"toolCallId":"rebase","title":"Bash","kind":"execute","rawInput":{
+     "command":"git fetch origin main && git rebase origin/main && pnpm install --frozen-lockfile && pnpm test:ios",
+     "description":"It puts the change on the newest main and tests it again."}}
+    """#
+
     private static func approvals(_ name: String) -> SessionAsksSample? {
         switch name {
         case "52": return asking(merge, .approval(merging))
@@ -911,6 +917,7 @@ nonisolated extension SessionAsksSample {
                            .agent("The tests need a folder outside this workspace for their results.")],
                           .approval(call, options: [SessionSampleAsk.deny, SessionSampleAsk.once]))
         case "62": return asking(merge, .approval(merging), .approval(testing, id: "second"))
+        case "62-long": return asking(merge, .approval(merging), .approval(rebasing, id: "second"))
         case "63": return asking(merge, .approval(merging, fate: .underWay), start: .allow)
         case "64": return asking(merge, .approval(merging, fate: .lost), start: .allow)
         case "65-late": return asking(merge, .approval(merging, fate: .tooLate))

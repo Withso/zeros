@@ -137,6 +137,7 @@ final class ComposerFieldTests: SessionAsksCase {
         let app = launch("asks-53", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
         let more = app.buttons["ask-more"]
         XCTAssertTrue(more.waitForExistence(timeout: 10))
+        for _ in 0..<6 where !more.isHittable { element(app, "ask-approval").swipeUp(velocity: .slow) }
         shoot(app, "session-53-largest-text", settled: more)
         let image = try XCTUnwrap(more.screenshot().image.cgImage)
         let w = image.width, h = image.height

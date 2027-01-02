@@ -25,7 +25,7 @@ struct SessionApprovalCard: View {
         let face = SessionApprovalFace(approval, workspace: workspace, row: row)
         if choose == nil || face.answerable {
             SessionCard {
-                SessionCardFit(maxHeight: maxHeight) {
+                SessionCardFit(maxHeight: maxHeight, readsFirst: approval.id) {
                     SessionCardTitle(title: Text(verbatim: face.title)) { place }
                     SessionApprovalSubject(subject: face.subject, reading: choose == nil)
                     SessionApprovalNotes(face: face, state: state)
@@ -249,6 +249,7 @@ struct SessionApprovalSmall: View {
 /// An ask that opens a page of a connected tool, such as its sign-in. Only the address's host stands on the card: it says
 /// whose page it is, and the rest of an address is easily made to look like another's.
 struct SessionOpenPageCard: View {
+    let ask: String
     let server: String?
     let page: URL
     let state: LiveAskSession.AnswerState?
@@ -259,7 +260,7 @@ struct SessionOpenPageCard: View {
 
     var body: some View {
         SessionCard {
-            SessionCardFit(maxHeight: maxHeight) {
+            SessionCardFit(maxHeight: maxHeight, readsFirst: ask) {
                 SessionCardTitle(title: Text(verbatim: Self.title(server))) { place }
                 SessionCodeBox(text: page.host() ?? page.absoluteString)
                 if let problem = SessionAnswerProblem.text(state) {
