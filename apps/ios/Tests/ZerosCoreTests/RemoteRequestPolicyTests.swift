@@ -486,8 +486,15 @@ private actor Replies {
         self.unsent = unsent
     }
 
-    func send(_ call: RemoteCall) throws -> RemoteReply {
+    /// Runs while the next message travels.
+    private var meanwhile: (@Sendable () async throws -> Void)?
+    func meanwhile(_ run: @escaping @Sendable () async throws -> Void) { meanwhile = run }
+
+    func send(_ call: RemoteCall) async throws -> RemoteReply {
         count += 1
+        let run = meanwhile
+        meanwhile = nil
+        try await run?()
         if count <= unsent { throw RemoteError.unsent }
         guard !results.isEmpty, let result = results.removeFirst() else { throw RemoteError.invalid }
         return RemoteReply(scope: call.scope, lane: call.lane, frame: ["type": "result", "id": .string(call.id), "result": result])
@@ -559,6 +566,41 @@ extension RemoteRequestPolicyTests {
         #expect(answered)
         await #expect(throws: RemoteError.stale) { _ = try await source.answer(pending, .option("no")) }
         #expect(await sink.count == 3)
+    }
+
+    @Test(arguments: ["wrong-request", "expired"])
+    func aQuestionThatIsOverIsNotOfferedAgain(_ reason: String) async throws {
+        let sink = Replies([["ok": false, "reason": .string(reason)], ["ok": true, "result": ["answered": true]]])
+        let identity = try RemoteIdentity(profileID: F.workspace, controllerID: F.turn, grantEpoch: 1, bootID: F.chat)
+        let source = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(catalog: F.catalog(all),
+            accepted: ["operation-catalog", "permission-options"]), current: { true }, identity: identity, now: { 100 }) { try await sink.send($0) }
+        let pending = try await shown(source, prompt())
+        await #expect(throws: RemoteError.over) { _ = try await source.answer(pending, .option("yes")) }
+        await #expect(throws: RemoteError.stale) { _ = try await source.answer(pending, .option("no")) }
+        await #expect(throws: RemoteError.stale) { _ = try await shown(source, prompt(), sequence: 2) }
+        #expect(await sink.count == 1)
+        let next = try await shown(source, prompt(2), sequence: 3)
+        let answered = try await source.answer(next, .option("no"))
+        #expect(answered)
+    }
+
+    @Test(arguments: [false, true])
+    func aNewerQuestionOutlivesTheRefusalOfTheOldOne(answeredMeanwhile: Bool) async throws {
+        let refusal: CloudJSONValue = ["ok": false, "reason": "failed"], done: CloudJSONValue = ["ok": true, "result": ["answered": true]]
+        let sink = Replies(answeredMeanwhile ? [done, refusal] : [refusal, done])
+        let identity = try RemoteIdentity(profileID: F.workspace, controllerID: F.turn, grantEpoch: 1, bootID: F.chat)
+        let source = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(catalog: F.catalog(all),
+            accepted: ["operation-catalog", "permission-options"]), current: { true }, identity: identity, now: { 100 }) { try await sink.send($0) }
+        let old = try await shown(source, prompt()), newer = try RemotePrompt(scope: F.scope(), identity: identity, event: prompt(2))
+        await sink.meanwhile {
+            _ = try await shown(source, prompt(2), sequence: 2)
+            if answeredMeanwhile { _ = try await source.answer(newer, .option("no")) }
+        }
+        await #expect(throws: RemoteError.refused) { _ = try await source.answer(old, .option("yes")) }
+        await #expect(throws: RemoteError.stale) { _ = try await source.answer(old, .option("yes")) }
+        if answeredMeanwhile { await #expect(throws: RemoteError.stale) { _ = try await source.answer(newer, .option("no")) } }
+        else { _ = try await source.answer(newer, .option("no")) }
+        #expect(await sink.count == 2)
     }
 
     @Test func anAnswerWithoutAReplyOrStillTravelingIsNotRepeated() async throws {

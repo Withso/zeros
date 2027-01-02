@@ -1,6 +1,6 @@
 import Foundation
 
-enum RemoteError: Error { case invalid, stale, unavailable, refused, unsent, tooLong, directoryExpired }
+enum RemoteError: Error { case invalid, stale, unavailable, refused, over, unsent, tooLong, directoryExpired }
 
 struct RemoteScope: Equatable, Sendable {
     let hostID: String
@@ -183,7 +183,12 @@ actor RemoteRequestPolicy {
               let body = frame["result"] else { throw RemoteError.invalid }
         if body["ok"] == false {
             let reason = try body.fields("ok reason error started").text("reason", max: 128)
-            throw reason == "directory-expired" ? RemoteError.directoryExpired : .refused
+            switch reason {
+            case "directory-expired": throw RemoteError.directoryExpired
+            // Answered elsewhere, run out, or its turn ended.
+            case "wrong-request", "expired": throw call.type == .answer ? RemoteError.over : .refused
+            default: throw RemoteError.refused
+            }
         }
         let answer = try body.fields("ok result replayed")
         guard answer["ok"] == true, answer["replayed"] == nil || answer["replayed"] == true else { throw RemoteError.invalid }
