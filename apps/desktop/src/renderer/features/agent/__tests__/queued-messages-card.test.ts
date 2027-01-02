@@ -217,6 +217,14 @@ it("allows only the author to edit and delete a Cloud wait, with no move or Send
   expect(steer).toMatch(/aria-label="Delete"[^>]*disabled/);
 });
 
+it("leads to Settings where the message stands that can't go, and above those that only wait", () => {
+  const messages = [...props.messages, { ...props.messages[0]!, id: "second" }], head = (html: string) => html.slice(0, html.indexOf("data-queued-id"));
+  const returned = render({ notSent: true, messages, onSettings: vi.fn() });
+  expect([head(returned).includes("Open Settings"), returned.split("Open Settings").length - 1, returned.includes("Retry")]).toEqual([false, 2, false]);
+  const waits = render({ messages, onSettings: vi.fn() });
+  expect([head(waits).includes("Open Settings"), waits.split("Open Settings").length - 1]).toEqual([true, 1]);
+});
+
 it("keeps the agent heading and startup time on the server queue", () => {
   const html = render({ waitingForWorkspace: true, waiting: true, statusStartedAt: Date.now(),
     messages: [{ ...props.messages[0], cloudWaiting: true, queuedDelivery: "sending", queuedEditable: true }] });

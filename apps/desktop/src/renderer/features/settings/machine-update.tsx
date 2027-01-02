@@ -36,7 +36,9 @@ function waitingFor(blockers: HostUpdate["blockers"]): string {
   return parts.length ? "once " + new Intl.ListFormat("en").format(parts) : "when nothing runs";
 }
 
-export function machineUpdateView({ version: now, available, state, blockers }: HostUpdate): { line: string; offers: "update" | "cancel" | null; off?: string } {
+export function machineUpdateView({ version: now, available, state, blockers }: HostUpdate): { line: string; offers: "update" | "cancel" | "now" | null; off?: string } {
+  // Only one that says what runs there can say that nothing does.
+  if (state === "waiting" && available && blockers && !Object.values(blockers).some(Boolean)) return { line: "Updates when it’s quiet", offers: "now" };
   if (state === "waiting" && available) return { line: `Updates to ${available} ${waitingFor(blockers)}`, offers: "cancel" };
   if (state === "updating" && available) return { line: `Updating to ${available}…`, offers: null };
   if (!available) return { line: version(now), offers: null };
@@ -96,7 +98,7 @@ export function MachineUpdate({ machine, computer, surfaceActive }: { machine: R
   };
   const start = async () => {
     asked.current = { kept: shown.version, before: shown.lastUpdate?.at };
-    if (await run(async () => activeRemoteHostBridge()!.hostUpdate.start(hostId), now => now.state !== "idle" || now.lastUpdate?.at !== shown.lastUpdate?.at) === null) asked.current = null;
+    if (await run(async () => activeRemoteHostBridge()!.hostUpdate.start(hostId), now => now.state !== shown.state || now.lastUpdate?.at !== shown.lastUpdate?.at) === null) asked.current = null;
   };
   const cancel = async () => {
     // Pressed as it began, it goes on, and still says how it ended.
@@ -111,7 +113,8 @@ export function MachineUpdate({ machine, computer, surfaceActive }: { machine: R
     <SettingsGroup aria-label="Zeros">
       <SettingsRow label="Zeros" hint={line}>
         {offers === "update" && <Action label="Update" name="Zeros" off={reason} disabled={busy} onPress={() => void start()} />}
-        {offers === "cancel" && <Action label="Cancel" name="Zeros" off={reason} disabled={busy} onPress={() => void cancel()} />}
+        {(offers === "cancel" || offers === "now") && <Action label="Cancel" name="Zeros" off={reason} disabled={busy} quiet={offers === "now"} onPress={() => void cancel()} />}
+        {offers === "now" && <Action label="Update now" name="Zeros" off={reason} disabled={busy} onPress={() => void start()} />}
       </SettingsRow>
     </SettingsGroup>
   );

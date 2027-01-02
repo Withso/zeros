@@ -112,6 +112,7 @@ import {
 import { setCommand } from "./ipc/router";
 import { prepareAttachmentsForQuit } from "./ipc/attachment-source";
 import {
+  configureLocalLifetime,
   defaultProjectRoot,
   currentRoot,
   engineAgents,
@@ -483,6 +484,8 @@ migrateLegacyElectronIdentityForLaunch();
 // coexist (the single-instance lock in deep-link.ts keys off userData).
 app.setName(CHANNEL_NAME);
 app.setPath("userData", zerosDataDir());
+if (IS_LOCAL_DEVELOPMENT && process.platform === "darwin")
+  configureLocalLifetime(() => installQuitConfirm(profileOwnerStop(), () => engineAgents()?.count ?? 0));
 
 // (dev) Shared login: point secrets at the channel-PRIMARY dir (com.zeros.dev
 // or com.zeros.local for account-free Local development),

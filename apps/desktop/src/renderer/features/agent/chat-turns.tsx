@@ -23,6 +23,7 @@ import { TRANSCRIPT_STATUS_ROW_CLS } from "./composer-shell";
 import { ChatFindBar } from "./find/chat-find-bar";
 import { FindFoldsContext, type FindFolds } from "./find/find-folds";
 import { LocalTranscriptPaintProbeMount } from "./local-transcript-paint-probe";
+import { NoChatHistory } from "./no-chat-history";
 import { SideChatBranchBanner } from "./side-chat-banner";
 import { StepDisclosuresContext } from "./step-disclosures";
 import { tailTurnInFlight } from "./tail-indicators";
@@ -60,6 +61,8 @@ export interface ChatTurnsProps {
     firstMessageWaits: boolean;
     /** null: not known yet. */
     hasTranscripts: boolean | null;
+    /** A message of this chat still waits. */
+    messagesWait: boolean;
     sideChatSeed: ComponentProps<typeof SideChatBranchBanner>["seed"] | null | undefined;
     transcripts: ComponentProps<typeof ChatTranscriptPills>;
   };
@@ -206,10 +209,10 @@ export function ChatTurns({
           )}
           {/* Describes the workspace, not the session, so it is not gated on status
               and a respawn cannot make it blink. Hidden on error. */}
-          {readOnly &&
+          {readOnly && chat &&
             session.transcriptState === "resident" &&
             session.messages.length === 0 && (
-              <p className={TRANSCRIPT_STATUS_ROW_CLS}>No chat history.</p>
+              <NoChatHistory chat={chat} waits={start.messagesWait} active={surfaceActive} />
             )}
           {/* A side chat opens on its branch banner, above Add chat
               transcripts; after the first send only the banner remains, as

@@ -7,6 +7,7 @@ import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
@@ -99,7 +100,8 @@ class OutsideFramesTest {
                 )
         }
         start()
-        compose.onNodeWithContentDescription("zeros, 4 workspaces").performTouchInput {
+        // Something to hold doesn't make it higher.
+        compose.onNodeWithContentDescription("zeros, 4 workspaces").assertHeightIsEqualTo(40.dp).performTouchInput {
             longClick(Offset(63.dp.toPx(), center.y))
         }
         app.waitUntil { text("New session in zeros").isDisplayed() }

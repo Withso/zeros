@@ -12,6 +12,7 @@ import { discoverProfile, requireProfileRuntime } from "./profile-discovery";
 import { lazyMacAccess } from "./host/mac-access-loader";
 import type { LocalEnginePorts } from "./local-orchestration/engine-ports";
 import { connectProfile, listenForDesktop, type DesktopAccess, type ServiceEndpoint } from "./profile-service";
+import { changeLifetime, lifetimeRequested, prepareLifetimeStop, stopped, type LifetimeReply } from "./local-lifetime";
 import { ServingPower } from "./serving-power";
 
 declare const __ZEROS_INSTALLED_DEV_ENGINE__: Record<string, string> | undefined;
@@ -22,6 +23,7 @@ interface Launch {
   portStart: number;
   portSpan: number;
   allowUserFile: boolean;
+  recoverBoot?: string;
 }
 
 function takeDesktopAccess(): DesktopAccess {
@@ -59,18 +61,50 @@ async function serve(options: Launch) {
     return new MacAccess({ data, profileKey: endpoint.key, ports, changed: power.serving });
   });
   const runtime = engine.desktopEndpoint(installedDevProfile() ? mac.accept : undefined, power.engine);
+  let confirm: LifetimeReply | undefined;
+  let attached: LifetimeReply | undefined;
+  let retiring: Promise<void> | undefined;
   const server = await listenForDesktop(endpoint, owner, {
     ...runtime,
+    ...(lifetimeRequested() && {
+      isIdle: () => ZerosEngine.isIdleForHandoff(engine),
+      attach(write: LifetimeReply, access: DesktopAccess) {
+        const lease = runtime.attach(write, access);
+        write('{"type":"engine.lifetimeReady"}\n');
+        attached = write;
+        return {
+          detach() { attached = undefined; lease.detach(); },
+          accept(line: string) {
+            if (line !== changeLifetime) return lease.accept(line);
+            if (confirm || attached !== write) return;
+            confirm = write;
+            void server.shutdown().finally(() => { confirm = undefined; });
+          },
+        };
+      },
+      async prepareShutdown() {
+        if (!confirm) return runtime.prepareShutdown();
+        await prepareLifetimeStop(() => attached === confirm && ZerosEngine.isIdleForHandoff(engine), runtime.prepareShutdown, confirm, () => {
+          owner.verify();
+          confirm?.('{"type":"engine.lifetimeDraining"}\n');
+          retiring = engine.stop();
+        });
+      },
+    }),
     async shutdown() {
       setTimeout(() => process.exit(1), 15_000);
       owner.verify();
-      await mac.stop();
-      await engine.stop();
+      if (retiring) await retiring;
+      else {
+        await mac.stop();
+        await engine.stop();
+      }
       owner.verify();
       sealZerosDbForRuntimeHandoff();
       clearInterval(guard);
       power.release();
       owner.release();
+      confirm?.(stopped);
     },
     finished: clean => process.exit(clean ? 0 : 1),
   });
@@ -90,6 +124,7 @@ function launch(options: Launch) {
     ...cli.args, "start", "--root", options.root,
     "--port", String(options.port), "--port-start", String(options.portStart), "--port-span", String(options.portSpan),
   ];
+  if (lifetimeRequested()) args.push("--local-lifetime");
   if (options.allowUserFile) args.push("--allow-user-file");
   const child = spawn(cli.executable, args, { detached: true, stdio: "ignore" });
   child.unref();
@@ -123,7 +158,7 @@ export async function retireEarlierOwner(endpoint: ServiceEndpoint, refused: unk
   }
 }
 
-async function desktop(options: Launch, access: DesktopAccess) {
+async function desktop(options: Launch, access: DesktopAccess, recover?: string) {
   const data = zerosDataDir();
   const deadline = performance.now() + 60_000;
   let starter: ReturnType<typeof launch> | null = null;
@@ -132,6 +167,9 @@ async function desktop(options: Launch, access: DesktopAccess) {
   let starting = false;
   while (performance.now() < deadline) {
     const owner = inspectProfileOwner(data);
+    // Recovery can only reattach the boot authenticated by the previous
+    // desktop. Neither ordinary launch nor upgrade retirement is permitted.
+    if (recover && owner?.bootId !== recover) throw new Error("Local owner changed");
     starting = false;
     if (!owner) {
       if (starter && (starter.exitCode !== null || starter.signalCode !== null)) break;
@@ -147,7 +185,7 @@ async function desktop(options: Launch, access: DesktopAccess) {
         let client: Awaited<ReturnType<typeof connectProfile>>;
         try { client = await connectProfile(endpoint, "attach", access); }
         catch (refused) {
-          if (starter) throw refused;
+          if (starter || recover) throw refused;
           working = !await retireEarlierOwner(endpoint, refused);
           if (!working) retired = owner.bootId;
           await wait(working ? 2000 : 75);
@@ -157,7 +195,8 @@ async function desktop(options: Launch, access: DesktopAccess) {
           if (inspectProfileOwner(data)?.bootId !== owner.bootId) throw new Error("Engine owner changed");
           // A retained engine did not inherit this desktop's pending flag.
           if (process.env.ZEROS_LOGIN_SHELL_PENDING === "1") client.send(JSON.stringify({ type: "host.loginShellPending" }));
-          writeFileSync(3, JSON.stringify({ type: "engine.profileReady", pid: process.pid, ownerPid: owner.pid, instance: client.ready.instance, port: client.ready.port }) + "\n");
+          writeFileSync(3, JSON.stringify({ type: "engine.profileReady", pid: process.pid, ownerPid: owner.pid,
+            ...(lifetimeRequested() && { bootId: client.ready.bootId }), instance: client.ready.instance, port: client.ready.port }) + "\n");
           const forward = async () => {
             for (;;) {
               const line = await client.receive();
@@ -220,10 +259,11 @@ export async function runProfileCommand(action: string | undefined, options: Lau
   delete process.env.ZEROS_CONTROL_FD;
   delete process.env.ZEROS_PARENT_PID;
   if (action === "start") return serve(options);
-  if (action === "attach" && control === "3" && !process.stdin.isTTY) {
+  const recover = action === "recover" && lifetimeRequested() ? options.recoverBoot : undefined;
+  if ((action === "attach" || recover) && control === "3" && !process.stdin.isTTY) {
     const output = fstatSync(3);
     if (!output.isFIFO() && !output.isSocket()) throw new Error("Missing private desktop pipe.");
-    await desktop(options, access);
+    await desktop(options, access, recover);
     process.exit(0);
   }
   if (action !== "status" && action !== "stop") throw new Error("Expected start, status or stop.");

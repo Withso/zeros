@@ -139,7 +139,6 @@ it.each([
   [{ signIns: 1 }, "once 1 sign-in is finished"],
   [{ installations: 2 }, "once 2 installations are finished"],
   [{ terminals: 2, agents: 1 }, "once 2 terminals are closed and 1 agent is finished"],
-  [{}, "when nothing runs"],
 ] as const)("shows what holds an update with %o", (change, words) => {
   const blockers = { ...counts, ...change };
   expect(machineUpdateView({ ...newer, state: "waiting", blockers }).line).toBe("Updates to 0.4.2 " + words);
@@ -154,7 +153,54 @@ it("refreshes the reason while waiting and clears it when the last agent ends", 
   expect(parent.textContent).toContain("once 1 agent is finished");
   there.blockers = counts;
   await settle(3000);
-  expect(parent.textContent).toContain("when nothing runs");
+  expect(parent.textContent).toContain("Updates when it’s quiet");
+});
+
+it("offers to update now while nothing runs there, and stops as soon as something does", async () => {
+  there = { ...newer, state: "waiting", blockers: counts };
+  const { parent } = await show();
+  const offers = () => [...parent.querySelectorAll("button")].map(button => button.textContent);
+  expect(offers()).toEqual(["Cancel", "Update now"]);
+  for (const busy of [{ terminals: 1 }, { agents: 1 }, { signIns: 1 }, { installations: 1 }]) {
+    there.blockers = { ...counts, ...busy };
+    await settle(3000);
+    expect(offers()).toEqual(["Cancel"]);
+    there.blockers = counts;
+    await settle(3000);
+    expect(offers()).toEqual(["Cancel", "Update now"]);
+  }
+  // One that doesn't say what runs.
+  there.blockers = undefined;
+  await settle(3000);
+  expect([offers(), parent.textContent]).toEqual([["Cancel"], expect.stringContaining("Updates to 0.4.2 when nothing runs")]);
+  there = { ...newer, state: "updating" };
+  await settle(3000);
+  expect(offers()).toEqual([]);
+});
+
+it("updates now, and says how it ended", async () => {
+  there = { ...newer, state: "waiting", blockers: counts };
+  hostUpdate.start.mockImplementation(async () => { there = { ...newer, state: "updating" }; });
+  const { parent } = await show();
+  await press("Update now");
+  expect([hostUpdate.start.mock.calls, parent.textContent]).toEqual([[["h"]], expect.stringContaining("Updating to 0.4.2…")]);
+  there = { version: "0.4.2", state: "idle", lastUpdate: { outcome: "updated", at: 9, version: "0.4.2" } };
+  await settle(3000);
+  expect(page.said.mock.calls).toEqual([["success", "Updated Zeros on Studio."]]);
+});
+
+it("says why the computer doesn't update now, and goes on waiting", async () => {
+  there = { ...newer, state: "waiting", blockers: counts };
+  hostUpdate.start.mockRejectedValue(new RemoteRefusedError("capability-not-granted"));
+  await show();
+  await press("Update now");
+  expect(page.said).toHaveBeenCalledExactlyOnceWith("error", expect.any(String));
+  expect([button("Update now"), button("Cancel")]).not.toContain(null);
+  // Its answer got lost, but it began.
+  page.said.mockClear();
+  hostUpdate.start.mockImplementation(async () => { there = { ...newer, state: "updating" }; throw new RemoteRefusedError("uncertain"); });
+  await press("Update now");
+  expect(page.said).not.toHaveBeenCalled();
 });
 
 it("keeps showing update reasons even with the old flag off", async () => {

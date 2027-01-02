@@ -1,5 +1,6 @@
 package build.zeros.core.rooms
 
+import build.zeros.core.turns.terminalLine
 import kotlinx.serialization.Serializable
 
 /** The last lines that a setup printed, as plain text. */
@@ -15,16 +16,12 @@ public data class SetupOutput(
         const val LINES = 200
         private const val LONGEST_LINE = 2_000
 
-        /** Colors and movements of a terminal. */
-        private val CONTROLS = Regex("\u001B(?:\\[[0-?]*[ -/]*[@-~]|][^\u0007\u001B]*(?:\u0007|\u001B\\\\))")
-
         fun of(
             log: String,
             isCut: Boolean,
         ): SetupOutput {
             val lines =
                 log
-                    .replace(CONTROLS, "")
                     .split('\n')
                     .map(::settled)
                     .dropLastWhile { it.isBlank() }
@@ -33,7 +30,7 @@ public data class SetupOutput(
 
         /** A line that was written over and over, such as a progress bar, as it was in the end. */
         private fun settled(line: String): String {
-            val last = line.split('\r').lastOrNull { it.isNotEmpty() }.orEmpty()
+            val last = terminalLine(line)
             return if (last.length <= LONGEST_LINE) last else last.take(LONGEST_LINE) + "…"
         }
     }
