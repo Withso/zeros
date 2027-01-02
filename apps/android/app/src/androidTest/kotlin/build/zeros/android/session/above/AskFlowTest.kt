@@ -20,6 +20,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
+import build.zeros.android.assertAnswersInsideRoundCorners
 import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.cloud.SampleSetup
@@ -89,6 +90,7 @@ class AskFlowTest : AboveFlow() {
         picture("above-023", "clutter-006")
         if (app.fontScale != 2f) checkTargets(row("List Recommended"), row("Board"), row("Calendar"))
         row("List Recommended").assertIsSelected()
+        if (app.fontScale != 2f) compose.assertAnswersInsideRoundCorners(row("Board"))
         row("Board").performScrollTo().performClick().assertIsSelected()
         row("List Recommended").assertIsNotSelected()
         picture("card-choice")
@@ -216,7 +218,10 @@ class AskFlowTest : AboveFlow() {
         note.performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Optional", useUnmergedTree = true).assertIsDisplayed()
         val title = compose.onNode(hasText("Keep the last view") and hasSetTextAction())
-        if (app.fontScale != 2f) checkTargets(row("Mobile"), title, note)
+        if (app.fontScale != 2f) {
+            checkTargets(row("Mobile"), title, note)
+            compose.assertAnswersInsideRoundCorners(row("Mobile"))
+        }
         title.performScrollTo().performClick()
         title.performTextReplacement("Restore the view")
         app.keyboard = 281.dp

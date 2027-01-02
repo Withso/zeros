@@ -2,6 +2,8 @@ package build.zeros.session.above
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -10,14 +12,17 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
@@ -96,19 +101,24 @@ internal fun Pill(
     inset: Dp = 15.dp,
     content: @Composable RowScope.() -> Unit,
 ) {
+    val presses = remember { MutableInteractionSource() }
     val hit =
         if (onClick == null) {
             Modifier.pointerInput(Unit) {}
         } else {
-            Modifier.clickable(role = Role.Button, onClick = onClick)
+            Modifier.clickable(presses, indication = null, role = Role.Button, onClick = onClick)
         }
     Box(Modifier.heightIn(min = 48.dp).then(hit), contentAlignment = Alignment.Center) {
-        Row(
-            Modifier.floats().heightIn(min = 40.dp).padding(start = inset, end = if (trailingButton) 0.dp else inset),
-            Arrangement.spacedBy(7.dp),
-            Alignment.CenterVertically,
-            content,
-        )
+        Box(Modifier.floats()) {
+            // A finger has more room than the pill, but only the pill answers.
+            Box(Modifier.matchParentSize().clip(CircleShape).indication(presses, ripple()))
+            Row(
+                Modifier.heightIn(min = 40.dp).padding(start = inset, end = if (trailingButton) 0.dp else inset),
+                Arrangement.spacedBy(7.dp),
+                Alignment.CenterVertically,
+                content,
+            )
+        }
     }
 }
 

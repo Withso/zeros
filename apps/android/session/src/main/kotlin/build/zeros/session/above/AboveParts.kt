@@ -435,7 +435,7 @@ private fun LineNote(
     var isUnfolded by rememberSaveable(text) { mutableStateOf(false) }
     var isCut by remember(text) { mutableStateOf(false) }
     val label = stringResource(if (isUnfolded) R.string.chat_show_less else R.string.above_show_all)
-    val touch = Modifier.clickable(onClickLabel = label) { isUnfolded = !isUnfolded }
+    val touch = Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = label) { isUnfolded = !isUnfolded }
     Text(
         text.withShortWords(),
         if (canUnfold && (isCut || isUnfolded)) touch else Modifier,
@@ -868,6 +868,7 @@ internal fun ChoiceGround(
     Row(
         modifier
             .fillMaxWidth()
+            .clip(PressShape)
             .then(touch)
             .heightIn(min = 48.dp)
             .padding(horizontal = 4.dp, vertical = 4.dp),
@@ -994,6 +995,9 @@ internal object AboveType {
 internal fun isLargeType(): Boolean = LocalDensity.current.fontScale >= 1.5f
 
 private val BoxShape = RoundedCornerShape(10.dp)
+
+/** What answers a press inside a card has no hard corners either. */
+internal val PressShape = RoundedCornerShape(12.dp)
 
 /** The menu of three dots ends closer to them than their button does. */
 internal val UnderDots = (-4).dp

@@ -5,6 +5,8 @@ import android.content.ClipDescription
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -13,6 +15,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.assertAnswersInsideRoundCorners
 import build.zeros.android.session.composer.ComposerSamples.Companion.PARITY
 import build.zeros.android.session.composer.ComposerSamples.Companion.agent
 import build.zeros.composer.AgentLook
@@ -63,6 +66,7 @@ class ComposerMenusTest {
         tap("Easing on the desktop")
         screen.save(21)
         tap("Onboarding copy")
+        rule.assertAnswersInsideRoundCorners(rule.onNode(hasText("Onboarding copy") and isToggleable()))
         tap("Add 2 chats")
         assertEquals(listOf("add chats Easing on the desktop, Onboarding copy"), done())
     }

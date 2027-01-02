@@ -31,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.painterResource
@@ -162,6 +163,7 @@ private fun ChatRow(
     Row(
         Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
             .toggleable(isChosen, role = Role.Checkbox) { onToggle() }
             .heightIn(min = 56.dp),
         Arrangement.spacedBy(12.dp),

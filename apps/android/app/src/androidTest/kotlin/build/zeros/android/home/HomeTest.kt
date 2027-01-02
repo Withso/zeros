@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.assertAnswersInsideRoundCorners
 import build.zeros.android.endSwipe
 import build.zeros.android.pressBack
 import build.zeros.android.swipeBack
@@ -587,6 +588,7 @@ class HomeTest {
         first.act("Move down")
         assertEquals(listOf("Move up"), first.actions().map { it.label })
         assertEquals(listOf("zeros", "0colors", "Zeros-Internal"), sections())
+        compose.assertAnswersInsideRoundCorners(compose.onNodeWithText("Done"))
         tap("Done")
         val headings = listOf("zeros, 4 workspaces", "Zeros-Internal, 6 workspaces").map(::top)
         assertTrue(headings[0] < headings[1])
