@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { searchExecutable } from "../agent-cli";
 import { HostAgentInventory } from "../agent-inventory";
 import * as pins from "../agent-releases";
+import type { InstallableAgent } from "../agent-releases";
 import type { HostSessionGateway } from "../agent-sessions";
 import { HostCredentialTripwire } from "../credential-sources";
 import { catalogModels } from "../catalog-models";
@@ -21,54 +22,66 @@ import { peopleOnOneHost } from "./people-fixtures";
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
 const wait = { timeout: 15_000, interval: 25 }, OURS = "9.9.9";
-/** Codex, as far as a computer asks it. It is signed in once `signed-in` lies in its account's home. */
+/** An agent, as far as a computer asks it. It is signed in once `signed-in` lies in its account's home. */
 const program = (version: string) => `#!/bin/sh
 case "$1" in
-  --version) echo "codex-cli ${version}";;
+  --version) echo "${version}";;
   login) [ -e "$HOME/signed-in" ] || { echo "Not logged in" >&2; exit 1; };;
 esac
 `;
 
-/** A computer whose account may have a Codex of its own, and Zeros one that the test lets arrive. */
-async function world({ own, signedIn = true }: { own: boolean; signedIn?: boolean }) {
+/** A computer whose account may have a Codex of its own, and Zeros one that the test lets arrive. Or another agent. */
+async function world({ own, signedIn = true, provider = "codex", version = OURS }: { own: boolean; signedIn?: boolean; provider?: InstallableAgent; version?: string }) {
   const refresh = vi.spyOn(HostCredentialTripwire.prototype, "refresh").mockImplementation(() => {});
   cleanups.push(() => refresh.mockRestore());
-  const home = mkdtempSync(join(realpathSync(tmpdir()), "zeros-agent-comes-")), bin = join(home, ".local", "bin"), mine = join(bin, "codex");
+  const home = mkdtempSync(join(realpathSync(tmpdir()), "zeros-agent-comes-")), bin = join(home, ".local", "bin"), mine = join(bin, provider);
   cleanups.push(() => { execFileSync("chmod", ["-R", "u+rwX", home]); rmSync(home, { recursive: true, force: true }); });
   mkdirSync(bin, { recursive: true, mode: 0o755 });
   if (own) writeFileSync(mine, program("1.0.0"), { mode: 0o755 });
   const signIn = () => writeFileSync(join(home, "signed-in"), "");
   if (signedIn) signIn();
-  const body = program(OURS), sha = createHash("sha256").update(body).digest("hex");
-  const release: pins.AgentRelease = { version: OURS, system: "here", url: "https://maker.invalid/codex", bytes: body.length, digest: ["sha256", sha], unpackedBytes: 0, executable: "codex", executableSha256: sha, hosts: ["maker.invalid"] };
-  const releases = vi.spyOn(pins, "agentReleases").mockImplementation(provider => provider === "codex" ? [release] : []);
+  const body = program(version), sha = createHash("sha256").update(body).digest("hex");
+  const release: pins.AgentRelease = { version, system: "here", url: `https://maker.invalid/${provider}`, bytes: body.length, digest: ["sha256", sha], unpackedBytes: 0, executable: provider, executableSha256: sha, hosts: ["maker.invalid"] };
+  const releases = vi.spyOn(pins, "agentReleases").mockImplementation(asked => asked === provider ? [release] : []), known = vi.spyOn(pins, "knowsOpenCode").mockImplementation(there => there === version);
   /** Each download, as the test lets it end. */
   const downloads: { arrives(): void; fails(): void }[] = [], real = globalThis.fetch;
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation((url, init) => String(url) !== release.url ? real(url, init)
     : new Promise((done, fail) => { init?.signal?.addEventListener("abort", () => fail(new Error("stopped"))); downloads.push({ arrives: () => done(new Response(body)), fails: () => fail(new Error("no way out")) }); }));
-  cleanups.push(() => { fetch.mockRestore(); releases.mockRestore(); });
+  cleanups.push(() => { fetch.mockRestore(); releases.mockRestore(); known.mockRestore(); });
 
-  const opened: string[] = [], prompts: { text: string; finish(): void }[] = [];
+  const opened: string[] = [], envs: Record<string, string>[] = [], prompts: { text: string; finish(): void }[] = [];
   const gateway = {
-    newSession: async (_agent: string, { cliBinary }: { cliBinary: string }) => { opened.push(cliBinary); return { sessionId: randomUUID() }; },
+    newSession: async (_agent: string, { cliBinary, env }: { cliBinary: string; env: Record<string, string> }) => {
+      opened.push(cliBinary);
+      envs.push(env);
+      return { sessionId: randomUUID(), ...(provider === "opencode" && { configOptions: [{ id: "model", name: "Model", category: "model", type: "select", currentValue: "zen/first",
+        options: [{ value: "zen/first", name: "First" }, { value: "zen/second", name: "Second" }] }] }) };
+    },
     prompt: (_agent: string, _session: string, blocks: { text: string }[]) => new Promise(resolve => { prompts.push({ text: blocks.at(-1)!.text, finish: () => resolve({ stopReason: "end_turn" }) }); }),
     cancel: async () => { for (const { finish } of prompts) finish(); }, endSession: async () => {}, answerPermission: () => true, answerQuestion: () => true, setMode: async () => true, currentAgentInitialize: async () => null, dispose: async () => {},
   } as unknown as HostSessionGateway;
   let port!: RealHostEnginePort;
   const inventory = new HostAgentInventory({ home, homes: () => ({}), managed: () => undefined, searchPath: async () => "", settings: async () => ({ version: 1, executables: {} }),
+    ...(provider !== "codex" && { signIn: async () => existsSync(join(home, "signed-in")) ? "signed-in" as const : "signed-out" as const }),
     search: (name, dirs) => searchExecutable(name, dirs.filter(dir => dir.startsWith(home + "/"))) });
   const w = await peopleOnOneHost(["arun"], clean => cleanups.push(clean), false, {
     createPort: (repositories, emit) => port = new RealHostEnginePort(repositories, emit, Date.now, null, undefined, undefined, undefined, inventory,
       { gateway: () => gateway, tripwire: new CredentialTripwire(() => {}) }),
   });
   const workspace = await w.workspace("arun"), chatId = randomUUID();
-  await w.must(w.operate("arun", "chats.upsert", workspace, { chat: { chatId, agentId: "codex" } }));
+  await w.must(w.operate("arun", "chats.upsert", workspace, { chat: { chatId, agentId: provider } }));
   const send = (prompt: string) => w.operate("arun", "AGENT_PROMPT", workspace, { chatId, prompt });
-  const codex = async (params: object = { coming: true }) => (await w.must<RemoteAgentsList>(w.read("arun", "agents.list", undefined as never, params))).agents.find(({ provider }) => provider === "codex")!;
+  const codex = async (params: object = { coming: true }) => (await w.must<RemoteAgentsList>(w.read("arun", "agents.list", undefined as never, params))).agents.find(row => row.provider === provider)!;
   const waiting = async () => (await w.must<RemoteChatQueue>(w.read("arun", "chats.queue", workspace, { chatId }))).waiting.map(({ text }) => text);
+  const offered = async () => (await codex({ coming: true, models: true })).models?.map(({ id }) => id);
+  const choose = async (modelId: string, more: { effort?: string; speed?: string; chat?: string } = {}) => {
+    const { chat = chatId, ...settings } = more, answer = await w.operate("arun", "AGENT_SET_MODEL", workspace, { chatId: chat, modelId, ...settings });
+    return answer.ok ? "saved" : (answer as unknown as { error: { code: string } }).error.code;
+  };
+  const chosen = async (chat = chatId) => (await w.must<{ choice: { modelId: string | null } }>(w.read("arun", "chats.queue", workspace, { chatId: chat, includeChoice: true }))).choice.modelId;
   /** What it does by itself a minute after its start. */
   const installs = () => Reflect.get(port, "installs") as HostInstalls, look = () => installs().updateIdle(() => false);
-  return { ...w, chatId, workspaceId: workspace, home, mine, signIn, inventory, downloads, opened, prompts, send, codex, waiting, installs, look, ours: join(home, ".zeros-host/agent-runtimes/codex", OURS, "here/codex") };
+  return { ...w, chatId, workspaceId: workspace, home, mine, signIn, inventory, downloads, opened, envs, prompts, send, codex, offered, choose, chosen, waiting, installs, look, ours: join(home, ".zeros-host/agent-runtimes", provider, version, "here", provider) };
 }
 
 // The program here is a script of the Unix shell.
@@ -187,5 +200,67 @@ describe.skipIf(process.platform === "win32")("Zeros' own version of an agent on
       to: { kind: "new-chat", at: { at: "computer", computerId: w.hostId }, projectId: "web", workspace: { kind: "existing", workspaceId: w.workspaceId }, provider: "codex", model: null, effort: null, name: "Checks", mode: "ask" }, text: "Check it" } as never;
     const said = await adapter.passedOn(randomUUID(), work, w.principals.arun, false);
     expect([said.state === "ask", w.downloads.length]).toEqual([own, 0]);
+  }, 60_000);
+});
+
+describe.skipIf(process.platform === "win32")("the model of a chat whose agent isn't ready there yet", () => {
+  it.each([
+    { provider: "claude", version: "2.1.360", model: "claude-haiku-4-5", lacks: { effort: "high" }, env: "ANTHROPIC_MODEL" },
+    { provider: "codex", version: OURS, model: "gpt-6-luna", lacks: { speed: "ultrafast" }, env: "OPENAI_MODEL" },
+  ] as const)("stays as somebody chose it until $provider is there and signed in", async ({ provider, version, model, lacks, env }) => {
+    const w = await world({ own: false, signedIn: false, provider, version }), listed = catalogModels(provider, version).map(({ id }) => id);
+    /** One may choose what the list says, and nothing else. */
+    const both = async () => {
+      expect(await w.offered()).toEqual(listed);
+      expect([await w.choose(listed[0]!), await w.choose(model), await w.choose("nobody-has-this"), await w.choose(model, lacks), await w.chosen()])
+        .toEqual(["saved", "saved", "agent-choice-invalid", "agent-choice-invalid", model]);
+    };
+    await both();
+    await w.must(w.send("go"));
+    await vi.waitFor(() => expect(w.downloads).toHaveLength(1), wait);
+    await both();
+    w.downloads[0]!.arrives();
+    await vi.waitFor(async () => expect(await w.codex()).toMatchObject({ unavailable: ["signed-out"] }), wait);
+    await both();
+    w.signIn();
+    w.inventory.invalidate();
+    await vi.waitFor(() => expect(w.prompts.map(({ text }) => text)).toEqual(["go"]), wait);
+    expect([w.envs[0]![env], await w.chosen()]).toEqual([model, model]);
+    await both();
+  }, 60_000);
+
+  it("is the default where somebody installs a program there that is too old for it", async () => {
+    const w = await world({ own: false, provider: "claude", version: "2.1.360" });
+    expect(await w.choose("claude-opus-5-6")).toBe("saved");
+    writeFileSync(w.mine, program("2.1.341"), { mode: 0o755 });
+    w.inventory.invalidate();
+    await w.must(w.send("go"));
+    await vi.waitFor(() => expect(w.prompts).toHaveLength(1), wait);
+    expect([w.opened, w.envs[0]!.ANTHROPIC_MODEL, await w.chosen()]).toEqual([[w.mine], undefined, null]);
+  }, 60_000);
+
+  it("is OpenCode's own until a session has listed some, which then stay", async () => {
+    const w = await world({ own: false, signedIn: false, provider: "opencode" });
+    /** Nobody is shown one, so nobody can choose one. */
+    const none = async () => expect([await w.offered(), await w.choose("zen/second"), await w.chosen()]).toEqual([undefined, "agent-choice-unavailable", null]);
+    await none();
+    await w.must(w.send("go"));
+    await vi.waitFor(() => expect(w.downloads).toHaveLength(1), wait);
+    await none();
+    w.downloads[0]!.arrives();
+    await vi.waitFor(async () => expect(await w.codex()).toMatchObject({ unavailable: ["signed-out"] }), wait);
+    await none();
+    w.signIn();
+    w.inventory.invalidate();
+    await vi.waitFor(() => expect(w.prompts).toHaveLength(1), wait);
+    const other = randomUUID();
+    await w.must(w.operate("arun", "chats.upsert", w.workspaceId, { chat: { chatId: other, agentId: "opencode" } }));
+    const both = async () => expect([await w.offered(), await w.choose("zen/second", { chat: other }), await w.choose("zen/none", { chat: other }), await w.chosen(other)])
+      .toEqual([["zen/first", "zen/second"], "saved", "agent-choice-invalid", "zen/second"]);
+    await both();
+    rmSync(join(w.home, "signed-in"));
+    w.inventory.invalidate();
+    expect(await w.codex()).toMatchObject({ unavailable: ["signed-out"] });
+    await both();
   }, 60_000);
 });
