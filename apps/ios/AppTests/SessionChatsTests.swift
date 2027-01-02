@@ -759,6 +759,17 @@ import ZerosCore
         #expect(place.gone.count == 1 && place.gone.first != "brand-new")
     }
 
+    @Test func aFirstMessageThatWaitsLeavesTheWorkspaceOnTop() async throws {
+        let model = try await Place("chats-idle", chat: "brand-new").model
+        #expect(SessionTitleMenu.words(model).title == "New chat")
+        model.scope.chats.connectivity(online: false)
+        try await model.store.sender.send("Read the results", options: SendOptions())
+        #expect(model.store.sender.queue.entries.count == 1)
+        let words = SessionTitleMenu.words(model)
+        #expect(words.title == SessionTitleMenu.title(model) && !words.title.isEmpty)
+        #expect(words.place == model.row?.repository.repositoryName && words.detail == model.listedChat.name)
+    }
+
     // MARK: Names
 
     @Test func aNewNameShowsAtOnceAndOnlyAChangedOneIsSent() async throws {
