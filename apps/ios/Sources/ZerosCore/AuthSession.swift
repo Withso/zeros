@@ -114,10 +114,19 @@ public actor AuthSession {
     func deviceSigner() throws -> DeviceSigner {
         let started = generation
         let (keys, bound) = try deviceScope(started)
-        return DeviceSigner(publicKey: try keys.publicKey(for: bound)) { [weak self] message in
+        let publicKey = try keys.publicKey(for: bound)
+        return DeviceSigner(publicKey: publicKey, current: { [weak self] in
+            guard let self else { return false }
+            return await self.deviceCurrent(started)
+        }) { [weak self] message in
             guard let self else { throw DeviceKeyError.unavailable }
             return try await self.sign(message, generation: started)
         }
+    }
+
+    private func deviceCurrent(_ started: UUID) -> Bool {
+        guard let (keys, bound) = try? deviceScope(started) else { return false }
+        return (try? keys.publicKey(for: bound)) != nil
     }
 
     private func sign(_ message: Data, generation started: UUID) throws -> Data {

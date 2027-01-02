@@ -2,21 +2,6 @@ import CryptoKit
 import Foundation
 import Security
 
-protocol RelayPrivate: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {}
-
-extension RelayPrivate {
-    var description: String { "<private>" }
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: [:]) }
-}
-
-enum DeviceKeyError: Error { case unavailable }
-
-struct DeviceSigner: Sendable, RelayPrivate {
-    let publicKey: Data
-    let sign: @Sendable (Data) async throws -> Data
-}
-
 protocol DeviceKeyStorage: Sendable {
     func load() throws -> Data
     func save(_ data: Data?) throws
