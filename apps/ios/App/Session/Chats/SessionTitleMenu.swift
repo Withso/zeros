@@ -48,8 +48,14 @@ struct SessionTitleMenu: View {
             return (String(localized: "New workspace"), repository, "")
         }
         let isNew = SessionTimelineState.current(model) == .empty && model.desk.messages.isEmpty
+            && !Self.holdsMessage(model.store.sender.queue)
         if title(model).isEmpty || isNew { return (chat, title(model), repository) }
         return (title(model), repository, model.isAsleep && !model.isArchived ? String(localized: "Asleep") : chat)
+    }
+
+    /// A message you sent, also while its photos go up, and after a Stop until it is known whether the agent had it.
+    static func holdsMessage(_ queue: ChatSendQueue) -> Bool {
+        !queue.entries.isEmpty || queue.uploadingMessage != nil || !queue.unsettled.isEmpty
     }
 }
 

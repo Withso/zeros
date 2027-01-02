@@ -770,6 +770,27 @@ import ZerosCore
         #expect(words.place == model.row?.repository.repositoryName && words.detail == model.listedChat.name)
     }
 
+    @Test func aMessageCountsWhileItsPhotosGoUpAndAfterAStop() throws {
+        var queue = ChatSendQueue()
+        #expect(!SessionTitleMenu.holdsMessage(queue))
+        queue.upload = WaitingUpload(target: .message, text: ComposerText("photo"), items: [], agent: .claude,
+                                     model: nil, effort: nil, permissionMode: nil, preamble: nil)
+        #expect(SessionTitleMenu.holdsMessage(queue))
+        queue = ChatSendQueue()
+        let request = CloudPromptRequest(chatId: "chat", userMessageId: "a", agentId: .claude,
+                                         prompt: [.text(text: "hello", annotations: nil)], startedAt: 1_790_000_000_000)
+        queue.enqueue(QueuedSend(try CloudPendingSend(request), id: "a", text: "hello", createdAt: .now))
+        queue.begin("a")
+        let receipt = try JSONDecoder().decode(CloudPromptReceipt.self, from: Data("""
+        {"workspaceId":"00000000-0000-4000-8000-000000000001","chatId":"chat","userMessageId":"a","sequence":"7",
+         "epoch":"3","acceptedAt":"2026-12-12T10:00:00.000Z","workspaceState":"asleep"}
+        """.utf8))
+        queue.settle("a", .accepted(receipt), at: .now)
+        queue.stopped(through: "3")
+        #expect(queue.entries.isEmpty && queue.stopping?.count == 1)
+        #expect(SessionTitleMenu.holdsMessage(queue))
+    }
+
     // MARK: Names
 
     @Test func aNewNameShowsAtOnceAndOnlyAChangedOneIsSent() async throws {
