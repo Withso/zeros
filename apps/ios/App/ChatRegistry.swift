@@ -251,6 +251,7 @@ final class ChatStore {
         guard !Task.isCancelled, let summary = metadata else { return }
         if !transcript.loading { requestedOlder = older }
         let fetch: @MainActor () async throws -> TranscriptPage = {
+            if ProcessInfo.processInfo.arguments.contains("-film-slow-phone") { try? await Task.sleep(for: .milliseconds(350)) }
             let base = try await self.cache.read(self.key)
             // Reconcile the durable queue handoff before even cached history can offer the written plan.
             if self.transcript.value == nil, let sent = try? await NewChatPlan.committed(from: self.key, cache: self.cache) {
