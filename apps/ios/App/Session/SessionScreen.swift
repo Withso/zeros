@@ -60,6 +60,7 @@ struct SessionScreen: View {
             // iOS 27 draws a lighter band with a line under the bar otherwise.
             .scrollEdgeEffectStyle(.soft, for: .top)
             .scrollEdgeEffectHidden(true, for: .bottom)
+            .overlay { SessionTitleGround() }
             .safeAreaInset(edge: .top, spacing: 0) { SessionNoticeBar(model: model) }
             // Not a safeAreaBar: on iOS 26.5 the field in one never learns that it has the keyboard.
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -156,5 +157,24 @@ extension BottomGap {
     @MainActor static var ofWindow: CGFloat {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         return scenes.first?.keyWindow?.safeAreaInsets.bottom.rounded() ?? 0
+    }
+}
+
+/// The chat ends under its title, as on the boards. Apple's own edge only blurs what scrolls behind the bar, and large or
+/// bold words stay readable between those of the title.
+private struct SessionTitleGround: View {
+    static let fade: CGFloat = 14
+
+    var body: some View {
+        GeometryReader { space in
+            VStack(spacing: 0) {
+                ZerosColor.canvas.frame(height: space.safeAreaInsets.top)
+                LinearGradient(colors: [ZerosColor.canvas, ZerosColor.canvas.opacity(0)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: Self.fade)
+                Spacer(minLength: 0)
+            }
+            .ignoresSafeArea(edges: .top)
+        }
+        .allowsHitTesting(false).accessibilityHidden(true)
     }
 }
