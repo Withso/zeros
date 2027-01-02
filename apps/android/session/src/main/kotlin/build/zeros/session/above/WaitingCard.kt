@@ -70,12 +70,15 @@ internal fun WaitingContent(
     content: (@Composable () -> Unit)? = null,
 ) {
     val large = isLargeType()
+    // A line of its own needs less room than the two of a message.
+    val isLow = words.isEmpty() && content == null
     Column(
         modifier
             .fillMaxWidth()
-            .heightIn(min = 60.dp)
+            .heightIn(min = if (isLow) 48.dp else 60.dp)
             .then(if (onHold != null) Modifier.hold(onHold) else Modifier)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(start = if (isLow) 14.dp else 16.dp, end = if (isLow) 8.dp else 16.dp)
+            .padding(vertical = if (isLow) 8.dp else 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
     ) {
         content?.invoke()
@@ -102,7 +105,9 @@ internal fun WaitingContent(
                     )
                 }
             }
-            if (!large && button != null) LineButton(button.label, button.onClick)
+            if (!large && button != null) {
+                LineButton(button.label, button.onClick, height = if (isLow) 32.dp else 36.dp)
+            }
         }
         if (large && button != null) LineButton(button.label, button.onClick, Modifier.align(Alignment.End))
     }

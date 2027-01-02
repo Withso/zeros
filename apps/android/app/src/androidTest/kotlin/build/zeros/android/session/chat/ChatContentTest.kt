@@ -4,7 +4,6 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.CompositionLocalProvider
@@ -57,6 +56,7 @@ import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.withKeyDown
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
@@ -539,6 +539,10 @@ class ChatContentTest {
     fun aLongMessageUnfoldsAndFoldsInItsPlace() {
         show(turns(20) + ChatSamples.LONG_MESSAGE + said("A short answer"))
         val folded = text("The list on Home").getUnclippedBoundsInRoot()
+        // The words fade out, so nothing else has to say that they go on.
+        val drawn = mutableListOf<TextLayoutResult>()
+        text("The list on Home").performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(drawn)) }
+        assertFalse(drawn.single().isLineEllipsized(drawn.single().lineCount - 1))
         tap("Show more")
         val open = text("The list on Home").getUnclippedBoundsInRoot()
         assertTrue(open.height > folded.height + 20.dp)

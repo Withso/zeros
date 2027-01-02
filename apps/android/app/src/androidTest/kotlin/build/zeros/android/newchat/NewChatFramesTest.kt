@@ -26,6 +26,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
+import build.zeros.android.assertInk
 import build.zeros.android.cloud.SampleChat
 import build.zeros.android.cloud.SampleContent
 import build.zeros.android.cloud.SampleMessages
@@ -39,6 +40,7 @@ import build.zeros.core.WireJson
 import build.zeros.core.WorkspaceState
 import build.zeros.core.live.LiveState
 import kotlinx.coroutines.CompletableDeferred
+import build.zeros.design.ZerosColors
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -260,6 +262,8 @@ class NewChatFramesTest : AboveFlow() {
                     }
                 assertTrue(ink)
             }
+            // As on Home.
+            row.captureToImage().assertInk(ZerosColors.fg2, right = 40.dp.roundToPx())
         }
     }
 
@@ -372,6 +376,13 @@ class NewChatFramesTest : AboveFlow() {
         waitFor(hasText("This chat can’t go on"))
         compose.onNodeWithText("New chat").assertIsDisplayed()
         actionsBelow("Cycle:")
+        if (app.fontScale < 1f) {
+            // One line needs a low card, which stands as close to the field as every other.
+            val line = compose.onNodeWithText("This chat can’t go on").getUnclippedBoundsInRoot()
+            val field = compose.onNodeWithContentDescription("Add photos or files").getUnclippedBoundsInRoot()
+            val apart = (field.top + field.bottom - line.top - line.bottom) / 2
+            assertEquals(55f, apart.value, .6f)
+        }
     }
 
     private fun actionsBelow(lastWords: String) {

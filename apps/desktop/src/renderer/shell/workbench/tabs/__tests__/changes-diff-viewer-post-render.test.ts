@@ -325,7 +325,7 @@ describe("Changes diff viewer post-render lifecycle", () => {
     for (const fileContents of [
       { name: path, contents: "", cacheKey: "resolved:empty" },
       { name: path, contents: "Unable to read file", cacheKey: "resolved:error" },
-      { name: path, contents: "This file is too large to display.", cacheKey: "resolved:oversized" },
+      { name: path, contents: "This file is too big to show here.", cacheKey: "resolved:oversized" },
     ])
       onPostRender(node, { type: "file", file: fileContents }, "update");
 

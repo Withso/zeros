@@ -158,6 +158,7 @@ function StandardPrStatusRow({
           {leading}
           {/* Left: pick the base branch (remote-only). Right: Create PR. */}
           <TargetBranchButton workspace={prWorkspace} disabled={cloud ? !cloudReady : computer ? !computer.renames : !nativeReady} emptyBranch={firstPush.data?.branch}
+            noRemote={!cloud && !computer && !remoteUrl}
             onChanged={computer && (() => triggerGitRefresh(prWorkspace.id))} />
           <div className="flex-1" />
           {/* Project capability refresh discovers added/removed remotes. A
