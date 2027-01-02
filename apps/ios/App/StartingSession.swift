@@ -49,7 +49,7 @@ struct StartingSession: View {
                                              tiles: item.attachments.isEmpty ? nil : AttachmentStrip(store: item, session: true, moving: false),
                                              cancel: { item.cancelDictation(voice, in: scope) }, finish: finishVoice)
                 } else {
-                    // Locked for the moment in which the workspace takes over. `disabled` would turn it grey for that blink.
+                    // Locked for the moment in which the workspace takes over. `disabled` would turn its buttons grey for that blink.
                     field.allowsHitTesting(item.editable)
                 }
                 if let problem = voice.problem { VoiceProblemNotice(problem: problem) { voice.dismissProblem() } }
@@ -339,6 +339,8 @@ struct StartingSession: View {
                 NewSessionEditor(text: $item.words, selection: $item.selection, focused: $focused, expanded: false,
                                  ready: item.canQueue, send: queue, paste: item.pasteFiles, overflows: { _ in },
                                  identifier: "pending-composer", placeholder: String(localized: "Send follow up"))
+                    // A letter typed then would be lost, or hold the workspace up.
+                    .disabled(!item.editable)
                     .padding(.top, ComposerSize.wordsTop).layoutPriority(1)
             }
             HStack(spacing: 0) {

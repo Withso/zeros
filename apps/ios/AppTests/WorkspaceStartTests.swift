@@ -856,6 +856,32 @@ extension WorkspaceStartTests {
         #expect(before > 150 && abs(before - after) < 12, "The field's marks went from \(before) to \(after)")
     }
 
+    /// What you type goes to one draft: while the workspace takes it over, the field has no keyboard.
+    @Test func nothingIsTypedWhileTheWorkspaceTakesOver() async throws {
+        let scope = try await launch()
+        scope.newWorkspace.text = "Keep the field"
+        let item = try #require(scope.newWorkspace.begin(in: scope, sending: true))
+        item.words = ComposerText("And the next")
+        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: NavigationStack {
+            StartingSession(item: item, scope: scope) { _ in }
+        })
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        let field = try #require(Self.textView(in: window))
+        #expect(field.becomeFirstResponder() && item.editable)
+        await item.flight?.value
+        #expect(item.opened != nil && !item.editable)
+        try await sessionWait { !field.isFirstResponder }
+        #expect(item.words.string == "And the next")
+    }
+
+    private static func textView(in view: UIView) -> UITextView? {
+        view as? UITextView ?? view.subviews.lazy.compactMap { textView(in: $0) }.first
+    }
+
     private final class Seen { var stops: [Bool] = [] }
 
     /// The lightest grey of the marks in the field at the bottom of the waiting page.
