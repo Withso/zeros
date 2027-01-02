@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { describe, expect, it } from "vitest";
 import { ACCOUNT_STREAM_PROOF_WAIT_MS, ACCOUNT_STREAM_REQUESTS_PER_MINUTE, ACCOUNT_STREAM_SILENCE_MS, AccountStreamClient, type AccountStreamSocket, type AccountStreamStored } from "../cloud-account-stream/client";
 import { accountStreamProvesHistory, accountStreamQueueRevision, type AccountStreamLiveSnapshot, type AccountStreamNotice,
-  type AccountStreamState } from "../../shared/cloud-account-stream";
+  accountStreamProvesTurns, type AccountStreamState } from "../../shared/cloud-account-stream";
 
 const ORG = "99999999-9999-4999-8999-999999999999";
 const ws = (index: number) => `11111111-1111-4111-8111-${String(index).padStart(12, "0")}`;
@@ -719,6 +719,26 @@ describe("account stream client in main", () => {
       expect(h.live()[W2]).toEqual({ c: { state: "working", revision: 1 } });
       h.socket().end(1006);
       expect(h.live()).toEqual({});
+    });
+
+    it("proves that a workspace without a turn is idle only where its turns come, and only while the stream runs", async () => {
+      const h = await setup(), proves = (workspaceId: string) => accountStreamProvesTurns(h.state(), workspaceId);
+      expect(proves(W1)).toBe(true);
+      expect(proves(W3)).toBe(false);
+      h.socket().frame({ type: "state", state: "paused" });
+      expect(proves(W1)).toBe(false);
+      h.socket().frame({ type: "state", state: "live" });
+      expect(proves(W1)).toBe(true);
+      h.socket().end(1006);
+      expect(proves(W1)).toBe(false);
+      // The server doesn't offer turns, or this person may read the history only.
+      expect(accountStreamProvesTurns((await setup([])).state(), W1)).toBe(false);
+      const reader = harness();
+      reader.client.follow([{ organizationId: ORG, workspaceId: W1 }]);
+      reader.client.start("wss://api.example.test/s");
+      await reader.connect({ [W1]: [{ chatId: "a", revision: 3, queueRevision: null }] }, { [W1]: { history: true, receipts: false } }, ["live-v1"]);
+      expect(reader.state().proven[W1]).toMatchObject({ history: true });
+      expect(accountStreamProvesTurns(reader.state(), W1)).toBe(false);
     });
 
     it("without live-v1, publishes no live state", async () => {

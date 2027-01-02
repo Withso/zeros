@@ -16,7 +16,9 @@ export const ACCOUNT_STREAM_LIVE_IDLE: AccountStreamLiveSnapshot = Object.freeze
 
 /** A workspace's last complete answer (`chats` not null): the grants it read, and the queue revision of each chat it
  * named. A chat it did not name, including one created since, has queue revision 0 where `receipts`. */
-export type AccountStreamWorkspaceProof = { history: boolean; receipts: boolean; queues: Record<string, number> };
+export type AccountStreamWorkspaceProof = { history: boolean; receipts: boolean; queues: Record<string, number>;
+  /** Its turns come too (live-v1): a chat that the live snapshot doesn't name is idle. */
+  turns?: true };
 /**
  * What the stream proves right now. `answered`: workspaces whose last answer admitted them. `proven`: those whose last
  * answer was complete. A workspace answered with `chats: null`, a refused or removed workspace, a paused stream or a
@@ -51,6 +53,11 @@ export function accountStreamFollows(state: AccountStreamState, workspaceId: str
 export function accountStreamQueueRevision(state: AccountStreamState, workspaceId: string, chatId: string): number | undefined {
   const proof = state.open && state.live ? state.proven[workspaceId.toLowerCase()] : undefined;
   return proof?.receipts ? proof.queues[chatId] ?? 0 : undefined;
+}
+
+/** Every turn of this workspace is in the live snapshot: nobody works in it while that names no chat. */
+export function accountStreamProvesTurns(state: AccountStreamState, workspaceId: string): boolean {
+  return state.open && state.live && state.proven[workspaceId.toLowerCase()]?.turns === true;
 }
 
 /** Every history change of this workspace arrives as a notice: an open, live stream whose last complete answer granted

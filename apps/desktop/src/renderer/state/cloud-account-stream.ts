@@ -1,5 +1,5 @@
 import { ACCOUNT_STREAM_IDLE, ACCOUNT_STREAM_LIVE_EVENT, ACCOUNT_STREAM_LIVE_IDLE, ACCOUNT_STREAM_NOTICE_EVENT, ACCOUNT_STREAM_STATE_EVENT,
-  accountStreamProvesHistory, accountStreamQueueRevision, type AccountStreamLiveSnapshot, type AccountStreamNotice,
+  accountStreamProvesHistory, accountStreamProvesTurns, accountStreamQueueRevision, type AccountStreamLiveSnapshot, type AccountStreamNotice,
   type AccountStreamState } from "../../../shared/cloud-account-stream";
 import { canReadCloudWorkspace, cloudWorkspaceCatalogConfirmed, getCloudWorkspaceDocuments, subscribeCloudWorkspaceRefresh,
   subscribeCloudWorkspaces } from "./cloud-workspace-catalog";
@@ -53,6 +53,8 @@ export function accountStreamQueueRevisionFor(workspaceId: string, chatId: strin
 }
 /** Every history change of the workspace arrives as a notice now, so the stored-progress clock may rest. */
 export function accountStreamProvesHistoryFor(workspaceId: string): boolean { return accountStreamProvesHistory(current, workspaceId); }
+/** Each turn of the workspace on any Mac is in the live snapshot now, so one without a turn is idle. */
+export function accountStreamProvesTurnsFor(workspaceId: string): boolean { return accountStreamProvesTurns(current, workspaceId); }
 /** The last baseline names a history for this chat above revision 0, and this Mac stores none of it. */
 export function accountStreamBehind(target: { organizationId: string; workspaceId: string }, chatId: string): Promise<boolean> {
   return native ? native.behind(target, chatId) : Promise.resolve(false);

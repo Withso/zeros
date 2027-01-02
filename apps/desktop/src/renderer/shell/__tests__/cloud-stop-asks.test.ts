@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   globalThis.IntersectionObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof IntersectionObserver;
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  return { manage: vi.fn(async () => {}), live: null as "working" | "waiting" | null };
+  return { manage: vi.fn(async () => {}), live: null as "working" | "waiting" | null, turns: true };
 });
 vi.mock("../../features/team/cloud-workspace-account-access", async original => ({
   ...await original<typeof import("../../features/team/cloud-workspace-account-access")>(), useCloudWorkspaceAccountAccess: () => true,
@@ -22,7 +22,7 @@ vi.mock("../../state/cloud-workspace-catalog", async original => ({
   ...await original<typeof import("../../state/cloud-workspace-catalog")>(), manageCloudWorkspace: mocks.manage,
 }));
 vi.mock("../../state/cloud-account-stream", async original => ({
-  ...await original<typeof import("../../state/cloud-account-stream")>(), accountStreamLiveTurn: () => mocks.live,
+  ...await original<typeof import("../../state/cloud-account-stream")>(), accountStreamLiveTurn: () => mocks.live, accountStreamProvesTurnsFor: () => mocks.turns,
 }));
 
 import { acceptCloudWorkspaceDocument, clearCloudWorkspaceCatalog } from "../../state/cloud-workspace-catalog";
@@ -42,7 +42,7 @@ const row = { ...remoteWorkspaceRow({ hostId: organizationId, workspaceId }, { t
 
 let root: ReturnType<typeof createRoot>;
 beforeEach(() => {
-  mocks.manage.mockClear(); mocks.live = null;
+  mocks.manage.mockClear(); mocks.live = null; mocks.turns = true;
   Element.prototype.getAnimations ??= () => [];
   Element.prototype.checkVisibility ??= () => true;
   Element.prototype.hasPointerCapture ??= () => false;
@@ -84,7 +84,14 @@ const places = {
 const work = {
   "works": () => useSessionsStore.getState().setSession(chat, { ...BLANK, agentId: "claude", cwd: folder, status: "streaming" } as never),
   "waits for an answer": () => useSessionsStore.getState().setSession(chat, { ...BLANK, agentId: "codex", cwd: folder, status: "streaming", pendingQuestions: [{ questionId: "q", request: { blocking: true } }] } as never),
+  // Its turn has settled, the question stands: nothing but the question says so.
+  "waits for a yes": () => useSessionsStore.getState().setSession(chat, { ...BLANK, agentId: "claude", cwd: folder, status: "ready", pendingPermission: { permissionId: "p", request: { options: [] } } } as never),
   "works for somebody on another computer": () => { mocks.live = "working"; },
+  // Compact now runs outside a turn.
+  "compacts its chat": () => useSessionsStore.getState().setSession(chat, { ...BLANK, agentId: "codex", cwd: folder, status: "ready",
+    messages: [{ id: "c", kind: "tool", toolKind: "compaction", toolCallId: "c", title: "Compact", status: "in_progress", createdAt: 1 }] } as never),
+  // The chat isn't loaded here: only its question is known.
+  "waits for this computer": () => useSessionsStore.getState().setAskingChats(new Set([chat])),
 };
 
 describe.each(Object.entries(places))("Stop workspace in %s", (_, press) => {
@@ -99,6 +106,15 @@ describe.each(Object.entries(places))("Stop workspace in %s", (_, press) => {
     act(() => root.unmount());
     root = createRoot(document.body.appendChild(document.createElement("div")));
     await press();
+    await act(async () => [...dialog()!.querySelectorAll("button")].find(item => item.textContent === "Stop workspace")!.click());
+    expect(mocks.manage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ organizationId, workspaceId }), "stop");
+  });
+
+  it("asks too when this computer can't tell, and says so", async () => {
+    mocks.turns = false;
+    await press();
+    expect(mocks.manage).not.toHaveBeenCalled();
+    expect(dialog()?.textContent).toContain("“Fix login” may be working. Its agent stops; its files and chats are kept.");
     await act(async () => [...dialog()!.querySelectorAll("button")].find(item => item.textContent === "Stop workspace")!.click());
     expect(mocks.manage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ organizationId, workspaceId }), "stop");
   });
