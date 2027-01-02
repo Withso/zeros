@@ -8,7 +8,12 @@ extension RelayPrivate {
     var customMirror: Mirror { Mirror(self, children: [:]) }
 }
 
-enum DeviceKeyError: Error { case unavailable }
+enum DeviceKeyError: Error, Equatable {
+    case unavailable
+    #if targetEnvironment(simulator)
+    case add(Int32), read(Int32), delete(Int32)
+    #endif
+}
 
 struct DeviceSigner: Sendable, RelayPrivate {
     let publicKey: Data

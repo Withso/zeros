@@ -59,14 +59,12 @@ struct DeviceKeyStore: Sendable, RelayPrivate {
             let reference = try binding(key, bound)
             guard try binding(read(), bound) == reference else { throw DeviceKeyError.unavailable }
             return reference
-        } catch {
-            throw DeviceKeyError.unavailable
-        }
+        } catch { throw error as? DeviceKeyError ?? .unavailable }
     }
 
     func remove() throws {
         do { try storage.save(nil) }
-        catch { throw DeviceKeyError.unavailable }
+        catch { throw error as? DeviceKeyError ?? .unavailable }
     }
 
     func publicKey(for bound: BoundRefresh) throws -> Data {
@@ -75,7 +73,7 @@ struct DeviceKeyStore: Sendable, RelayPrivate {
 
     func sign(_ message: Data, for bound: BoundRefresh) throws -> Data {
         do { return try checked(bound).signature(for: message) }
-        catch { throw DeviceKeyError.unavailable }
+        catch { throw error as? DeviceKeyError ?? .unavailable }
     }
 
     private func checked(_ bound: BoundRefresh) throws -> Curve25519.Signing.PrivateKey {
@@ -84,7 +82,7 @@ struct DeviceKeyStore: Sendable, RelayPrivate {
             let key = try read()
             guard try binding(key, bound) == bound.deviceBinding else { throw DeviceKeyError.unavailable }
             return key
-        } catch { throw DeviceKeyError.unavailable }
+        } catch { throw error as? DeviceKeyError ?? .unavailable }
     }
 
     private func read() throws -> Curve25519.Signing.PrivateKey {
@@ -118,18 +116,37 @@ private struct DeviceKeychain: DeviceKeyStorage, RelayPrivate {
         var request = query
         request[kSecReturnData as String] = true
         var result: CFTypeRef?
-        guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else { throw DeviceKeyError.unavailable }
+        let status = SecItemCopyMatching(request as CFDictionary, &result)
+        guard status == errSecSuccess, let data = result as? Data else {
+            #if targetEnvironment(simulator)
+            throw DeviceKeyError.read(status)
+            #else
+            throw DeviceKeyError.unavailable
+            #endif
+        }
         return data
     }
 
     func save(_ data: Data?) throws {
         let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { throw DeviceKeyError.unavailable }
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            #if targetEnvironment(simulator)
+            throw DeviceKeyError.delete(status)
+            #else
+            throw DeviceKeyError.unavailable
+            #endif
+        }
         guard let data else { return }
         var item = query
         item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         item[kSecValueData as String] = data
-        guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw DeviceKeyError.unavailable }
+        let added = SecItemAdd(item as CFDictionary, nil)
+        guard added == errSecSuccess else {
+            #if targetEnvironment(simulator)
+            throw DeviceKeyError.add(added)
+            #else
+            throw DeviceKeyError.unavailable
+            #endif
+        }
     }
 }

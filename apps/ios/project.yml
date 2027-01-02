@@ -52,6 +52,11 @@ targets:
           ZEROS_IOS_CLIENT_ID: client_01M8YDVRP9H8M1KA3C53EN6NZ2
           INFOPLIST_KEY_CFBundleDisplayName: Zeros Alpha
           ASSETCATALOG_COMPILER_APPICON_NAME: AppIconAlpha
+        Debug-Alpha:
+          # Unsigned builds have no packaging step to embed the simulator app's private group.
+          "ENABLE_DEBUG_DYLIB[sdk=iphonesimulator*]": NO
+          "OTHER_LDFLAGS[sdk=iphonesimulator*]": "$(inherited) $(ZEROS_DEVICE_GROUP_$(CODE_SIGNING_ALLOWED))"
+          ZEROS_DEVICE_GROUP_NO: -Wl,-sectcreate,__TEXT,__entitlements,"$(SRCROOT)/Simulator.entitlements"
         Release-Alpha:
           ZEROS_AUTH_CONDITION: ZEROS_NATIVE_SIGN_IN
           EXCLUDED_SOURCE_FILE_NAMES: "Fixture*.json"

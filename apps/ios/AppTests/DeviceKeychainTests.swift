@@ -57,3 +57,33 @@ extension DeviceKeychainTests {
         XCTAssertFalse(try store.removalPending())
     }
 }
+
+extension DeviceKeychainTests {
+    func testDeviceItemIsPrivateToTheApplication() throws {
+        let shared = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "ZerosAuthAccessGroup") as? String)
+        let bundle = try XCTUnwrap(Bundle.main.bundleIdentifier)
+        let group = String(shared.dropLast(".shared".count))
+        XCTAssertTrue(group == bundle || group.hasSuffix("." + bundle))
+        XCTAssertFalse(group.hasSuffix(".shared"))
+        let account = UUID().uuidString
+        let store = try DeviceKeyStore(sharedGroup: shared, account: account)
+        defer { try? store.remove() }
+        let bound = BoundRefresh(account: .init(environment: "alpha", accountID: UUID().uuidString),
+                                 sub: UUID().uuidString, sid: UUID().uuidString, refresh: UUID().uuidString)
+        _ = try store.create(for: bound)
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "build.zeros.ios.device",
+            kSecAttrAccount as String: account, kSecReturnAttributes as String: true,
+            kSecUseDataProtectionKeychain as String: true, kSecAttrSynchronizable as String: false,
+        ]
+        var result: CFTypeRef?
+        XCTAssertEqual(SecItemCopyMatching(query as CFDictionary, &result), errSecSuccess, "read")
+        guard let attributes = result as? [String: Any] else { return XCTFail() }
+        XCTAssertTrue(attributes[kSecAttrAccessGroup as String] as? String == group)
+        XCTAssertTrue(attributes[kSecAttrAccessible as String] as? String == kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
+        XCTAssertFalse(attributes[kSecAttrSynchronizable as String] as? Bool ?? false)
+        query[kSecAttrAccessGroup as String] = shared
+        let status = SecItemCopyMatching(query as CFDictionary, nil)
+        XCTAssertTrue(status == errSecItemNotFound || status == -34018, "read \(status)")
+    }
+}
