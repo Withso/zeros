@@ -84,13 +84,7 @@ struct NewSessionProjectsPicker: View {
         SessionSheet(title: String(localized: "Projects"), detents: [.large]) {
             List {
                 if projects.failed {
-                    VStack(spacing: 16) {
-                        Text("Couldn’t load projects.").foregroundStyle(ZerosColor.secondary)
-                        Button("Try again") { Task { await projects.refresh(in: scope) } }
-                            .buttonStyle(.glass).frame(minHeight: 44)
-                    }
-                    .frame(maxWidth: .infinity).padding(.top, 240)
-                    .listRowSeparator(.hidden).listRowBackground(Color.clear)
+                    // The line and its button stand over the empty list.
                 } else if let rows = projects.rows {
                     let matches = rows.filter { search.isEmpty || $0.name.localizedStandardContains(search) }
                         .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -116,6 +110,13 @@ struct NewSessionProjectsPicker: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+            .overlay {
+                if projects.failed {
+                    QuietScreen(line: "Couldn’t load projects.", button: "Try again") {
+                        Task { await projects.refresh(in: scope) }
+                    }
+                }
+            }
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search projects")
         }
     }

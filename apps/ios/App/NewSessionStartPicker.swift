@@ -59,12 +59,14 @@ struct NewSessionStartPicker: View {
                     branches(target: targetOnly)
                 }
             }
+            .overlay { unreadLine(pulls: pulls) }
             .navigationSubtitle(Text(verbatim: key.repository.repositoryName))
             .navigationDestination(isPresented: $targetShown) {
                 VStack(spacing: 12) {
                     StartSearch(text: $targetSearch, target: true).padding(.horizontal, 16)
                     branches(target: true)
                 }
+                .overlay { unreadLine(pulls: false) }
                 .navigationTitle("Merge into")
                 .navigationSubtitle(Text(verbatim: key.repository.repositoryName))
                 .navigationBarTitleDisplayMode(.inline)
@@ -92,8 +94,8 @@ struct NewSessionStartPicker: View {
             if !target, allowTarget, query.isEmpty, !names.isEmpty, resource?.failed != true {
                 targetRow
             }
-        } else if resource?.failed == true || store[key]?.denied == true {
-            retry(pulls: false)
+        } else if unread(pulls: false) {
+            Color.clear
         } else {
             loading
         }
@@ -177,8 +179,8 @@ struct NewSessionStartPicker: View {
                 }
             }
             .scrollDismissesKeyboard(.immediately)
-        } else if resource?.failed == true || store[key]?.denied == true {
-            retry(pulls: true)
+        } else if unread(pulls: true) {
+            Color.clear
         } else {
             loading
         }
@@ -213,15 +215,33 @@ struct NewSessionStartPicker: View {
         Text(message).foregroundStyle(ZerosColor.secondary).padding(.top, 52)
     }
 
+    /// Nothing could be read, so there is no list for the line to stand under.
+    private func unread(pulls: Bool) -> Bool {
+        let resource = store[key]
+        if pulls { return resource?.pulls.value == nil && (resource?.pulls.failed == true || resource?.denied == true) }
+        return resource?.branches.value == nil && (resource?.branches.failed == true || resource?.denied == true)
+    }
+
+    /// Over the whole sheet, so that it stands as high as in every other one.
+    @ViewBuilder private func unreadLine(pulls: Bool) -> some View {
+        if unread(pulls: pulls) {
+            QuietScreen(line: Self.unreadWords(pulls: pulls), button: "Try again") {
+                Task { await store.load(key, pulls: pulls) }
+            }
+        }
+    }
+
+    private static func unreadWords(pulls: Bool) -> LocalizedStringKey {
+        pulls ? "Couldn’t load pull requests." : "Couldn’t load branches."
+    }
+
+    /// Under the names that are there.
     private func retry(pulls: Bool) -> some View {
         VStack(spacing: 14) {
-            if pulls { Text("Couldn’t load pull requests.") }
-            else { Text("Couldn’t load branches.") }
-            Button("Try again") { Task { await store.load(key, pulls: pulls) } }
-                .buttonStyle(.glass).controlSize(.large).foregroundStyle(ZerosColor.ink)
+            Text(Self.unreadWords(pulls: pulls)).foregroundStyle(ZerosColor.secondary).multilineTextAlignment(.center)
+            QuietButton(title: "Try again", busy: false) { Task { await store.load(key, pulls: pulls) } }.quietGlass()
         }
-        .foregroundStyle(ZerosColor.secondary).multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity).padding(.vertical, 14)
     }
 
     private var loading: some View {

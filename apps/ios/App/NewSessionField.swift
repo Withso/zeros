@@ -36,12 +36,9 @@ struct NewSessionField<Options: View, Add: View, Tiles: View>: View {
                     }
                     .accessibilityLabel("Dictate").accessibilityIdentifier("voice")
                     ZStack {
-                        Button(action: send) {
-                            ComposerAction(kind: .send, side: 32).dynamicTypeSize(.large)
-                        }
-                        .disabled(!ready)
-                        .opacity(ready ? 1 : 0.4)
-                        .accessibilityLabel("Send").accessibilityIdentifier("create-workspace")
+                        Button(action: send) { ComposerSendFace(isOn: ready, side: 32) }
+                            .disabled(!ready)
+                            .accessibilityLabel("Send").accessibilityIdentifier("create-workspace")
                     }
                     .contentShape(.rect)
                     .contextMenu {

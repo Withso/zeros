@@ -15,8 +15,9 @@ struct SessionMessageView: View {
         VStack(spacing: 0) {
             content
             if let line = model.startNoticeLine(for: message.id) {
-                Text(verbatim: line).boardFont(14).foregroundStyle(ZerosColor.secondary)
+                Text(verbatim: line).boardFont(14).boardLine().foregroundStyle(ZerosColor.secondary)
                     .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 2)
+                    .padding(.top, SessionChatMetrics.gap)
                     .accessibilityIdentifier("skipped-submodules")
             }
         }
