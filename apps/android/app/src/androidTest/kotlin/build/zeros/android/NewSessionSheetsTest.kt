@@ -7,8 +7,11 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpRect
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.cloud.SampleCreation
@@ -84,5 +87,21 @@ class NewSessionSheetsTest {
             see("Couldn’t load projects.")
             val sheet = words("Projects").middle
             assertEquals(197.0, (words("Couldn’t load projects.").middle - sheet).value.toDouble(), 6.0)
+        }
+
+    /** As in the small part of a split screen. The room above the words is a share of the window. */
+    @Test
+    fun aFailureHasRoomInALowWindow() =
+        with(stage) {
+            app.screenSize = DpSize(411.dp, 270.dp)
+            val branches = "GET ${SampleCreation.BASE}/github/repositories/withso/zeros/branches"
+            start { cloud.routes[branches] = { throw SampleRefusal(503, "unavailable") } }
+            write()
+            ready()
+            tap("zeros")
+            tap("Start from")
+            see("Search by name")
+            text("Start from").performTouchInput { swipeUp(endY = -120.dp.toPx()) }
+            see("Couldn’t load branches.")
         }
 }

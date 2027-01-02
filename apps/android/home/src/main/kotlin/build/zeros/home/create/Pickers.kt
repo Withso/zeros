@@ -235,7 +235,7 @@ internal fun Pickers(
                 item {
                     // In the middle of what the sheet leaves below the search.
                     val above = with(density) { (window * .113f).toDp() } - if (hasTabs) 21.dp else 0.dp
-                    Box(Modifier.padding(top = above - LINE_ROOM)) {
+                    Box(Modifier.padding(top = (above - LINE_ROOM).coerceAtLeast(0.dp))) {
                         Line(stringResource(failure), stringResource(R.string.home_try_again)) {
                             if (all) editor.refresh(home) else retry++
                         }
