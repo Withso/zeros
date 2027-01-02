@@ -21,6 +21,7 @@ serialization = "1.13.0"
 work = "2.12.0"
 
 [libraries]
+tink-android = { module = "com.google.crypto.tink:tink-android", version = "1.24.0" }
 work-runtime = { module = "androidx.work:work-runtime", version.ref = "work" }
 activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity" }
 androidx-test-junit = { module = "androidx.test.ext:junit", version.ref = "androidx-test-junit" }

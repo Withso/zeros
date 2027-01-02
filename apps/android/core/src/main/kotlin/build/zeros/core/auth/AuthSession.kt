@@ -12,7 +12,9 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -101,11 +103,13 @@ public class AuthSession(
     scope: CoroutineScope,
     io: CoroutineDispatcher,
     private val clock: Clock = Clock.systemUTC(),
+    private val deviceKeys: DeviceKeyStore? = null,
 ) {
     private class Access(
         val token: Secret,
         val expiresAt: Instant,
         var me: MeResponse,
+        var device: BoundSession?,
     )
 
     /**
@@ -129,7 +133,11 @@ public class AuthSession(
     private val mutableState = MutableStateFlow<SignInState>(SignInState.Starting)
     public val state: StateFlow<SignInState> = mutableState.asStateFlow()
 
-    private var current: Access? = null
+    @Volatile private var current: Access? = null
+    private var confirming = 0
+
+    // Only a server check begun after the latest refusal can clear it.
+    private var deviceRefusal: Any? = null
 
     /** Who the saved copy says this is, until the first check. */
     private var saved: MeResponse? = null
@@ -187,7 +195,7 @@ public class AuthSession(
      * that doesn't answer the sign-in under way leaves it as it is.
      */
     public suspend fun complete(callback: String): MeResponse =
-        transition {
+        signingIn {
             val attempt = read()?.attempt
             val answer = attempt?.answer(callback, wire.config) ?: throw AuthFailure(Reason.Callback)
             change { it.copy(attempt = null) }
@@ -217,9 +225,10 @@ public class AuthSession(
                 }
             val account = AccountKey(environment, me.user.id)
             accounts.open(account, me)
-            change { it.copy(active = BoundSession(account, session), unbound = null) }
+            val bound = BoundSession(account, session)
+            change { it.copy(active = bound, unbound = null) }
             wait(null, claims.sessionId)
-            publish(reply, claims, me)
+            publish(reply, claims, me, bound)
             return me
         } catch (error: Exception) {
             if ((error as? HttpException)?.code == "account_deleted" && waitForDeletion(reply, method, since)) {
@@ -269,7 +278,7 @@ public class AuthSession(
      * older than a few minutes, which throws [AuthFailure.Reason.NeedsFreshSignIn].
      */
     public suspend fun restoreAccount(): MeResponse =
-        transition {
+        signingIn {
             var kept = waiting ?: throw AuthFailure(Reason.SignedOut)
             try {
                 // The screen may have stood there for longer than a token lasts.
@@ -333,6 +342,7 @@ public class AuthSession(
         }
 
     private fun closed(failure: AuthFailure): SignInState {
+        if (deviceKeys != null && failure.reason == Reason.Storage) return SignInState.Closed(failure)
         val record = orNull { read() ?: AuthRecord() }
         val signedOut = record != null && record.active == null && record.unbound == null
         if (!signedOut) return SignInState.Closed(failure)
@@ -342,9 +352,15 @@ public class AuthSession(
     private suspend fun restoreChecked(): MeResponse? {
         upgrade?.let { throw it }
         // Whatever ended an earlier sign-in, even a vault that lost it, nothing of it stays here.
-        val signedIn = read()?.active?.account
-        orNull { accounts.eraseAll(except = signedIn) }
+        val initial = read()
+        val signedIn = initial?.active?.account
+        try {
+            if (signedIn == null && initial?.unbound == null) deviceKeys?.cleanUp()
+        } finally {
+            orNull { accounts.eraseAll(except = signedIn) }
+        }
         var record = read() ?: return null
+        record.active?.let { deviceKeys?.checkActive(it.session) }
         val person = record.active?.session?.subject ?: record.unbound?.subject
         if (person in record.owedEverywhere) {
             sendEverywhereNow(setOfNotNull(person))
@@ -520,6 +536,7 @@ public class AuthSession(
             } catch (failure: AuthFailure) {
                 if (failure.reason != Reason.InvalidGrant) throw failure
                 requireSame(started)
+                if (deviceKeys != null && read()?.active != bound) throw AuthFailure(Reason.SignedOut)
                 forget(bound, elsewhere = true)
                 throw failure
             }
@@ -529,13 +546,28 @@ public class AuthSession(
         }
         // The old credential no longer works, so the new one is saved before anything else waits.
         val next = bound.copy(session = bound.session.copy(refresh = reply.refresh))
-        unsaved = next.session
-        orNull { change { it.copy(active = next, unbound = null) } }
+        try {
+            change {
+                if (deviceKeys != null &&
+                    (it.active != bound || it.unbound != null)
+                ) {
+                    throw AuthFailure(Reason.SignedOut)
+                }
+                it.copy(active = next, unbound = null)
+            }
+        } catch (failure: AuthFailure) {
+            if (deviceKeys != null && failure.reason == Reason.SignedOut) throw failure
+            unsaved = next.session
+        }
         val me = current?.me ?: check(next, reply).also { accounts.open(bound.account, it) }
         requireSame(started)
         if (refusedSession == bound.session.sessionId) refusedSession = null
         if (bound.refused) orNull { changeRefused(bound, false) }
-        return publish(reply, reply.claims(wire.config), me)
+        val checked =
+            next.copy(refused = false).takeIf {
+                current == null || current?.device == bound.copy(refused = false)
+            }
+        return publish(reply, reply.claims(wire.config), me, checked)
     }
 
     /** The first answer in this run about who the sign-in belongs to. */
@@ -575,9 +607,14 @@ public class AuthSession(
     }
 
     /** Only a revocation the server confirms ends the sign-in here. Not reaching it leaves that open. */
-    private suspend fun isRevoked(access: Secret): Boolean =
-        try {
-            wire.confirmsRevocation(access)
+    private suspend fun isRevoked(access: Secret): Boolean {
+        val refusal = deviceRefusal
+        return try {
+            val revoked = wire.confirmsRevocation(access)
+            if (!revoked && refusal != null && refusal === deviceRefusal && current?.token == access) {
+                deviceRefusal = null
+            }
+            revoked
         } catch (failure: AuthFailure) {
             if (failure.reason != Reason.Unavailable) throw failure
             false
@@ -586,6 +623,7 @@ public class AuthSession(
         } catch (_: IOException) {
             throw AuthFailure(Reason.Unavailable)
         }
+    }
 
     /** The provider or the server named someone else than the person signed in. */
     private suspend fun endReplaced(
@@ -602,12 +640,88 @@ public class AuthSession(
         if (started != generation) throw AuthFailure(Reason.SignedOut)
     }
 
+    internal suspend fun deviceSigner(account: AccountKey): DeviceSigner? {
+        val keys = deviceKeys ?: return null
+        val access = current ?: return null
+        val caller = currentCoroutineContext().job
+        return step {
+            caller.ensureActive()
+            if (current !== access) return@step null
+            val pin = enroll(access, account, keys, caller) ?: return@step null
+            val started = generation
+            DeviceSigner { message ->
+                val owner = currentCoroutineContext().job
+                step {
+                    owner.ensureActive()
+                    if (started != generation || deviceRecord(account)?.active?.devicePin != pin) {
+                        throw AuthFailure(Reason.SignedOut)
+                    }
+                    owner.ensureActive()
+                    keys.use(pin, message)
+                }
+            }
+        }
+    }
+
+    private fun enroll(
+        access: Access,
+        account: AccountKey,
+        keys: DeviceKeyStore,
+        caller: Job,
+    ): Secret? =
+        orNull {
+            val active = deviceRecord(account)?.active ?: return@orNull null
+            caller.ensureActive()
+            active.devicePin?.let {
+                keys.use(it, null)
+                return@orNull it
+            }
+            val pin = keys.create() ?: return@orNull null
+            caller.ensureActive()
+            val latest = deviceRecord(account) ?: return@orNull null
+            val marked = active.copy(devicePin = pin)
+            caller.ensureActive()
+            vault.write(latest.copy(active = marked))
+            // A failed verification read must not lose the pin the vault just committed.
+            access.device = marked
+            if (vault.read()?.active != marked) {
+                access.device = active
+                return@orNull null
+            }
+            pin
+        }
+
+    private fun deviceRecord(account: AccountKey): AuthRecord? {
+        val access = current ?: return null
+        if (transitioning || upgrade != null || needsRenewal || renewal != null || unsaved != null) return null
+        if (deviceRefusal != null || confirming != 0 || sendingOthers != null ||
+            sendingEverywhere.isNotEmpty()
+        ) {
+            return null
+        }
+        if (account != AccountKey(environment, access.me.user.id) || access.isExpiring()) return null
+        val record = vault.read() ?: return null
+        val active = record.active ?: return null
+        if (record.unbound != null || active != access.device || active.account != account) return null
+        if (active.refused || refusedSession == active.session.sessionId) return null
+        if (record.owed.any {
+                it.session.sessionId == active.session.sessionId ||
+                    it.endsEverySessionOf(active.session.subject)
+            }
+        ) {
+            return null
+        }
+        return record
+    }
+
     private fun publish(
         reply: TokenReply,
         claims: TokenReply.Claims,
         me: MeResponse,
+        checked: BoundSession?,
     ): Access {
-        val access = Access(reply.access, Instant.ofEpochSecond(claims.expiresAt.toLong()), me)
+        val device = if (deviceKeys != null) checked else null
+        val access = Access(reply.access, Instant.ofEpochSecond(claims.expiresAt.toLong()), me, device)
         current = access
         saved = null
         needsRenewal = false
@@ -681,6 +795,7 @@ public class AuthSession(
     /** What to throw for [response]. One that ends every request alike has closed or ended the sign-in by then. */
     private suspend fun refusal(response: HttpResponse): Exception {
         val error = wire.exception(response)
+        if (deviceKeys != null && error.status == 401 && error.code in ENDED) deviceRefusal = Any()
         val failure = error.failure() ?: return error
         if (failure.reason == Reason.UpgradeRequired) return stopForUpgrade(failure)
         read()?.active?.let { forget(it) }
@@ -710,29 +825,40 @@ public class AuthSession(
     /** The server said that the sign-in behind [issued] may be over. Only turning down a newer token proves it. */
     internal suspend fun confirm(issued: Issued): Unit =
         step {
-            val fresh = afterRefusal(issued)
-            val isOver =
-                try {
-                    isRevoked(fresh.token)
-                } catch (failure: AuthFailure) {
-                    if (failure.reason == Reason.UpgradeRequired) stopForUpgrade(failure)
-                    throw failure
+            confirming++
+            try {
+                val fresh = afterRefusal(issued)
+                val isOver =
+                    try {
+                        isRevoked(fresh.token)
+                    } catch (failure: AuthFailure) {
+                        if (failure.reason == Reason.UpgradeRequired) stopForUpgrade(failure)
+                        throw failure
+                    }
+                if (isOver && !transitioning && fresh.generation == generation) {
+                    if (deviceKeys != null) deviceRefusal = Any()
+                    read()?.active?.let { forget(it, elsewhere = true) }
                 }
-            if (isOver && !transitioning && fresh.generation == generation) {
-                read()?.active?.let { forget(it, elsewhere = true) }
+            } finally {
+                confirming--
             }
         }
 
     /** Reads again who is signed in and which organizations they can open. Fails like [send]. */
     public suspend fun refresh() {
+        var refusal: Any? = null
         val account =
-            step { AccountKey(environment, (current?.me ?: saved ?: throw AuthFailure(Reason.SignedOut)).user.id) }
+            step {
+                refusal = deviceRefusal
+                AccountKey(environment, (current?.me ?: saved ?: throw AuthFailure(Reason.SignedOut)).user.id)
+            }
         val reply = send(HttpRequest("GET", "${apiPrefix}me", mapOf("Accept" to "application/json")), account)
         val me = WireJson.decodeFromString<MeResponse>(reply.body.decodeToString())
         step {
             val known = current
             if (transitioning || known == null || known.me.user.id != me.user.id) return@step
             known.me = me
+            if (refusal === deviceRefusal) deviceRefusal = null
             mutableState.value = SignInState.SignedIn(me, checked = true)
             accounts.open(account, me)
         }
@@ -758,6 +884,7 @@ public class AuthSession(
                     else -> if (scope == SignOutScope.Current) SignOutResult.Revoked else SignOutResult.Refused
                 }
             mutableState.value = SignInState.SignedOut()
+            if (active == null) deviceKeys?.remove()
             result
         }
 
@@ -770,7 +897,11 @@ public class AuthSession(
             unboundAccess = null
             waiting = null
             mutableState.value = SignInState.SignedOut()
-            accounts.eraseAll()
+            try {
+                eraseSignedOut()
+            } finally {
+                deviceKeys?.clearRetirement()
+            }
         }
 
     /** Lets a renewal under way take its answer, because its credential works only once, but not try again. */
@@ -891,12 +1022,19 @@ public class AuthSession(
                     )
                 }
             } catch (failure: AuthFailure) {
-                orNull { vault.write(null) }
+                if (orNull { vault.write(null) } == null && deviceKeys != null) {
+                    try {
+                        vault.reset()
+                    } catch (reset: AuthFailure) {
+                        deviceKeys.retire(bound.session)
+                        throw reset
+                    }
+                }
                 throw failure
             } finally {
                 leave()
                 mutableState.value = SignInState.SignedOut(elsewhere)
-                accounts.eraseAll()
+                eraseSignedOut()
             }
         } finally {
             transitioning = wasTransitioning
@@ -907,10 +1045,19 @@ public class AuthSession(
     private fun leave() {
         wake?.cancel()
         current = null
+        deviceRefusal = null
         saved = null
         unsaved = null
         upgrade = null
         generation += 1
+    }
+
+    private suspend fun eraseSignedOut() {
+        try {
+            deviceKeys?.remove()
+        } finally {
+            accounts.eraseAll()
+        }
     }
 
     private suspend fun sendEverywhereNow(people: Set<String>) {
@@ -1039,6 +1186,19 @@ public class AuthSession(
         }
 
     private suspend fun <T> step(block: suspend () -> T): T = lane.async { block() }.await()
+
+    private suspend fun signingIn(block: suspend () -> MeResponse): MeResponse {
+        val keys = deviceKeys ?: return transition(block)
+        val caller = currentCoroutineContext().job
+        return step {
+            val me = transitioning(block)
+            val access = current
+            if (access != null && caller.isActive) {
+                enroll(access, AccountKey(environment, me.user.id), keys, caller)
+            }
+            me
+        }
+    }
 
     private suspend fun <T> transition(block: suspend () -> T): T = step { transitioning(block) }
 

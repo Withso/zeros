@@ -34,6 +34,7 @@ tasks.compileKotlin {
 dependencies {
     api(libs.coroutines.core)
     api(libs.serialization.json)
+    implementation(libs.tink.android)
     implementation(libs.commonmark)
     implementation(libs.commonmark.autolink)
     implementation(libs.commonmark.strikethrough)
@@ -63,4 +64,11 @@ tasks.test {
     systemProperty("zeros.fixtures", fixtures.asFile.path)
     inputs.files(rules).withPropertyName("rules").withPathSensitivity(PathSensitivity.NONE)
     systemProperty("zeros.rules", rules.asPath)
+}
+
+tasks.register<JavaExec>("relayInterop") {
+    group = "verification"
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass = "build.zeros.core.relay.RelayInteropKt"
+    args(providers.gradleProperty("relayRoot").getOrElse(""), rootProject.file("tools/relay-host.mjs"))
 }

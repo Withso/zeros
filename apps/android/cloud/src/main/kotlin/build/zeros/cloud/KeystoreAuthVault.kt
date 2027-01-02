@@ -69,7 +69,7 @@ public class KeystoreAuthVault(
 }
 
 /** The key [alias] in the Android Keystore. */
-private class KeystoreKey(
+internal class KeystoreKey(
     private val alias: String,
 ) : SealingKey {
     private val store by lazy { KeyStore.getInstance(PROVIDER).apply { load(null) } }

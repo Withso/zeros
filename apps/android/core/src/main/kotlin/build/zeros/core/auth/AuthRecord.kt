@@ -40,6 +40,7 @@ internal data class BoundSession(
     val session: SavedSession,
     /** The server turned it down at its last check without ending it. It opens nothing until a check lets it in. */
     val refused: Boolean = false,
+    val devicePin: Secret? = null,
 )
 
 /** A sign-out the server hasn't heard. */
