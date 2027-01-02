@@ -77,6 +77,14 @@ final class SessionStepsTests: SessionCase {
         XCTAssertTrue(copy.waitForNonExistence(timeout: 5), "The change stayed open")
     }
 
+    @MainActor func testARunningStepKeepsItsWordsWholeAtTheLargestText() {
+        let app = launch("command-34", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        let live = app.buttons["session-live"].firstMatch
+        XCTAssertTrue(live.waitForExistence(timeout: 10))
+        XCTAssertLessThan(live.frame.height, 215, "Two lines of words and the time, and no word broken in its middle")
+        shoot(app, "session-34-command-largest", settled: live)
+    }
+
     @MainActor func testACommandShowsWhatItPrintsWhileItRuns() {
         let app = launch("command-34")
         let live = app.buttons["session-live"].firstMatch
