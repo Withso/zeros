@@ -23,6 +23,7 @@ import build.zeros.core.MeResponse
 import build.zeros.core.WireJson
 import build.zeros.core.WorkspaceState
 import build.zeros.core.auth.AccountKey
+import build.zeros.core.chat.ChatAddress
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.Tile
 import build.zeros.core.composer.TileContent
@@ -645,12 +646,7 @@ class WaitingUploadTest : AboveFlow() {
         compose.onNodeWithText("Undo", useUnmergedTree = true).performClick()
         finish()
         val address = home.chats.open(workspace.id, id).address
-        app.waitUntil {
-            app.drafts[address]
-                .tiles
-                .singleOrNull()
-                ?.state is TileState.Ready
-        }
+        waitForUpload(address)
         val rows =
             home
                 .desk(workspace.id, id)
@@ -802,6 +798,15 @@ class WaitingUploadTest : AboveFlow() {
         checkDraft(chat.id, words)
     }
 
+    private fun waitForUpload(address: ChatAddress) {
+        app.waitUntil {
+            app.drafts[address]
+                .tiles
+                .singleOrNull()
+                ?.state is TileState.Ready
+        }
+    }
+
     private fun checkDraft(
         id: String,
         words: String = "Read this",
@@ -872,12 +877,7 @@ class WaitingUploadTest : AboveFlow() {
         compose.runOnIdle { app.cloud.wake(workspace) }
         app.waitUntil { app.cloud.isConnected(workspace) }
         finish()
-        app.waitUntil {
-            app.drafts[address]
-                .tiles
-                .singleOrNull()
-                ?.state is TileState.Ready
-        }
+        waitForUpload(address)
         assertTrue(texts.isEmpty())
         checkDraft(chat.id)
     }
@@ -890,7 +890,9 @@ class WaitingUploadTest : AboveFlow() {
         app.resetPhone()
         waitFor(hasText(workspace.name))
         open()
+        val address = home.chats.open(workspace.id, chat.id).address
         finish()
+        waitForUpload(address)
         checkDraft(chat.id)
         assertTrue(texts.isEmpty())
         field.assertTextContains("Read this")
