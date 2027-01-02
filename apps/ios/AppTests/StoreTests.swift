@@ -506,6 +506,59 @@ struct StoreTests {
         #expect(store.scope?.key.organizationID == other.id && store.removed == nil)
     }
 
+    /// The server says that what the account may do changed: the organization on screen goes with its open chat.
+    @Test func readingAgainTakesTheOrganizationOnScreenWithItsOpenChat() async throws {
+        let (store, transport, cache) = await opened()
+        let scope = try #require(store.scope), lost = scope.key
+        let chat = ChatCacheKey(workspace: lost.workspace("44444444-4444-4444-8444-444444444444"), chatID: "chat-1")
+        await scope.workspaces.openWorkspace(chat.workspace)
+        let open = try #require(scope.chats.store(for: chat))
+        await open.open()
+        #expect(open.transcript.value?.read.snapshot != nil)
+
+        await transport.endAccess(to: lost.organizationID)
+        await store.readAgain()
+        #expect(store.place == .removed("Example organization") && store.scope == nil)
+        #expect(!scope.authorizes(.chat(chat)) && open.transcript.value == nil)
+        await #expect(throws: ChatCacheError.workspacePurged) { _ = try await cache.read(chat) }
+    }
+
+    /// The same for an organization that isn't on screen. The one that is stays, and its list is read again.
+    @Test func readingAgainTakesAnOrganizationThatIsNotOnScreen() async throws {
+        let (store, transport, cache) = await opened()
+        let scope = try #require(store.scope)
+        let lost = try #require(store.organizations.first { $0.name == "Empty organization" })
+        let chat = ChatCacheKey(workspace: OrganizationKey(account: scope.key.account, organizationID: lost.id)
+            .workspace("99999999-9999-4999-8999-999999999999"), chatID: "chat-1")
+        try await cache.save(queued("00000000-0000-4000-8000-000000000001"), for: chat)
+        let lists = await transport.lists
+
+        await transport.endAccess(to: lost.id)
+        await store.readAgain()
+        #expect(store.scope === scope && store.place == .home)
+        #expect(!store.organizations.contains { $0.id == lost.id })
+        #expect(try await cache.chatsWithSends(scope.key.account).isEmpty)
+        #expect(await transport.lists == lists + 1)
+    }
+
+    /// Without an answer nothing is proven, and everything stays.
+    @Test func readingAgainWithoutAnAnswerKeepsEverything() async throws {
+        let (store, transport, _) = await opened()
+        let scope = try #require(store.scope), names = store.organizations.map(\.id)
+        await transport.failIdentity(true)
+        await store.readAgain()
+        #expect(store.scope === scope && store.organizations.map(\.id) == names)
+    }
+
+    private func opened() async -> (SessionStore, ListTransport, GRDBChatCache) {
+        let fixture = FixtureTransport(), cache = GRDBChatCache.inMemory()
+        let transport = ListTransport { owner, query in try await fixture.workspaces(owner, query: query) }
+        let store = SessionStore(transport: transport, credentials: { FixtureTransport.account }, cache: cache,
+                                 now: Date.init, uuid: UUID.init)
+        await store.open()
+        return (store, transport, cache)
+    }
+
     /// A refusal for the organization you switched to while another one's check reads the account waits for that
     /// read, then gets a read of its own: a confirmed loss still ends it.
     @Test func aRefusalDuringAnotherOrganizationsCheckIsCheckedAfterIt() async throws {

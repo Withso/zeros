@@ -171,7 +171,7 @@ private struct SessionRoot: View {
     }
 
     private func updateEvents() {
-        session.native?.visibility(scenePhase, onGap: { await session.scope?.workspaces.load() },
+        session.native?.visibility(scenePhase, onGap: { await session.readAgain() },
                                    onHint: { await session.scope?.workspaces.hinted($0) })
     }
 }

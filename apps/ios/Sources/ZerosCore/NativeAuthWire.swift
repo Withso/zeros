@@ -294,6 +294,9 @@ struct EventObserver: Sendable {
 }
 
 struct SecurityEventParser {
+    /// What the account may open or do somewhere changed. The event leaves out what, so it is read again as after a gap.
+    private static let accessChanges: Set = ["account.authorization_changed", "organization.access_revoked",
+                                             "organization.authorization_changed"]
     private(set) var end = SecurityEventEnd()
     private var event = ""
     private var data = ""
@@ -320,6 +323,7 @@ struct SecurityEventParser {
             }
             if event == "organization.data_changed" { end.hint = WorkspaceHint(Data(data.utf8)) }
             if event == "session.revoked" || event == "account.revoked" { end.authorityHint = true }
+            if Self.accessChanges.contains(event) { end.gap = true }
             return
         }
         guard let separator = line.firstIndex(of: ":") else { return }
