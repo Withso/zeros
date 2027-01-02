@@ -108,6 +108,7 @@ struct ComposerListRow: View {
     var inlineHeight: CGFloat? = nil
     let choose: () -> Void
     @ScaledMetric(relativeTo: .callout) private var column = 20.0
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         Button(action: choose) {
@@ -163,7 +164,8 @@ struct ComposerListRow: View {
                 let label = suffix.boardFont(14).foregroundStyle(ZerosColor.quiet)
                 if isPullRequest {
                     label.fixedSize().layoutPriority(2)
-                } else {
+                } else if !typeSize.isAccessibilitySize {
+                    // At the largest sizes two letters of it would take the name's room.
                     label.frame(minWidth: 48, maxWidth: .infinity, alignment: .trailing)
                 }
             }

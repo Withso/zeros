@@ -53,10 +53,14 @@ struct SessionTurnChanges: View {
         HStack(spacing: 10) {
             Text(verbatim: SessionChangeWords.letter(change.changed.kind)).boardFont(12, design: .monospaced, relativeTo: .caption)
                 .foregroundStyle(change.changed.tone).frame(minWidth: 14)
-            Text(verbatim: name).font(.body).foregroundStyle(ZerosColor.ink)
-                .lineLimit(1).truncationMode(.middle)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if change.hasLineCounts { SessionLineCounts(added: change.added, removed: change.removed) }
+            line {
+                // Whole at the largest sizes, as in the list of changes.
+                Text(verbatim: name).font(.body).foregroundStyle(ZerosColor.ink)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1).truncationMode(.middle)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if change.hasLineCounts { SessionLineCounts(added: change.added, removed: change.removed) }
+            }
         }
         .padding(.vertical, 6)
         .frame(minHeight: 48)
