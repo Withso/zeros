@@ -102,7 +102,7 @@ internal class Phone(
     private var running: Job? = null
 
     /** Starts the app. An app that was still running is gone. */
-    fun launch(): AuthSession {
+    fun launch(keys: DeviceKeyStore? = null): AuthSession {
         running?.cancel()
         val process = Job(test.backgroundScope.coroutineContext.job).also { running = it }
         return AuthSession(
@@ -113,6 +113,7 @@ internal class Phone(
             scope = test.backgroundScope + process,
             io = StandardTestDispatcher(test.testScheduler),
             clock = clock,
+            deviceKeys = keys,
         )
     }
 

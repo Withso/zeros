@@ -24,6 +24,7 @@ android {
         buildConfigField("boolean", "SENDS", "true")
         buildConfigField("boolean", "NEW_SESSION", "true")
         buildConfigField("boolean", "TARGETED_STOP", "true")
+        buildConfigField("boolean", "REMOTE", "false")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         testInstrumentationRunnerArguments["listener"] = "build.zeros.android.SystemStalls"
     }

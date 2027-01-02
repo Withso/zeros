@@ -4,6 +4,7 @@ import android.app.Application
 import android.app.UiModeManager
 import build.zeros.android.share.ShareIn
 import build.zeros.cloud.AccountStore
+import build.zeros.cloud.AndroidDeviceKeyStore
 import build.zeros.cloud.GitHubPictures
 import build.zeros.cloud.KeystoreAuthVault
 import build.zeros.cloud.OkHttpTransport
@@ -51,6 +52,7 @@ class ZerosApp : Application() {
             accounts = accounts,
             scope = scope,
             io = Dispatchers.IO,
+            deviceKeys = if (BuildConfig.REMOTE) AndroidDeviceKeyStore(this) else null,
         )
     }
 

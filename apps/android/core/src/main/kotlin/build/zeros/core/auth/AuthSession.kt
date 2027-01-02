@@ -101,11 +101,13 @@ public class AuthSession(
     scope: CoroutineScope,
     io: CoroutineDispatcher,
     private val clock: Clock = Clock.systemUTC(),
+    private val deviceKeys: DeviceKeyStore? = null,
 ) {
     private class Access(
         val token: Secret,
         val expiresAt: Instant,
         var me: MeResponse,
+        val devicePin: Secret?,
     )
 
     /**
@@ -217,9 +219,15 @@ public class AuthSession(
                 }
             val account = AccountKey(environment, me.user.id)
             accounts.open(account, me)
-            change { it.copy(active = BoundSession(account, session), unbound = null) }
+            val bound = BoundSession(account, session, devicePin = deviceKeys?.create())
+            try {
+                change { it.copy(active = bound, unbound = null) }
+            } catch (failure: Exception) {
+                deviceKeys?.remove()
+                throw failure
+            }
             wait(null, claims.sessionId)
-            publish(reply, claims, me)
+            publish(reply, claims, me, bound.devicePin)
             return me
         } catch (error: Exception) {
             if ((error as? HttpException)?.code == "account_deleted" && waitForDeletion(reply, method, since)) {
@@ -343,6 +351,7 @@ public class AuthSession(
         upgrade?.let { throw it }
         // Whatever ended an earlier sign-in, even a vault that lost it, nothing of it stays here.
         val signedIn = read()?.active?.account
+        if (signedIn == null) deviceKeys?.remove()
         orNull { accounts.eraseAll(except = signedIn) }
         var record = read() ?: return null
         val person = record.active?.session?.subject ?: record.unbound?.subject
@@ -535,7 +544,7 @@ public class AuthSession(
         requireSame(started)
         if (refusedSession == bound.session.sessionId) refusedSession = null
         if (bound.refused) orNull { changeRefused(bound, false) }
-        return publish(reply, reply.claims(wire.config), me)
+        return publish(reply, reply.claims(wire.config), me, bound.devicePin)
     }
 
     /** The first answer in this run about who the sign-in belongs to. */
@@ -602,12 +611,33 @@ public class AuthSession(
         if (started != generation) throw AuthFailure(Reason.SignedOut)
     }
 
+    internal suspend fun deviceSigner(account: AccountKey): DeviceSigner? =
+        step {
+            val keys = deviceKeys ?: return@step null
+            val pin = devicePin(account) ?: return@step null
+            val started = generation
+            DeviceSigner { message ->
+                step {
+                    if (started != generation || devicePin(account) != pin) throw AuthFailure(Reason.SignedOut)
+                    keys.use(pin, message)
+                }
+            }
+        }
+
+    private fun devicePin(account: AccountKey): Secret? {
+        if (transitioning || upgrade != null || current?.me?.user?.id != account.accountId) return null
+        val active = read()?.active ?: return null
+        if (active.account != account || active.refused || refusedSession != null) return null
+        return active.devicePin?.takeIf { it == current?.devicePin }
+    }
+
     private fun publish(
         reply: TokenReply,
         claims: TokenReply.Claims,
         me: MeResponse,
+        devicePin: Secret?,
     ): Access {
-        val access = Access(reply.access, Instant.ofEpochSecond(claims.expiresAt.toLong()), me)
+        val access = Access(reply.access, Instant.ofEpochSecond(claims.expiresAt.toLong()), me, devicePin)
         current = access
         saved = null
         needsRenewal = false
@@ -911,6 +941,7 @@ public class AuthSession(
         unsaved = null
         upgrade = null
         generation += 1
+        deviceKeys?.remove()
     }
 
     private suspend fun sendEverywhereNow(people: Set<String>) {
