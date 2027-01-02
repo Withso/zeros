@@ -4,10 +4,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -34,7 +37,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -206,7 +211,11 @@ private fun SearchScreen(
     val field = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     Column {
-        ZerosTopBar(Modifier.statusBarsPadding()) { ProfileButton(profile) }
+        if (isLowAboveKeyboard()) {
+            Spacer(Modifier.statusBarsPadding())
+        } else {
+            ZerosTopBar(Modifier.statusBarsPadding()) { ProfileButton(profile) }
+        }
         Middle {
             SearchResults(
                 state = place.state,
@@ -227,6 +236,19 @@ private fun SearchScreen(
             keyboard?.show()
         })
     }
+}
+
+/**
+ * While somebody writes on a phone that lies on its side or in half of a screen, two answers have no room below the
+ * bar at the top. Then it makes room for them.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun isLowAboveKeyboard(): Boolean {
+    val density = LocalDensity.current
+    val keyboard = with(density) { WindowInsets.imeAnimationTarget.getBottom(this).toDp() }
+    val room = LocalWindowInfo.current.containerDpSize.height - keyboard
+    return keyboard > 0.dp && room < 200.dp + 112.dp * density.fontScale.coerceAtLeast(1f)
 }
 
 @Composable
