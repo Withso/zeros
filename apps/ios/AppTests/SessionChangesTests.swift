@@ -311,6 +311,21 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
         #expect(log.lines.first?.error == true)
     }
 
+    /// As GitHub Actions writes it: commands in color, and a pair of marks around every step.
+    @Test func logsShowNeitherColorCodesNorTheMarksAroundASection() {
+        let log = CheckOutput("""
+        2026-01-01T12:34:56.1Z ##[group]Run npm test
+        2026-01-01T12:34:56.1Z \u{1B}[36;1mnpm test\u{1B}[0m
+        2026-01-01T12:34:56.1Z ##[endgroup]
+        2026-01-01T12:34:57.1Z \u{1B}[31mError:\u{1B}[39m expected 2
+        2026-01-01T12:34:57.1Z ##[warning]Node 20 is old
+        2026-01-01T12:34:58.1Z ##[error]Process completed with exit code 1.
+
+        """)
+        #expect(log.text == "Run npm test\nnpm test\nError: expected 2\nNode 20 is old\nProcess completed with exit code 1.")
+        #expect(log.lines.map(\.error) == [false, false, true, false, true])
+    }
+
     @Test func retargetingTheSameCommitInvalidatesAnOpenConfirmation() async throws {
         let old = pull(["baseBranch": "main"])
         let next = pull(["baseBranch": "release"])
@@ -398,7 +413,7 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
         #expect(await server.count("gh.prCheckAnnotations") == 0)
     }
 
-    @Test(arguments: ["timeout", "access", "expired", "success"])
+    @Test(arguments: ["timeout", "access", "expired", "success", "no reason"])
     func logReadsFinishAndPublishOnlyWhileAllowed(_ mode: String) async throws {
         let jobs: CloudJSONValue = ["checks": [["name": "Tests", "checkRunId": 9, "rerunnable": true, "conclusion": "failure"]]]
         let server = GithubScript(["gh.prSync": [pull()], "gh.prGet": [pull()], "gh.prChecks": [jobs],
@@ -409,6 +424,7 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
         let revision = try #require(work.reviewRevision)
         let log = CheckLogRead()
         if mode == "timeout" { await server.timeOut() }
+        if mode == "no reason" { await server.refuse("gh.prCheckAnnotations", CloudRefusal(status: 503, code: "github_unavailable")) }
         var allowed = true
         await log.load(work, revision: revision, job: 9, failed: true, transport: server) {
             defer {
@@ -418,7 +434,7 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
             return allowed
         }
         #expect(log.finished)
-        #expect(log.output?.text == (mode == "success" ? "error: failed" : nil))
+        #expect(log.output?.text == (["success", "no reason"].contains(mode) ? "error: failed" : nil))
         #expect(log.reason == (mode == "success" ? "Missing file" : nil))
         #expect(await server.count("gh.prCheckLog") == 1)
     }
