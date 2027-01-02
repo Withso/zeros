@@ -61,15 +61,22 @@ struct SessionLiveLine: View {
         // A button also when there is nothing to open: turning into one, the line would be made anew and its mark would
         // start again.
         Button { if let work = live.work { model.open(steps: work) } } label: {
+            // Beside the largest words the time would leave them less than a word's width.
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                : AnyLayout(HStackLayout(spacing: 10))
             HStack(spacing: 10) {
                 SessionLiveMark(seed: model.key.chatID, waits: live.waits)
-                Text(verbatim: live.text).boardFont(16, relativeTo: .callout)
-                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-                    .multilineTextAlignment(.leading)
-                    .modifier(Shimmer.row)
-                SessionTimeCount(since: live.since)
-                if live.work != nil {
-                    SessionLineArrow().foregroundStyle(ZerosColor.quiet).padding(.leading, -4)
+                layout {
+                    Text(verbatim: live.text).boardFont(16, relativeTo: .callout)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        .multilineTextAlignment(.leading)
+                        .modifier(Shimmer.row)
+                    HStack(spacing: 10) {
+                        SessionTimeCount(since: live.since)
+                        if live.work != nil {
+                            SessionLineArrow().foregroundStyle(ZerosColor.quiet).padding(.leading, -4)
+                        }
+                    }
                 }
             }
             .modifier(SessionLineTarget(height: 32))

@@ -188,6 +188,8 @@ struct NewSessionStartPicker: View {
         let chosen = selection.selects(pull)
         let number = "#\(pull.number)"
         let state = pull.draft ? String(localized: "Draft") : String(localized: "Open")
+        let large = typeSize.isAccessibilitySize
+        let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 12))
         return Button {
             pick(selection.choosing(pull))
             dismiss()
@@ -195,9 +197,12 @@ struct NewSessionStartPicker: View {
             HStack(spacing: 12) {
                 Image(pull.draft ? "lucide-git-pull-request-draft" : "lucide-git-pull-request")
                     .foregroundStyle(pull.draft ? ZerosColor.secondary : ZerosColor.additionText)
-                Text(verbatim: pull.title)
-                Spacer(minLength: 0)
-                Text(verbatim: number).font(.subheadline).foregroundStyle(ZerosColor.secondary).layoutPriority(1)
+                layout {
+                    Text(verbatim: pull.title).lineLimit(large ? 3 : 1).multilineTextAlignment(.leading)
+                    if !large { Spacer(minLength: 0) }
+                    Text(verbatim: number).font(.subheadline).foregroundStyle(ZerosColor.secondary).layoutPriority(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 PickerCheck(selected: chosen)
             }
             .startRow()

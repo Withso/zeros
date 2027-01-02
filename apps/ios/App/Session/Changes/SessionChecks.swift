@@ -10,6 +10,8 @@ struct SessionChecks: View {
     @State private var viewport: CGFloat = 0
     @State private var since = Date()
     @Environment(\.dynamicTypeSize) private var size
+    /// The marks grow with the names, and their column with them.
+    @ScaledMetric(relativeTo: .body) private var markWidth = 20.0
     @Environment(\.openURL) private var openURL
 
     private enum GroupName: String, CaseIterable {
@@ -104,7 +106,7 @@ struct SessionChecks: View {
             else if let url = line.page { openURL(url) }
         } label: {
             HStack(spacing: 10) {
-                mark(line, moving: moving).frame(width: 20)
+                mark(line, moving: moving).frame(width: markWidth)
                 layout {
                     Text(verbatim: line.name).foregroundStyle(ZerosColor.ink)
                         .fixedSize(horizontal: false, vertical: true)

@@ -198,6 +198,15 @@ final class OpeningListTests: SessionAsksCase {
         XCTAssertFalse(planning.label.contains("Draft"), "\(planning.label)\n\(planning.debugDescription)")
     }
 
+    @MainActor func testTheButtonsOfAFailedSetupStandInLineAtTheLargestText() {
+        let app = home("setup", largest: true)
+        let show = app.buttons["setup-show"].firstMatch, again = app.buttons["setup-again"].firstMatch
+        XCTAssertTrue(show.waitForExistence(timeout: 10))
+        XCTAssertEqual(show.frame.minX, again.frame.minX, accuracy: 1)
+        XCTAssertLessThan(show.frame.maxY, again.frame.midY)
+        shoot(app, "dock-setup-failed-largest", settled: show)
+    }
+
     @MainActor func testAnotherFailedSetupStaysAndShowReadsTheLatestAttempt() {
         let app = home("setup")
         let show = app.buttons["setup-show"].firstMatch
