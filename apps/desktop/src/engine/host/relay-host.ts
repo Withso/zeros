@@ -79,6 +79,8 @@ export type RelayHostDeps = {
   storedKeys?: boolean;
   /** The host is reached for the first time. */
   online?: () => void;
+  /** This computer may sleep while it serves. Without this it goes to the terminal, as what else the host itself prints. */
+  sleeps?: (line: string) => void;
   /** Where `--stored-unlock` reads the profile's unlock key. */
   unlockStore?: HostUnlockStoreDeps;
 };
@@ -360,6 +362,9 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
     child = fork(deps.launch?.file ?? ownProgram(), ["host", "relay"], {
       serialization: "advanced", stdio: ["ignore", "ignore", "inherit", "ipc"], execArgv: deps.launch?.execArgv ?? process.execArgv,
       detached: process.platform !== "win32",
+    });
+    child.on("message", (message: { channel?: unknown; line?: unknown } | null) => {
+      if (message?.channel === "host-sleeps" && typeof message.line === "string") (deps.sleeps ?? (line => process.stderr.write(line + "\n")))(message.line);
     });
     const admin = childAdmin(child);
     const link = new RelayChildLink(child);

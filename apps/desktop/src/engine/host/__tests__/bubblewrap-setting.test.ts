@@ -119,7 +119,7 @@ describe.runIf(linux)("zeros host bubblewrap", () => {
     await refused(good, "0".repeat(64), `${good} doesn't match the SHA-256 you gave. Check it against the build you installed.`);
     const old = standIn(join(folder(), "old"), tooOld);
     await refused(old, digest(old), `Isolated terminals are unavailable on this host: Bubblewrap at ${old} is older than 0.8, which isolated terminals ` +
-      "require (bwrap: Unknown option --disable-userns). Install Bubblewrap 0.8 or later, then restart the host. Files, Git and chats keep working.");
+      "require (bwrap: Unknown option --disable-userns). Install Bubblewrap 0.8 or later. Files, Git and chats keep working.");
   });
 
   it("refuses a path too long to record, keeping the setting it had", async () => {

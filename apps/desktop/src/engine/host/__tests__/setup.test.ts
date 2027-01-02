@@ -36,6 +36,8 @@ const LEASE = "zd-1/0123456789ab", RELAY = "https://relay.example", key = genera
 const roomGone = "This host's Relay room expired after a long time offline, or was removed.";
 const git = (...args: string[]) => execFileSync(onWindows ? systemGit() : "/usr/bin/git", args, { env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }, stdio: "pipe" });
 
+const WHICH = "Which repository should Zeros use here?\nType a folder on this computer, or an address to copy, for example https://github.com/owner/repository.\n";
+
 /** A fresh account on a fresh computer. The sign-in, its keys, the profile, the enrolment and the repositories are the real ones. */
 function computer() {
   const home = realpathSync.native(mkdtempSync(join(tmpdir(), "zeros-setup-"))), root = join(home, "zeros-host", "profile"), said: string[] = [], asked: string[] = [], did: string[] = [];
@@ -43,7 +45,7 @@ function computer() {
   const account = randomUUID(), machines: { machineId: string; hostId: string; name: string; account: string }[] = [], phrases = new Set<string>();
   const session = { providerSubject: "fixture", email: "tester@example.invalid", sessionId: "synthetic", accessToken: randomUUID(), refreshToken: randomUUID(),
     expiresAt: Date.now() + 300_000, name: null, clientKind: "desktop" as const, authenticationMethod: null };
-  const now = { signer: "Our Company (OPC) Limited", person: account as string, silent: false, serving: false, devices: 0, ended: false, missingRooms: 0, signedOut: false, git: true, author: true, relay: 0, alone: false, stays: true, kept: [] as string[], platform: (onWindows ? "win32" : "linux") as NodeJS.Platform, launcher: null as string | null, invited: undefined as string | undefined, app: false, unused: false, agents: [] as string[], signedIn: true };
+  const now = { signer: "Our Company (OPC) Limited", person: account as string, silent: false, serving: false, devices: 0, ended: false, missingRooms: 0, signedOut: false, git: true, author: true, relay: 0, alone: false, stays: true, kept: [] as string[], platform: (onWindows ? "win32" : "linux") as NodeJS.Platform, launcher: null as string | null, invited: undefined as string | undefined, app: false, unused: false, agents: [] as string[], signedIn: true, terminals: null as string | null, grants: [] as { fullTerminal?: true; revokedAt?: number; expiresAt?: number }[], sleeps: null as string | null, cwd: home };
   const plane = {
     wait: async () => {}, client: { verifyIssuedSession: async () => session, refresh: async () => ({ status: "terminal" }) },
     send: async (url: string, init: RequestInit) => {
@@ -69,7 +71,7 @@ function computer() {
   const signsIn = <T extends { secret?: unknown }>(deps: T) => ({ ...deps, ...plane,
     secret: async () => { const phrase = await (deps.secret as () => Promise<string>)(); phrases.add(phrase); return phrase; } }) as never;
   const deps = (answers: string[]): SetupDeps => ({
-    home, launcher: now.launcher, cwd: home, platform: now.platform, store: onWindows ? {} : { platform: "linux", exists: () => false }, out: line => said.push(line),
+    home, launcher: now.launcher, cwd: now.cwd, platform: now.platform, store: onWindows ? {} : { platform: "linux", exists: () => false }, out: line => said.push(line),
     ask: async question => { asked.push(question); const answer = answers.shift(); if (answer === undefined) throw new Error(`Unanswered: ${question}`); return answer; },
     account: (args, given = {}, work, options) => { if (args[0] === "login" && args[1] === "--preview") did.push("login"); return runCliAccount(args, signsIn(given), work, options); },
     enroll: (args, given = {}) => { did.push(args[0]!); return runEnrollment(args, { ...given, account: signsIn(given.account ?? {}) }); },
@@ -78,6 +80,7 @@ function computer() {
     relay: async (args, given = {}) => {
       did.push("relay");
       expect(args).toEqual(["--relay", RELAY, "--profile", expect.any(String), "--preview", LEASE]);
+      if (now.sleeps) given.sleeps!(now.sleeps);
       if (now.ended) { now.ended = false; given.err!(MACHINE_REMOVED); return SERVICE_EXIT.ended; }
       if (now.missingRooms > 0) { now.missingRooms--; given.err!(roomGone); return SERVICE_EXIT.relayRoomGone; }
       if (now.relay) return now.relay;
@@ -106,10 +109,11 @@ function computer() {
     },
     signer: () => now.signer, app: () => now.app, appMs: 60,
     admin: (async (_root: string, { op }: { op: string }) => {
-      if (!now.serving || op !== "status") throw new HostNotRunningError("/none");
+      if (!now.serving || op !== "status" && op !== "grants.list") throw new HostNotRunningError("/none");
+      if (op === "grants.list") return { ok: true, grants: now.grants };
       return { ok: true, status: { services: { relay: true }, controllers: { active: now.devices } } };
     }) as never,
-    git: () => now.git, author: async () => now.author, agents: async () => now.agents, signedIn: async () => now.signedIn, terminals: async () => null, alone: () => now.alone, keep: () => { now.kept = [...did]; return now.stays; }, fromNpm: () => false,
+    git: () => now.git, author: async () => now.author, agents: async () => now.agents, signedIn: async () => now.signedIn, terminals: async () => now.terminals, alone: () => now.alone, keep: () => { now.kept = [...did]; return now.stays; }, fromNpm: () => false,
   });
   const run = async (...given: [SetupDeps["store"] | string, ...string[]] | []) => {
     const [first] = given, store = typeof first === "object" ? first : undefined, answers = (store ? given.slice(1) : [...given]) as string[];
@@ -184,7 +188,7 @@ describe("zeros setup", () => {
     const first = await world.run("", folder, "", "");
     expect(first).toMatchObject({ code: 0, unasked: 0, did: ["init", "login", "enroll", "relay", "enable --profile --relay https://relay.example --terminal", "invite"] });
     expect(first.asked).toEqual([
-      expect.stringMatching(/^What should this computer be called\? \[.+\] $/), "Which repository should Zeros use here? A folder on this computer, or an address to copy into ~/zeros, for example https://github.com/owner/repository: ",
+      expect.stringMatching(/^What should this computer be called\? \[.+\] $/), WHICH,
       "Pushes and pull requests go to acme/web on GitHub? [Y/n] ", "Another repository? A folder, an address to copy into ~/zeros, or Enter for none: ",
     ]);
     expect(first.said).toContainEqual(expect.stringContaining("example.authkit.app/device"));
@@ -242,6 +246,7 @@ describe("zeros setup", () => {
     const world = computer(), folder = world.repository("web");
     world.now.unused = true;
     const none = await world.run("Studio", folder, "");
+    expect(PAIRING_ENDED).toBe("No device was connected. The ten minutes were over, or it was stopped.");
     expect([none.code, none.said.slice(-2)]).toEqual([1, [PAIRING_ENDED, "Not finished. Run zeros setup again to go on."]]);
     const invite: SetupDeps["invite"] = async (_, io) => { io.out("{line}"); world.now.devices = 1; io.err(PAIRING_ENDED); return 1; }, said: string[] = [];
     expect(await runSetup(["--relay", RELAY, "--preview", LEASE, "--profile", world.root], { ...world.deps([""]), invite, out: line => said.push(line) })).toBe(0);
@@ -344,7 +349,8 @@ describe("zeros setup", () => {
     rmSync(join(world.root, "unlock-key"));
     const no = await world.run("");
     expect(no).toMatchObject({ code: 1, did: [], asked: ["Add it again? [y/N] "] });
-    expect(no.said.join("\n")).toMatch(/Remove this computer in Zeros under Settings › Machines.*Your repositories stay/);
+    expect(no.said).toEqual(["This computer lost its key, so your devices can't reach it. Your repositories and the files of its workspaces stay. " +
+      "Remove it in Zeros under Settings › Machines, then go on here to add it again.", "Nothing was changed."]);
     expect(await world.run("y", "Studio", "")).toMatchObject({ code: 0, unasked: 0, did: ["disable --profile", "init", "enroll", "relay", expect.stringContaining("enable"), "invite"] });
     expect(world.machines).toHaveLength(2);
     expect(world.approved(`${world.root}-2`)).toEqual([{ id: "web", project: "acme/web" }]);
@@ -395,18 +401,18 @@ describe("zeros setup", () => {
   });
 
   posixOnly("says how to name commits when this account's Git has no name, and only where Git is", async () => {
-    const world = computer(), line = 'A name for your commits, if GitHub isn\'t connected in Zeros. Run: git config --global user.name "Your name"; git config --global user.email "you@example.com"';
+    const world = computer(), line = 'Your commits have no name yet. Connect GitHub in Zeros, or run: git config --global user.name "Your name"; git config --global user.email "you@example.com"';
     world.now.author = false;
     const unnamed = await world.run("Studio", world.repository("web"), "");
     expect(unnamed).toMatchObject({ code: 0, unasked: 0 });
     // It is finished, and this is only good to know.
     expect(unnamed.said.slice(-2)).toEqual(["Done.", `Worth knowing:\n  ${line}`]);
     world.now.author = true;
-    expect((await world.run("", "")).said.join("\n")).not.toContain("A name for your commits");
+    expect((await world.run("", "")).said.join("\n")).not.toContain("Your commits have no name");
     Object.assign(world.now, { git: false, author: false });
     const { said } = await world.run("");
     expect(said.at(-1)).toMatch(/^Not finished: Git is missing\./);
-    expect(said.join("\n")).not.toContain("A name for your commits");
+    expect(said.join("\n")).not.toContain("Your commits have no name");
   });
 
   it("counts this account's Git as naming commits only with both its name and its email", async () => {
@@ -482,7 +488,7 @@ describe("zeros setup", () => {
     const world = computer(), folder = world.repository("web");
     git("init", "-q", world.home);
     const { asked } = await world.run("Studio", folder, "");
-    expect(asked[1]).toBe("Which repository should Zeros use here? A folder on this computer, or an address to copy into ~/zeros, for example https://github.com/owner/repository: ");
+    expect(asked[1]).toBe(WHICH);
   });
 
   const other = "zeros-repositories";
@@ -496,13 +502,13 @@ describe("zeros setup", () => {
     ["a link to nothing", home => symlinkSync(join(home, "gone"), join(home, "zeros")), other],
     // A home that is a repository itself has no folder outside of it.
     ["a home that is a repository", home => git("init", "-q", home), "zeros"],
-  ])("copies only into a folder of its own, and names it before anything is copied, with %s there", async (_, there, name) => {
+  ])("copies only into a folder of its own, and names it as it copies, with %s there", async (_, there, name) => {
     const world = computer(), into: string[] = [];
     there(world.home);
-    const answers = ["Studio", "https://github.com/acme/web", "", ""], deps = world.deps(answers), asked: string[] = [];
-    expect(await runSetup(["--relay", RELAY, "--preview", LEASE, "--profile", world.root], { ...deps, ask: question => { asked.push(question); return deps.ask!(question); },
-      copy: async (_, parent) => { into.push(parent); return { folder: world.repository(`copied-${name}`) }; } })).toBe(0);
-    expect([into, asked[1]]).toEqual([[join(world.home, name)], `Which repository should Zeros use here? A folder on this computer, or an address to copy into ~/${name}, for example https://github.com/owner/repository: `]);
+    const answers = ["Studio", "https://github.com/acme/web", "", ""], deps = world.deps(answers), asked: string[] = [], said: string[] = [];
+    expect(await runSetup(["--relay", RELAY, "--preview", LEASE, "--profile", world.root], { ...deps, out: line => said.push(line), ask: question => { asked.push(question); return deps.ask!(question); },
+      copy: async (_, parent) => { expect(said.at(-1)).toBe(`Copying https://github.com/acme/web into ${parent}…`); into.push(parent); return { folder: world.repository(`copied-${name}`) }; } })).toBe(0);
+    expect([into, asked[1]]).toEqual([[join(world.home, name)], WHICH]);
   });
 
   it("knows a folder from an address, and takes no address with a password in it", () => {
@@ -581,7 +587,7 @@ describe("zeros setup", () => {
   });
 
   posixOnly("runs on a Linux without systemd, says what it can't do there, and starts it again after a restart", async () => {
-    const world = computer(), line = "This computer has no systemd, so Zeros can't start by itself. It runs now. After a restart or a sleep of this computer, run zeros setup again.";
+    const world = computer(), line = "Zeros runs now, but it can't start by itself on this computer. After a restart or sleep, run zeros setup again.";
     world.now.alone = true;
     const first = await world.run("Studio", world.repository("web"), "");
     expect(first).toMatchObject({ code: 0, did: ["init", "login", "enroll", "relay", expect.stringContaining("enable"), "invite"], said: expect.arrayContaining([line]) });
@@ -589,6 +595,40 @@ describe("zeros setup", () => {
     expect(readFileSync("install.sh", "utf8")).toContain(first.said.join("\n").match(/curl .* \| sh/)![0]);
     world.now.serving = false;
     expect(await world.run("", "")).toMatchObject({ code: 0, did: ["relay", "start --profile"], said: expect.arrayContaining([line]) });
+  });
+
+  it("takes Enter for the repository that it is started in, and says so", async () => {
+    const world = computer();
+    world.now.cwd = world.repository("web");
+    const { code, asked } = await world.run("Studio", "", "");
+    expect([code, asked[1], world.approved()]).toEqual([0, `${WHICH}Press Enter for ${world.now.cwd}: `, [{ id: "web", project: null }]]);
+  });
+
+  posixOnly("says how this computer keeps its key, and whose it becomes", async () => {
+    const { said } = await computer().run("Studio");
+    expect(said[0]).toBe("Zeros keeps this computer's key in a file. Whoever can read your files, or a backup of them, can use it.");
+    expect(said).toContain("This computer is added to your own account.");
+  });
+
+  it("says once that this computer may sleep, also when its host starts again in between", async () => {
+    const world = computer(), line = "Zeros can't keep this computer awake. While it sleeps, you can't reach it.";
+    await world.run("Studio", world.repository("web"), "");
+    Object.assign(world.now, { serving: false, ended: true, missingRooms: 1, sleeps: line });
+    const again = await world.run("", "Studio", "n");
+    expect(again).toMatchObject({ code: 0, did: ["relay", "release", "enroll", "relay", "relay", "start --profile"] });
+    expect(again.said.filter(said => said === line)).toHaveLength(1);
+  });
+
+  const full = { fullTerminal: true as const }, missing = "To get it, run both lines:\nsudo one\nsudo two\nChats work already.";
+  posixOnly.each([
+    ["nobody is connected", [], true],
+    ["every device has the full terminal", [full, { revokedAt: 1 }, { expiresAt: 1 }], false],
+    ["one device doesn't have it", [full, {}], true],
+  ] as const)("names what the limited terminal is missing when %s: %#", async (_, grants, named) => {
+    const world = computer();
+    Object.assign(world.now, { terminals: missing, grants });
+    const text = (await world.run("Studio", world.repository("web"), "")).said.at(-1)!;
+    expect(text).toBe(named ? "Worth knowing:\n  To get it, run both lines:\n  sudo one\n  sudo two\n  Chats work already." : "Done.");
   });
 
   it("wants its two places, and a terminal", async () => {

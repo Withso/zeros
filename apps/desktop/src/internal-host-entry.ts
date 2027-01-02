@@ -7,6 +7,7 @@ import { agentCli, hostDoctor } from "./engine/host/agent-cli";
 import { appEngineCli } from "./engine/host/app-engine";
 import { runHostAttach } from "./engine/host/attach";
 import { runDeviceCli } from "./engine/host/cli";
+import { REMOVED_HERE, removedHere } from "./engine/host/computer-here";
 import { enrollmentCommand, runEnrollment } from "./engine/host/enrollment-cli";
 import { fileProblem } from "./engine/host/file-problem";
 import { runInternalHost } from "./engine/host/internal-launch";
@@ -39,6 +40,7 @@ async function main(args: string[]) {
   if (machineCommand(args)) return runMachineCli(args);
   if ((action === "connect" || action === "disconnect") && options[0] === "--cloud") return runCloudCli(args);
   if (action === "connect" || action === "devices" || action === "disconnect") return runDeviceCli(args);
+  if (action === undefined && removedHere()) console.error(REMOVED_HERE);
   console.error(wordsHere("Zeros internal CLI. Use setup, login, whoami, logout, connect, disconnect, devices, machine, agents or host.\n" +
     "zeros setup adds this computer to your account and connects your Mac to it.\n" +
     "zeros login --preview <slot>/<lease> names the preview once; later commands use it unless they name another.\n" +

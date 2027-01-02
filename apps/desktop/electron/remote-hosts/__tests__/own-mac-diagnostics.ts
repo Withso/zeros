@@ -24,7 +24,7 @@ const controls = [
 /** What `host invite` can answer instead of an invitation. Its output itself never leaves here: it may hold one. */
 export const INVITE_WORDS = [
   "Choose the Zeros app with", "Expected host invite", "The host could not issue an invitation", "This computer needs to reach Zeros",
-  "hasn't reached Zeros for too long", "Pairing refused", "Pairing cancelled or expired", "Check that the Relay host is online", ...Object.values(MAC_REFUSALS), "it said nothing known",
+  "hasn't reached Zeros for too long", "Pairing refused", "No device was connected", "Pairing cancelled or expired", "Check that the Relay host is online", ...Object.values(MAC_REFUSALS), "it said nothing known",
 ];
 const known = new Set([
   ...INVITE_WORDS.map(words => "Invitation unavailable: " + words),

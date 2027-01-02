@@ -139,7 +139,7 @@ describe.skipIf(process.platform === "win32")("the Linux assertion", () => {
     await once(last(), "close");
     poll(20);
     expect(spawn).toHaveBeenCalledTimes(8);
-    expect(log.mock.calls).toEqual([["This computer may go to sleep while Zeros runs."]]);
+    expect(log.mock.calls).toEqual([["Zeros can't keep this computer awake. While it sleeps, you can't reach it."]]);
   });
 
   it.each(["timeout", "battery", "release"])("kills an unconfirmed helper on %s", async reason => {
