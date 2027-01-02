@@ -421,7 +421,7 @@ final class SessionStore {
             guard let next, !identity.missed, native?.unverified != true, next.canStartWorkspace,
                   next.authorizes(.workspace(workspace)) else { return false }
             if let native, native.phase != .signedIn { return false }
-            return next.workspaces.document(workspace) == nil || next.mayWrite(in: workspace)
+            return next.workspaces.document(workspace) == nil || next.workspaces.isOnlySaved(workspace) || next.mayWrite(in: workspace)
         }
         if let saved = choices.removeValue(forKey: key) { next.chats.allowances.choices = saved }
         next.recheckMembership = { [weak self] in await self?.accessMayHaveEnded(key) }

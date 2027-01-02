@@ -21,8 +21,8 @@ nonisolated enum SavedIdentity {
 }
 
 /// An organization's saved copy: the newest workspaces of each of Home's lists, each workspace as last opened, and its
-/// sessions, kept for the next launch. A list, workspace or session list with nothing to show yet opens on it while
-/// the server can't be reached (Home board, Offline; Access board, Opening the app). The account's store fences it
+/// sessions, kept for the next launch. With nothing to show yet they open on it, until the server answers or while it
+/// can't be reached (Home board, Offline; Access board, Opening the app). The account's store fences it
 /// like the chats: an organization or workspace whose access ended has none, and no late save can put it back.
 nonisolated struct SavedCopy: Sendable {
     let journal: any SavedReadJournal
