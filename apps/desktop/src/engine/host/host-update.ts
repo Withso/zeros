@@ -55,7 +55,7 @@ export class HostUpdate {
   private starts = 0;
   private started = -Infinity;
   /** Its person's app is newer than it, as said at `heard`. Not a file: after a restart the app says it again. */
-  private following: { heard: number; starts: number; at: number; timer?: NodeJS.Timeout } | null = null;
+  private following: { heard: number; starts: number; at: number; refused?: boolean; timer?: NodeJS.Timeout } | null = null;
   /** The last one that was cancelled, or started as often as it may be. */
   private followed: { version: number; at: number } | null = null;
 
@@ -70,7 +70,7 @@ export class HostUpdate {
     return {
       version: (this.deps.name ?? ownName) || nameOf(version),
       ...(next && { available: next.name }),
-      state: !managed ? "by-hand" : existsSync(join(root, PENDING_UPDATE)) || updaterRuns(root) ? "updating" : this.waiting || (this.following && next) ? "waiting" : "idle",
+      state: !managed ? "by-hand" : existsSync(join(root, PENDING_UPDATE)) || updaterRuns(root) ? "updating" : this.waiting || (this.following && !this.following.refused && next) ? "waiting" : "idle",
       ...(last && { lastUpdate: { outcome: last.outcome, at: last.at, version: last.name ?? nameOf(last.version) } }),
     };
   }
@@ -163,8 +163,9 @@ export class HostUpdate {
       mine.at = this.now();
       // It looks at most once a day by itself.
       removeUpdateFile(root, UPDATE_ENDED);
-      // With its task switched off nothing ran, so it was no try.
-      if (this.deps.start()) mine.starts++;
+      // With its task switched off nothing ran. So it was no try, and until one goes through nobody is told that it waits.
+      mine.refused = !this.deps.start();
+      if (!mine.refused) mine.starts++;
     }
     if (this.following !== mine) return;
     mine.timer = setTimeout(() => void this.lookToFollow(), FOLLOW_LOOK_MS);

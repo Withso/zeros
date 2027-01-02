@@ -155,13 +155,29 @@ it("tries a version three times, a while apart, then leaves it for a day, and ta
   expect(await c.pass(1)).toBe(5);
 });
 
-it("doesn't count a try that the system refused, as with its task switched off", async () => {
+it("doesn't count a try that the system refused, as with its task switched off, and offers the version again until one went through", async () => {
   const c = following();
   c.start.mockReturnValue(false);
   c.update.follow();
-  expect([await c.pass(4 * 15 + 1), c.update.show().state]).toEqual([5, "waiting"]);
+  expect([await c.pass(4 * 15 + 1), c.update.show(), c.update.cancel()]).toEqual([5, { version: "Build 41", available: "0.4.2", state: "idle" }, { cancelled: false }]);
+  // The app says so again and again, and it goes on without a word.
+  c.update.follow();
+  expect([await c.pass(15), c.update.show().state]).toEqual([6, "idle"]);
   c.start.mockReturnValue(true);
-  expect([await c.pass(3 * 60), c.update.show().state]).toEqual([8, "idle"]);
+  expect([await c.pass(15), c.update.show().state]).toEqual([7, "waiting"]);
+  expect([await c.pass(3 * 60), c.update.show().state]).toEqual([9, "idle"]);
+});
+
+it("takes a press for a version whose try the system refused, and then waits for that press alone", async () => {
+  const c = following();
+  c.start.mockReturnValue(false);
+  c.update.follow();
+  await c.pass(1);
+  expect([c.update.show().state, c.pressed()]).toEqual(["idle", null]);
+  expect([c.update.start(), c.pressed(), c.update.show().state]).toEqual([{ version: "0.4.2" }, { at: c.state.now }, "waiting"]);
+  expect([c.update.cancel(), c.pressed(), c.update.show().state]).toEqual([{ cancelled: true }, null, "idle"]);
+  const tries = c.start.mock.calls.length;
+  expect(await c.pass(60)).toBe(tries);
 });
 
 it("asks its feed every few minutes while its person's app is newer and there is nothing for it yet, and shows nothing of that", async () => {

@@ -3,6 +3,8 @@
 import { existsSync, readFileSync } from "node:fs";
 
 const PROFILE = "bwrap-userns-restrict";
+/** The only program that this profile is for. */
+export const ALLOWED_BUBBLEWRAP = "/usr/bin/bwrap";
 
 /** Whether this system forbids it at all. */
 export function namespacesRestricted(): boolean {
