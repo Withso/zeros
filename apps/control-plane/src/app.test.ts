@@ -285,6 +285,16 @@ describe("unexpected error privacy", () => {
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({error:{code:'cloud_workspace_unavailable',message:'The cloud workspace is temporarily unavailable'}});
   });
+  it("tells the sender that Fast is unavailable instead of masking it as an outage", async () => {
+    const app = createApp(config(null), pool, emailConfig as never), path = "/v1/cloud-v2/workspaces/workspace/prompts";
+    const context = new Context(new Request(`https://api.example.test${path}`, { method: "POST" }), { path });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await app.errorHandler(new HttpError(503, "prompt_speed_unavailable", "raw diagnostic", { target: "private-target" }), context);
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: { code: "prompt_speed_unavailable", message: "Speed selection is unavailable. Try again after the worker update." } });
+    } finally { log.mockRestore(); }
+  });
   it.each(["github_verification_busy", "github_verification_expired", "github_unavailable", "configuration_changing", "boat_credit_limit", "private_code_sentinel"])(
     "logs only a closed cause and status before masking cloud 5xx (%s)", async code => {
       const app = createApp(config(null), pool, emailConfig as never);
