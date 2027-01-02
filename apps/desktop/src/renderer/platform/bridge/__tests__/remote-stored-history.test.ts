@@ -11,8 +11,10 @@ import { closeZerosDb, setZerosDbPathForTesting } from "../../../../engine/db";
 import { clearChatMessages, truncateChatMessagesFrom, upsertChatMessagesBulk } from "../../../../engine/db/messages";
 import { CredentialTripwire } from "../../../../engine/host/credential-tripwire";
 import { StoredChatHistory } from "../../../../engine/host/stored-history";
+import type { RunningTurn } from "../../../../engine/host/stored-history-row";
 import { ATTACHMENT_READS, withFiles, type MessageFile } from "../../../../../shared/remote-attachment-contract";
 import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../remote-host-bridge";
+import type { RemotePrompt } from "../remote-transcripts";
 import { remoteRouter, setRemoteRouter, onRemoteRouterChange } from "../remote-router";
 import { bridgeMessageSearch, bridgeMessageWindowOlder, bridgeMessageWindowSnapshot } from "../workspace-bridge";
 import type { PersistedMessageWire } from "../../../features/agent/agent-history-client";
@@ -54,9 +56,10 @@ function setup(change: Partial<RemoteHostView> = {}, takesFiles = false) {
     bridge.apply({ kind: "event", hostId: HOST, stream, seq: count, order, event } as never);
   };
   const interruptions = new Map<string, "restart" | "recovered">();
+  let running: RunningTurn | undefined;
   const connect = () => {
     const history = new StoredChatHistory({
-      resolve: (_workspace, id) => ({ localId: id, checkout: "/Users/dev/notes", home: "/Users/dev" }),
+      resolve: (_workspace, id) => ({ localId: id, checkout: "/Users/dev/notes", home: "/Users/dev", running }),
       tripwire: new CredentialTripwire(), notify: event => { if (history === store) deliver(event); },
     });
     history.interruption = id => interruptions.get(id);
@@ -123,6 +126,7 @@ function setup(change: Partial<RemoteHostView> = {}, takesFiles = false) {
   };
   return {
     CHAT, chatKey, bridge, client, read, history, sync, write, open, told, deliver, interruptions,
+    run: (turn?: RunningTurn) => { running = turn; },
     files: sent, failFiles: (fail: boolean) => { filesFail = fail; },
     slowFiles: () => {
       let release!: () => void;
@@ -154,6 +158,17 @@ function setup(change: Partial<RemoteHostView> = {}, takesFiles = false) {
 }
 const ids = (messages: AgentMessage[]) => messages.map(({ id }) => id);
 const texts = (messages: AgentMessage[]) => messages.map(message => (message as { text?: string }).text);
+
+it("keeps that a device opened the turn that runs, and nothing else about it", async () => {
+  const host = setup(), sent = randomUUID(), sender = { controllerId: randomUUID(), accountId: randomUUID(), operationId: sent, name: null };
+  host.write("p1", { role: "user" });
+  host.write(sent, { role: "user" });
+  host.write("p3", { role: "user", steeredTurnId: sent });
+  host.run({ operation: sent, turnId: "live", sender });
+  const messages = await host.show();
+  expect(messages.map(message => [message.id, message.turnId, (message as RemotePrompt).fromDevice])).toEqual([["p1", undefined, undefined], [sent, "live", true], ["p3", "live", undefined]]);
+  expect(messages.some(message => "sender" in message)).toBe(false);
+});
 
 it.each(["restart", "recovered"] as const)("reads a paired Mac interruption %s on a live ending and reconnect", async interruption => {
   const host = setup();

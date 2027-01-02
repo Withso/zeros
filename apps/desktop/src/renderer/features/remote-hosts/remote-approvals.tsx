@@ -1,10 +1,12 @@
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { remoteSomeFilesText, type RemotePublishRequest } from "@zeros/protocol/remote-github";
+import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import { parseRemoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { remoteAnswerText, REMOTE_QUESTION_LIMITS, type RemoteQuestionAnswers } from "@zeros/protocol/remote-questions";
 import type { QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse } from "@/renderer/platform/bridge/agent-events";
 import { activeRemoteHostBridge, watchRemotePrompts } from "@/renderer/platform/bridge/remote-host-bridge";
 import type { RemoteHostPromptView } from "@/renderer/platform/bridge/remote-host-stream";
+import type { RemotePrompt } from "@/renderer/platform/bridge/remote-transcripts";
 import { GithubDeclined, panelFailure } from "@/renderer/platform/bridge/remote-unavailable";
 import { expectRemotePullRequest } from "../../shell/pr/remote-pull-request";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
@@ -42,6 +44,18 @@ function publishCard({ project, pullRequest: { head, base, body, draft, title },
 /** The finished plan that this asks about, as it stands in the chat, or null (see remote-plan.ts). */
 export function useAskedPlan({ id, agentId }: Pick<ChatThread, "id" | "agentId">, prompt: RemoteHostPromptView | null | undefined): string | null {
   return useSessionsStore(state => readPlan(askedPlan(agentId, prompt, state.sessions[id]?.messages ?? [])?.rawInput));
+}
+
+/** Whether that computer stops the agent when nobody answers in time. It does for a turn that a device opened. What its own person
+ * started there waits on, and a computer that doesn't say who opened it may mean either. */
+function useStopsUnanswered(chatId: string, turnId: string | undefined): boolean {
+  return useSessionsStore(state => {
+    const chat = turnId === undefined ? undefined : state.sessions[chatId];
+    const opens = (message: AgentMessage): message is RemotePrompt => message.turnId === turnId && message.kind === "text" && message.role === "user" && !message.steeredTurnId;
+    // A long turn's prompt stands beside the window.
+    const opened = chat?.messages.find(opens) ?? (chat?.leadingPrompt && opens(chat.leadingPrompt) ? chat.leadingPrompt : undefined);
+    return !!(opened?.sender || opened?.fromDevice);
+  });
 }
 
 /** The host's text for the action: `<action>: <what>` first, then one line for each detail. */
@@ -154,18 +168,19 @@ export function useRemoteAsk(chatId: string) {
 export function RemoteApprovals({ chatId, surfaceActive, plan, onNote, stop, ask: { prompt, answer, stopAt, pendingNote } }: { chatId: string; surfaceActive: boolean; plan: string | null; onNote?: () => void; stop?: () => Promise<boolean>; ask: ReturnType<typeof useRemoteAsk> }) {
   const target = useMemo(() => parseRemoteScopedId(chatId), [chatId]);
   const permission = prompt?.kind === "permission" ? prompt : null, question = prompt?.kind === "question" ? prompt : null;
-  const permissionRequest = useMemo(() => permission && remotePermissionRequest(chatId, permission), [chatId, permission]);
+  const stops = useStopsUnanswered(chatId, prompt?.turnId), expiresAt = stops ? permission?.expiresAt : undefined;
+  const permissionRequest = useMemo(() => permission && { ...remotePermissionRequest(chatId, permission), ...(expiresAt !== undefined && { expiresAt }) }, [chatId, expiresAt, permission]);
   const questionCard = useMemo(() => question && questionRequest(chatId, question), [chatId, question]);
   const disabledReason = useRemoteComputerOffline(target && remoteWorkspaceKey(target)) ? NOT_CONNECTED : undefined;
   // A hidden chat's card would still hear the keyboard.
   const card = !surfaceActive ? null : permission && plan !== null ? (
-    <PlanReviewCard key={permission.requestId} planText={plan} withNote={!!onNote} onApprove={onNote ?? (() => void answer(permission, { decision: "allow" }))} onReject={() => void answer(permission, { decision: "deny" })} />
+    <PlanReviewCard key={permission.requestId} planText={plan} expiresAt={expiresAt} withNote={!!onNote} onApprove={onNote ?? (() => void answer(permission, { decision: "allow" }))} onReject={() => void answer(permission, { decision: "deny" })} />
   ) : permission && permissionRequest ? (
-    <PermissionCard key={permission.requestId} compactCommand request={permissionRequest} disabledReason={disabledReason} onRespond={({ outcome }: RequestPermissionResponse) => void
+    <PermissionCard key={permission.requestId} compactCommand request={permissionRequest} expiryStops={!permission.publish} disabledReason={disabledReason} onRespond={({ outcome }: RequestPermissionResponse) => void
       answer(permission, permission.options && outcome.outcome === "selected" ? { optionId: outcome.optionId } : { decision: outcome.outcome === "selected" && outcome.optionId === ALLOW ? "allow" : "deny" })} />
   ) : question && questionCard ? (
     <div className="contents" {...(pendingNote === question.requestId ? { inert: "" } : {})}>
-      <QuestionCard key={question.requestId} request={questionCard} disabledReason={disabledReason} onStop={stop && (() => void stopAt(question, stop))} onRespond={(response: QuestionResponse) => void answer(question, questionReply(question, response))} />
+      <QuestionCard key={question.requestId} request={questionCard} expiryStops={stops} disabledReason={disabledReason} onStop={stop && (() => void stopAt(question, stop))} onRespond={(response: QuestionResponse) => void answer(question, questionReply(question, response))} />
     </div>
   ) : null;
   return <>{card}<HandoutApproval chatId={chatId} active={surfaceActive && !card} disabledReason={disabledReason} /></>;

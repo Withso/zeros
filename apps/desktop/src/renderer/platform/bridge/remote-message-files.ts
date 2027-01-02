@@ -21,7 +21,7 @@ export function messageFile({ id, contextAttachmentId = id, name, mimeType, size
   };
 }
 
-/** The operation that sent it. A shared Mac's history names no sender: a message of a paired device has that operation as its own id there. */
+/** The operation that sent it. Of a shared Mac's message only `fromDevice` is kept: one of a paired device has that operation as its own id there. */
 export function messageSender(message: AgentMessage): string | undefined {
   if (message.kind !== "text" || message.role !== "user") return undefined;
   return (message as RemotePrompt).sender?.operationId ?? (message.attachments?.length && AttachmentIdSchema.safeParse(message.id).success ? message.id : undefined);

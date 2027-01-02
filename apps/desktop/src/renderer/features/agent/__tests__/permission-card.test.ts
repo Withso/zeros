@@ -24,6 +24,7 @@ import {
   relativizePath,
 } from "../permission-card";
 import type { RequestPermissionRequest } from "../../../platform/bridge/agent-events";
+import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { browserConfirmationToPermissionRequest } from "../../browser/browser-confirmation-store";
 import { claudeAutoUncheckedGate } from "@zeros/protocol/claude-auto-mode";
 import { goOnAskRequest } from "../../../../engine/agents/gateway/tool-approvals";
@@ -42,6 +43,23 @@ const req = (
     toolCall: { toolCallId: "t", title, kind, status: "pending", rawInput },
     options: [],
   }) as unknown as RequestPermissionRequest;
+
+describe("when a permission runs out", () => {
+  const show = (change: Partial<RequestPermissionRequest>, expiryStops?: boolean) => renderToStaticMarkup(createElement(TooltipProvider, null,
+    createElement(PermissionCard, { request: { ...req("execute", "Shell", { command: "pnpm test" }), ...change }, expiryStops, onRespond: () => {} })));
+  const soon = { expiresAt: Date.now() + 252_000 };
+  const mcpTool = { server: "Issues", tool: "create_issue", readOnly: false };
+
+  it.each([["a command", {}], ["a connected tool", { mcpTool }]])("says in the last five minutes what happens then, for %s", (_, change) => {
+    expect(show({ ...soon, ...change }, true)).toMatch(/role="timer"[^>]*>.*Stops in 4:1[12]</);
+    expect(show({ ...soon, ...change })).toMatch(/role="timer"[^>]*>.*Denies in 4:1[12]</);
+  });
+
+  it("shows no time before that, and none where it waits for its answer", () => {
+    expect(show({ expiresAt: Date.now() + 15 * 60_000 }, true)).not.toContain("timer");
+    expect(show({}, true)).not.toContain("timer");
+  });
+});
 
 describe("what a remembered approval covers", () => {
   const show = (request: RequestPermissionRequest, project = false) =>

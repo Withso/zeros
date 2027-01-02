@@ -5284,7 +5284,7 @@ function AgentChatBody({
           </div>
           {permissionCardActive && permissionRequest && !readOnly && (
             <div className="mx-auto w-full max-w-(--chat-column) px-7 pb-4">
-              <PermissionCard request={permissionRequest} onRespond={respondToVisiblePermission}
+              <PermissionCard request={permissionRequest} expiryStops={isCloudWorkspace(session.cwd)} onRespond={respondToVisiblePermission}
                 onRecordPolicy={recordPolicy} chatId={chatId} cwd={session.cwd ?? chatThread?.folder ?? null} />
             </div>
           )}
@@ -5692,6 +5692,7 @@ function AgentChatBody({
                 {!childActive && permissionCardActive && permissionRequest && (
                   <PermissionCard
                     request={permissionRequest}
+                    expiryStops={isCloudWorkspace(session.cwd)}
                     onRespond={respondToVisiblePermission}
                     onRecordPolicy={recordPolicy}
                     chatId={chatId}

@@ -55,6 +55,7 @@ import {
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { MAX_QUESTION_FREE_TEXT_CODE_UNITS } from "@zeros/protocol/schemas";
 import { MCP_OPTIONAL_OMIT_ID } from "@zeros/protocol/mcp-elicitation";
+import { AnswerClock, formatCountdown, STOPS_AT_EXPIRY, useAnswerCountdown } from "./answer-clock";
 import { McpChatLogo } from "./mcp-chat-logo";
 import { hasShortcutPriorityClaim } from "./shortcut-priority";
 import { createImeEnterGuard } from "../../shared/lib/use-ime-enter-guard";
@@ -93,48 +94,6 @@ function takesNote(question: QuestionSpec): boolean {
 
 function isMulti(q: QuestionSpec): boolean {
   return q.multiSelect ?? q.options.length > 0;
-}
-
-/** How close to the engine's auto-skip (request.expiresAt) the countdown
- *  becomes visible. The full wait is 30 min (PERMISSION_RESPONSE_TIMEOUT_MS)
- *  — a clock ticking the whole time would read as pressure; the final
- *  5 minutes is the "answer now or the agent proceeds without you" window. */
-const SKIP_COUNTDOWN_WINDOW_MS = 5 * 60_000;
-const STOPS_AT_EXPIRY = "Stops the agent when it runs out";
-
-function formatCountdown(ms: number): string {
-  const totalSec = Math.max(0, Math.ceil(ms / 1000));
-  const m = Math.floor(totalSec / 60);
-  const s = totalSec % 60;
-  return `${m}:${String(s).padStart(2, "0")}`;
-}
-
-/** Remaining ms until `expiresAt`, ticking once per second — but only inside
- *  the countdown window. Until then a single timeout sleeps (no 25 minutes of
- *  1s re-renders); null = no deadline / not yet in the window. */
-function useSkipCountdown(expiresAt: number | undefined): number | null {
-  const [remaining, setRemaining] = useState<number | null>(() => {
-    if (typeof expiresAt !== "number") return null;
-    const left = expiresAt - Date.now();
-    return left <= SKIP_COUNTDOWN_WINDOW_MS ? left : null;
-  });
-  useEffect(() => {
-    if (typeof expiresAt !== "number") return;
-    let interval: ReturnType<typeof setInterval> | null = null;
-    let starter: ReturnType<typeof setTimeout> | null = null;
-    const start = () => {
-      setRemaining(expiresAt - Date.now());
-      interval = setInterval(() => setRemaining(expiresAt - Date.now()), 1000);
-    };
-    const untilWindow = expiresAt - SKIP_COUNTDOWN_WINDOW_MS - Date.now();
-    if (untilWindow <= 0) start();
-    else starter = setTimeout(start, untilWindow);
-    return () => {
-      if (starter) clearTimeout(starter);
-      if (interval) clearInterval(interval);
-    };
-  }, [expiresAt]);
-  return remaining;
 }
 
 /** Mouse clicks on card buttons must not leave focus behind: a later keyboard
@@ -266,8 +225,6 @@ function McpFormCard({ request, onRespond, expiryStops }: QuestionCardProps) {
   const ime = imeRef.current ??= createImeEnterGuard();
   const answers = questions.map((question) => mcpFieldAnswer(question, values[question.id] ?? { selected: [], text: "" }));
   const ready = answers.every((answer) => answer !== null);
-  const skipRemainingMs = useSkipCountdown(request.expiresAt);
-  const showCountdown = skipRemainingMs !== null && skipRemainingMs > 0;
 
   const settle = useCallback((response: QuestionResponse) => {
     if (respondedRef.current) return;
@@ -337,21 +294,8 @@ function McpFormCard({ request, onRespond, expiryStops }: QuestionCardProps) {
               </div>
             ) : null}
           </div>
-          {showCountdown ? (
-            <Tooltip label={expiryStops ? STOPS_AT_EXPIRY : "Cancels when it runs out"}>
-              <span
-                className={cn(
-                  "text-xxs flex shrink-0 items-center gap-1 pt-0.5 font-mono tracking-wide uppercase tabular-nums",
-                  skipRemainingMs <= 60_000 ? "text-yellow-text" : "text-fg2",
-                )}
-                role="timer"
-                aria-live="off"
-              >
-                <Clock className="size-2.5" aria-hidden="true" />
-                {expiryStops ? "Stops" : "Skips"} in {formatCountdown(skipRemainingMs)}
-              </span>
-            </Tooltip>
-          ) : null}
+          <AnswerClock expiresAt={request.expiresAt} verb={expiryStops ? "Stops" : "Skips"}
+            title={expiryStops ? STOPS_AT_EXPIRY : "Cancels when it runs out"} />
         </div>
         <div data-question-mcp-fields="" className="flex min-h-0 flex-col gap-2 overflow-y-auto overscroll-contain px-3.5 pt-2.5">
           {questions.map((question) => {
@@ -558,7 +502,7 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
   // "Skips in m:ss" (in Cloud "Stops in") — visible for the last stretch before
   // the engine settles the question, so the timeout is never a surprise. At
   // zero AGENT_QUESTION_SETTLED evicts this card.
-  const skipRemainingMs = useSkipCountdown(request.expiresAt);
+  const skipRemainingMs = useAnswerCountdown(request.expiresAt);
   const showCountdown = skipRemainingMs !== null && skipRemainingMs > 0;
 
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -978,7 +922,7 @@ function OneClickApprovalCard({
   const respondedRef = useRef(false);
   const [arming] = useState(createCardArming);
   const [responded, setResponded] = useState(false);
-  const skipRemainingMs = useSkipCountdown(request.expiresAt);
+  const skipRemainingMs = useAnswerCountdown(request.expiresAt);
   const showCountdown = skipRemainingMs !== null && skipRemainingMs > 0;
   const byId = new Map(question.options.map((option) => [option.id, option]));
   const allowOnce = byId.get("accept");
