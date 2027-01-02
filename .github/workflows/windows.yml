@@ -30,7 +30,7 @@ jobs:
   package:
     name: Build the package
     # The newest image has no compiler that Node's build tool knows.
-    runs-on: windows-2022
+    runs-on: windows-2025
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -86,7 +86,7 @@ jobs:
       matrix:
         # These two files take as long as all the others together: a sign-in and a setup check their folders anew at every step.
         part: ["1/3", "2/3", "3/3", sign-in]
-    runs-on: windows-2022
+    runs-on: windows-2025
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

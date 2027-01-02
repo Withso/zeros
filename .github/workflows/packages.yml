@@ -121,7 +121,7 @@ jobs:
   mac:
     name: Sign the Mac's programs
     needs: build
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 60
     environment: ${{ inputs.channel }}
     steps:
