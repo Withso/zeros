@@ -13,6 +13,7 @@ import { requestTiming } from "../request-timing.js";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { hostedTestEnv } from "../test-hosted-env.js";
 import { workosTestEnv } from "../test-workos-env.js";
+import { ingestWorkOSManagementEvent } from "../workos-sync-events.js";
 import { REMOTE_DIRECTORY_CONTEXTS, RemoteDirectoryReplySchema, RemoteDirectorySchema, type RemoteDirectory } from "./directory-contract.js";
 import { directorySigner } from "./directory-signer.js";
 import { REMOTE_MACHINE_CONTEXTS, REMOTE_PERSONAL_MACHINE_LIMIT, remoteMachineDeviceProof, remoteMachineHostProof, RemoteMachineListSchema, type RemoteMachine, type RemoteMachineDetail } from "./machine-contract.js";
@@ -737,6 +738,20 @@ suite("computers people control from another device", () => {
       expect((await w.device(w.admin, machineId, laptop)).reply.status).toBe(204);
       expect((await pool.query("SELECT provider_session_id AS id FROM remote_machine_devices")).rows).toEqual([{ id: session }]);
     }
+  });
+
+  const ended = async (id: string) => expect(await ingestWorkOSManagementEvent(pool, { id: `event_${randomUUID()}`, event: "session.revoked", createdAt: new Date().toISOString(),
+    data: { id, userId: "user_sam", updatedAt: new Date().toISOString() } }, "webhook")).toEqual({ status: "applied" });
+
+  it("takes a device off every computer when its sign-in ends at the service", async () => {
+    const w = await setup({ holdMs: 2_000 }), machineId = await w.enrolled(w.admin, null), laptop = pair(), other = pair();
+    w.sign("first");
+    await w.device(w.admin, machineId, laptop);
+    w.sign("second");
+    await w.device(w.admin, machineId, other);
+    const held = await directory(w), waiting = directory(w, held.revision);
+    await ended("first");
+    expect((await waiting).members[0]!.devices).toEqual([other.key]);
   });
 
   it("offers an administrator the organization's people and projects, and makes a project that starts nothing in the cloud", async () => {
