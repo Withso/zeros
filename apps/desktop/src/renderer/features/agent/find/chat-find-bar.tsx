@@ -13,6 +13,7 @@ import { chatOwnsKey } from "../chat-key-owner";
 import { beginChatScrollNavigation } from "../chat-scroll-navigation";
 import type { LiveAgentTextSource } from "../local-live-text";
 import { hasShortcutPriorityClaim } from "../shortcut-priority";
+import { useFindSteps } from "../next/chat/steps/use-find-steps";
 import type { AgentMessage } from "../use-agent-session";
 import { ChatFind, type ChatFindTranscript } from "./chat-find";
 import type { FindFolds } from "./find-folds";
@@ -21,7 +22,7 @@ import type { FindHistoryHost } from "./find-history";
 /** Within this of its end, a chat goes on following the agent once find closes. */
 const AT_END_PX = 32;
 
-interface ChatFindBarProps extends Omit<ChatFindTranscript, "readLive"> {
+interface ChatFindBarProps extends Omit<ChatFindTranscript, "readLive" | "steps"> {
   /** This chat is on screen and owns the keyboard. */
   active: boolean;
   scroller: HTMLElement | null;
@@ -139,9 +140,10 @@ function OpenBar({
   const readLive = useMemo(() => liveTextSource && ((message: AgentMessage) =>
     message.kind === "text" ? liveTextSource.read(message)
       : message.kind === "tool" ? liveTextSource.readTool?.(message) ?? message : message), [liveTextSource]);
+  const steps = useFindSteps();
   const update = useCallback(
-    () => find.current?.update({ messages, turns, subagentChildren, editBaselines, live, readLive }, hasOlder),
-    [find, messages, turns, subagentChildren, editBaselines, live, readLive, hasOlder],
+    () => find.current?.update({ messages, turns, subagentChildren, editBaselines, live, readLive, steps }, hasOlder),
+    [find, messages, turns, subagentChildren, editBaselines, live, readLive, steps, hasOlder],
   );
   useLayoutEffect(update, [update]);
   // Text that streams outside React is counted as it grows.

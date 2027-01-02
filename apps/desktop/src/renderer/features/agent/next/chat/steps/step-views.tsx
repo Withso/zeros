@@ -29,9 +29,9 @@ import { StepLine, type StepLineProps } from "./step-line";
 import { StepPanel } from "./step-panel";
 import { namesTask, StepsKnownContext, taskNameOf } from "./step-known";
 import { planTasks, planWords, type PlanTask } from "./step-plan";
-import { filesRead, knownWords, type StepRow } from "./step-rows";
-import { bringsWords, surfaceAction, surfaceLine, surfaceRows } from "./step-surface";
-import { capital, looksName, stepWords, thoughtWords } from "./step-words";
+import { belowLine, callsLine, knownWords, looksLine, type StepRow } from "./step-rows";
+import { bringsWords, movesLine, surfaceAction, surfaceLine, surfaceRows } from "./step-surface";
+import { stepWords, thoughtWords } from "./step-words";
 
 /** Set below a line that has the sign already. `connection`: the line names it too. */
 const Below = createContext<"steps" | "connection" | "files" | null>(null);
@@ -57,7 +57,7 @@ export const StepEvent: Renderer<AgentToolMessage> = memo(function StepEvent({ m
   const line: Line = { findKey: tool.id, below: !!below };
   if (localCommandCall(tool) || handoverRow(tool)) return <PlaceStep tool={tool} ctx={ctx} is={is} {...line} />;
   if (namesTask(tool)) return <TaskStep tool={tool} ctx={ctx} {...line} />;
-  return <ToolStep tool={tool} ctx={ctx} is={below === "connection" && is.connection ? { ...is, name: is.connection.tool } : below === "files" && is.files?.length ? { ...is, name: "" } : is} {...line} />;
+  return <ToolStep tool={tool} ctx={ctx} is={belowLine(is, below)} {...line} />;
 });
 
 function ToolStep({ tool, is, ctx, ...line }: { tool: AgentToolMessage; is: StepIs; ctx: RendererContext } & Line) {
@@ -148,9 +148,9 @@ const ChangePreview = ({ source }: { source: NonNullable<EditStep["source"]> }) 
 
 // ── several in one line ──────────────────────────────────
 /** Opens the line when find has a match in one of its steps. */
-function useFold(events: readonly AgentToolMessage[], disclosure: string): [boolean, () => void] {
+function useFold(events: readonly AgentToolMessage[], disclosure: string, findKey: string): [boolean, () => void] {
   const [open, setOpen] = useTurnDisclosure<boolean>(events[0]!.id, disclosure, false);
-  useFindFold({ open, reveal: () => setOpen(true), holds: ({ path }) => events.some((event) => path.includes(event.id)) });
+  useFindFold({ open, reveal: () => setOpen(true), holds: ({ key, path }) => key !== findKey && events.some((event) => path.includes(event.id)) });
   return [open, () => setOpen(!open)];
 }
 
@@ -160,22 +160,14 @@ const Each = ({ events, ctx, as }: { events: readonly AgentToolMessage[]; ctx: R
 /** `now`: more of it can still come, and nothing else says that the agent works. */
 type Row<Kind extends StepRow["kind"]> = { row: Extract<StepRow, { kind: Kind }>; ctx: RendererContext; now?: boolean };
 
-function LooksRow({ row: { id, look, events }, ctx, now }: Row<"looks">) {
-  const [open, toggle] = useFold(events, "looks"), live = ctx.isStreaming;
-  const first = knownWords(events[0]!, live), files = look === "read" ? filesRead(events, live) : [];
-  const state = now || events.some((event) => knownWords(event, live).state === "works") ? "works" as const : "done" as const;
-  const is: StepIs = files.length === 1 && events.every((event) => knownWords(event, live).files?.length) ? { ...first, state }
-    : { Icon: first.Icon, name: looksName(look, files.length || events.length, state), state };
-  return <StepLine is={is} ctx={ctx} findKey={`${id}:looks`} folds open={open} onToggle={toggle}>{open && <Each events={events} ctx={ctx} as={look === "read" ? "files" : "steps"} />}</StepLine>;
+function LooksRow({ row, ctx, now }: Row<"looks">) {
+  const { look, events } = row, findKey = `${row.id}:looks`, [open, toggle] = useFold(events, "looks", findKey);
+  return <StepLine is={looksLine(row, ctx.isStreaming, now)} ctx={ctx} findKey={findKey} folds open={open} onToggle={toggle}>{open && <Each events={events} ctx={ctx} as={look === "read" ? "files" : "steps"} />}</StepLine>;
 }
 
-function CallsRow({ row: { id, name, events }, ctx, now }: Row<"calls">) {
-  const [open, toggle] = useFold(events, "mcp-server"), known = events.map((event) => knownWords(event, ctx.isStreaming));
-  const broke = known.filter(({ state }) => state === "failed").length;
-  const is: StepIs = { Icon: known[0]!.Icon, name, state: now || known.some(({ state }) => state === "works") ? "works" : broke ? "failed" : "done", ...(broke && { why: `${broke} of ${events.length} failed` }) };
-  return <StepLine is={is} ctx={ctx} findKey={`${id}:calls`} folds open={open} onToggle={toggle} calls={capital([...new Set(known.map(({ connection }) => connection!.tool))].join(", "))}>
-    {open && <Each events={events} ctx={ctx} as="connection" />}
-  </StepLine>;
+function CallsRow({ row, ctx, now }: Row<"calls">) {
+  const findKey = `${row.id}:calls`, [open, toggle] = useFold(row.events, "mcp-server", findKey);
+  return <StepLine {...callsLine(row, ctx.isStreaming, now)} ctx={ctx} findKey={findKey} folds open={open} onToggle={toggle}>{open && <Each events={row.events} ctx={ctx} as="connection" />}</StepLine>;
 }
 
 // ── the plan ─────────────────────────────────────────────
@@ -203,7 +195,7 @@ export const PlanList = ({ tasks }: { tasks: readonly PlanTask[] }) => (
           </span>
         </span>
         <span className="sr-only">{SAID[is]}</span>
-        <span className={cn("min-w-0 wrap-anywhere", is === "now" ? "text-fg1" : "text-fg2")}>{say}{is === "now" && more && <span className="text-fg3 block">{more}</span>}</span>
+        <span className={cn("min-w-0 wrap-anywhere", is === "now" ? "text-fg1" : "text-fg2")}>{say}{is === "now" && more && <span className="text-fg3 block" data-find-part="">{more}</span>}</span>
       </li>
     ))}
   </ul>
@@ -211,11 +203,11 @@ export const PlanList = ({ tasks }: { tasks: readonly PlanTask[] }) => (
 
 // ── a browser, the computer, a phone ─────────────────────
 function SurfaceRow({ row, ctx }: Row<"surface">) {
-  const [open, toggle] = useFold(row.events, "browser"), { events, actions } = row;
+  const { events, actions } = row, findKey = `${row.id}:surface`, [open, toggle] = useFold(events, "browser", findKey);
   // Another chat can hold the computer. Then it says whose turn it is.
   const waits = useComputerUseWaitText(row.surface === "computer" ? ctx.chatId : undefined);
   return (
-    <StepLine is={surfaceLine(row, waits)} ctx={ctx} findKey={`${row.id}:surface`} folds open={open} onToggle={toggle}>
+    <StepLine is={surfaceLine(row, waits)} ctx={ctx} findKey={findKey} folds open={open} onToggle={toggle}>
       {open && surfaceRows(actions).map(({ from, count, name }) => {
         const of = events.slice(from, from + count), each = of.map((event, index) => <ActionRow key={event.id} tool={event} activity={actions[from + index]!} ctx={ctx} />);
         return name ? <MovesRow key={of[0]!.id} events={of} name={name} ctx={ctx}>{each}</MovesRow> : each;
@@ -226,11 +218,9 @@ function SurfaceRow({ row, ctx }: Row<"surface">) {
 
 /** "Scrolled 27 times". A click shows each of them. */
 function MovesRow({ events, name, ctx, children }: { events: readonly AgentToolMessage[]; name: NonNullable<ReturnType<typeof surfaceRows>[number]["name"]>; ctx: RendererContext; children: ReactNode }) {
-  const [open, toggle] = useFold(events, "moves"), ends = events.map((event) => stepEnd(event, ctx.isStreaming)), broke = ends.filter(({ state }) => state === "failed").length;
-  const state = ends.some(({ state }) => state === "works") ? "works" as const : broke === ends.length ? "failed" as const : "done" as const;
-  return <StepLine is={{ Icon: NoSign, name: name(state), state: broke ? "failed" : state, ...(broke && { why: `${broke} of ${ends.length} failed` }) }} ctx={ctx} findKey={`${events[0]!.id}:moves`} below folds open={open} onToggle={toggle}>{open && children}</StepLine>;
+  const findKey = `${events[0]!.id}:moves`, [open, toggle] = useFold(events, "moves", findKey);
+  return <StepLine is={movesLine(events, name, ctx.isStreaming)} ctx={ctx} findKey={findKey} below folds open={open} onToggle={toggle}>{open && children}</StepLine>;
 }
-const NoSign = () => null;
 
 function ActionRow({ tool, activity, ctx }: { tool: AgentToolMessage; activity: BrowserToolActivity; ctx: RendererContext }) {
   const active = ctx.attachmentImagesActive !== false, [open, setOpen] = useTurnDisclosure<boolean>(tool.id, "details", false);

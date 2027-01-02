@@ -1,26 +1,16 @@
 // @vitest-environment jsdom
 // Find counts what the data says and marks what the page shows. Both read the
 // same words here, for each kind of row, so "3 of 6" lights up the third.
-import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { parseFindQuery } from "@/renderer/shared/lib/find-query";
-import { TooltipProvider } from "@/renderer/shared/ui/primitives/tooltip";
-import type { RendererContext } from "../renderers/types";
-import { groupMessagesIntoTurns } from "../turn-grouping";
-import { TurnDisclosureProvider } from "../turn-disclosures";
 import type { AgentMessage, AgentToolMessage } from "../use-agent-session";
-import { createFindFolds, FindFoldsContext } from "../find/find-folds";
-import { createFindReader } from "../find/find-rows";
-import { collectRowText, FIND_BREAK, FIND_ROW, findMatches } from "../find/find-text";
+import { expectSame, readBoth } from "./find-page-rows";
 
 vi.mock("@xterm/xterm", () => ({ Terminal: class {} }));
 vi.mock("@/renderer/shared/visualize/diagrams", async (original) => {
   const diagram = { width: 300, height: 200, name: "Cookie flow" };
   return { ...await original<object>(), knownDiagram: () => diagram, diagramPicture: () => "data:image/svg+xml," };
 });
-const { EventStripe } = await import("../renderers/event-stripe");
 
 const tool = (fields: Partial<AgentToolMessage>): AgentToolMessage => ({
   kind: "tool", id: "t1", toolCallId: "t1", title: "Bash", toolKind: "execute", status: "completed",
@@ -28,53 +18,6 @@ const tool = (fields: Partial<AgentToolMessage>): AgentToolMessage => ({
 });
 const text = (fields: object): AgentMessage => ({ kind: "text", id: "m1", role: "agent", text: "", createdAt: 15, ...fields }) as AgentMessage;
 const output = (value: string) => ({ exitCode: 0, output: value });
-
-/** Each row of the page and of the data, with how often it holds each word. */
-async function read(events: AgentMessage[], children = new Map<string, AgentMessage[]>()) {
-  const container = document.createElement("div");
-  document.body.append(container);
-  const folds = createFindFolds();
-  const turns = groupMessagesIntoTurns(events);
-  const rows = createFindReader().rows({ turns, subagentChildren: children, editBaselines: new Map(), live: false });
-  const ctx = {
-    attachmentImagesActive: false, pendingQuestionToolCallIds: new Set(), editBaselines: new Map(), subagentChildren: children,
-  } as unknown as RendererContext;
-  const root: Root = createRoot(container);
-  const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-  await act(async () => root.render(createElement(TooltipProvider, null,
-    createElement(FindFoldsContext.Provider, { value: folds },
-      createElement(TurnDisclosureProvider, { events, subagentChildren: children,
-        children: createElement(EventStripe, { events, ctx, live: false, groupKey: "turn" }) })))));
-  const seen: { key: string; part: string; page: string; words: Record<string, [data: number, page: number]> }[] = [];
-  for (const row of rows) {
-    for (let round = 0; round < 5; round++) {
-      let opened = false;
-      await act(async () => { opened = folds.reveal(row); });
-      await settle();
-      if (!opened) break;
-    }
-    const element = [...container.querySelectorAll(`[${FIND_ROW}]`)].find((candidate) => candidate.getAttribute(FIND_ROW) === row.key);
-    const found = element && collectRowText(element, row.part);
-    const page = found ? found.text.split(FIND_BREAK).map((block) => block.trim()).filter(Boolean).join(" | ") : "";
-    const words = [...new Set(["cookie", ...page.match(/[\p{L}\p{N}]+/gu) ?? []])];
-    seen.push({ key: row.key, part: row.part, page, words: Object.fromEntries(words.map((word) => {
-      const query = parseFindQuery(word)!;
-      return [word, [row.source.count(query), found ? findMatches(found, query).length : 0]];
-    })) });
-  }
-  const drawn = [...container.querySelectorAll(`[${FIND_ROW}]`)].map((element) => element.getAttribute(FIND_ROW)!);
-  act(() => root.unmount());
-  container.remove();
-  return { seen, drawn, known: new Set(rows.map(({ key }) => key)) };
-}
-
-async function expectSame(events: AgentMessage[], page: string[], children?: Map<string, AgentMessage[]>) {
-  const { seen, drawn, known } = await read(events, children);
-  expect(seen.map((row) => row.page).filter(Boolean)).toEqual(page);
-  for (const { key, part, words } of seen)
-    for (const [word, [data, shown]] of Object.entries(words)) expect(`${key} ${part} ${word} ${data}`).toBe(`${key} ${part} ${word} ${shown}`);
-  for (const key of drawn) expect(known, key).toContain(key);
-}
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -149,7 +92,7 @@ describe("the words of a row, in the data and in the page", () => {
   });
 
   it("does not find a step that opens nothing", async () => {
-    const { seen } = await read([tool({ title: "Glob", toolKind: "search", rawInput: { pattern: "**/*.cookie", glob: true }, rawOutput: "" })]);
+    const { seen } = await readBoth([tool({ title: "Glob", toolKind: "search", rawInput: { pattern: "**/*.cookie", glob: true }, rawOutput: "" })]);
     for (const { words } of seen) for (const [data, page] of Object.values(words)) expect(data).toBe(page);
   });
 });

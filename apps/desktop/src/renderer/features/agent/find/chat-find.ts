@@ -558,7 +558,7 @@ export class ChatFind {
     do {
       const start = this.transcript?.messages[0]?.id;
       outcome = await this.history.through({
-        holds: (messages) => this.reader.holds(messages, query),
+        holds: (messages) => this.reader.holds(messages, query, this.transcript?.steps),
         isWanted: isCurrent,
         onLoad: () => {
           this.held = captureHistoryPageScrollPosition(this.host.scroller);

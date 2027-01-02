@@ -14,7 +14,7 @@ import { isHtmlArtifact, isVisualization } from "../../../renderers/visualizatio
 import { stepEnd } from "./step-end";
 import type { StepIs, StepLook } from "./step-is";
 import type { SurfaceRun } from "./step-surface";
-import { stepWords } from "./step-words";
+import { capital, looksName, stepWords } from "./step-words";
 
 export type StepRow =
   | { kind: "event"; id: string; event: AgentMessage }
@@ -133,6 +133,27 @@ export function stepRows(events: AgentMessage[], { live, closed, keep, scheme }:
 
 export const filesRead = (events: readonly AgentToolMessage[], live = true): string[] =>
   [...new Set(events.flatMap((event) => knownWords(event, live).files ?? []))];
+
+/** Several looks in one line: "Read 4 files". The same file twice is that file. */
+export function looksLine({ look, events }: Pick<Extract<StepRow, { kind: "looks" }>, "look" | "events">, live: boolean, now = false): StepIs {
+  const first = knownWords(events[0]!, live), files = look === "read" ? filesRead(events, live) : [];
+  const state = now || events.some((event) => knownWords(event, live).state === "works") ? "works" as const : "done" as const;
+  return files.length === 1 && events.every((event) => knownWords(event, live).files?.length) ? { ...first, state }
+    : { Icon: first.Icon, name: looksName(look, files.length || events.length, state), state };
+}
+
+/** Several calls to one connection: its name, and behind it what was called. */
+export function callsLine({ name, events }: Pick<Extract<StepRow, { kind: "calls" }>, "name" | "events">, live: boolean, now = false): { is: StepIs; calls: string } {
+  const known = events.map((event) => knownWords(event, live)), broke = known.filter(({ state }) => state === "failed").length;
+  return {
+    is: { Icon: known[0]!.Icon, name, state: now || known.some(({ state }) => state === "works") ? "works" : broke ? "failed" : "done", ...(broke && { why: `${broke} of ${events.length} failed` }) },
+    calls: capital([...new Set(known.map(({ connection }) => connection!.tool))].join(", ")),
+  };
+}
+
+/** Below such a line stands only what it doesn't say already: the tool of a connection, or the file that was read. */
+export const belowLine = (is: StepIs, line: "steps" | "connection" | "files" | null): StepIs =>
+  line === "connection" && is.connection ? { ...is, name: is.connection.tool } : line === "files" && is.files?.length ? { ...is, name: "" } : is;
 
 const times = (count: number) => (count > 1 ? ` ${count} times` : "");
 const some = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;

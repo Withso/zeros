@@ -78,7 +78,7 @@ const answer = (text: string) => new FindSource(text, () => joinFindText(
 const markdown = (text: string) => new FindSource(text, () => htmlText(renderMarkdown(text)));
 
 /** The changed and unchanged lines of a patch, as its view draws them. */
-function patchText(patch: string): string {
+export function patchText(patch: string): string {
   const lines: string[] = [];
   let inHunk = false;
   for (const line of patch.split("\n")) {
@@ -139,16 +139,22 @@ function resourceTexts(tool: AgentToolMessage): (string | undefined)[] {
   return [...inline, ...(tool.resourceLinks ?? [])].flatMap((link) => [link.title ?? link.name, link.description]);
 }
 
+/** A safety review of an action, or null when the tool has none. */
+export function reviewText(tool: AgentToolMessage): string | null {
+  const review = readSafetyReview(tool);
+  return review && joinFindText([
+    `Status: ${review.retried ? "Retried" : review.status}`,
+    review.actionType && `Action: ${review.actionType}`,
+    review.riskLevel && `Risk: ${review.riskLevel}`,
+    review.rationale,
+  ]);
+}
+
 /** An opened tool row: the operation, then its result. */
 function toolDetail(tool: AgentToolMessage): FindSource {
   const text = () => {
-    const review = readSafetyReview(tool);
-    if (review) return joinFindText([
-      `Status: ${review.retried ? "Retried" : review.status}`,
-      review.actionType && `Action: ${review.actionType}`,
-      review.riskLevel && `Risk: ${review.riskLevel}`,
-      review.rationale,
-    ]);
+    const review = reviewText(tool);
+    if (review !== null) return review;
     const wait = nativeAgentWait(tool);
     if (wait) return wait.result ?? "";
     const operation = operationText(tool);

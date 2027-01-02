@@ -76,7 +76,7 @@ export function StepLine({ is, ctx, findKey, below = false, open = false, onTogg
         {is.folder && <StepFile path={is.folder} folder ctx={ctx} open={open} />}
         {is.refs?.map((about, index) => <StepRefPill key={about.href ?? about.chatId ?? about.id ?? index} about={about} chatId={ctx.chatId} />)}
         {is.link && <ToolResourceLink uri={is.link.url} label={is.link.text} ctx={ctx} className="text-accent-text text-reading shrink-0 leading-5 hover:underline" />}
-        {is.what && !open && <ToolPreview previewRef={appear}>{is.what}</ToolPreview>}
+        {is.what && !open && <ToolPreview previewRef={appear} found={!onToggle}>{is.what}</ToolPreview>}
         <StepRest is={is} open={open && folds} counts={counts} calls={calls} />
         {folds && (open ? <ChevronDown aria-hidden="true" className="text-fg3 size-3 shrink-0" /> : <ChevronRight aria-hidden="true" className="text-fg3 size-3 shrink-0" />)}
       </ListRowGroup>

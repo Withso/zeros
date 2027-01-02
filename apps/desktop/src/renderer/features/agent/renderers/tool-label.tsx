@@ -61,18 +61,22 @@ export function ToolPreview({
   mono,
   className,
   previewRef,
+  found,
   children,
 }: {
   mono?: boolean;
   className?: string;
   /** For a soft entrance when the description arrives after the row. */
   previewRef?: (el: HTMLElement | null) => void;
+  /** Find in chat counts it, because nothing opens that says it again. */
+  found?: boolean;
   children: ReactNode;
 }) {
   return (
     <span
       ref={previewRef}
       data-tool-preview=""
+      data-find-part={found ? "" : undefined}
       className={cn(
         "max-w-[440px] truncate rounded-sm px-1.5 py-0.5 text-xs leading-4 font-medium",
         TOOL_DESCRIPTION_FIT,

@@ -101,7 +101,7 @@ function CameBack({ file, ctx }: { file: DetailFile; ctx: RendererContext }) {
   if (file.text !== undefined) return <ToolMarkdownResource label={file.label} text={file.text} active={ctx.attachmentImagesActive !== false} trigger={<FileTag name={file.label} />} />;
   if (path) return <StepFile path={path} ctx={ctx} open />;
   const inside = <><Globe /><span className="min-w-0 truncate">{file.label}</span></>, look = cn(pillVariants(), "max-w-[440px] min-w-0");
-  if (!/^https?:\/\//i.test(file.uri)) return <span className={look}>{inside}</span>;
-  return <a href={file.uri} target="_blank" rel="noopener noreferrer" className={look}
+  if (!/^https?:\/\//i.test(file.uri)) return <span data-find-part="" className={look}>{inside}</span>;
+  return <a data-find-part="" href={file.uri} target="_blank" rel="noopener noreferrer" className={look}
     onClick={(event) => { if (ctx.openPreviewUrl?.(file.uri) || ctx.openPrUrl?.(file.uri)) event.preventDefault(); }}>{inside}</a>;
 }

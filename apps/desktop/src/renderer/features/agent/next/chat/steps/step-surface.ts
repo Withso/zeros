@@ -179,6 +179,14 @@ function changedWords(actions: readonly BrowserToolActivity[], ends: readonly St
   return words.length ? words.map((word, index) => index ? word.charAt(0).toLowerCase() + word.slice(1) : word).join(", ") : undefined;
 }
 
+const NoSign = () => null;
+/** The line of several same moves. */
+export function movesLine(events: readonly AgentToolMessage[], name: (state: StepState) => string, live: boolean): StepIs {
+  const ends = events.map((event) => stepEnd(event, live)), broke = ends.filter(({ state }) => state === "failed").length;
+  const state = ends.some(({ state }) => state === "works") ? "works" as const : broke === ends.length ? "failed" as const : "done" as const;
+  return { Icon: NoSign, name: name(state), state: broke ? "failed" : state, ...(broke && { why: `${broke} of ${ends.length} failed` }) };
+}
+
 /** Same moves in a row are one line. */
 export function surfaceRows(actions: readonly BrowserToolActivity[]): { from: number; count: number; name?: (state: StepState) => string }[] {
   const rows: { from: number; count: number; name?: (state: StepState) => string }[] = [];
