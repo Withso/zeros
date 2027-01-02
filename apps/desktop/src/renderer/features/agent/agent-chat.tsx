@@ -101,6 +101,8 @@ import {
 } from "./composer-editor";
 import { ChatAsks, ChatBeside, ChatBox, ChatHeader, ChatTurns } from "./chat-places";
 import { FrameProvider } from "./next/look/in-frame";
+import { AskDeskContext, boxSend, boxWords, createAskDesk, useAskDeskBox, useAskDeskView } from "./next/asks/ask-desk";
+import { useInternalFeatureActive } from "../settings/internal-features";
 import { useKeptQueuedEdit } from "./queued-edits";
 import { useQueuedEdit, useQueueRows, type QueueActions } from "./use-queued-edit";
 import { openBackgroundCommand } from "../../shell/workbench/open-background-command";
@@ -2245,6 +2247,8 @@ function AgentChatBody({
     active: Boolean(chatId && capabilitiesBridge && interactive && !readOnly),
   });
   designFrameCaptureRef.current = designFrameContext.capture;
+  // What is open in the frame of the new agent chat owns the box. Today's cards never claim it.
+  const [askDesk] = useState(createAskDesk), deskView = useAskDeskView(askDesk), boxAsk = deskView.asked;
   cloudFrameCaptureRef.current = designFrameContext.captureCloud;
   const composer = useComposerEditor({
     agentId: session.agentId ?? chatThread?.agentId ?? null,
@@ -2261,10 +2265,11 @@ function AgentChatBody({
     originRepoRoot: composerProject?.repoRoot,
     availableCommands: session.availableCommands,
     availableSubagents: session.availableSubagents,
-    placeholder: resolveComposerPlaceholder(conversationStarted),
+    placeholder: boxWords(deskView) ?? resolveComposerPlaceholder(conversationStarted),
     onSubmit: () => submitRef.current(),
-    onOpenRow: () => queueKeysRef.current.openRow(),
+    onOpenRow: () => !askDesk.owns() && queueKeysRef.current.openRow(),
     onEscape: () => {
+      if (askDesk.owns()) return escapeCanvasComposer(chatId);
       if (queueKeysRef.current.escape()) return true;
       const before = composerLiveRef.current.beforeTakeBack;
       if (!chatId || !before || !serializeComposerState()?.isEmpty) return escapeCanvasComposer(chatId);
@@ -2273,13 +2278,13 @@ function AgentChatBody({
       setLiveChatDraft(chatId, before);
       return true;
     },
-    onModEnter: () => queueKeysRef.current.modEnter(),
-    onArrowUp: () => queueKeysRef.current.arrowUp() || !!recallRef.current?.older(),
-    onArrowDown: () => queueKeysRef.current.arrowDown() || !!recallRef.current?.newer(),
-    onDeleteKey: () => queueKeysRef.current.deleteKey(),
-    onMoveUp: () => queueKeysRef.current.move(-1),
-    onMoveDown: () => queueKeysRef.current.move(1),
-    onCopy: () => queueKeysRef.current.copy(),
+    onModEnter: () => !askDesk.owns() && queueKeysRef.current.modEnter(),
+    onArrowUp: () => !askDesk.owns() && (queueKeysRef.current.arrowUp() || !!recallRef.current?.older()),
+    onArrowDown: () => !askDesk.owns() && (queueKeysRef.current.arrowDown() || !!recallRef.current?.newer()),
+    onDeleteKey: () => !askDesk.owns() && queueKeysRef.current.deleteKey(),
+    onMoveUp: () => !askDesk.owns() && queueKeysRef.current.move(-1),
+    onMoveDown: () => !askDesk.owns() && queueKeysRef.current.move(1),
+    onCopy: () => !askDesk.owns() && queueKeysRef.current.copy(),
     onShiftTab: () => permissionCycleRef.current?.() ?? false,
     onSlashCommand: runInlineSlashCommand,
     onSlashOpen: prepareSessionCommands,
@@ -2297,6 +2302,7 @@ function AgentChatBody({
       // Live-draft persistence PAUSES while a queued message is loaded for
       // editing — the editor holds the queued text, and snapshotting it
       // would clobber the stashed draft the edit restores on exit.
+      if (askDesk.typed()) return;
       if (editingQueuedRef.current) return queueKeysRef.current.typed();
       if (recallRef.current?.shown()) return;
       updateLiveDraftRef.current();
@@ -2308,8 +2314,6 @@ function AgentChatBody({
   });
   const {
     editor: composerEditor,
-    isEmpty: composerEmpty,
-    serialize: serializeComposerState,
     serializeContent: serializeComposerContent,
     insertFiles: addFiles,
     hasPendingAttachmentReads: composerAttachmentsReading,
@@ -2317,11 +2321,6 @@ function AgentChatBody({
     insertTextAttachment: stageTextAttachment,
     removeAttachmentBySourceKey: unstageAttachment,
     stagedSourceKeys,
-    clear: clearComposerEditor,
-    followSent,
-    unfollowSent,
-    takeOutSent,
-    setContent: setComposerContent,
     appendText: appendComposerText,
     focus: focusComposer,
     editorContent: composerEditorContent,
@@ -2332,6 +2331,9 @@ function AgentChatBody({
     dragActive,
     dragHandlers,
   } = composer;
+  // The person's own draft, also while the box answers what is asked.
+  const ownDraft = useAskDeskBox(askDesk, composer, () => { if (!editingQueuedRef.current) updateLiveDraftRef.current(); });
+  const { isEmpty: composerEmpty, serialize: serializeComposerState, clear: clearComposerEditor, followSent, unfollowSent, takeOutSent, setContent: setComposerContent } = ownDraft;
   const clearComposer = clearComposerEditor;
   // An edit kept over a restart is here before its message is read back.
   const queuedEditReady = !editingQueuedId || queuedMessages.some((message) => message.id === editingQueuedId);
@@ -2339,8 +2341,8 @@ function AgentChatBody({
   // The composer stays editable in every session state, because sending from a
   // failed chat is the retry. Only saved history is read-only.
   useEffect(() => {
-    composerEditor?.setEditable(!readOnly);
-  }, [composerEditor, readOnly]);
+    composerEditor?.setEditable(!readOnly && !boxAsk?.closed);
+  }, [composerEditor, readOnly, boxAsk?.closed]);
 
   // A fork publishes its new tab before the transcript read settles. Register
   // only while THIS retained surface is active. Delivery is background work:
@@ -3790,24 +3792,42 @@ function AgentChatBody({
       session.pendingPermission,
     ],
   );
+  const nextLook = useInternalFeatureActive("agentChat");
   const visiblePermissionId = nativePermissionCardActive && nativeConfirmation
     ? nativeConfirmation.request.id : session.pendingPermission?.permissionId;
   const respondToVisiblePermission = useCallback(
     (
       response: import("../../platform/bridge/agent-events").RequestPermissionResponse,
+      onAccepted?: () => void,
     ) => {
       if (nativePermissionCardActive && nativeConfirmation) {
-        void respondToNativeConfirmation(nativeConfirmation, response).catch(
+        void respondToNativeConfirmation(nativeConfirmation, response).then(onAccepted,
           () => {
             toast.error(nativeConfirmationFailureText(nativeConfirmation));
           },
         );
         return;
       }
-      if (session.pendingPermission) session.respondToPermission(response, undefined, session.pendingPermission.permissionId);
+      if (session.pendingPermission) session.respondToPermission(response, onAccepted, session.pendingPermission.permissionId);
     },
     [nativeConfirmation, nativePermissionCardActive, session],
   );
+  const waitingPermissions = useMemo(() => nativePermissionCardActive ? 1 : session.pendingPermissions.filter(({ request }) => !isPlanReviewRequest(request)).length,
+    [nativePermissionCardActive, session.pendingPermissions]);
+  // What was said with a No goes once that request has left the chat, so that it reaches the agent after the No.
+  const [said, setSaid] = useState<{ after: string | undefined; text: string }[]>([]);
+  const sendSaid = useLatestCallback(async (texts: string[]) => {
+    for (const text of texts)
+      if (!await handleSend(text, { keepDraft: true, followUpBehavior: steeringSupported ? "steer" : "queue" })) askDesk.back({ json: textToDoc(text), attachments: [] });
+  });
+  useEffect(() => {
+    const free = said.filter(({ after }) => after !== visiblePermissionId);
+    if (!free.length) return;
+    setSaid(now => now.filter(item => !free.includes(item)));
+    void sendSaid(free.map(({ text }) => text));
+  }, [said, visiblePermissionId, sendSaid]);
+
+  useEffect(() => { if (chatId && !readOnly && session.transcriptState === "resident") askDesk.strays(chatId); }, [askDesk, chatId, readOnly, session.transcriptState]);
 
   // Permissions take priority over questions. Every card sits above the
   // still-usable composer: the agent may be working meanwhile, and a message
@@ -3821,8 +3841,9 @@ function AgentChatBody({
   const blockingQuestionActive = questionCardActive && pendingQuestion?.request.blocking === true;
   const { concealed: composerConcealed, cardHoldsKeyboard } = composerCardDock({
     interactive,
-    permissionCardActive: permissionCardActive || asksForComputer,
+    permissionCardActive: permissionCardActive && !nextLook || asksForComputer,
     blockingQuestionActive,
+    inFrame: boxAsk,
   });
   // The same pills also sit in a past prompt's edit card, which owns its own
   // editor; a permission card or blocking question keeps the keyboard too.
@@ -4798,7 +4819,7 @@ function AgentChatBody({
   const { exitQueuedEdit, startQueuedEdit, saveQueuedEdit, deleteQueued, copyQueued, sendNowQueued, enter: enterQueued } = useQueuedEdit({
     state: queueRows,
     queue: queueActions,
-    editor: composer,
+    editor: { ...composer, ...ownDraft },
     interactive,
     onDraft: updateLiveDraft,
     onLeave: persistComposerDraft,
@@ -4810,7 +4831,7 @@ function AgentChatBody({
   recallRef.current = usePromptRecall({
     editor: composer,
     interactive,
-    prompts: () => editingQueuedRef.current ? [] : ownPrompts(presentLeadingPrompt(visibleMessages, leadingPrompt),
+    prompts: () => editingQueuedRef.current || askDesk.owns() ? [] : ownPrompts(presentLeadingPrompt(visibleMessages, leadingPrompt),
       message => sentFromHere(chatId, message.id, session.cloudOutbox)),
     missing: files => missingFiles(session.cwd ?? chatThread?.folder, files),
   });
@@ -4819,6 +4840,7 @@ function AgentChatBody({
   // after the editor hook). Enter routes by mode: save the queued edit →
   // open the selected queued row → send the draft.
   submitRef.current = (recordActivity = true) => {
+    if (askDesk.submit()) return;
     if (!enterQueued()) void submitComposer(undefined, recordActivity);
   };
 
@@ -5160,7 +5182,7 @@ function AgentChatBody({
     }));
   };
 
-  return (<FrameProvider>
+  return (<AskDeskContext.Provider value={askDesk}><FrameProvider>
     <div
       // Runtime-generated markdown and scrollbars require this style scope.
       // Own it here so saved history matches chats mounted through ChatDeck.
@@ -5186,6 +5208,7 @@ function AgentChatBody({
           permission: permissionCardActive && permissionRequest && !readOnly ? {
             request: permissionRequest,
             permissionId: visiblePermissionId,
+            native: nativePermissionCardActive,
             expiryStops: isCloudWorkspace(session.cwd),
             onRespond: respondToVisiblePermission,
             onRecordPolicy: recordPolicy,
@@ -5305,11 +5328,14 @@ function AgentChatBody({
           composerSuggestionPopup={composerSuggestionPopup}
           dragActive={dragActive}
           dragHandlers={dragHandlers}
-          composerSubmit={composerSubmit}
-          submitComposer={submitComposer}
-          edit={editingQueuedId ? { onCancel: () => exitQueuedEdit(), canSave: queuedEditHasContent } : undefined}
+          composerSubmit={boxAsk ? { primary: "send", stop: composerSubmit.stop } : composerSubmit}
+          submitComposer={extras => { if (!askDesk.submit()) void submitComposer(extras); }}
+          asked={boxAsk?.asked}
+          isWriting={() => askDesk.isWriting() || !!editingQueuedRef.current}
+          edit={editingQueuedId && !boxAsk ? { onCancel: () => exitQueuedEdit(), canSave: queuedEditHasContent } : undefined}
           saveQueuedEdit={saveQueuedEdit}
           send={composerSendButton(composerSubmit, {
+            asked: boxSend(deskView),
             preparing: sendPreparing,
             failed: isErrorState,
             held: optionsBlockSend,
@@ -5405,9 +5431,13 @@ function AgentChatBody({
               <ChatAsks
                 chatId={chatId}
                 surfaceActive={surfaceActive}
+                agentName={askAgentName}
+                onSay={text => setSaid(now => [...now, { after: visiblePermissionId, text }])}
                 permission={!childActive && permissionCardActive && permissionRequest ? {
                   request: permissionRequest,
                   permissionId: visiblePermissionId,
+                  native: nativePermissionCardActive,
+                  waiting: waitingPermissions,
                   expiryStops: isCloudWorkspace(session.cwd),
                   onRespond: respondToVisiblePermission,
                   onRecordPolicy: recordPolicy,
@@ -5546,5 +5576,5 @@ function AgentChatBody({
         onClose={() => setTranscriptPickerOpen(false)}
       />
     </div>
-  </FrameProvider>);
+  </FrameProvider></AskDeskContext.Provider>);
 }

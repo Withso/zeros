@@ -52,7 +52,7 @@ describe("the composer dock in an unfocused split pane", () => {
     const cards = cardsAboveComposer(), plans = cards.match(/<PlanReviewCard[\s\S]*?\/>/g)!;
     expect(plans).toHaveLength(2);
     for (const plan of plans) expect(plan).not.toContain("expiresAt");
-    expect(cards.match(/<PermissionCard[\s\S]*?\/>/)![0]).toContain("expiryStops={isCloudWorkspace(session.cwd)}");
+    expect(agentChat()).toContain("expiryStops: isCloudWorkspace(session.cwd)");
   });
 
   it("parks the composer's contents, draft and attachments included, out of reach while collapsed", () => {

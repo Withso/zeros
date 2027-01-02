@@ -1275,6 +1275,7 @@ it.each(["words", "file", "empty"])("Escape with a draft set aside and %s in the
   const h = harness(true, "ready"), before = { text: "Older", attachments: [], json: { text: "Older" } };
   h.composer.composerLiveRef.current.beforeTakeBack = before;
   h.composer.queueKeysRef = { current: { escape: () => false } };
+  h.composer.askDesk = { owns: () => false };
   h.composer.escapeCanvasComposer = () => false;
   h.composer.setComposerContent = vi.fn();
   h.composer.serializeComposerState = () => ({ isEmpty: kind === "empty", displayText: kind === "words" ? "Edit" : "",

@@ -28,11 +28,13 @@ export function composerCardDock(params: {
   interactive: boolean;
   permissionCardActive: boolean;
   blockingQuestionActive: boolean;
+  /** What is open in the frame around the box hears its keys from the empty box too. It says when it needs them alone. */
+  inFrame?: { holdsKeyboard?: boolean } | null;
 }): { concealed: boolean; cardHoldsKeyboard: boolean } {
   return {
     concealed: !params.interactive,
     cardHoldsKeyboard:
-      params.permissionCardActive || params.blockingQuestionActive,
+      params.permissionCardActive || params.blockingQuestionActive || !!params.inFrame?.holdsKeyboard,
   };
 }
 

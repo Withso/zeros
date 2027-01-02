@@ -1,15 +1,32 @@
 import type { ComponentProps } from "react";
+import type { RequestPermissionResponse } from "../../platform/bridge/agent-events";
 import { HandoutApproval } from "../remote-hosts/handout-approval";
 import { LocalCommandChatApprovals } from "./local-command-approvals";
 import { PermissionCard } from "./permission-card";
 import { PlanReviewCard } from "./plan-review-card";
 import { QuestionCard } from "./question-card";
 
+/** A permission with what the chat knows about it. */
+export interface PermissionAsked extends Omit<ComponentProps<typeof PermissionCard>, "onRespond"> {
+  /** `onAccepted`: the answer counts. */
+  onRespond: (response: RequestPermissionResponse, onAccepted?: () => void) => void;
+  /** The app itself asks, for its browser or a simulator. */
+  native?: boolean;
+  /** How many wait, this one included. */
+  waiting?: number;
+  /** An agent of the agent wants it. */
+  from?: { agent: string; name: string };
+}
+
 /** What the agent asks, each with its answers. null: not asked, or not now. */
 export interface ChatAsksProps {
   chatId: string | undefined;
   surfaceActive: boolean;
-  permission: ComponentProps<typeof PermissionCard> | null;
+  /** As people call the agent. */
+  agentName: string;
+  /** Sends a text as a message, once what is asked now is gone. */
+  onSay: (text: string) => void;
+  permission: PermissionAsked | null;
   /** What a cloud agent asks of this person's other computers. null: not a cloud chat. */
   handouts: ComponentProps<typeof HandoutApproval> | null;
   question: { id: string; card: ComponentProps<typeof QuestionCard> } | null;

@@ -50,6 +50,11 @@ describe("composerCardDock", () => {
     // Optional questions and plan review never enter this state.
     expect(dock().cardHoldsKeyboard).toBe(false);
   });
+
+  it("leaves the keyboard in the box for what is open in its frame, unless that needs it", () => {
+    expect(dock({ inFrame: {} }).cardHoldsKeyboard).toBe(false);
+    expect(dock({ inFrame: { holdsKeyboard: true } }).cardHoldsKeyboard).toBe(true);
+  });
 });
 
 describe("composerOwnsFocus with a card above the composer", () => {
@@ -89,7 +94,7 @@ describe("sendPastPermission", () => {
 describe("AgentChat wiring", () => {
   it("derives the composer's concealment from the dock, never from a card", () => {
     expect(AGENT_CHAT).toMatch(
-      /const \{ concealed: composerConcealed, cardHoldsKeyboard \} = composerCardDock\(\{\s*interactive,\s*permissionCardActive: permissionCardActive \|\| asksForComputer,\s*blockingQuestionActive,\s*\}\);/,
+      /const \{ concealed: composerConcealed, cardHoldsKeyboard \} = composerCardDock\(\{\s*interactive,\s*permissionCardActive: permissionCardActive && !nextLook \|\| asksForComputer,\s*blockingQuestionActive,\s*inFrame: boxAsk,\s*\}\);/,
     );
     expect(AGENT_CHAT).not.toMatch(/composerConcealed\s*=\s*!interactive\s*\|\|/);
   });

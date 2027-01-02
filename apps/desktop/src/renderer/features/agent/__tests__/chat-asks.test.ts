@@ -3,6 +3,7 @@ import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatAsks, type ChatAsksProps } from "../chat-asks";
+import { clickLater } from "./after-the-wait";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 // jsdom has neither.
@@ -40,7 +41,7 @@ describe("what the agent asks", () => {
   it("gives an approved plan back to the chat", () => {
     const onApprove = vi.fn();
     show({ claudePlan: { planText: "# Plan", onApprove, onReject: vi.fn() } });
-    act(() => button("Approve").click());
+    act(() => clickLater(button("Approve")));
     expect(onApprove).toHaveBeenCalledOnce();
   });
 

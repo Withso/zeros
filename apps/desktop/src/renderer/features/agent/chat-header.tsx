@@ -3,8 +3,9 @@ import { ArrowLeft, Bot } from "lucide-react";
 import { Tooltip } from "@/renderer/shared/ui/primitives";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { Tabs, TabsList, TabsTrigger } from "@/renderer/shared/ui/primitives/tabs";
+import type { PermissionAsked } from "./chat-asks";
 import { copyFormulaSources } from "./chat-selection";
-import { PermissionCard } from "./permission-card";
+import { OpenedPermission } from "./opened-permission";
 import { ProjectContextChip } from "./project-context-chip";
 // Before SubagentCard: the two import each other, and the registry has to start.
 import "./renderers/registry";
@@ -26,7 +27,7 @@ export interface ChatHeaderProps {
     tabRef: Ref<HTMLButtonElement>;
     /** What its steps are drawn with. null while nobody sees them. */
     ctx: SubagentProps["ctx"] | null;
-    permission: ComponentProps<typeof PermissionCard> | null;
+    permission: PermissionAsked | null;
   } | null;
 }
 
@@ -78,7 +79,7 @@ export function ChatHeader({ own, opened }: ChatHeaderProps) {
           </div>
           {opened.permission && (
             <div className="mx-auto w-full max-w-(--chat-column) px-7 pb-4">
-              <PermissionCard {...opened.permission} />
+              <OpenedPermission {...opened.permission} />
             </div>
           )}
         </>}

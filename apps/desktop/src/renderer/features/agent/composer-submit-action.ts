@@ -43,8 +43,11 @@ export function composerSendButton(submit: ReturnType<typeof composerSubmitState
   empty: boolean;
   canSend: boolean;
   canSave: boolean;
-}): { label: string; shortcut: string | undefined; status: "ready" | "submitted" | "error"; disabled: boolean } {
+  /** What is open in the frame around the box: Send answers it. */
+  asked?: { label: string; ready: boolean; icon?: "next" } | null;
+}): { label: string; shortcut: string | undefined; status: "ready" | "submitted" | "error"; disabled: boolean; icon?: "next" } {
   const { primary } = submit;
+  if (now.asked) return { label: now.asked.label, icon: now.asked.icon, shortcut: "Enter", status: "ready", disabled: !now.asked.ready };
   return {
     label: primary === "save" ? "Save message"
       : now.preparing ? "Submitting"

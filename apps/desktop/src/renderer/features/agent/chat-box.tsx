@@ -81,21 +81,27 @@ export interface ChatBoxProps {
   edit?: { onCancel: () => void; canSave: boolean };
   saveQueuedEdit: () => unknown;
   send: { label: string; shortcut: string | undefined; status: ComponentProps<typeof PromptInputSubmit>["status"]; disabled: boolean;
+    /** "next": more questions are open. Without it, a message is sent. */
+    icon?: "next";
     /** Why nothing can be sent from here now, in place of the label. */
     blocked?: string };
   /** The key that sends, as its tooltip and assistive tech name it. */
   sendKey: { glyph: string; aria: string };
+  /** Something in the frame owns what is written. "answer": Send answers it, so Stop never stands in its place. */
+  asked?: "text" | "answer";
+  /** Somebody writes in the box right now. */
+  isWriting?: () => boolean;
 }
 
 /** What the box itself draws with: everything but what its dock needs. */
-export type ChatBoxCardProps = Omit<ChatBoxProps, "composerDockRef" | "canvasComposerSlot" | "onBringBack">;
+export type ChatBoxCardProps = Omit<ChatBoxProps, "composerDockRef" | "canvasComposerSlot" | "onBringBack" | "isWriting">;
 
 /**
  * The message box at the bottom of a chat: what waits, what the chat asks, the
  * field and its buttons. It draws what the chat's place answers and never asks
  * which place that is.
  */
-export function ChatBox({ composerDockRef, canvasComposerSlot, onBringBack, ...card }: ChatBoxProps) {
+export function ChatBox({ composerDockRef, canvasComposerSlot, onBringBack, isWriting: _, ...card }: ChatBoxProps) {
   const { place, composerConcealed } = card;
   return (<>
     <div ref={composerDockRef} data-workspace-use="chat" className={cn("relative mx-auto box-border flex w-full max-w-(--chat-column) min-w-0 shrink-0 flex-col gap-2 border-t-0 bg-transparent px-7 pt-0 pb-4", place.instead && "pb-0")}>

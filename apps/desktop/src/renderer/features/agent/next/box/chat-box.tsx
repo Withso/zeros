@@ -13,7 +13,7 @@ import { useWriting } from "./use-writing";
  * what waits and what is asked hangs itself (InFrame). What doesn't yet stands
  * above it as a card, as today.
  */
-export function NextChatBox({ composerDockRef, canvasComposerSlot, onBringBack, ...card }: ChatBoxProps) {
+export function NextChatBox({ composerDockRef, canvasComposerSlot, onBringBack, isWriting: hasText, ...card }: ChatBoxProps) {
   const { place, composerConcealed } = card;
   const { onInput, isWriting } = useWriting(card.composerCardRef);
   return (<>
@@ -25,7 +25,7 @@ export function NextChatBox({ composerDockRef, canvasComposerSlot, onBringBack, 
       <QueuedMessagesCard {...place.queue} />
       {place.asks}
       {!place.instead && !composerConcealed && place.wake}
-      <FrameHost isWriting={isWriting} focusBox={requestComposerFocus} boxHidden={!canvasComposerSlot && (!!place.instead || composerConcealed)}>
+      <FrameHost isWriting={() => isWriting() || !!hasText?.()} focusBox={requestComposerFocus} boxHidden={!canvasComposerSlot && (!!place.instead || composerConcealed)}>
         {canvasComposerSlot ? <CanvasComposerPlaceholder onBringBack={onBringBack} /> : null}
         {!place.instead && withCanvasComposerSlot(canvasComposerSlot, <ChatBoxCard {...card} />)}
       </FrameHost>
