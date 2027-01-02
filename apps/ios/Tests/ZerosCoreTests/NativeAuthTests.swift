@@ -1609,6 +1609,9 @@ struct NativeAuthTests {
 }
 
 private final class DeviceStorage: DeviceKeyStorage, @unchecked Sendable {
+    let removalDirectory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    deinit { try? FileManager.default.removeItem(at: removalDirectory) }
+
     private let lock = NSLock()
     private var value: Data?
     private var blocked = false
@@ -1912,5 +1915,83 @@ extension DeviceKeyTests {
         #expect(await !signer.current())
         #expect(await h.script.grants == 1)
         #expect(await h.script.revokes == 1)
+    }
+}
+
+extension DeviceKeyTests {
+    @Test(arguments: [true, false])
+    func offlineSignOutStaysLocalWhenBothStoresAreBlocked(restart: Bool) async throws {
+        let h = Harness(), storage = DeviceStorage()
+        let keys = DeviceKeyStore(storage: storage)
+        let session = h.actor(keys: keys)
+        try await h.login(session)
+        let signer = try await session.deviceSigner()
+        await h.script.setNetwork(false)
+        h.vault.failWrites(true)
+        storage.block(true)
+        await #expect(throws: AuthFailure.storage) { _ = try await session.signOut(.current) }
+        #expect(!storage.empty)
+        #expect(!h.vault.empty)
+        #expect(await !signer.current())
+        let attempts = await h.script.refused
+        #expect(attempts > 0)
+
+        storage.block(false)
+        h.vault.failWrites(false)
+        await h.script.setNetwork(true)
+        let held = try Curve25519.Signing.PrivateKey(rawRepresentation: storage.load()).publicKey.rawRepresentation == signer.publicKey
+        #expect(held)
+        let retry = restart ? h.actor(keys: DeviceKeyStore(storage: storage)) : session
+        if restart {
+            let restored = try await retry.restore()
+            #expect(restored == nil)
+        } else {
+            _ = try await retry.signOut(.current)
+        }
+        await retry.owedSignOutsSent()
+        let available = (try? await retry.deviceSigner()) != nil
+        #expect(!available)
+        #expect(storage.empty)
+        #expect(h.vault.empty)
+        #expect(await h.script.revokes == 0)
+        #expect(await h.script.grants == 1)
+        #expect(await h.script.refused == attempts)
+        try #require(h.vault.empty)
+        try await h.login(retry)
+        let fresh = try await retry.deviceSigner()
+        let replaced = fresh.publicKey != signer.publicKey
+        #expect(replaced)
+        let reopened = h.actor(keys: keys)
+        _ = try await reopened.restore()
+        let retained = try await reopened.deviceSigner().publicKey == fresh.publicKey
+        #expect(retained)
+        #expect(await !signer.current())
+    }
+
+    @Test func lateDeviceCleanupCannotEndAnotherSignIn() async throws {
+        let h = Harness(), storage = DeviceStorage()
+        let keys = DeviceKeyStore(storage: storage)
+        let ending = h.actor(keys: keys)
+        try await h.login(ending)
+        await h.script.setNetwork(false)
+        storage.block(true)
+        h.vault.failWrites(true)
+        await #expect(throws: AuthFailure.storage) { _ = try await ending.signOut(.current) }
+        let next = h.actor(keys: DeviceKeyStore(storage: storage), savedIdentity: { _ in h.savedMe(h.script.account) })
+        let cached = await next.restoreSaved()
+        #expect(cached == nil)
+        await #expect(throws: AuthFailure.storage) { _ = try await next.restore() }
+        h.vault.failWrites(false)
+        await #expect(throws: AuthFailure.storage) { _ = try await next.restore() }
+        storage.block(false)
+        await h.script.setNetwork(true)
+        let restored = try await next.restore()
+        try #require(restored == nil)
+        try await h.login(next)
+        let signer = try await next.deviceSigner()
+        _ = try await ending.signOut(.current)
+        #expect(await signer.current())
+        #expect(await h.script.revokes == 0)
+        #expect(await h.script.grants == 2)
     }
 }

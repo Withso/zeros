@@ -39,6 +39,7 @@ public actor AuthSession {
     private let wire: NativeAuthWire
     private let keys: DeviceKeyStore?
     private var deviceBinding: Data?
+    private var localRemovalOnly = false
     private let vault: any AuthVault
     private let cache: any ChatCache
     private let now: @Sendable () -> Date
@@ -162,6 +163,9 @@ public actor AuthSession {
     private func checkCanBegin() throws -> AuthRecord? {
         let record = try vault.read()
         guard !transitioning, current == nil, record?.active == nil, record?.unbound == nil, record?.cleanup.isEmpty != false else { throw AuthFailure.busy }
+        if let keys, try keys.removalPending() {
+            try retryDeviceRemoval(record)
+        }
         return record
     }
 
@@ -271,8 +275,8 @@ public actor AuthSession {
         if let terminal { throw terminal }
         guard !transitioning else { throw AuthFailure.busy }
         if let current { return current.me }
-        let recordAtLaunch = try vault.read()
-        if keys != nil { try retryDeviceRemoval(recordAtLaunch) }
+        var recordAtLaunch = try vault.read()
+        if keys != nil { recordAtLaunch = try retryDeviceRemoval(recordAtLaunch) }
         guard let saved = recordAtLaunch else { return nil }
         // A sign-out the server didn't hear is sent at each launch until the server answers, so "other devices sign
         // out when you're online" holds. It goes once the launch is done, so a server slow to answer never holds the
@@ -471,6 +475,7 @@ public actor AuthSession {
     /// an answer turning it down then ends it as it would have ended the launch.
     public func restoreSaved() async -> CloudMeResponse? {
         guard terminal == nil, !transitioning, current == nil, flight == nil,
+              keys == nil || (try? keys?.removalPending()) == false,
               // A sign-out still owed is for a session already gone from this iPhone. It is sent once this sign-in is
               // checked, so it doesn't keep this one from its saved copy.
               let record = try? vault.read(), let bound = record.active, record.unbound == nil, record.cleanup.isEmpty,
@@ -479,6 +484,7 @@ public actor AuthSession {
               let me = await savedIdentity(bound.account), me.user.id == bound.account.accountID,
               // Nothing changed the sign-in while the saved copy was read.
               terminal == nil, !transitioning, current == nil,
+              keys == nil || (try? keys?.removalPending()) == false,
               (try? vault.read())?.active?.account == bound.account else { return nil }
         saved = me
         return me
@@ -602,6 +608,7 @@ public actor AuthSession {
 
     private func publish(_ reply: TokenReply, _ hints: TokenReply.Hints, _ me: CloudMeResponse) {
         let expiry = Date(timeIntervalSince1970: hints.exp)
+        localRemovalOnly = false
         current = Access(value: reply.access_token, expiry: expiry, me: me)
         endSaved()
         checked = nil
@@ -873,7 +880,11 @@ public actor AuthSession {
         }
         backoff?.cancel()
         if let flight { _ = try? await flight.value }
-        let stored = try vault.read()
+        var stored = try vault.read()
+        if keys != nil {
+            stored = try retryDeviceRemoval(stored)
+            if localRemovalOnly, stored?.active != nil || stored?.unbound != nil { return .refused }
+        }
         if var unbound = stored?.unbound {
             var result: RevokeResult = .needsFreshBearer
             if let unboundAccess { result = await revoke(unboundAccess, scope: scope) }
@@ -904,7 +915,6 @@ public actor AuthSession {
         // A refresh on its way can find the session already ended. Nothing is left to send the sign-out with then, so
         // only this device's holds: one of every session wasn't heard.
         guard var bound = try active() else {
-            if keys != nil { try retryDeviceRemoval(stored) }
             if keys != nil, let stored, !stored.cleanup.isEmpty {
                 for owner in stored.cleanup { try await cache.purge(owner) }
                 try changeVault { $0.cleanup.subtract(stored.cleanup) }
@@ -958,11 +968,23 @@ public actor AuthSession {
         }
     }
 
-    private func retryDeviceRemoval(_ record: AuthRecord?) throws {
-        // An interrupted sign-out can leave the device item without even a cleanup marker.
-        guard record?.active?.deviceBinding == nil else { return }
-        do { try keys?.remove() }
+    @discardableResult
+    private func retryDeviceRemoval(_ saved: AuthRecord?) throws -> AuthRecord? {
+        guard let keys else { return saved }
+        let pending = try keys.removalPending()
+        if pending { localRemovalOnly = true }
+        var record = saved
+        if pending, let bound = record?.active, bound.deviceBinding != nil {
+            // Retire the binding before clearing the independent marker, even across another interruption.
+            record?.active = nil
+            record?.cleanup.insert(bound.account)
+            try vault.write(record)
+        }
+        guard record?.active?.deviceBinding == nil else { return record }
+        do { try keys.remove() }
         catch { throw AuthFailure.storage }
+        if pending { try keys.finishRemoval() }
+        return record
     }
 
     private func forget(_ bound: BoundRefresh, pending: AuthScope?) async throws {
@@ -974,6 +996,10 @@ public actor AuthSession {
         current = nil
         deviceBinding = nil
         let removed = (try? keys?.remove()) != nil || keys == nil
+        if !removed {
+            localRemovalOnly = true
+            try? keys?.markRemoval()
+        }
         saved = nil
         unsaved = nil
         checked = nil

@@ -32,3 +32,28 @@ final class DeviceKeychainTests: XCTestCase {
         XCTAssertEqual(SecItemCopyMatching(query as CFDictionary, nil), errSecItemNotFound)
     }
 }
+
+extension DeviceKeychainTests {
+    func testPendingRemovalSurvivesReopeningTheDeviceSlot() throws {
+        let shared = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "ZerosAuthAccessGroup") as? String)
+        let slot = UUID().uuidString
+        let store = try DeviceKeyStore(sharedGroup: shared, account: slot)
+        let folder = URL.applicationSupportDirectory.appending(path: slot, directoryHint: .isDirectory)
+        defer {
+            try? store.remove()
+            try? FileManager.default.removeItem(at: folder)
+        }
+        var bound = BoundRefresh(account: .init(environment: "alpha", accountID: UUID().uuidString),
+                                 sub: UUID().uuidString, sid: UUID().uuidString, refresh: UUID().uuidString)
+        bound.deviceBinding = try store.create(for: bound)
+        try store.markRemoval()
+        XCTAssertTrue(try folder.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+        let reopened = try DeviceKeyStore(sharedGroup: shared, account: slot)
+        XCTAssertTrue(try reopened.removalPending())
+        let available = (try? reopened.sign(Data(), for: bound)) != nil
+        XCTAssertFalse(available)
+        try reopened.remove()
+        try reopened.finishRemoval()
+        XCTAssertFalse(try store.removalPending())
+    }
+}
