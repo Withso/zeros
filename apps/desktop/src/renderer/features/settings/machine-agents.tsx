@@ -170,7 +170,7 @@ export function MachineAgents({ machine, computer, own, surfaceActive }: { machi
 
 const Agents = ({ children }: { children: ReactNode }) => <SettingsGroup title="Agents">{children}</SettingsGroup>;
 
-export function Action({ label, name, off, disabled, onPress }: { label: string; name: string; off?: string; disabled: boolean; onPress(): void }) {
-  const button = <Button variant="secondary" aria-label={`${label}: ${name}`} disabled={disabled} aria-disabled={!!off || undefined} onClick={off ? undefined : onPress}>{label}</Button>;
+export function Action({ label, name, off, disabled, quiet, onPress }: { label: string; name: string; off?: string; disabled: boolean; quiet?: boolean; onPress(): void }) {
+  const button = <Button variant={quiet ? "ghost" : "secondary"} aria-label={`${label}: ${name}`} disabled={disabled} aria-disabled={!!off || undefined} onClick={off ? undefined : onPress}>{label}</Button>;
   return off ? <Tooltip label={off}>{button}</Tooltip> : button;
 }

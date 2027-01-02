@@ -116,7 +116,7 @@ export interface QueuedMessagesCardProps {
   statusStartedAt?: number;
   active?: boolean;
   onReconnect?: () => void;
-  /** Where the reason can be changed. */
+  /** Where the reason can be changed. For what was not sent it stands in place of Retry, which wouldn't help. */
   onSettings?: () => void;
   /** In place of the pause reason's own words. */
   pausedLabel?: string;
@@ -209,7 +209,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
         </button>
           {full && <PutToSleepMenu full={full} variant="ghost" />}
           {onReconnect && <Button variant="ghost" size="compact" onClick={onReconnect}>Reconnect</Button>}
-          {onSettings && <Button variant="ghost" size="compact" onClick={onSettings}>Open Settings</Button>}
+          {onSettings && !notSent && <Button variant="ghost" size="compact" onClick={onSettings}>Open Settings</Button>}
           {onResume && <Button variant="ghost" size="compact" onClick={onResume}>Resume</Button>}
         </div>
         {statusMessage && <div role="status" className="text-fg3 px-3.5 pb-2 text-xs">
@@ -334,7 +334,9 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
                       >
                         <Trash2 size={14} aria-hidden="true" />
                       </RowAction>}
-                      {!can(m.id, "send") ? null : notSent && !m.queuedDelivery ? (
+                      {!can(m.id, "send") ? null : notSent && onSettings ? (
+                        <Button variant="ghost" size="compact" onClick={onSettings}>Open Settings</Button>
+                      ) : notSent && !m.queuedDelivery ? (
                         <Button variant="ghost" size="compact" onClick={() => onSendNow(m.id)} disabled={sendBlocked}>Retry</Button>
                       ) : (
                         <RowAction
