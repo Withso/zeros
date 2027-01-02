@@ -35,6 +35,8 @@ jobs:
         run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
       - name: Verify the Gradle wrapper
         run: echo "621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8  gradle/wrapper/gradle-wrapper.jar" | sha256sum --check
+      - name: Check emulator reporting and retries
+        run: python3 -B -m unittest test_emulator
       - name: Style, tests and lint
         run: ./gradlew --continue checkStyle test lint
       - name: Release build
@@ -59,6 +61,9 @@ jobs:
           - { device: android17, part: 4, parts: 5 }
           - { device: android17, part: 5, parts: 5 }
     steps:
+      - name: Reserve five minutes for uploads before the job timeout
+        working-directory: .
+        run: echo "EMULATOR_DEADLINE=$(($(date +%s) + 60 * 60))" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -76,19 +81,14 @@ jobs:
           DEVICE: ${{ matrix.device }}
           PART: ${{ matrix.part }}
           PARTS: ${{ matrix.parts }}
-        run: >-
-          ./gradlew ":app:${DEVICE}DebugAndroidTest"
-          -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect
-          -Pandroid.testInstrumentationRunnerArguments.numShards="$PARTS"
-          -Pandroid.testInstrumentationRunnerArguments.shardIndex="$((PART - 1))"
-          -Pandroid.testInstrumentationRunnerArguments.timeout_msec=180000
-      # A part that finds no test passes, too.
-      - name: Count the tests
+        run: python3 emulator.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
-        run: |
-          count=$(cat app/build/outputs/androidTest-results/managedDevice/debug/*/TEST-*.xml | grep -c "<testcase " || true)
-          echo "$count tests ran"
-          test "$count" -gt 0
+        with:
+          name: test-retries-${{ github.run_attempt }}-android-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/test-retries.jsonl
+          retention-days: 16
+          if-no-files-found: ignore
       # Pictures of the screens, for comparing them with the approved drawings.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
@@ -97,7 +97,9 @@ jobs:
           # With two managed devices, the Android Gradle plugin puts only one device's pictures under outputs.
           path: |
             apps/android/app/build/outputs/managed_device_android_test_additional_output
+            apps/android/app/build/first/outputs/managed_device_android_test_additional_output
             apps/android/app/build/intermediates/managed_device_android_test_additional_output
+            apps/android/app/build/first/intermediates/managed_device_android_test_additional_output
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -106,5 +108,7 @@ jobs:
           name: android-test-reports-${{ matrix.device }}-${{ matrix.part }}
           path: |
             apps/android/app/build/reports/androidTests
+            apps/android/app/build/first/reports/androidTests
             apps/android/app/build/outputs/androidTest-results
+            apps/android/app/build/first/outputs/androidTest-results
           retention-days: 14
