@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.add
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -99,17 +100,19 @@ public fun NewSessionPage(
                         style = ZerosType.sheetTitle,
                     )
                 }
-                val bottom = WindowInsets.navigationBars.union(WindowInsets.ime)
-                val photos =
-                    (state.photosHeight - bottom.asPaddingValues().calculateBottomPadding()).coerceAtLeast(
-                        0.dp,
-                    )
+                // The keyboard is an edge of its own, and keeps the field a little further away than Android's bar.
+                val bottom =
+                    WindowInsets.navigationBars
+                        .add(WindowInsets(bottom = 4.dp))
+                        .union(WindowInsets.ime.add(WindowInsets(bottom = 8.dp)))
+                val room = bottom.asPaddingValues().calculateBottomPadding()
+                val photos = (state.photosHeight + 8.dp - room).coerceAtLeast(0.dp)
                 Box(
                     Modifier
                         .weight(1f)
                         .windowInsetsPadding(bottom)
-                        .padding(bottom = photos + 8.dp)
-                        .padding(horizontal = 8.dp),
+                        .padding(bottom = photos)
+                        .padding(horizontal = 12.dp),
                     Alignment.BottomCenter,
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {

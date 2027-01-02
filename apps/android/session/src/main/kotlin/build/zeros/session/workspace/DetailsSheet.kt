@@ -44,6 +44,7 @@ import build.zeros.design.withShortWords
 import build.zeros.session.R
 import kotlinx.coroutines.launch
 import java.time.Clock
+import build.zeros.design.R as DesignR
 
 /** What a tap in the details of a workspace does. Before the ones that lead somewhere, the sheet closes. */
 public class DetailsActions(
@@ -158,7 +159,7 @@ private fun Repositories(
                 Read,
                 note = stringResource(R.string.workspace_details_branch),
                 endPadding = 2.dp,
-                start = { EntryIcon(R.drawable.ic_workspace_branch) },
+                start = { EntryIcon(DesignR.drawable.ic_branch) },
             ) {
                 ZerosIconButton(
                     R.drawable.ic_workspace_copy,

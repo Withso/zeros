@@ -44,14 +44,13 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import build.zeros.composer.R
+import build.zeros.composer.field.FieldRoom
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosIconButton
 import build.zeros.design.ZerosLoader
 import build.zeros.design.ZerosType
 import kotlin.math.max
 import build.zeros.design.R as DesignR
-
-private val BarShape = RoundedCornerShape(22.dp)
 
 /**
  * Stands where the field was while a person speaks. What was in the field stays readable, with the new words where the
@@ -66,20 +65,34 @@ public fun VoiceBar(
     /** The words before the cursor. */
     before: String = "",
     after: String = "",
+    /** In place of the field on a page of its own, which has more room. */
+    isOnPage: Boolean = false,
     /** The tiles of the message, with the room around them. */
     content: @Composable () -> Unit = {},
 ) {
+    val place = if (isOnPage) FieldRoom.OnPage else FieldRoom.InChat
+    val shape = RoundedCornerShape(place.corner)
     Column(
         modifier
             .fillMaxWidth()
-            .background(ZerosColors.bg2, BarShape)
-            .border(1.dp, ZerosColors.composerBorder, BarShape)
+            .background(ZerosColors.bg2, shape)
+            .border(1.dp, ZerosColors.composerBorder, shape)
             .padding(1.dp),
     ) {
         content()
-        Words(state, before, after)
+        Words(
+            state,
+            before,
+            after,
+            Modifier.padding(
+                start = place.side,
+                top = place.above,
+                end = place.side,
+                bottom = if (isOnPage) place.below else 4.dp,
+            ),
+        )
         Row(
-            Modifier.height(52.dp).padding(horizontal = 4.dp),
+            Modifier.height(if (isOnPage) 48.dp else 52.dp).padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -108,6 +121,7 @@ private fun Words(
     state: DictationState.On,
     before: String,
     after: String,
+    modifier: Modifier,
 ) {
     val words = remember(state.sure, state.guess, before, after) { FieldWords(state, before, after) }
     val scroll = rememberScrollState()
@@ -118,8 +132,7 @@ private fun Words(
         scroll.scrollTo(((end ?: 0f) - scroll.viewportSize).toInt() + 1)
     }
     Box(
-        Modifier
-            .padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 4.dp)
+        modifier
             .heightIn(max = lineHeight * MOST_LINES)
             .verticalScroll(scroll),
     ) {

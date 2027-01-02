@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
@@ -71,6 +72,8 @@ internal class WordsTouches(
 internal fun WordsField(
     words: WrittenWords,
     hint: String,
+    /** As in a page of its own, where nothing is written yet. Below a chat the cursor stands at the end of the hint. */
+    isCursorFirst: Boolean,
     /** See [WordsClipboard]. */
     home: String,
     touches: WordsTouches,
@@ -141,24 +144,37 @@ internal fun WordsField(
                 cursorBrush = SolidColor(ZerosColors.accent),
                 outputTransformation = pills,
                 decorator = { field ->
-                    // The hint precedes the real cursor but never becomes part of the editable text.
-                    Row(
-                        Modifier.drawBehind {
-                            clipRect { translate(top = -scroll.value.toFloat()) { pills.draw(this) } }
-                        },
-                    ) {
+                    val shownHint: @Composable (Modifier) -> Unit = {
                         if (words.field.text.isEmpty()) {
                             Text(
                                 hint,
-                                modifier = Modifier.widthIn(max = hintWidth),
+                                modifier = it.widthIn(max = hintWidth),
                                 color = ZerosColors.fg3,
                                 overflow = TextOverflow.Ellipsis,
                                 maxLines = 1,
                                 style = ZerosType.body,
                             )
                         }
-                        // As wide as the field, so what is drawn and touched lies on it in a line from right to left, too.
+                    }
+                    // As wide as the field, so what is drawn and touched lies on it in a line from right to left, too.
+                    val shownField: @Composable () -> Unit = {
                         Box(Modifier.fillMaxWidth(), propagateMinConstraints = true) { field() }
+                    }
+                    val drawn =
+                        Modifier.drawBehind {
+                            clipRect { translate(top = -scroll.value.toFloat()) { pills.draw(this) } }
+                        }
+                    // The hint never becomes part of the editable text.
+                    if (isCursorFirst) {
+                        Box(drawn) {
+                            shownHint(Modifier.padding(start = CURSOR))
+                            shownField()
+                        }
+                    } else {
+                        Row(drawn) {
+                            shownHint(Modifier)
+                            shownField()
+                        }
                     }
                 },
                 scrollState = scroll,
@@ -222,6 +238,9 @@ private class WholePills(
 }
 
 private const val MOST_LINES = 6
+
+/** As wide as Android draws it. */
+private val CURSOR = 2.dp
 
 /** What is selected is drawn with the pills. */
 private val HANDLES = TextSelectionColors(handleColor = ZerosColors.accent, backgroundColor = Color.Transparent)
