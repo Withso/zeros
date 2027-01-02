@@ -191,7 +191,8 @@ actor FixtureTransport: ShellTransport {
             ("Claude context size", "example/project", "context-size", 60, nil),
             ("Docs cleanup", "example/project", "docs", 5 * 24 * 60, nil),
         ]
-        return rows.enumerated().map { index, item in
+        let all: [(String, String, String, Double, String?)] = TourWords.many ? (0..<60).flatMap { round in rows.map { ("\($0.0) \(round + 1)", $0.1, $0.2, $0.3 + Double(round) * 90, $0.4) } } : rows
+        return all.enumerated().map { index, item in
             var row = template
             row["id"] = String(format: "70000000-0000-4000-8000-%012d", index + 1)
             row["name"] = item.0
@@ -603,7 +604,7 @@ actor FixtureTransport: ShellTransport {
     }
 
     func decode<T: Decodable>(_ object: [String: Any]) throws -> T {
-        try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: object))
+        try JSONDecoder().decode(T.self, from: TourWords.change(JSONSerialization.data(withJSONObject: object)))
     }
 
     func sessions(_ workspace: ChatCacheKey.Workspace) async throws -> CloudHistoryReply<CloudChatListResult> {
@@ -1000,7 +1001,7 @@ actor FixtureTransport: ShellTransport {
 
     private func decode<T: Decodable>(_ name: String) throws -> T {
         guard let url = Bundle.main.url(forResource: name, withExtension: "json") else { throw ShellError.missingFixture }
-        return try JSONDecoder().decode(T.self, from: Data(contentsOf: url))
+        return try JSONDecoder().decode(T.self, from: TourWords.change(Data(contentsOf: url)))
     }
 
     private var stopCount: String?

@@ -1,50 +1,26 @@
 name: iOS Simulator
 
-# The full suite runs on eleven runners on `main` and before every TestFlight build.
-# Before merging, run these steps on a Mac or dispatch this workflow on the branch.
+# This branch only: the tour of every screen in other looks. Never merged.
 on:
-  workflow_call:
   workflow_dispatch:
     inputs:
       tests:
-        description: "Only these tests and no release builds, for example: ZerosUITests/LaunchTests ZerosTests"
+        description: "Only these tests"
         type: string
       share:
-        description: "With the share extension, which is off until project.yml switches it on"
         type: boolean
-  push:
-    branches: [main]
-    paths:
-      - "apps/ios/**"
-      - "apps/web/lib/page.ts" # Tools/app-icons.py draws the icons from it.
-      - ".github/workflows/ios.yml"
 
 permissions:
   contents: read
 
 jobs:
-  simulator:
+  tour:
     runs-on: macos-26
     strategy:
       fail-fast: false
       matrix:
-        # "rest" picks up every UI suite the other parts omit.
-        part: ${{ fromJSON(inputs.tests && '["chosen"]' || '["builds", "rest", "composer", "session-composer", "chat", "questions", "flows", "chat-flows", "sending", "new-session", "new-start"]') }}
-    env:
-      COMPOSER: >-
-        ComposerAddTests ComposerFieldTests ComposerLabTests ComposerListTests ComposerShareTests
-        ComposerTilesTests ComposerVoiceTests ComposerWordsTests NewChatTests
-      SESSION_COMPOSER: SessionComposerTests ComposerMenuTests FieldChoicesTests PillOpenTests
-      CHAT: >-
-        SessionTimelineTests SessionStepsTests SessionHelpersTests SessionMediaTests SessionTextTests SessionFrameTests
-        SessionChatsTests SessionChangesTests SessionNoticesTests
-      QUESTIONS: SessionAsksTests SessionAsksLabTests
-      CHAT_FLOWS: SessionFlowTests ContextKeptTests SessionTroubleCardTests
-      SENDING: SessionSendingTests
-      NEW_SESSION: NewSessionTests
-      NEW_START: NewSessionProjectsTests NewSessionStartTests NewSessionEntryTests
-      FLOWS: SessionPullStateTests SessionReviewCommentsTests ScreenTourTests OpeningListTests
-    timeout-minutes: 110
+        looks: ["ax5 xxxl", "ax2 long", "landscape se", "mini max", "contrast script", "none many"]
+    timeout-minutes: 120
     defaults:
       run:
         working-directory: apps/ios
@@ -54,68 +30,66 @@ jobs:
           persist-credentials: false
       - name: Set up Xcode and XcodeGen
         run: bash setup-ci.sh
-      - run: python3 check-logging.py
-      - run: python3 Tools/app-icons.py --check
-      - run: python3 -m unittest discover -s Tools -p 'test_*.py'
-      - run: python3 Tools/privacy-manifest.py
-      - if: matrix.part == 'builds'
-        run: swift test
       - run: xcodegen generate
         env:
-          ZEROS_SHARE: ${{ inputs.share && 'YES' || 'NO' }}
-      - name: Test Alpha and build both release channels
+          ZEROS_SHARE: "NO"
+      - name: Walk the screens
         env:
-          PART: ${{ matrix.part }}
+          LOOKS: ${{ matrix.looks }}
           TESTS: ${{ inputs.tests }}
         run: |
-          tests=()
-          case "$PART" in
-            chosen) for test in $TESTS; do tests+=("-only-testing:$test"); done ;;
-            builds) tests+=("-only-testing:ZerosTests") ;;
-            composer) for test in $COMPOSER; do tests+=("-only-testing:ZerosUITests/$test"); done ;;
-            session-composer) for test in $SESSION_COMPOSER; do tests+=("-only-testing:ZerosUITests/$test"); done ;;
-            chat) for test in $CHAT; do tests+=("-only-testing:ZerosUITests/$test"); done ;;
-            questions) for test in $QUESTIONS; do tests+=("-only-testing:ZerosUITests/$test"); done ;;
-            chat-flows) for test in $CHAT_FLOWS; do tests+=("-only-testing:ZerosUITests/$test"); done ;;
-            sending) for test in $SENDING; do tests+=("-only-testing:ZerosUITests/$test"); done ;;
-            flows) for test in $FLOWS; do tests+=("-only-testing:ZerosUITests/$test"); done ;;
-            new-session) for test in $NEW_SESSION; do tests+=("-only-testing:ZerosUITests/$test"); done ;;
-            new-start) for test in $NEW_START; do tests+=("-only-testing:ZerosUITests/$test"); done ;;
-            rest)
-              tests+=("-skip-testing:ZerosTests")
-              for test in $COMPOSER $SESSION_COMPOSER $CHAT $QUESTIONS $CHAT_FLOWS $SENDING $FLOWS $NEW_SESSION $NEW_START; do
-                tests+=("-skip-testing:ZerosUITests/$test")
-              done
-              ;;
-          esac
-          device=$(xcrun simctl list devices available -j | jq -er '
-            [.devices["com.apple.CoreSimulator.SimRuntime.iOS-26-5"][]? | select(.name == "iPhone 17")]
-            | if length == 1 then .[0].udid else error("Expected one available iPhone 17 on iOS 26.5") end')
-          settings=(-project ZerosApp.xcodeproj -destination "platform=iOS Simulator,id=$device" -derivedDataPath DerivedData)
-          # Started before the build, which takes minutes: a simulator that had only just started lost every tap for five of them.
-          xcrun simctl boot "$device"
-          # A failed test runs once more, as the click tests do. Apple's audit now and then names text that is right, or gives up; a real fault fails twice.
-          xcodebuild test "${settings[@]}" -scheme "Zeros Alpha" -parallel-testing-enabled NO -retry-tests-on-failure -test-iterations 2 -resultBundlePath TestResults.xcresult "${tests[@]}"
-          if [ "$PART" != builds ]; then exit 0; fi
-          xcodebuild build "${settings[@]}" -scheme "Zeros Alpha" -configuration Release-Alpha
-          ditto -c -k --keepParent DerivedData/Build/Products/Release-Alpha-iphonesimulator/Zeros.app ZerosAlpha-Simulator.zip
-          xcodebuild build "${settings[@]}" -scheme Zeros -configuration Release-Production
-          python3 check_release_sign_in.py DerivedData/Build/Products/{Release-Alpha,Release-Production}-iphonesimulator/Zeros.app
-          python3 Tools/check-app-icons.py DerivedData/Build/Products/{Release-Alpha,Release-Production}-iphonesimulator/Zeros.app
-          python3 Tools/privacy-manifest.py DerivedData/Build/Products/{Release-Alpha,Release-Production}-iphonesimulator/Zeros.app
-      # Screenshots the UI tests keep (the screen tour among them), for comparing screens with the design boards.
-      - name: Export test screenshots
-        if: ${{ !cancelled() && hashFiles('apps/ios/TestResults.xcresult/Info.plist') != '' }}
-        run: xcrun xcresulttool export attachments --path TestResults.xcresult --output-path Screenshots
+          runtime=com.apple.CoreSimulator.SimRuntime.iOS-26-5
+          kind() {
+            case "$1" in
+              se) echo iPhone-SE-3rd-generation ;;
+              mini) echo iPhone-13-mini ;;
+              max) echo iPhone-17-Pro-Max ;;
+              *) echo iPhone-17 ;;
+            esac
+          }
+          for look in $LOOKS; do
+            xcrun simctl create "tour-$look" "com.apple.CoreSimulator.SimDeviceType.$(kind "$look")" "$runtime" > "$look.id"
+          done
+          xcodebuild build-for-testing -project ZerosApp.xcodeproj -scheme "Zeros Alpha" -destination "generic/platform=iOS Simulator" \
+            ARCHS=arm64 -derivedDataPath DerivedData -quiet
+          run=$(ls DerivedData/Build/Products/*.xctestrun | head -1)
+          only=()
+          for test in ${TESTS:-ZerosUITests/TourTests}; do only+=("-only-testing:$test"); done
+          for look in $LOOKS; do
+            device=$(cat "$look.id")
+            xcrun simctl boot "$device"
+            xcrun simctl bootstatus "$device" -b > /dev/null
+            args="" words="" landscape=""
+            case "$look" in
+              ax5) args="-UIPreferredContentSizeCategoryName UICTContentSizeCategoryAccessibilityXXXL" ;;
+              ax2) args="-UIPreferredContentSizeCategoryName UICTContentSizeCategoryAccessibilityL" ;;
+              xxxl) args="-UIPreferredContentSizeCategoryName UICTContentSizeCategoryXXXL" ;;
+              landscape) landscape=1 ;;
+              long|script|none|many) words=$look ;;
+              contrast)
+                xcrun simctl ui "$device" increase_contrast enabled
+                for key in ReduceMotionEnabled EnhancedBackgroundContrastEnabled DarkenSystemColors EnhancedTextLegibilityEnabled; do
+                  xcrun simctl spawn "$device" defaults write com.apple.Accessibility "$key" -bool true
+                done
+                xcrun simctl shutdown "$device"
+                xcrun simctl boot "$device"
+                xcrun simctl bootstatus "$device" -b > /dev/null
+                ;;
+            esac
+            TEST_RUNNER_TOUR_NAME=$look TEST_RUNNER_TOUR_ARGS=$args TEST_RUNNER_TOUR_WORDS=$words TEST_RUNNER_TOUR_LANDSCAPE=$landscape \
+              xcodebuild test-without-building -xctestrun "$run" -destination "platform=iOS Simulator,id=$device" \
+              -parallel-testing-enabled NO -resultBundlePath "$look.xcresult" "${only[@]}" | grep -E "Test Case|error:|Executed" || true
+            xcrun xcresulttool export attachments --path "$look.xcresult" --output-path "Screenshots/$look" || true
+            xcrun simctl shutdown "$device"
+          done
+      - id: name
+        if: ${{ !cancelled() }}
+        env:
+          LOOKS: ${{ matrix.looks }}
+        run: echo "name=${LOOKS// /-}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && hashFiles('apps/ios/Screenshots/manifest.json') != '' }}
+        if: ${{ !cancelled() }}
         with:
-          name: ${{ matrix.part == 'chosen' && 'ios-screenshots' || format('ios-screenshots-{0}', matrix.part) }}
+          name: tour-${{ steps.name.outputs.name }}
           path: apps/ios/Screenshots
           retention-days: 14
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.part == 'builds'
-        with:
-          name: ZerosAlpha-Simulator
-          path: apps/ios/ZerosAlpha-Simulator.zip
-          if-no-files-found: error

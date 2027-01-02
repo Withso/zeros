@@ -209,7 +209,7 @@ actor SessionSampleTransport: ShellTransport {
     }
 
     private func answer<T: Decodable>(_ object: [String: CloudJSONValue]) throws -> T {
-        try JSONDecoder().decode(T.self, from: JSONEncoder().encode(CloudJSONValue.object(object)))
+        try JSONDecoder().decode(T.self, from: TourWords.change(JSONEncoder().encode(CloudJSONValue.object(object))))
     }
 
     func identity(for account: ChatCacheKey.Account) async throws -> CloudMeResponse { try await base.identity(for: account) }
@@ -235,7 +235,11 @@ actor SessionSampleTransport: ShellTransport {
         ]
         let gone = sample.isDeleted && listed
         listed = true
-        let chats = ((gone ? [] : [summary.merging(sample.chat) { $1 }]) + sample.otherChats).map { chat -> [String: CloudJSONValue] in
+        let extra: [[String: CloudJSONValue]] = !TourWords.many ? [] : (1...150).map { index in
+            ["id": .string("many-\(index)"), "title": .string("Look at screen number \(index)"), "agentId": "claude",
+             "agentName": "Claude Code", "model": "claude-opus-5-5", "createdAt": .integer(Int64(SessionSample.time(ago: Double(index) * 4_000)))]
+        }
+        let chats = ((gone ? [] : [summary.merging(sample.chat) { $1 }]) + sample.otherChats + extra).map { chat -> [String: CloudJSONValue] in
             guard case .string(let id)? = chat["id"] else { return chat }
             return edits[id, default: []].reduce(into: chat) { chat, edit in
                 switch edit {
