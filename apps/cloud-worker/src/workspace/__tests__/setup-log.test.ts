@@ -57,7 +57,7 @@ it("shows the newest lines while a long setup still runs, and only adds to them 
       output(Buffer.from(line(index)));
       if (index % 100) continue;
       const { state, log } = await setup().info();
-      seen.push({ state, log, newest: line(index).replace("\n", "\r\n") });
+      seen.push({ state, log, newest: `${line(index).trimEnd()}\r\n` });
     }
   });
   expect(seen).toHaveLength(120);
