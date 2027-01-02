@@ -64,6 +64,8 @@ import build.zeros.design.R as DesignR
 @Composable
 internal fun SearchResults(
     state: HomeState,
+    /** What isn't found now can still come. */
+    isReading: Boolean,
     words: String,
     repository: String?,
     onRepository: (String?) -> Unit,
@@ -100,7 +102,7 @@ internal fun SearchResults(
                     above = topBarHeight(),
                     onAction = { reading.start(Reading.Place.Button) },
                 )
-            } else if (words.isNotBlank() && state.content != HomeContent.Loading) {
+            } else if (words.isNotBlank() && state.content != HomeContent.Loading && !isReading) {
                 NothingFound(words.trim())
             }
         }

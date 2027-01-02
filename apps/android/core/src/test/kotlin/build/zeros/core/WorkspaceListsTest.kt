@@ -151,6 +151,62 @@ class WorkspaceListsTest {
         }
 
     @Test
+    fun `the saved copy is there while the first answer is under way, and only to show`() =
+        runTest {
+            val phone = ListPhone(this)
+            phone.answer("active", page("a", "b"))
+            phone.start().loaded()
+
+            val slow = CompletableDeferred<String>()
+            phone.answers["active"] = { slow.await() }
+            val lists = phone.start()
+            val load = launch { lists.load(ArchivedFilter.Exclude) }
+            runCurrent()
+            assertEquals(listOf("a", "b"), lists.active.earlier?.map { it.name })
+            assertNull(lists.active.workspaces, "nobody takes the copy for an answer")
+            assertNull(lists.state.value.find(id("a")))
+
+            lists.remove(id("a"))
+            phone.answer("c", one("c"))
+            lists.changed(id("c"))
+            runCurrent()
+            assertEquals(listOf("c", "b"), lists.active.earlier?.map { it.name })
+
+            slow.complete(page("b", "d"))
+            load.join()
+            assertEquals(listOf("c", "b", "d"), lists.active.names)
+            assertNull(lists.active.earlier)
+        }
+
+    @Test
+    fun `the saved copy stays when the first answer can't be read`() =
+        runTest {
+            val phone = ListPhone(this)
+            phone.answer("active", page("a"))
+            phone.start().loaded()
+            phone.answer("active", "{}")
+            val list = phone.start().loaded()
+            assertEquals(listOf("a"), list.names)
+            assertTrue(list.isSaved)
+            assertEquals(CloudFailure.Reason.Unreadable, list.failure?.reason)
+        }
+
+    @Test
+    fun `a first answer that refuses ends the saved copy for good`() =
+        runTest {
+            val phone = ListPhone(this)
+            phone.answer("active", page("a"))
+            phone.start().loaded()
+            phone.fail("active", 404)
+            val list = phone.start().loaded()
+            assertNull(list.workspaces)
+            assertNull(list.earlier)
+
+            phone.fail("active")
+            assertNull(phone.start().loaded().workspaces)
+        }
+
+    @Test
     fun `a workspace found archived leaves the active list at once`() =
         runTest {
             val phone = ListPhone(this)

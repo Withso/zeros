@@ -261,7 +261,8 @@ private fun WorkspaceSession(
             drafts,
         )
 
-    val title = title(workspace, sessions)
+    val named by remember(home, workspaceId) { home.shownWorkspace(workspaceId) }.collectAsState(initial = null)
+    val title = title(named, sessions)
     if (room == null || sessions.isGone) {
         SessionFrame(title, onBack, onSessions = null, onMore = null, isCovered = false) {
             NoSession(rooms, sessions, connection == Connection.Offline, onBack)

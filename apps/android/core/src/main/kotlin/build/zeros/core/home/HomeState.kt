@@ -50,8 +50,16 @@ public data class HomeState(
     val sharesTeam: Boolean = false,
     /** The last read failed: the rows are from an earlier one. */
     val isMissed: Boolean = false,
+    /**
+     * With what an earlier start of the app saved in place of what this one is still reading. It is only for showing:
+     * nothing may be sent or shared by it, and what it lacks can be there all the same.
+     */
+    val earlier: HomeState? = null,
 ) {
-    private val shown: List<HomeRow> get() = rows.filter { it.owner != null }
+    /** What Home and Search show. */
+    public val shown: HomeState get() = earlier ?: this
+
+    private val listed: List<HomeRow> get() = rows.filter { it.owner != null }
 
     /** [names] puts names in order as people expect it in their language. */
     public fun groups(
@@ -69,11 +77,11 @@ public data class HomeState(
     private fun grouped(
         now: Instant,
         zone: ZoneId,
-    ) = HomeGroups(shown, view, now.atZone(zone).toLocalDate(), zone)
+    ) = HomeGroups(listed, view, now.atZone(zone).toLocalDate(), zone)
 
     /** For the filter: the ones of Home, and any still chosen whose last workspace left, so it can be taken off again. */
     public val filterRepositories: List<String>
-        get() = (repositories(shown) + view.repositories[organizationId].orEmpty()).distinctBy { it.lowercase() }
+        get() = (repositories(listed) + view.repositories[organizationId].orEmpty()).distinctBy { it.lowercase() }
 
     /** Those Search can look through, the one worked in last first. */
     public val repositories: List<String> get() = repositories(rows)

@@ -209,7 +209,8 @@ private fun SearchScreen(
         ZerosTopBar(Modifier.statusBarsPadding()) { ProfileButton(profile) }
         Middle {
             SearchResults(
-                state = place.state,
+                state = place.state.shown,
+                isReading = place.state.earlier != null,
                 words = search.words.text.toString(),
                 repository = search.repository,
                 onRepository = { search.repository = it },
@@ -236,7 +237,7 @@ private fun ReorderScreen(
     actions: HomeActions,
     onDone: () -> Unit,
 ) {
-    val state = place.state
+    val state = place.state.shown
     Column {
         BackBar(onDone) {
             Text(

@@ -4,6 +4,7 @@ import build.zeros.core.auth.AccountKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,6 +20,11 @@ import kotlin.time.Duration.Companion.seconds
 public data class WorkspaceList(
     /** In the server's order. Null while nothing is known, which is never the same as none. */
     val workspaces: List<Workspace>? = null,
+    /**
+     * What an earlier start of the app saved, while the first read of this one is under way. It is only for showing: a
+     * workspace can be archived or lost by now.
+     */
+    val earlier: List<Workspace>? = null,
     /** When the server gave [workspaces]. */
     val readAt: Instant? = null,
     /** [workspaces] is what an earlier start of the app saved. */
@@ -37,6 +43,9 @@ public data class WorkspaceListsState(
     internal fun find(id: String): Workspace? =
         (active.workspaces.orEmpty() + archived.workspaces.orEmpty() + others)
             .firstOrNull { it.id.equals(id, ignoreCase = true) }
+
+    internal fun earlier(id: String): Workspace? =
+        (active.earlier.orEmpty() + archived.earlier.orEmpty()).firstOrNull { it.id.equals(id, ignoreCase = true) }
 }
 
 /**
@@ -63,8 +72,18 @@ public class WorkspaceLists(
         val isSaved: Boolean,
     )
 
+    /** A list as it was saved. A workspace read alone after the request [before] belongs to it as well. */
+    private class Copy(
+        val ids: Set<String>,
+        /** Every workspace the phone saved, which can be many more than [ids]. */
+        val rows: Map<String, Lazy<Workspace?>>,
+        val at: Instant,
+        val before: Int,
+    )
+
     private val rows = mutableMapOf<String, Row>()
     private val reads = mutableMapOf<ArchivedFilter, Read>()
+    private val copies = mutableMapOf<ArchivedFilter, Copy>()
     private val asked = linkedSetOf(ArchivedFilter.Exclude)
     private val loads = mutableMapOf<ArchivedFilter, Job>()
     private val failures = mutableMapOf<ArchivedFilter, CloudFailure>()
@@ -179,25 +198,38 @@ public class WorkspaceLists(
         if (address != null) saves.save(listOf(change(address, null)))
     }
 
-    private suspend fun read(filter: ArchivedFilter) {
-        publish()
-        val before = requests
-        try {
-            val ids = readToEnd(filter)
-            reads[filter] = Read(withNewer(ids, before), clock.instant(), isSaved = false)
-            failures -= filter
-            saveCopy(filter)
-        } catch (failure: CloudFailure) {
-            failures[filter] = failure
-            val shown = reads[filter]
-            if (shown == null && failure.reason == CloudFailure.Reason.Unreachable) {
-                openCopy(filter, before)
-            } else if (shown?.isSaved == true && failure.reason == CloudFailure.Reason.Refused) {
-                reads -= filter
-                saves.save(listOf(SavedReadChange(owner, filter.savedName, value = null)))
+    private suspend fun read(filter: ArchivedFilter): Unit =
+        coroutineScope {
+            publish()
+            val before = requests
+            val copying = if (filter in reads) null else launch { readCopy(filter, before) }
+            try {
+                val ids = readToEnd(filter)
+                reads[filter] = Read(withNewer(ids, before), clock.instant(), isSaved = false)
+                failures -= filter
+                saveCopy(filter)
+            } catch (failure: CloudFailure) {
+                failures[filter] = failure
+                when (failure.reason) {
+                    CloudFailure.Reason.Unreachable, CloudFailure.Reason.Unreadable -> {
+                        copying?.join()
+                        copies[filter]?.let { open(it, filter) }
+                    }
+
+                    CloudFailure.Reason.Refused -> {
+                        if (reads[filter]?.isSaved != false) {
+                            reads -= filter
+                            saves.save(listOf(SavedReadChange(owner, filter.savedName, value = null)))
+                        }
+                    }
+
+                    CloudFailure.Reason.SignIn -> {}
+                }
+            } finally {
+                copying?.cancel()
+                copies -= filter
             }
         }
-    }
 
     /** A workspace read alone after the request [before] can be missing in [ids], because its page came earlier. */
     private fun withNewer(
@@ -232,19 +264,30 @@ public class WorkspaceLists(
         return ids
     }
 
-    private suspend fun openCopy(
+    private suspend fun readCopy(
         filter: ArchivedFilter,
         before: Int,
     ) {
         val list = saved.read(account, owner, filter.savedName) ?: return
         val ids = decode<List<String>>(list.value) ?: return
         val copies = saved.readWorkspaces(account, organizationId, ROW)
-        for ((address, copy) in copies) {
-            val id = address.workspaceId.lowercase()
-            val workspace = decode<Workspace>(copy.value)
-            if (workspace != null && id !in rows && id !in removed) rows[id] = Row(order = 0, workspace)
+        val rows =
+            copies.entries.associate { (address, copy) ->
+                address.workspaceId.lowercase() to lazy { decode<Workspace>(copy.value) }
+            }
+        this.copies[filter] = Copy(ids.toSet(), rows, list.savedAt, before)
+        publish()
+    }
+
+    /** No answer came, so the copy is what this phone knows. */
+    private fun open(
+        copy: Copy,
+        filter: ArchivedFilter,
+    ) {
+        for ((id, row) in copy.rows) {
+            if (id !in rows && id !in removed) row.value?.let { rows[id] = Row(order = 0, it) }
         }
-        reads[filter] = Read(withNewer(ids.toSet(), before), list.savedAt, isSaved = true)
+        reads[filter] = Read(withNewer(copy.ids, copy.before), copy.at, isSaved = true)
     }
 
     private fun saveCopy(filter: ArchivedFilter) {
@@ -292,6 +335,7 @@ public class WorkspaceLists(
         val read = reads[filter]
         return WorkspaceList(
             workspaces = workspaces(filter),
+            earlier = copies[filter]?.let { earlier(it, filter) },
             readAt = read?.at,
             isSaved = read?.isSaved == true,
             isLoading = filter in loads,
@@ -301,9 +345,17 @@ public class WorkspaceLists(
 
     /** Both lists share the rows, so a workspace that one read found archived leaves the active list at once. */
     private fun workspaces(filter: ArchivedFilter): List<Workspace>? =
-        reads[filter]?.ids?.mapNotNull { rows[it]?.workspace }?.filter {
-            (it.archivedAt != null) == (filter == ArchivedFilter.Only)
-        }
+        reads[filter]?.ids?.mapNotNull { rows[it]?.workspace }?.filter { it.isIn(filter) }
+
+    private fun earlier(
+        copy: Copy,
+        filter: ArchivedFilter,
+    ): List<Workspace> =
+        withNewer(copy.ids, copy.before)
+            .mapNotNull { id -> rows[id]?.workspace ?: copy.rows[id]?.value.takeIf { id !in removed } }
+            .filter { it.isIn(filter) }
+
+    private fun Workspace.isIn(filter: ArchivedFilter) = (archivedAt != null) == (filter == ArchivedFilter.Only)
 
     private companion object {
         const val ROW = "row"

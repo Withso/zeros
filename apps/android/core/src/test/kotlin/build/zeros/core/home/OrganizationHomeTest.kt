@@ -8,6 +8,7 @@ import build.zeros.core.home.HomePhone.Companion.id
 import build.zeros.core.home.HomePhone.Companion.workspace
 import build.zeros.core.live.LiveNotice
 import build.zeros.core.live.LiveState
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
@@ -91,6 +92,67 @@ class OrganizationHomeTest {
             assertEquals(HomeContent.Rows, phone.state.content)
             assertEquals(listOf("a"), phone.names)
             assertTrue(phone.state.isMissed)
+        }
+
+    @Test
+    fun `a later start shows the last list until the server answers, and everyone else waits for the answer`() =
+        home { phone ->
+            phone.workspaces +=
+                listOf(workspace("a", hour = 2), workspace("b", hour = 1)).map { it.at(WorkspaceState.Running) }
+            phone.start()
+            hear(phone, "a" to LiveState.Working)
+
+            phone.answer = CompletableDeferred()
+            phone.start()
+            assertEquals(HomeContent.Loading, phone.state.content)
+            assertEquals(emptyList(), phone.names)
+            val earlier = assertNotNull(phone.state.earlier)
+            assertEquals(HomeContent.Rows, earlier.content)
+            assertEquals(listOf("a", "b"), earlier.rows.map { it.name })
+            assertEquals(listOf(RowState.Idle, RowState.Idle), earlier.rows.map { it.state }, "only the server knows")
+            assertFalse(earlier.isMissed)
+            assertNull(phone.home.currentWorkspace(id("a")))
+
+            phone.workspaces[1] = workspace("b", hour = 3)
+            phone.answer.complete(Unit)
+            runCurrent()
+            assertNull(phone.state.earlier)
+            assertEquals(listOf("b", "a"), phone.names)
+        }
+
+    @Test
+    fun `archived workspaces of the last list stay until the new ones are there`() =
+        home { phone ->
+            phone.workspaces += listOf(workspace("a", hour = 1), workspace("old", hour = 2, isArchived = true))
+            phone.start()
+            change(phone) { it.copy(showsArchived = true) }
+
+            phone.archivedAnswer = CompletableDeferred()
+            phone.start()
+            assertEquals(listOf("a"), phone.names)
+            assertEquals(
+                listOf("old", "a"),
+                phone.state.shown.rows
+                    .map { it.name },
+            )
+            phone.archivedAnswer.complete(Unit)
+            runCurrent()
+            assertEquals(listOf("old", "a"), phone.names)
+            assertNull(phone.state.earlier)
+        }
+
+    @Test
+    fun `an old list without a workspace never says that there is none`() =
+        home { phone ->
+            phone.start()
+            assertEquals(HomeContent.Empty, phone.state.content)
+            phone.answer = CompletableDeferred()
+            phone.start()
+            assertEquals(HomeContent.Loading, phone.state.shown.content)
+            phone.workspaces += workspace("a")
+            phone.answer.complete(Unit)
+            runCurrent()
+            assertEquals(listOf("a"), phone.names)
         }
 
     @Test

@@ -29,6 +29,11 @@ internal class SampleStore :
     private var me: MeResponse? = WireJson.decodeFromJsonElement(MeResponse.serializer(), SampleAccount.me())
     private val reads = mutableMapOf<Pair<SavedReadOwner, String>, SavedRead>()
 
+    /** The person signs in once more, on a phone that kept nothing. */
+    fun signIn() {
+        record = WireJson.decodeFromString(AuthRecord.serializer(), SIGNED_IN)
+    }
+
     fun forgetRooms(id: String) {
         reads.keys.removeAll { (owner, name) ->
             name == "rooms" && (owner as? SavedReadOwner.Workspace)?.address?.workspaceId == id

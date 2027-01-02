@@ -292,7 +292,7 @@ public fun HomeScreens(
             if (inside != null) {
                 ViewMenu(
                     menu = menu,
-                    state = inside.state,
+                    state = inside.state.shown,
                     onMenu = { viewMenu = it },
                     onChange = actions::change,
                     onReorder = {

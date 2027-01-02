@@ -92,7 +92,7 @@ internal fun ProjectActions(
                 {
                     menu.shown = null
                     val valid =
-                        home.state.value.rows.any {
+                        home.state.value.shown.rows.any {
                             val workspace = it.workspace
                             val project = workspace.project?.id ?: workspace.projectId
                             workspace.organizationId == home.organizationId &&

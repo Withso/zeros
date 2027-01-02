@@ -22,6 +22,7 @@ import build.zeros.core.link.FakeWorkspace
 import build.zeros.core.rooms.AccountEdits
 import build.zeros.core.send.FakePrompts
 import build.zeros.core.send.FakeSavedSends
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
@@ -69,6 +70,10 @@ internal class HomePhone(
 
     /** `repository-icons`, as the server would answer. */
     var icons = """{"icons":[]}"""
+
+    /** What the answer of a list waits for. */
+    var answer = CompletableDeferred(Unit)
+    var archivedAnswer = CompletableDeferred(Unit)
 
     /** What a list answers instead. */
     var refusal: Int? = null
@@ -122,6 +127,7 @@ internal class HomePhone(
         val path = uri.path.removePrefix("/v1/cloud-v2/")
         val isArchived = "archived=${ArchivedFilter.Only.wireName}" in uri.query.orEmpty()
         asked += if (path == "workspaces") (if (isArchived) "archived" else "active") else path.substringAfterLast('/')
+        if (path == "workspaces") (if (isArchived) archivedAnswer else answer).await()
         refusal?.let { throw HttpResponse(it, emptyMap(), "{}".encodeToByteArray()).exception(now) }
         val body =
             when {

@@ -79,8 +79,9 @@ internal fun HomeScreen(
     onCompose: (Boolean) -> Unit,
     onSearch: () -> Unit,
 ) {
-    val starts = remember(place.state, creating) { place.state.pendingRows(creating) }
-    val state = remember(place.state, starts) { place.state.withStarts(starts) }
+    val known = place.state.shown
+    val starts = remember(known, creating) { known.pendingRows(creating) }
+    val state = remember(known, starts) { known.withStarts(starts) }
     val organization = place.organization
     val hasCloud = organization.workspaceCapabilities.cloud
     val names = rememberNames()
@@ -92,13 +93,16 @@ internal fun HomeScreen(
     val scope = rememberCoroutineScope()
     val pull = { if (connection != Connection.Offline) reading.start(Reading.Place.List) }
 
+    val hasRows = starts.isNotEmpty() || groups.any { it.rows.isNotEmpty() }
+    // What the filters leave of an old list says nothing about the new one.
+    val isLoading = state.content == HomeContent.Loading || (place.state.earlier != null && !hasRows)
     val quiet =
         when (state.content) {
             HomeContent.Loading -> {
                 null
             }
 
-            HomeContent.Rows if starts.isNotEmpty() || groups.any { it.rows.isNotEmpty() } -> {
+            HomeContent.Rows if hasRows -> {
                 null
             }
 
@@ -173,7 +177,7 @@ internal fun HomeScreen(
                     }
                 }
                 when {
-                    state.content == HomeContent.Loading -> {
+                    isLoading -> {
                         HomeSkeleton()
                     }
 

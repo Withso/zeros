@@ -360,6 +360,10 @@ public class OrganizationHome internal constructor(
 
     public fun workspace(id: String): Flow<Workspace?> = lists.state.map { it.find(id) }.distinctUntilChanged()
 
+    /** For its name, also while only an earlier start of the app knows it. Nothing else may go by that. */
+    public fun shownWorkspace(id: String): Flow<Workspace?> =
+        lists.state.map { it.find(id) ?: it.earlier(id) }.distinctUntilChanged()
+
     /** The known writers in [chat], by the id of the message. Nobody else does where nothing is shared. */
     @OptIn(ExperimentalCoroutinesApi::class)
     public fun writers(chat: Chat): Flow<Map<String, Writer>> =
@@ -600,6 +604,24 @@ public class OrganizationHome internal constructor(
     private val owner get() = SavedReadOwner.Organization(organizationId)
 
     private fun home(
+        lists: WorkspaceListsState,
+        choices: HomeView,
+        agents: Agents,
+        unread: UnreadWorkspaces,
+    ): HomeState {
+        val home = known(lists, choices, agents, unread)
+        val copies = WorkspaceListsState(lists.active.orEarlier(), lists.archived.orEarlier())
+        if (copies.active === lists.active && copies.archived === lists.archived) return home
+        // An old copy without a workspace doesn't say that there is none.
+        return home.copy(
+            earlier = known(copies, choices, agents, unread).takeIf { it.content == HomeContent.Rows },
+        )
+    }
+
+    private fun WorkspaceList.orEarlier(): WorkspaceList =
+        if (workspaces == null && earlier != null) copy(workspaces = earlier, isSaved = true) else this
+
+    private fun known(
         lists: WorkspaceListsState,
         choices: HomeView,
         agents: Agents,
