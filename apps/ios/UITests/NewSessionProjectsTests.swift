@@ -26,6 +26,13 @@ final class NewSessionProjectsTests: SessionCase {
         return button
     }
 
+    /// From the menu to the list. Before the first use both have the same projects, so the menu has to be gone.
+    @MainActor private func allProjects(_ app: XCUIApplication) {
+        row(app, "All projects").tap()
+        XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["All projects"].waitForNonExistence(timeout: 5))
+    }
+
     @MainActor private func projects(_ app: XCUIApplication) {
         let menu = app.buttons["session-options"]
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
@@ -39,7 +46,12 @@ final class NewSessionProjectsTests: SessionCase {
         let send = app.buttons["create-workspace"]
         XCTAssertFalse(send.isEnabled)
         app.buttons["repository-chip"].tap()
-        row(app, "All projects").tap()
+        // Nobody has used a project here yet, so the menu has the list's first ones.
+        let firsts = ["Design tokens", "Docs", "Library", "Mobile", "Website", "Playground", "All projects"].map { row(app, $0) }
+        for (above, below) in zip(firsts, firsts.dropFirst()) { XCTAssertLessThan(above.frame.midY, below.frame.midY, below.label) }
+        XCTAssertFalse(firsts.contains { $0.isSelected })
+        shoot(app, "projects-first-menu")
+        allProjects(app)
         let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         shoot(app, "projects-all")
@@ -111,7 +123,7 @@ final class NewSessionProjectsTests: SessionCase {
         // Build the history through the picker, then reopen the same draft with changed repository access.
         for name in ["Website", "Mobile", "Library", "Docs"] {
             if name == "Website" { app.buttons["repository-chip"].tap() } else { projects(app) }
-            row(app, "All projects").tap()
+            allProjects(app)
             row(app, name).tap()
             XCTAssertTrue(options.waitForExistence(timeout: 5))
             XCTAssertTrue(options.label.contains(name))
@@ -165,7 +177,7 @@ final class NewSessionProjectsTests: SessionCase {
         let file = app.buttons["composer-tile-remove"]
         XCTAssertTrue(file.waitForExistence(timeout: 5))
         app.buttons["repository-chip"].tap()
-        row(app, "All projects").tap()
+        allProjects(app)
         row(app, "Docs").tap()
         projects(app)
         row(app, "All projects").tap()
@@ -193,7 +205,7 @@ final class NewSessionProjectsTests: SessionCase {
         let app = home("many")
         write(app)
         app.buttons["repository-chip"].tap()
-        row(app, "All projects").tap()
+        allProjects(app)
         row(app, "Docs").tap()
         XCTAssertTrue(app.buttons["session-options"].waitForExistence(timeout: 5))
         app.buttons["close-new-session"].tap()
@@ -215,7 +227,7 @@ final class NewSessionProjectsTests: SessionCase {
         let app = home("denied")
         let field = write(app)
         app.buttons["repository-chip"].tap()
-        row(app, "All projects").tap()
+        allProjects(app)
         row(app, "Mobile").tap()
         XCTAssertTrue(app.staticTexts["No access to mobile-api"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["create-workspace"].isEnabled)
@@ -252,7 +264,7 @@ final class NewSessionProjectsTests: SessionCase {
         let app = home("receipt")
         write(app)
         app.buttons["repository-chip"].tap()
-        row(app, "All projects").tap()
+        allProjects(app)
         row(app, "Mobile").tap()
         app.buttons["create-workspace"].tap()
         let retry = app.buttons["retry-create"]

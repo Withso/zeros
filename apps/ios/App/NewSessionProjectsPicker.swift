@@ -86,8 +86,7 @@ struct NewSessionProjectsPicker: View {
                 if projects.failed {
                     // The line and its button stand over the empty list.
                 } else if let rows = projects.rows {
-                    let matches = rows.filter { search.isEmpty || $0.name.localizedStandardContains(search) }
-                        .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                    let matches = projects.listed.filter { search.isEmpty || $0.name.localizedStandardContains(search) }
                     if matches.isEmpty {
                         let message: LocalizedStringKey = rows.isEmpty ? "No project yet. Add one in Zeros on your Mac." : "No project found."
                         Text(message)
