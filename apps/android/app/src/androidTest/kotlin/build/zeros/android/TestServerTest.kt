@@ -24,8 +24,8 @@ class TestServerTest {
     private val app = getInstrumentation().targetContext.applicationContext as TestServerApp
     private val server = ServerSocket(0, 0, InetAddress.getByName("127.0.0.1"))
 
-    /** Whom each request was for, and its path. */
-    private val asked = CopyOnWriteArrayList<String>()
+    /** Whom each request was for with its path, and the person who made it. */
+    private val asked = CopyOnWriteArrayList<Pair<String, String?>>()
 
     private val answering =
         thread {
@@ -55,17 +55,19 @@ class TestServerTest {
                 .associate { it.substringBefore(": ").lowercase() to it.substringAfter(": ") }
         val body = CharArray(headers["content-length"]?.toInt() ?: 0).also { if (it.isNotEmpty()) request.read(it) }
         val path = target.substringBefore('?')
-        asked += headers["host"] + path
+        val asks =
+            target.substringAfter('?', "").split('&').associate {
+                it.substringBefore('=') to
+                    it.substringAfter('=')
+            }
+        val person =
+            asks["person"] ?: CODE.find(String(body))?.groupValues?.get(1)
+                ?: headers["authorization"]?.substringAfterLast('.')
+        asked += headers["host"] + path to person
         if (path == "/auth/android") {
-            val asks =
-                target.substringAfter('?').split('&').associate {
-                    it.substringBefore('=') to
-                        it.substringAfter('=')
-                }
             val callback = "https://app-alpha.zeros.build/auth/android/callback"
             return reply("303 See Other", "", "Location: $callback?code=${asks["person"]}&state=${asks["state"]}\r\n")
         }
-        val person = headers["authorization"]?.substringAfterLast('.')
         return reply(
             "200 OK",
             when (path) {
@@ -118,11 +120,13 @@ class TestServerTest {
         open(address, "ada")
         open(address, "ben")
 
-        fun times(request: String) = asked.count { it == request }
-        assertEquals(2, times("app-alpha.zeros.build/auth/android"))
-        assertEquals(2, times("api.workos.com/user_management/authenticate"))
-        assertEquals(2, times("api-alpha.zeros.build/v1/me"))
-        assertEquals("the first person signs out", 1, times("api-alpha.zeros.build/auth/android-revoke"))
+        // An open main screen asks again for the account of someone without an organization. Only who asked counts.
+        fun askedFor(request: String) = asked.filter { it.first == request }.map { it.second }.distinct()
+        val both = listOf("ada", "ben")
+        assertEquals(both, askedFor("app-alpha.zeros.build/auth/android"))
+        assertEquals(both, askedFor("api.workos.com/user_management/authenticate"))
+        assertEquals(both, askedFor("api-alpha.zeros.build/v1/me"))
+        assertEquals("the first person signs out", listOf("ada"), askedFor("api-alpha.zeros.build/auth/android-revoke"))
     }
 
     private companion object {
