@@ -41,7 +41,7 @@ export function createChat({ holds = false, focused = true, visible = true, asks
   pane.dataset.paneRoot = "";
   pane.dataset.paneFocused = String(focused);
   let on = true;
-  const chat = { answers: [] as string[], sent: [] as string[], said: [] as string[], rules: [] as string[], draft: "", waiting: [] as Asked[], pane } as Chat;
+  const chat = { answers: [] as string[], sent: [] as string[], said: [] as string[], rules: [] as string[], draft: "", waiting: [] as Asked[], pane } as unknown as Chat;
   function View({ waiting }: { waiting: Asked[] }) {
     const [desk] = useState(createAskDesk), view = useAskDeskView(desk), first = waiting[0];
     const box = useComposerEditor({

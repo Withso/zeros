@@ -74,7 +74,7 @@ describe("a permission of another computer", () => {
     later(1_000);
     await key("Enter");
     await dock.settle();
-    expect([given().length, dock.box(), dock.sent.mock.calls.map(([, { do: what, text }]: never[] | never) => [what, text])]).toEqual([2, "", [["save", "Use the other folder"]]]);
+    expect([given().length, dock.box(), dock.sent.mock.calls.map(([, did]) => { const { do: what, text } = did as { do: string; text: string }; return [what, text]; })]).toEqual([2, "", [["save", "Use the other folder"]]]);
   });
 
   it("puts a draft aside while it asks, and never sends it with an answer", async () => {

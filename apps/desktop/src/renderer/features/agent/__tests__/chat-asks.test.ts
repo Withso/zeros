@@ -12,7 +12,7 @@ Object.assign(globalThis, { ResizeObserver: class { observe() {} unobserve() {} 
 let root: Root | undefined;
 const host = document.createElement("div");
 document.body.append(host);
-const nothing: ChatAsksProps = { chatId: "a", surfaceActive: true, permission: null, handouts: null, question: null, codexPlan: null, claudePlan: null };
+const nothing: ChatAsksProps = { chatId: "a", surfaceActive: true, agentName: "Claude", onSay: () => {}, permission: null, handouts: null, question: null, codexPlan: null, claudePlan: null };
 const show = (props: Partial<ChatAsksProps>) => {
   root ??= createRoot(host);
   act(() => root!.render(createElement(ChatAsks, { ...nothing, ...props })));

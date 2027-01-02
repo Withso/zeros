@@ -161,7 +161,7 @@ describe("the browser and a simulator", () => {
   const browser = (category: string, label: string) => browserConfirmationToPermissionRequest({ id: "b", browserSessionId: "b", conversationId: "c", category, label, origin: "https://shop.example" } as never);
   const at = (category: string, label: string) => { const { title, thing, line } = app(browser(category, label)); return [title, thing?.kind === "files" ? thing.files[0] : thing?.kind === "site" ? thing.address : thing, line]; };
 
-  it.each([
+  it.each<[category: string, label: string, title: string, thing: string | { name: string; where: string } | null, line: string | null]>([
     ["navigation", "Allow Browser use to access https://shop.example?", "Open this website?", "shop.example", null],
     ["authentication", "Sign in", "Sign in here?", "shop.example", null],
     ["authentication", "Enter a password", "Sign in here?", "shop.example", "Button: Enter a password"],
@@ -169,7 +169,7 @@ describe("the browser and a simulator", () => {
     ["payment", "Pay $1,299.00", "Pay $1,299.00?", "shop.example", null],
     ["payment", "Pay 42,00 €", "Pay 42,00 €?", "shop.example", null],
     ["payment", "Subscribe for $9.99", "Pay $9.99?", "shop.example", "Button: Subscribe for $9.99"],
-    ...["Subscribe for $9.99 a month", "Buy now, save $20", "Pay in 4 parts of $25.00", "Add a tip of $5", "Free over $50, buy now", "Order 2024.10 edition", "Buy 2024.10", "Pay"].map(label => ["payment", label, "Pay here?", "shop.example", `Button: ${label}`] as const),
+    ...["Subscribe for $9.99 a month", "Buy now, save $20", "Pay in 4 parts of $25.00", "Add a tip of $5", "Free over $50, buy now", "Order 2024.10 edition", "Buy 2024.10", "Pay"].map((label): [string, string, string, string, string] => ["payment", label, "Pay here?", "shop.example", `Button: ${label}`]),
     ["payment", "Buy 3 tickets", "Pay here?", "shop.example", "Button: Buy 3 tickets"],
     ["payment", "Pay $5.00 now, then $50.00", "Pay here?", "shop.example", "Button: Pay $5.00 now, then $50.00"],
     ["publishing", "Publish", "Make this public?", "shop.example", "Button: Publish"],

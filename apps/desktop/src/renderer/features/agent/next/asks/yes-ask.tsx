@@ -7,7 +7,7 @@ import { useCardArming } from "../../card-arming";
 import { McpChatLogo } from "../../mcp-chat-logo";
 import { isInFocusedPane } from "../../pane-focus";
 import { Asks, Choice, Choices, Grey, InFrame, Logo, Thing } from "../look";
-import { answerFor, answerHint, type Answer, type Answers } from "./answers";
+import { answerFor, answerHint, type Answer, type Answers, type Hint } from "./answers";
 import { useBoxAsk, type AskDesk, type Written } from "./ask-desk";
 import type { AskView } from "./ask-view";
 import { Line, useTimeLeft, What, type RunsOut } from "./parts";
@@ -40,6 +40,7 @@ export interface YesAskProps {
 }
 
 const LETTER = { key: "a", target: null, metaKey: false, ctrlKey: false };
+const SPOKEN: Record<Hint, string> = { "↵": "Enter", "⌘↵": "Meta+Enter", "⇧⌘↵": "Meta+Shift+Enter", "⌫": "Backspace" };
 const NEVER: RunsOut = { at: undefined, verb: "Stops" };
 
 /** The answers by key. They count where nothing else has the keyboard: on the card, on the page, and in the empty box. */
@@ -119,7 +120,7 @@ function Drawn({ view, answers, live = true, open = true, fold, written = null, 
         {answers.rows.map(row => {
           const hint = off ? null : answerHint(answers, row, { written: written === "text", sends }), none = written === "files", withText = row.no && written === "text";
           return (
-            <Choice key={row.id} on={off ? row.id === sending : hint === "↵" && !none || withText} disabled={off} className={cn(off && row.id !== sending ? "opacity-50" : "disabled:opacity-100")}
+            <Choice key={row.id} on={off && row.id === sending} enter={!off && (hint === "↵" && !none || withText)} aria-keyshortcuts={hint && !none ? SPOKEN[hint] : undefined} disabled={off} className={cn(off && row.id !== sending ? "opacity-50" : "disabled:opacity-100")}
               say={<Said text={row.name}>{row.name}{withText && <span className="text-fg2"> with your text</span>}</Said>} end={hint && !none ? <Kbd>{hint}</Kbd> : undefined}
               onClick={arming.click(() => give(row))} />
           );
