@@ -190,6 +190,8 @@ internal data class SendFacts(
     val isOnline: Boolean = true,
     /** It is being found out whether a message arrived. */
     val isChecking: Boolean = false,
+    /** Why that can't be found out. */
+    val hasNoAccess: Boolean = false,
     val isStopping: Boolean = false,
     /** The messages that the session shows. */
     val inChat: Set<String> = emptySet(),
@@ -264,7 +266,11 @@ private fun SendQueue.reason(
         }
 
         State.Unsure -> {
-            WaitReason.Unsure.takeUnless { facts.isChecking }
+            when {
+                facts.hasNoAccess -> WaitReason.Problem(SendProblem.NoAccess, null)
+                facts.isChecking -> null
+                else -> WaitReason.Unsure
+            }
         }
 
         State.NotSent -> {

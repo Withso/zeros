@@ -387,6 +387,52 @@ class SendingTest {
         }
     }
 
+    /** The first of these reads that is refused already says so. Trying again would only be refused again. */
+    @Test
+    fun `a workspace that is gone says so at whichever request it shows`() {
+        for (status in listOf(403, 404)) {
+            for (answered in 0..3) {
+                phone { phone ->
+                    phone.server.stopCount = "0.0"
+                    phone.stillOpen = { true }
+                    phone.start()
+                    var requests = 0
+                    phone.server.way = { request, reply ->
+                        if (requests++ >= answered) phone.server.faults += Fault.Answer(status)
+                        reply(request)
+                    }
+                    phone.type("hello")
+                    phone.wait(10.minutes)
+                    if (phone.server.texts.isEmpty()) {
+                        assertEquals(listOf("hello: NoAccess"), phone.card, "$status after $answered")
+                        assertEquals(answered + 1, requests, "$status after $answered")
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a check that is refused says so, and finds out once the access is back`() {
+        for (status in listOf(403, 404)) {
+            phone { phone ->
+                phone.server.faults += Fault.After
+                var isGone = true
+                phone.server.way = { request, reply ->
+                    if (isGone && phone.server.texts.isNotEmpty()) phone.server.faults += Fault.Answer(status)
+                    reply(request)
+                }
+                phone.type("hello")
+                phone.wait(10.minutes)
+                assertEquals(listOf("hello: NoAccess"), phone.card)
+                isGone = false
+                phone.wait(2.minutes)
+                assertEquals(emptyList(), phone.card)
+                assertEquals(listOf("hello"), phone.server.texts)
+            }
+        }
+    }
+
     private fun conflict(
         code: String,
         more: String = "",

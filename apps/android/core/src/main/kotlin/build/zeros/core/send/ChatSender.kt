@@ -131,6 +131,9 @@ public class ChatSender internal constructor(
     private val asking = Rest()
     private var isChecking = false
 
+    /** The server turned down the last question about a lost answer. Asked again, it may have come back. */
+    private var hasNoAccess = false
+
     /** One question at a time about a lost answer, so none is settled by what was so before it was sent. */
     private val settling = Mutex()
 
@@ -1002,6 +1005,7 @@ public class ChatSender internal constructor(
                 hold = hold.takeIf { trying.isOn || updating },
                 isOnline = signs.isOnline.value,
                 isChecking = isChecking,
+                hasNoAccess = hasNoAccess,
                 isStopping = isStopping,
                 inChat = inChat,
             )
@@ -1228,7 +1232,7 @@ public class ChatSender internal constructor(
             if (signs.stillOpen == null && signs.open()) return look()
             checkChat = false
         } catch (failure: CloudFailure) {
-            return if (failure.passes) hold(failure.hold) else fail(message, SendProblem.Refused)
+            return if (failure.passes) hold(failure.hold) else fail(message, failure.problem)
         }
         if (sessionDeleted || archived || isHeld || queue.next(isBusy) != message) return
         // A room or prompt read can outlive the transition from stopped to starting.
@@ -1478,7 +1482,7 @@ public class ChatSender internal constructor(
         failure?.let { failure ->
             val isAboutFiles = message.content.waitsForFiles
             when {
-                !failure.passes -> fail(message, if (isAboutFiles) SendProblem.FilesFailed else SendProblem.Refused)
+                !failure.passes -> fail(message, if (isAboutFiles) SendProblem.FilesFailed else failure.problem)
                 else -> hold(failure.hold)
             }
         }
@@ -1613,7 +1617,7 @@ public class ChatSender internal constructor(
                 if (started) refreshReceipts()
                 return fail(pending, SendProblem.HistoryChanged)
             }
-            if (!failure.passes) return fail(pending, SendProblem.Refused)
+            if (!failure.passes) return fail(pending, failure.problem)
             throw failure
         } finally {
             if (started) {
@@ -1647,6 +1651,10 @@ public class ChatSender internal constructor(
                 if (!failure.mayHaveArrived) change(mustSave = false) { it.withWake(false) }
             }
 
+            failure.endsAccess -> {
+                fail(waking, SendProblem.NoAccess)
+            }
+
             else -> {
                 fail(waking, SendProblem.WorkspaceDidNotStart)
             }
@@ -1658,6 +1666,12 @@ public class ChatSender internal constructor(
             reason == CloudFailure.Reason.Unreachable || reason == CloudFailure.Reason.SignIn ||
                 // It has just fallen asleep, and is woken again.
                 code == LinkProtocol.NOT_RUNNING
+
+    /** The workspace is gone, or this person may not use it any more. Trying again alone would only be refused again. */
+    private val CloudFailure.endsAccess: Boolean get() = status == 403 || status == 404
+
+    private val CloudFailure.problem: SendProblem
+        get() = if (endsAccess) SendProblem.NoAccess else SendProblem.Refused
 
     private val CloudFailure.hold: Hold
         get() =
@@ -1706,9 +1720,11 @@ public class ChatSender internal constructor(
                 statuses(message.after) { items -> items.any { it.receipt.userMessageId == message.id } }
                     .find { it.receipt.userMessageId == message.id }
                     ?.receipt
-            } catch (_: CloudFailure) {
+            } catch (failure: CloudFailure) {
+                hasNoAccess = failure.endsAccess
                 return asking.begin()
             }
+        hasNoAccess = false
         asking.end()
         when {
             receipt == null -> {

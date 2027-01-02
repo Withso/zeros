@@ -225,7 +225,7 @@ public class WorkspaceConnection internal constructor(
                     interrupted.value = Connection.Live
                     refusal = end
                     mutableState.value = LinkState.Asleep
-                } else if (end.reason == Reason.Refused || end.reason == Reason.SignIn) {
+                } else if (end.isLasting) {
                     interrupted.value = Connection.Live
                     refusal = end
                     mutableState.value = LinkState.Refused
@@ -282,6 +282,15 @@ public class WorkspaceConnection internal constructor(
             CloudFailure(Reason.Unreachable)
         }
 
+    /** Asked again at once, the server would say the same. Any other conflict, such as rights that just changed, passes. */
+    private val CloudFailure.isLasting: Boolean
+        get() =
+            when (reason) {
+                Reason.SignIn -> true
+                Reason.Refused -> status != CONFLICT || code == "client_update_required"
+                else -> false
+            }
+
     private suspend fun follow(
         request: HttpRequest,
         subprotocols: String,
@@ -336,6 +345,7 @@ public class WorkspaceConnection internal constructor(
         val LONGEST_OPENING: Duration = 75.seconds
 
         const val NOT_FOUND = 404
+        const val CONFLICT = 409
 
         /** The server closes the socket with it when the workspace stops. */
         const val MACHINE_STOPPED = 4009

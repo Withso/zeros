@@ -274,6 +274,22 @@ class WorkspaceConnectionTest {
         }
 
     @Test
+    fun `rights that change while it connects stop it only for a moment`() =
+        phone { phone ->
+            for (code in listOf("actor_changed", "actor_busy")) {
+                phone.machine.refusal = 409 to code
+                val screen = phone.show()
+                assertEquals(LinkState.Opening, phone.state, code)
+                phone.machine.refusal = null
+                wait(1250.milliseconds)
+                phone.ready()
+                assertEquals(LinkState.Open, phone.state, code)
+                screen.cancel()
+                wait(6.seconds)
+            }
+        }
+
+    @Test
     fun `an app that is too old for the workspace is refused`() =
         phone { phone ->
             phone.open()
