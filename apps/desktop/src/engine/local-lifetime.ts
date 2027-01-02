@@ -1,5 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
+import { createHash, randomUUID } from "node:crypto";
 import type { ZerosEngine } from "./zeros-engine";
 import { isLocalDevelopmentRuntime } from "./runtime";
 
@@ -16,12 +15,14 @@ export const changeLifetime = '{"type":"host.changeLifetime"}';
 export type LifetimeReply = (line: string) => void;
 export const stopped = '{"type":"engine.lifetimeStopped"}\n';
 
-// The sidecar has no desktopEndpoint. Read the same engine-owned admission
-// state there, including parked questions that need no power assertion.
-export function lifetimeIdle(engine: ZerosEngine): boolean {
-  return engine["isProfileIdle"]() && engine["workingChatCount"]() === 0 &&
-    !engine["pendingQuestionRequests"].size && !engine["pendingPermissionRequests"].size &&
-    ![...engine["localQueues"].values()].some(queue => [...queue.values()].some(Boolean));
+function busy(reply: LifetimeReply): never {
+  reply('{"type":"engine.lifetimeBusy"}\n');
+  throw new Error("Local work is pending");
+}
+
+function failed(reply: LifetimeReply, error: unknown): never {
+  reply('{"type":"engine.lifetimeFailed"}\n');
+  throw error;
 }
 
 export async function prepareLifetimeStop(
@@ -30,20 +31,14 @@ export async function prepareLifetimeStop(
   reply: LifetimeReply,
   stop: () => void,
 ) {
-  const check = () => {
-    if (idle()) return;
-    reply('{"type":"engine.lifetimeBusy"}\n');
-    throw new Error("Local work is pending");
-  };
-  check();
+  if (!idle()) busy(reply);
   try {
     await checkpoint();
   } catch (error) {
-    reply('{"type":"engine.lifetimeFailed"}\n');
-    throw error;
+    failed(reply, error);
   }
   // Enter stop synchronously before another request can be admitted.
-  check();
+  if (!idle()) busy(reply);
   stop();
 }
 
@@ -71,45 +66,10 @@ export function vaultReceipts(reply: LifetimeReply) {
   };
 }
 
-export function prepareSidecarStop(engine: ZerosEngine, reply: LifetimeReply, stop: () => void,
-  confirmed: (snapshot: object) => Promise<boolean>) {
-  let unchanged = () => true;
-  return prepareLifetimeStop(
-    () => lifetimeIdle(engine) && unchanged(),
-    async () => {
-      await engine["checkpointProfile"]();
-      const vault = engine["mcpVault"];
-      if (!vault) {
-        unchanged = () => !engine["mcpVault"] && !engine["vaultTransactionCount"];
-        return;
-      }
-      const seeded = await Promise.race([
-        engine["mcpVaultSeeded"].then(() => true),
-        new Promise<boolean>(resolve => setImmediate(() => resolve(false))),
-      ]);
-      if (!seeded || engine["vaultTransactionCount"]) throw new Error("Vault unavailable");
-      const timer = engine["vaultPersistTimer"];
-      if (timer) clearTimeout(timer);
-      engine["vaultPersistTimer"] = null;
-      const snapshot = vault.snapshot();
-      unchanged = () => engine["mcpVault"] === vault && !engine["vaultTransactionCount"] &&
-        !engine["vaultPersistTimer"] && isDeepStrictEqual(snapshot, vault.snapshot());
-      try {
-        if (await confirmed(snapshot)) return;
-        if (!unchanged()) {
-          unchanged = () => false;
-          return;
-        }
-        await engine["vaultConfirmation"].persist(snapshot);
-      } catch (error) {
-        // The failed checkpoint must not swallow the ordinary debounced save.
-        if (timer) engine["scheduleVaultPersist"]();
-        throw error;
-      }
-    }, reply,
-    () => {
-      engine["local"].replaceDesktopAuthority(randomBytes(32).toString("hex"), []);
-      stop();
-    },
-  );
+export async function prepareSidecarStop(engine: ZerosEngine, reply: LifetimeReply, stop: () => void,
+  confirmed: (snapshot: object) => Promise<boolean>): Promise<void> {
+  const { ZerosEngine } = await import("./zeros-engine");
+  const result = await ZerosEngine.prepareSidecarHandoff(engine, confirmed, stop);
+  if (result === "busy") busy(reply);
+  if (result !== "stopping") failed(reply, result.error);
 }
