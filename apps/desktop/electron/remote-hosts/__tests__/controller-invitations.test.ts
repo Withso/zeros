@@ -326,7 +326,10 @@ it("adds a computer again only in place of an entry whose access that same compu
   const [{ controllerId }] = mine.h.controllers.list();
   expect(await service.connect(owner, HOST)).toMatchObject({ ok: true });
   mine.h.controllers.revoke(controllerId);
-  await expect.poll(rows, { timeout: 10_000 }).toMatchObject([{ state: "access-revoked" }]);
+  await expect.poll(() => ({
+    states: rows().map(row => row.state),
+    reading: controller.status(HOST).reading,
+  }), { timeout: 10_000 }).toEqual({ states: ["access-revoked"], reading: { state: "access-revoked" } });
   expect(await add(stranger)).toMatchObject(already);
   expect(rows()).toMatchObject([{ pairing: first[0]!.pairing, state: "access-revoked" }]);
 

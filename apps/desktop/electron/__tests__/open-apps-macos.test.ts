@@ -7,6 +7,22 @@ import { expect, it, vi } from "vitest";
 import { chooseOpenApp, detectOpenApps, openInApp } from "../ipc/commands/open-apps";
 
 const picker = vi.hoisted(() => vi.fn());
+const receiver = vi.hoisted(() => ({ bundle: "", searches: 0 }));
+// A detection launches Spotlight searches for every missing built-in app in parallel.
+// Only the droplet's query needs the shared index during its bounded lookup.
+vi.mock("node:child_process", async original => {
+  const child = await original<typeof import("node:child_process")>();
+  return {
+    ...child,
+    execFile(file: string, args: string[], options: import("node:child_process").ExecFileOptions, done: (error: Error | null, output: string) => void) {
+      if (file === "mdfind") {
+        if (!args[0]?.includes(receiver.bundle)) return queueMicrotask(() => done(null, ""));
+        receiver.searches++;
+      }
+      return child.execFile(file, args, options, (error, output) => done(error, String(output)));
+    },
+  };
+});
 vi.mock("electron", () => ({ shell: {}, dialog: { showOpenDialog: picker } }));
 
 it.skipIf(process.platform !== "darwin")("opens a folder in a moved Mac droplet, then forgets the unavailable row", async () => {
@@ -29,7 +45,8 @@ it.skipIf(process.platform !== "darwin")("opens a folder in a moved Mac droplet,
       end repeat
       close access output
     end open`]);
-    execFileSync("/usr/bin/plutil", ["-replace", "CFBundleIdentifier", "-string", "org.example.receiver-" + randomUUID(), join(path, "Contents/Info.plist")]);
+    receiver.bundle = "org.example.receiver-" + randomUUID();
+    execFileSync("/usr/bin/plutil", ["-replace", "CFBundleIdentifier", "-string", receiver.bundle, join(path, "Contents/Info.plist")]);
     execFileSync("/usr/bin/codesign", ["-f", "-s", "-", path]);
     picker.mockResolvedValue({ canceled: false, filePaths: [path] });
     const choice = await chooseOpenApp({}, event) as { app: { id: string }; unsaved?: boolean };
@@ -48,6 +65,7 @@ it.skipIf(process.platform !== "darwin")("opens a folder in a moved Mac droplet,
     execFileSync(register, ["-u", moved]);
     rmSync(moved, { recursive: true });
     expect(await find()).toBeUndefined();
+    expect(receiver.searches).toBeGreaterThan(0);
     rmSync(originalFolder, { recursive: true });
     expect(await find()).toBeUndefined();
     await expect(openInApp({ appId: app.id, path: folder }, event)).rejects.toMatchObject({ code: "appGone" });

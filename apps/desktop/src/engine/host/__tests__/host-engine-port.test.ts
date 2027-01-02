@@ -2169,7 +2169,13 @@ describe("a served host runs the providers' own sessions", () => {
     let end!: () => void, print!: (data: string) => void, token = "";
     const { running } = await served(w, undefined, undefined, undefined, undefined, new HostTerminals((_cwd, _size, _authorized, command) => {
       token = command!.token;
-      return { write(data) { written.push(data); }, resize() {}, kill() { end(); }, onData(hear) { print = hear; }, onExit(hear) { end = hear; } };
+      return {
+        write(data) {
+          written.push(data);
+          if (data === "\x03") print(`\x1b]7717;${token};130\x07$ `);
+        },
+        resize() {}, kill() { end(); }, onData(hear) { print = hear; }, onExit(hear) { end = hear; },
+      };
     }));
     try {
       const issued = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
@@ -2188,7 +2194,6 @@ describe("a served host runs the providers' own sessions", () => {
       await expect(b.operate("PTY_CREATE", destination, { ...size, terminalId })).rejects.toThrow();
       await a.operate("PTY_KILL", destination, { terminalId, stop: true });
       await vi.waitFor(() => expect(written).toEqual(["\x1a", "\x03"]));
-      print(`\x1b]7717;${token};130\x07$ `);
       expect(await a.read("PTY_LIST", workspaceId, { terminalId, command: true })).toEqual({ ok: true, result: { ...output, ended: { exitCode: 130, stopped: true } } });
       expect(await a.operate("PTY_CREATE", destination, { ...size, terminalId })).toEqual({ terminalId });
       expect(await a.read("PTY_LIST", workspaceId)).toEqual({ ok: true, result: { terminals: [{ terminalId }] } });

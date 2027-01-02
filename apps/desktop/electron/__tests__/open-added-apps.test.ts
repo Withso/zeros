@@ -39,7 +39,10 @@ vi.mock("node:child_process", async original => ({
   execFile: vi.fn((cmd: string, args: string[], _: unknown, done: (err: Error | null, out: string) => void) => {
     const last = args.at(-1)!;
     const path = last.replace(/\/Contents\/Info.plist$/, "");
-    if (cmd === "mdfind") return queueMicrotask(() => done(null, mac.spotlight));
+    if (cmd === "mdfind") {
+      if (mac.stalled && last.includes(mac.stalled)) return;
+      return queueMicrotask(() => done(null, mac.spotlight));
+    }
     if (mac.slowArtwork && args.includes("CFBundleIconFile")) {
       return setTimeout(() => done(null, "AppIcon"), 1000);
     }
@@ -160,6 +163,22 @@ it("uses the selected copy and updates its name after a move, deletion and reins
   expect(await list()).toContainEqual(expect.objectContaining({ name: "New", id: app.id }));
   expect(saved()[0]).toMatchObject({ path: copy, foundPath: "/Moved/New.app" });
 });
+
+it("checks a removed app again after an inconclusive lookup", async () => {
+  const { app } = await pick();
+  mac.bundles.delete(path);
+  mac.registered.set(bundle, path);
+  mac.stalled = bundle;
+  vi.useFakeTimers();
+  const lookup = list();
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(await lookup).toContainEqual({ id: app.id, uncertain: true });
+
+  mac.stalled = "";
+  expect((await list()).find(row => row.id === app.id)).toBeUndefined();
+  await expect(launch(app.id)).rejects.toMatchObject({ code: "appGone" });
+});
+
 it("bounds an unavailable volume and discards the oldest missing app at capacity", async () => {
   vi.useFakeTimers();
   for (let i = 0; i < 50; i++) await pick("/App" + i + ".app", "org.app." + i);

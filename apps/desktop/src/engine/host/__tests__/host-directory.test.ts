@@ -476,6 +476,8 @@ describe("what a device is told", () => {
     host.at.sleep(DAY);
     await vi.waitFor(() => expect(arun.frames().at(-1)).toMatchObject({ account: null, expiresInMs: 0 }));
     host.plane.reach(true);
+    // Wake the host online so renewal doesn't depend on how far the offline requests backed off.
+    host.at.sleep(HOUR);
     await vi.waitFor(() => expect(arun.frames().at(-1)!.expiresInMs).toBeGreaterThan(DAY - 60_000), { timeout: 5_000 });
     expect(arun.moved()).toEqual([]);
     expect((await arun.access(mine)).accessRevision).toBe(before);
