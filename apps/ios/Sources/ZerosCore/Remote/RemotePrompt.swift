@@ -28,6 +28,8 @@ struct RemoteIdentity: Equatable, Sendable {
 enum RemotePush: Sendable {
     enum Other: String, Sendable { case grant, access, handout, preview }
     case promptPending
+    /// An answer whose reader has left.
+    case late
     case prompt(RemotePrompt)
     case event(CloudJSONValue, sequence: Int)
     case other(Other)

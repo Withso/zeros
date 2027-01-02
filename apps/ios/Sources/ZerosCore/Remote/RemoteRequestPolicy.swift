@@ -123,7 +123,6 @@ actor RemoteRequestPolicy {
     private let send: @Sendable (RemoteCall) async throws -> RemoteReply
     private let identity: RemoteIdentity?
     private let nextID: @Sendable () -> String
-    private let now: @Sendable () -> Int
     private var urgent = Set<String>()
     private var prompts = [String: RemotePrompt]()
     private var epochs = [String: Int]()
@@ -131,14 +130,13 @@ actor RemoteRequestPolicy {
     private var sequence = -1
 
     init(scope: RemoteScope, capabilities: RemoteCapabilities, current: @escaping @Sendable () -> Bool,
-         identity: RemoteIdentity? = nil, now: @escaping @Sendable () -> Int = { Int(Date().timeIntervalSince1970 * 1000) },
+         identity: RemoteIdentity? = nil,
          nextID: @escaping @Sendable () -> String = { UUID().uuidString.lowercased() },
          send: @escaping @Sendable (RemoteCall) async throws -> RemoteReply) {
         self.scope = scope
         self.capabilities = capabilities
         self.current = current
         self.identity = identity
-        self.now = now
         self.nextID = nextID
         self.send = send
     }
@@ -199,6 +197,11 @@ actor RemoteRequestPolicy {
     func receive(_ reply: RemoteReply) throws -> RemotePush {
         try check()
         guard reply.scope == scope else { throw RemoteError.stale }
+        if reply.frame["type"] == "result" {
+            let frame = try reply.frame.fields("type id result")
+            guard try !frame.text("id").isEmpty, frame["result"] != nil else { throw RemoteError.invalid }
+            return .late
+        }
         if reply.lane == .control {
             guard reply.frame == ["type": "prompt-pending"] else { throw RemoteError.invalid }
             return .promptPending
@@ -219,7 +222,7 @@ actor RemoteRequestPolicy {
             guard capabilities.offers("AGENT_PROMPT"), event["questions"] == nil || capabilities.questions,
                   event["options"] == nil || capabilities.permissionOptions else { throw RemoteError.unavailable }
             let prompt = try RemotePrompt(scope: scope, identity: identity, event: event)
-            guard prompt.resolverEpoch > (epochs[prompt.id] ?? 0), prompt.expiresAt > now() else { throw RemoteError.stale }
+            guard prompt.resolverEpoch > (epochs[prompt.id] ?? 0) else { throw RemoteError.stale }
             epochs[prompt.id] = prompt.resolverEpoch
             prompts[prompt.id] = prompt
             pushed = .prompt(prompt)
@@ -241,7 +244,7 @@ actor RemoteRequestPolicy {
     func answer(_ shown: RemotePrompt, _ response: RemoteAnswer) async throws -> Bool {
         try check()
         guard capabilities.offers("AGENT_PROMPT"), let pending = prompts[shown.id], pending == shown,
-              answered[pending.id] != pending.resolverEpoch, pending.expiresAt > now() else { throw RemoteError.stale }
+              answered[pending.id] != pending.resolverEpoch else { throw RemoteError.stale }
         let id = nextID(), response = try pending.validate(response, capabilities: capabilities)
         guard try pending.message(id, response).encodedSize() <= Self.urgentBytes else { throw RemoteError.tooLong }
         let call = RemoteCall(id: id, prompt: pending, response: response)

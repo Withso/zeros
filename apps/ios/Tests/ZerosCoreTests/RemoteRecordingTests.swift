@@ -132,7 +132,7 @@ extension RemoteRecordingTests {
         let scope = recording.scope
         let replay = Replay(recording)
         let source = RemoteRequestPolicy(scope: scope, capabilities: recording.capabilities, current: { true },
-                                         identity: recording.identity, now: { 0 }, nextID: { replay.id }, send: replay.reply)
+                                         identity: recording.identity, nextID: { replay.id }, send: replay.reply)
         let live = RemoteHistory(source)
         let pages = RemoteHistory(source, now: { .seconds(replay.count) }, sleep: { _ in throw RemoteError.invalid })
         var prompt: RemotePrompt?
@@ -184,7 +184,7 @@ extension RemoteRecordingTests {
                                                       grantEpoch: recording.identity.grantEpoch, bootID: recording.identity.bootID)
                     replay.bind(identity)
                     responder = RemoteRequestPolicy(scope: scope, capabilities: recording.capabilities, current: { true },
-                                                    identity: identity, now: { 0 }, nextID: { replay.id }, send: replay.reply)
+                                                    identity: identity, nextID: { replay.id }, send: replay.reply)
                     pushed = try await responder.receive(reply)
                 } else {
                     pushed = try await source.receive(reply)
@@ -199,7 +199,7 @@ extension RemoteRecordingTests {
                     } else {
                         try await live.receive(value, from: scope, sequence: sequence, at: sequence)
                     }
-                case .promptPending, .other: break
+                case .promptPending, .late, .other: break
                 }
             }
         }

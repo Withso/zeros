@@ -44,11 +44,11 @@ struct RemoteRequestPolicyTests {
     private var all: [String] { common + window + stored + denied }
 
     private func policy(_ outbox: Outbox, catalog: CloudJSONValue? = nil,
-                        grant: Int = 1, now: Int = 100,
+                        grant: Int = 1,
                         accepted: Set<String> = ["operation-catalog", "authority", "questions", "permission-options"]) throws -> RemoteRequestPolicy {
         let identity = try RemoteIdentity(profileID: F.workspace, controllerID: F.turn, grantEpoch: grant, bootID: F.chat)
         return try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(catalog: catalog ?? F.catalog(all), accepted: accepted),
-                                       current: { true }, identity: identity, now: { now }) { await outbox.send($0) }
+                                       current: { true }, identity: identity) { await outbox.send($0) }
     }
 
     private func requests() throws -> [CloudJSONValue] {
@@ -232,19 +232,15 @@ extension RemoteRequestPolicyTests {
         #expect(calls.first?.params["response"]?["optionId"] == "yes")
     }
 
-    @Test func questionsBindChoicesKindDeadlineAndGrant() async throws {
+    @Test func questionsBindChoicesKindAndGrant() async throws {
         let sink = Outbox(), source = try policy(sink)
         let question = try await shown(source, prompt(question: true))
         let invalid: [RemoteAnswer] = [.text("other"), .option("yes"), .decision(.deny), .answers([]),
             .answers([.init(choices: [0], text: "other")]), .answers([.init(choices: [0, 1])]),
             .answers([.init(choices: [0, 0])]), .answers([.init(choices: [2])])]
         for answer in invalid { await #expect(throws: RemoteError.self) { _ = try await source.answer(question, answer) } }
-        for blocked in [try policy(sink, now: 200), try policy(sink, catalog: F.catalog(["chats.agent"]))] {
-            await #expect(throws: RemoteError.self) {
-                let pending = try await shown(blocked, prompt())
-                _ = try await blocked.answer(pending, .option("yes"))
-            }
-        }
+        let blocked = try policy(sink, catalog: F.catalog(["chats.agent"]))
+        await #expect(throws: RemoteError.self) { _ = try await shown(blocked, prompt()) }
         #expect(await sink.calls.isEmpty)
         _ = try await source.answer(question, .answers([.init(choices: [1])]))
         #expect(await sink.calls.first?.lane == .control)
@@ -256,7 +252,7 @@ extension RemoteRequestPolicyTests {
         let sink = Outbox()
         let identity = try RemoteIdentity(profileID: F.workspace, controllerID: F.turn, grantEpoch: 1, bootID: F.chat)
         let policy = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(catalog: F.catalog(all), accepted: ["operation-catalog", "permission-options"]),
-                                             current: { true }, identity: identity, now: { 100 }) { call in
+                                             current: { true }, identity: identity) { call in
             let sent = await sink.send(call)
             return RemoteReply(scope: sent.scope, lane: .bulk, frame: sent.frame)
         }
@@ -343,7 +339,7 @@ extension RemoteRequestPolicyTests {
         let sink = Outbox()
         let identity = try RemoteIdentity(profileID: F.workspace, controllerID: F.turn, grantEpoch: 1, bootID: F.chat)
         let source = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(catalog: F.catalog(all), accepted: ["operation-catalog"]),
-                                             current: { true }, identity: identity, now: { 100 }) { await sink.send($0) }
+                                             current: { true }, identity: identity) { await sink.send($0) }
         await #expect(throws: RemoteError.self) { _ = try await shown(source, prompt()) }
         await #expect(throws: RemoteError.self) { _ = try await shown(source, prompt(2, question: true), sequence: 2) }
         #expect(await sink.calls.isEmpty)
@@ -351,19 +347,6 @@ extension RemoteRequestPolicyTests {
 }
 
 extension RemoteRequestPolicyTests {
-    @Test func aQuestionShownInTimeIsNotAnsweredAfterItsDeadline() async throws {
-        let sink = Outbox(), clock = TestClock(199)
-        let identity = try RemoteIdentity(profileID: F.workspace, controllerID: F.turn, grantEpoch: 1, bootID: F.chat)
-        let source = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(catalog: F.catalog(all),
-            accepted: ["operation-catalog", "permission-options"]), current: { true }, identity: identity, now: { clock.value }) { await sink.send($0) }
-        let pending = try await shown(source, prompt())
-        clock.value = pending.expiresAt
-        await #expect(throws: RemoteError.stale) { _ = try await source.answer(pending, .option("yes")) }
-        #expect(await sink.calls.isEmpty)
-        clock.value = pending.expiresAt - 1
-        #expect(try await source.answer(pending, .option("yes")))
-    }
-
     @Test func anAnswerNeedsTheSameAgreementAsItsQuestion() throws {
         let identity = try RemoteIdentity(profileID: F.workspace, controllerID: F.turn, grantEpoch: 1, bootID: F.chat)
         let choice = try RemotePrompt(scope: F.scope(), identity: identity, event: prompt())
@@ -534,7 +517,7 @@ extension RemoteRequestPolicyTests {
         let sink = Replies(refusals + [["ok": true, "result": ["answered": true]]])
         let identity = try RemoteIdentity(profileID: F.workspace, controllerID: F.turn, grantEpoch: 1, bootID: F.chat)
         let source = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(catalog: F.catalog(all),
-            accepted: ["operation-catalog", "permission-options"]), current: { true }, identity: identity, now: { 100 }) { try await sink.send($0) }
+            accepted: ["operation-catalog", "permission-options"]), current: { true }, identity: identity) { try await sink.send($0) }
         let pending = try await shown(source, prompt())
         await #expect(throws: RemoteError.directoryExpired) { _ = try await source.answer(pending, .option("yes")) }
         for _ in 0..<2 { await #expect(throws: RemoteError.refused) { _ = try await source.answer(pending, .option("yes")) } }
@@ -550,7 +533,7 @@ extension RemoteRequestPolicyTests {
         let identity = try RemoteIdentity(profileID: F.workspace, controllerID: F.turn, grantEpoch: 1, bootID: F.chat)
         // The third time the connection ends after the answer was checked and before it is sent.
         let source = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(catalog: F.catalog(all),
-            accepted: ["operation-catalog", "permission-options"]), current: { connection.value > 0 }, identity: identity, now: { 100 },
+            accepted: ["operation-catalog", "permission-options"]), current: { connection.value > 0 }, identity: identity,
             nextID: {
                 if connection.value == 2 { connection.value = 0 }
                 return UUID().uuidString.lowercased()
@@ -573,7 +556,7 @@ extension RemoteRequestPolicyTests {
         let sink = Replies([["ok": false, "reason": .string(reason)], ["ok": true, "result": ["answered": true]]])
         let identity = try RemoteIdentity(profileID: F.workspace, controllerID: F.turn, grantEpoch: 1, bootID: F.chat)
         let source = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(catalog: F.catalog(all),
-            accepted: ["operation-catalog", "permission-options"]), current: { true }, identity: identity, now: { 100 }) { try await sink.send($0) }
+            accepted: ["operation-catalog", "permission-options"]), current: { true }, identity: identity) { try await sink.send($0) }
         let pending = try await shown(source, prompt())
         await #expect(throws: RemoteError.over) { _ = try await source.answer(pending, .option("yes")) }
         await #expect(throws: RemoteError.stale) { _ = try await source.answer(pending, .option("no")) }
@@ -590,7 +573,7 @@ extension RemoteRequestPolicyTests {
         let sink = Replies(answeredMeanwhile ? [done, refusal] : [refusal, done])
         let identity = try RemoteIdentity(profileID: F.workspace, controllerID: F.turn, grantEpoch: 1, bootID: F.chat)
         let source = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(catalog: F.catalog(all),
-            accepted: ["operation-catalog", "permission-options"]), current: { true }, identity: identity, now: { 100 }) { try await sink.send($0) }
+            accepted: ["operation-catalog", "permission-options"]), current: { true }, identity: identity) { try await sink.send($0) }
         let old = try await shown(source, prompt()), newer = try RemotePrompt(scope: F.scope(), identity: identity, event: prompt(2))
         await sink.meanwhile {
             _ = try await shown(source, prompt(2), sequence: 2)
@@ -607,7 +590,7 @@ extension RemoteRequestPolicyTests {
         let silent = Replies([nil, ["ok": "maybe"], ["ok": false, "reason": "failed", "extra": true]])
         let identity = try RemoteIdentity(profileID: F.workspace, controllerID: F.turn, grantEpoch: 1, bootID: F.chat)
         let source = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(catalog: F.catalog(all),
-            accepted: ["operation-catalog", "permission-options"]), current: { true }, identity: identity, now: { 100 }) { try await silent.send($0) }
+            accepted: ["operation-catalog", "permission-options"]), current: { true }, identity: identity) { try await silent.send($0) }
         for epoch in 1...3 {
             let pending = try await shown(source, prompt(epoch), sequence: epoch)
             await #expect(throws: RemoteError.self) { _ = try await source.answer(pending, .option("yes")) }
@@ -624,5 +607,36 @@ extension RemoteRequestPolicyTests {
         let answered = try await first.value
         #expect(answered)
         #expect(await sink.calls.count == 1)
+    }
+}
+
+extension RemoteRequestPolicyTests {
+    @Test func anAnswerNobodyWaitsForAnyMoreIsIgnored() async throws {
+        let sink = Outbox(), source = try policy(sink), scope = try F.scope()
+        let result: CloudJSONValue = ["type": "result", "id": "left", "result": ["ok": true, "result": ["chatId": .string(F.chat)]]]
+        for lane in [RemoteLane.bulk, .control] { _ = try await source.receive(.init(scope: scope, lane: lane, frame: result)) }
+        let broken: [CloudJSONValue] = [["type": "result", "result": ["ok": true]], ["type": "result", "id": "left"],
+                                        ["type": "result", "id": "left", "result": ["ok": true], "extra": 1]]
+        for lane in [RemoteLane.bulk, .control] {
+            for frame in broken { await #expect(throws: RemoteError.invalid) { _ = try await source.receive(.init(scope: scope, lane: lane, frame: frame)) } }
+        }
+        await #expect(throws: RemoteError.stale) { _ = try await source.receive(.init(scope: F.scope(hostID: F.turn), lane: .bulk, frame: result)) }
+        // What comes next counts as before.
+        _ = try await source.receive(pushed(F.text("go")))
+        #expect(await sink.calls.isEmpty)
+    }
+
+    @Test func thePhonesClockEndsNoQuestion() async throws {
+        // Its time is long over by any clock that is right. Only the computer can say so.
+        let sink = Replies([["ok": true, "result": ["answered": true]], ["ok": false, "reason": "expired"]])
+        let identity = try RemoteIdentity(profileID: F.workspace, controllerID: F.turn, grantEpoch: 1, bootID: F.chat)
+        let source = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(catalog: F.catalog(all),
+            accepted: ["operation-catalog", "permission-options"]), current: { true }, identity: identity) { try await sink.send($0) }
+        let first = try await shown(source, prompt())
+        #expect(first.expiresAt == 200)
+        #expect(try await source.answer(first, .option("yes")))
+        let late = try await shown(source, prompt(2), sequence: 2)
+        await #expect(throws: RemoteError.over) { _ = try await source.answer(late, .option("yes")) }
+        #expect(await sink.count == 2)
     }
 }
