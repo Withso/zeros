@@ -26,6 +26,8 @@ struct NewSessionOptions: View {
             let name = project.map { projects.legacy == nil ? $0 : $0.repositoryName }
             word(name ?? String(localized: "Choose project"), detail: name == nil ? nil : suffix)
                 .foregroundStyle(project == nil ? ZerosColor.ink : ZerosColor.secondary)
+                // One element, whose two words nobody finds apart. The menu over it says them.
+                .accessibilityElement(children: .ignore)
                 .accessibilityHidden(true)
                 .overlay {
                     NewSessionMenu(projects: projects, recent: projects.cold ? nil : projects.recent(in: store),
