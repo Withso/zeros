@@ -543,7 +543,7 @@ export const remoteHostsMacAccess: CommandHandler = async (args, event) => {
   return await allowed() ? view() : null;
 };
 
-/** Ends remote access to this Mac and takes it out of the person's account, for all their devices. It rejects when nothing has changed. */
+/** Ends remote access to this Mac and takes it out of the person's account, for all their devices. Answers `LeftAccount`. */
 export const remoteHostsMacLeave: CommandHandler = async (args, event) => {
   parsed(NoArgs, args);
   const asked = macAsked(event);
@@ -560,7 +560,7 @@ function tellLeft() {
 function goOnLeaving() {
   const owner = signedInIdentity();
   if (!owner || service.authorizer !== entitlements || !entitlements.entitled(owner)) return;
-  void machinesOf(owner).leaving.goOn().then(left => { if (left) tellLeft(); });
+  machinesOf(owner).leaving.goOn();
 }
 
 let ownMachines: { owner: RemoteHostsIdentity; machines: OwnMachines; adding: OwnComputerAdding; leaving: LeavingAccount } | undefined;
@@ -580,7 +580,7 @@ function machinesOf(owner: RemoteHostsIdentity) {
       request,
     });
     ownMachines = { owner, machines, adding: new OwnComputerAdding({ account: owner.account, request }),
-      leaving: new LeavingAccount({ machines, mac: () => macOrigin() ? forMac(owner) : null, signedIn: () => sameIdentityOf(signedInIdentity(), owner) }) };
+      leaving: new LeavingAccount({ machines, mac: () => macOrigin() ? forMac(owner) : null, left: tellLeft }) };
     ownMachines.machines.resume();
   }
   return ownMachines;

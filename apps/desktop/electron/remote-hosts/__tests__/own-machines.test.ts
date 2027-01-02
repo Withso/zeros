@@ -3,6 +3,11 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
+vi.mock("../../../src/engine/host/private-file", async original => {
+  const actual = await original<typeof import("../../../src/engine/host/private-file")>();
+  return { ...actual, removePrivateFile: vi.fn(actual.removePrivateFile) };
+});
+import { removePrivateFile } from "../../../src/engine/host/private-file";
 import { OwnMachines } from "../own-machines";
 
 const RELAY = "https://relay.example.test", removal = { body: "{}", proof: "A".repeat(86) };
@@ -119,11 +124,17 @@ it.each([["Zeros forgot it", () => ({ status: 404, code: "not_found", data: null
   expect([w.leaving(), w.noted()]).toEqual([[], []]);
 });
 
-it("says at once when it can't be written down that this computer leaves, and takes it back", () => {
+it("says at once when it can't be written down that this computer leaves", () => {
   const w = setup(), own = w.open();
-  own.leaves(w.machineId);
-  own.stays();
-  expect([own.leaving, w.leaving()]).toEqual([false, []]);
   rmSync(w.folder, { recursive: true });
   expect(() => own.leaves(w.machineId)).toThrow();
+});
+
+it("hasn't left as long as that is written down: the next start would go on with it", async () => {
+  const w = setup(), own = w.open();
+  own.leaves(w.machineId);
+  w.answer(() => ({ status: 404, code: "not_found", data: null }));
+  vi.mocked(removePrivateFile).mockImplementationOnce(() => { throw new Error("EACCES"); });
+  expect([await own.leave(), own.leaving]).toEqual([false, true]);
+  expect([await own.leave(), own.leaving]).toEqual([true, false]);
 });

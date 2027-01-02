@@ -49,11 +49,10 @@ export class OwnMachines {
     this.save(this.leavingFile, [...this.read(this.leavingFile).filter(id => id !== machineId), machineId]);
   }
 
-  stays(): void { this.save(this.leavingFile, []); }
-
   /**
-   * True once Zeros has said that this computer is gone, or that it doesn't know it. A request without an answer may
-   * still arrive there, and would end whatever has the same number by then.
+   * True once Zeros has said that this computer is gone, or that it doesn't know it, and that isn't written down any more.
+   * A request without an answer may still arrive there, and a note goes on at the next start: each would end whatever has
+   * the same number by then.
    */
   leave(): Promise<boolean> {
     return this.left ??= this.tryLeave().finally(() => { this.left = undefined; });
@@ -62,9 +61,9 @@ export class OwnMachines {
   private async tryLeave() {
     for (const id of this.read(this.leavingFile)) {
       if (!await this.remove(id)) return false;
-      try { this.save(this.leavingFile, this.read(this.leavingFile).filter(other => other !== id)); } catch { /* Asked again, Zeros says the same. */ }
+      try { this.save(this.leavingFile, this.read(this.leavingFile).filter(other => other !== id)); } catch { /* It stays written down. */ }
     }
-    return true;
+    return !this.leaving;
   }
 
   /** Goes on with rooms an earlier run could not free. */

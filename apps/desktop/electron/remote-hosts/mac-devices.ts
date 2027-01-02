@@ -7,6 +7,12 @@ import type { MacControl } from "./mac-control";
 /** An engine from before an update can still be running. It says nothing to "all". */
 const UNKNOWN_MS = 5_000;
 
+/** Undefined when it takes longer. It goes on then. */
+export function within<T>(ms: number, asked: Promise<T>): Promise<T | undefined> {
+  const late = new AbortController();
+  return Promise.race([asked, pause(ms, undefined, { signal: late.signal, ref: false })]).finally(() => late.abort());
+}
+
 /** The devices that may open this Mac's app. The window gets no id or key of theirs. */
 export function ownMacDevices({ devices: ask }: Pick<MacControl, "devices">, request: MachineRequest) {
   const keyOf = (id: string) => createHash("sha256").update("mac-device\0" + id).digest("hex");
@@ -26,9 +32,7 @@ export function ownMacDevices({ devices: ask }: Pick<MacControl, "devices">, req
     machineId: async () => (await ask()).machineId,
     /** Once remote access is off. It rejects unless nobody may open this Mac any more. */
     async endAll() {
-      const all = ask("all"), none = new AbortController();
-      const ended = await Promise.race([all, pause(UNKNOWN_MS, null, { signal: none.signal, ref: false })]).finally(() => none.abort());
-      all.catch(() => undefined);
+      const ended = await within(UNKNOWN_MS, ask("all"));
       let left = ended ?? await ask();
       if (!ended) for (const { id } of left.devices) left = await ask(id);
       if (left.devices.length) throw new Error("Somebody may still open this Mac.");

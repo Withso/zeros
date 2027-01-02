@@ -254,8 +254,8 @@ it("ends the devices one by one where the engine is still the one from before an
   expect(engine.said.slice(-5)).toEqual(["off", "all", "list", AIR.id, "66666666-6666-4666-8666-666666666666"]);
 });
 
-it.each(["always", "once it is off"] as const)("says so, and changes nothing, when the engine answers nothing: %s", async silent => {
-  engine.silent = silent;
+it("says so, and changes nothing, when the engine doesn't even name this Mac's number", async () => {
+  engine.silent = "always";
   const before = structuredClone([engine.devices, machines()]);
   await expect(leave()).rejects.toThrow();
   engine.silent = "never";
@@ -266,6 +266,86 @@ it.each(["always", "once it is off"] as const)("says so, and changes nothing, wh
   expect(await ask("read")).toMatchObject({ enabled: true });
 });
 
+it.each(["it didn't hear that it is off", "it is off"] as const)("stays off when the engine says nothing any more, and goes on when it does: %s", async when => {
+  const listed = [...machines()];
+  if (when === "it is off") engine.silent = "once it is off";
+  else native.engine = message => {
+    if (message.type === "host.macAccess" && !message.config) engine.silent = "always";
+    return engineAnswers(message);
+  };
+  expect(await leave()).toBe("closing");
+  expect([existsSync(accessFile()), native.atLogin, machines(), noted(), zeros.asked]).toEqual([false, false, listed, listed, []]);
+  expect(await ask("read")).toMatchObject({ enabled: false });
+  native.engine = engineAnswers;
+  engine.silent = "never";
+  // The same engine, or a new one.
+  if (when === "it is off") native.attached(); else remoteHostsReachable();
+  await vi.waitFor(() => expect([machines(), noted()]).toEqual([[], []]));
+  await off();
+});
+
+it("is never called gone while Zeros lists it, when every device has ended and the engine's answer got lost", async () => {
+  const listed = [...machines()];
+  native.engine = message => {
+    const answer = engineAnswers(message);
+    if (message.remove === "all") engine.silent = "always";
+    return engine.silent === "always" ? undefined : answer;
+  };
+  expect(await leave()).toBe("closing");
+  await off();
+  expect([engine.machineId, machines(), noted()]).toEqual([null, listed, listed]);
+  native.engine = engineAnswers;
+  engine.silent = "never";
+  zeros.up = false;
+  const answers: string[] = [];
+  // The step that got no answer still waits for one.
+  await vi.waitFor(async () => {
+    answers.push(await leave());
+    expect(answers.at(-1)).toBe("follows");
+  }, { timeout: 3_000 });
+  expect(answers).not.toContain("gone");
+  expect([machines(), noted()]).toEqual([listed, listed]);
+  zeros.up = true;
+  remoteHostsReachable();
+  await vi.waitFor(() => expect([machines(), noted()]).toEqual([[], []]));
+  await off();
+});
+
+it("keeps the note of an earlier press when the engine doesn't answer the next one", async () => {
+  const listed = [...machines()];
+  zeros.up = false;
+  expect(await leave()).toBe("follows");
+  engine.silent = "always";
+  expect(await leave()).toBe("closing");
+  expect([machines(), noted()]).toEqual([listed, listed]);
+  engine.silent = "never";
+  zeros.up = true;
+  native.attached();
+  await vi.waitFor(() => expect([machines(), noted()]).toEqual([[], []]));
+  await off();
+});
+
+it("doesn't wait for a Zeros that hangs, and says when it is through", async () => {
+  const listed = [...machines()];
+  let answers!: () => void;
+  const through = new Promise<void>(resolve => { answers = resolve; });
+  let asked = 0;
+  native.zeros = async (method, path) => {
+    asked++;
+    await through;
+    return zerosAnswers(method, path);
+  };
+  expect(await leave()).toBe("follows");
+  await off();
+  // Pressed again meanwhile, it waits for the same answer.
+  expect(await leave()).toBe("follows");
+  expect([machines(), noted(), asked]).toEqual([listed, listed, 1]);
+  native.heard = [];
+  answers();
+  await vi.waitFor(() => expect([machines(), noted()]).toEqual([[], []]));
+  await vi.waitFor(() => expect(native.heard).toEqual(expect.arrayContaining(["mac-access-changed", "mac-devices-changed"])));
+});
+
 it("only closes a Mac that was never added, and is done", async () => {
   await ask("disable");
   zeros.listed = [];
@@ -273,6 +353,15 @@ it("only closes a Mac that was never added, and is done", async () => {
   expect(await leave()).toBe("gone");
   expect(zeros.asked).toEqual([]);
   await off();
+  // There is nothing in the account to go on with.
+  let named = false;
+  native.engine = message => {
+    if (named) return undefined;
+    named = message.type === "host.macDevices";
+    return engineAnswers(message);
+  };
+  await expect(leave()).rejects.toThrow();
+  expect([noted(), zeros.asked]).toEqual([[], []]);
 });
 
 it("leaves an older Zeros, which keeps no rooms", async () => {
@@ -300,7 +389,7 @@ it("keeps the note when the person signs out in the middle of it", async () => {
     if (message.type === "host.macAccess" && !message.config) { native.user = null; for (const changed of native.changed) changed(); }
     return answer;
   };
-  await expect(leave()).rejects.toThrow();
+  expect(await leave()).toBe("closing");
   native.engine = engineAnswers;
   expect([noted(), existsSync(accessFile())]).toEqual([machines(), false]);
   await start();
