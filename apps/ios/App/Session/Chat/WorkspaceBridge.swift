@@ -174,7 +174,7 @@ actor WorkspaceBridge: WorkspaceRequests {
                 refuse(.unavailable)
             } catch CloudReadFailure.unavailable {
                 refuse(.unavailable)
-            } catch let refusal as CloudRefusal {
+            } catch let refusal as CloudRefusal where !LiveAskConnection.rightsMoved.contains(refusal.code) {
                 refuse(.refused(code: refusal.code, message: ""))
             } catch {
                 // Closed or unreachable for now: try again below, until each request's own time is up.

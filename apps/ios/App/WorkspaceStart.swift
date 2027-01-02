@@ -578,9 +578,11 @@ final class WorkspaceStart: AttachmentComposer {
                 posted = true
                 guard let refusal = rejection else { throw error }
                 guard home === scope.newWorkspace, scope.authorizes(.starting(scope.key, id)) else { throw CancellationError() }
-                // Pro or the seat ended. The server refuses that before it makes anything, and GitHub has no part in it.
-                let seatEnded = refusal.status == 403 && Self.seatEnded.contains(refusal.code)
-                let denied = !seatEnded && ([401, 403].contains(refusal.status)
+                // Pro, the seat, the organization's cloud or the project ended. The server refuses that before it makes
+                // anything, and GitHub has no part in it.
+                let placeEnded = refusal.status == 403 && Self.seatEnded.contains(refusal.code)
+                    || refusal.status == 404 && refusal.code == "not_found"
+                let denied = !placeEnded && ([401, 403].contains(refusal.status)
                     || (refusal.status == 404 && refusal.code != "repository_branch_not_found")
                     || ["github_authorization_expired", "github_authorization_changed", "github_authorization_required",
                         "github_connection_required", "github_reconnect_required", "github_refresh_uncertain",
@@ -597,7 +599,7 @@ final class WorkspaceStart: AttachmentComposer {
                 }
                 // A replay can fail validation while the first POST is still committing.
                 let missing = refusal.code == "repository_branch_not_found" && refusal.status == 404
-                let rejected = seatEnded || ![403, 404].contains(refusal.status) && [
+                let rejected = placeEnded || ![403, 404].contains(refusal.status) && [
                     "repository_branch_required", "invalid_request", "repository_not_in_project", "repository_not_installed",
                     "cloud_computer_build_required", "cloud_computer_rebuild_required", "cloud_computer_preparation_failed",
                     "cloud_unavailable", "project_unavailable"
@@ -609,7 +611,7 @@ final class WorkspaceStart: AttachmentComposer {
                         return
                     }
                     refuse(refusal.code, repository: refusal.repository, branch: refusal.branch)
-                    if seatEnded { await scope.recheckMembership() }
+                    if placeEnded { await scope.recheckMembership() }
                     return
                 }
                 if denied || missing || rejected {

@@ -1682,11 +1682,24 @@ extension ChatSender {
     }
 
     /// Empty means a successful answer from a server without the feature. Nil means no answer.
-    func readStopCount() async -> String? {
+    func readStopCount() async -> String? { try? await stopCount() }
+
+    private func stopCount() async throws -> String? {
         guard valid, pathOnline else { return nil }
         let query = CloudPromptListQuery(chatId: key.chatID, limit: 1, includePayload: .omitted)
-        guard let page = try? await prompts(query) else { return nil }
-        return page.stopCount ?? ""
+        return try await prompts(query).stopCount ?? ""
+    }
+
+    /// The reason when the server will answer the same each time, as for a workspace that is gone or no longer yours.
+    /// A message that waits for such an answer would wait for ever without a word.
+    private static func refusedForGood(_ error: any Error) -> String? {
+        let status: Int, code: String?
+        switch error {
+        case let refusal as CloudRefusal: (status, code) = (refusal.status, refusal.code)
+        case let refusal as AuthHTTPError: (status, code) = (refusal.status, refusal.code)
+        default: return nil
+        }
+        return [400, 403, 404].contains(status) ? code ?? "http_\(status)" : nil
     }
 
     func enqueue(_ upload: WaitingUpload) async throws {
@@ -1757,7 +1770,17 @@ extension ChatSender {
     /// A failed read means we still owe the message a guard before it can go.
     private func prepareWaiting() async -> Bool {
         for row in queue.entries where row.needsStopCount == true && row.id != savingID {
-            let count = await readStopCount()
+            var count: String?
+            do { count = try await stopCount() } catch {
+                if let reason = Self.refusedForGood(error) {
+                    guard valid, !closing else { return false }
+                    guard queue.entries.contains(where: { $0.id == row.id && $0.needsStopCount == true }) else { continue }
+                    unreachable = false
+                    queue.settle(row.id, .refused(reason), at: now())
+                    do { try await persist() } catch { return false }
+                    continue
+                }
+            }
             guard valid, !closing else { return false }
             guard var entry = queue.entries.first(where: { $0.id == row.id }), entry.needsStopCount == true else { continue }
             guard let count, !count.isEmpty || (entry.expectedStopCount ?? "").isEmpty else {
@@ -1816,9 +1839,17 @@ extension ChatSender {
         let live = transport as? LiveTransport
         var recover = false
         if let live, head.expectedStopCount != nil {
-            guard let state = try? await live.detail(key.workspace).workspace.state else {
-                unreachable = true
-                tryLater()
+            let state: CloudResponseValue<CloudWorkspaceState>
+            do { state = try await live.detail(key.workspace).workspace.state } catch {
+                guard valid, !closing else { return false }
+                if let reason = Self.refusedForGood(error) {
+                    unreachable = false
+                    queue.settle(head.id, .refused(reason), at: now())
+                    try? await persist()
+                } else {
+                    unreachable = true
+                    tryLater()
+                }
                 return false
             }
             guard valid, !closing, queue.head?.id == head.id, queue.pause == nil else { return false }
