@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
@@ -16,6 +17,7 @@ import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
@@ -327,6 +329,13 @@ class NewChatFramesTest : AboveFlow() {
         waitFor(hasText("This chat can’t go on"))
         compose.onNodeWithText("New chat").assertIsDisplayed()
         actionsBelow("Cycle:")
+        if (app.fontScale < 1f) {
+            // One line needs a low card, which stands as close to the field as every other.
+            val line = compose.onNodeWithText("This chat can’t go on").getUnclippedBoundsInRoot()
+            val field = compose.onNodeWithContentDescription("Add photos or files").getUnclippedBoundsInRoot()
+            val apart = (field.top + field.bottom - line.top - line.bottom) / 2
+            assertEquals(55f, apart.value, .6f)
+        }
     }
 
     private fun actionsBelow(lastWords: String) {

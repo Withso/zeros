@@ -482,14 +482,15 @@ internal fun LineButton(
     isEnabled: Boolean = true,
     chosen: Boolean? = null,
     primary: Boolean = false,
+    height: Dp = 36.dp,
 ) {
     val button = if (chosen == null) modifier else modifier.semantics { selected = chosen }
     AboveButton(
         onClick = onClick,
-        modifier = button.heightIn(min = 36.dp),
+        modifier = button.heightIn(min = height),
         colors = if (primary || chosen == true) mainColors() else buttonColors(ZerosColors.selectedBg, ZerosColors.fg1),
         isEnabled = isEnabled,
-        space = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+        space = PaddingValues(horizontal = 14.dp, vertical = (height - 20.dp) / 2),
     ) { Text(text, textAlign = TextAlign.Center, style = ZerosType.smallLabel) }
 }
 
