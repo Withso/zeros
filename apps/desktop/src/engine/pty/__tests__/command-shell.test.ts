@@ -360,6 +360,12 @@ for (const shell of shells) {
         await it.prints("go\r\n");
         await new Promise(resolve => setTimeout(resolve, 100));
         it.stop();
+        // Closing the shell or forcing it to quit also sets stops.
+        await it.until("the stop acknowledgement or command end", () => it.command.stops || !!it.command.end);
+        expect(it.closed).toBeUndefined();
+        expect(it.killed).toBe(false);
+        expect(alive(it.pty.pid)).toBe(true);
+        expect(it.command.stops).toBe(true);
         await it.ended();
         expect(it.command.end).toEqual({ exitCode: 130, stopped: true });
         expect(it.output).toMatch(/^go\n(?:\^C)?\n*$/);

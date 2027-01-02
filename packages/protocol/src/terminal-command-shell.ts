@@ -134,7 +134,8 @@ __zcmd_end() {
     __zcmd_code=130
     # Heard once is enough: it would cut the wait for what the command left short.
     builtin trap "" USR2
-    { builtin printf '${mark(TERMINAL_COMMAND_STOPS)}' >/dev/tty; } 2>/dev/null
+    # Without the acknowledgement Ctrl+C can interrupt cleanup. Never write the mark to a redirected file.
+    { builtin printf '${mark(TERMINAL_COMMAND_STOPS)}' >/dev/tty || { [ -t 1 ] && builtin printf '${mark(TERMINAL_COMMAND_STOPS)}'; }; } 2>/dev/null
     # A program that doesn't end keeps the end from being said, and is then ended with this shell.
     __zcmd_programs
     builtin trap : USR2
