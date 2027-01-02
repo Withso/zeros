@@ -62,6 +62,13 @@ struct RemotePrompt: Equatable, Sendable {
          "kind": event["kind"] ?? .null]
     }
 
+    /// The whole message that gives this answer.
+    func message(_ id: String, _ response: CloudJSONValue) -> CloudJSONValue {
+        let principal: CloudJSONValue = ["hostId": .string(scope.hostID), "profileId": .string(identity.profileID),
+            "controllerId": .string(identity.controllerID), "grantEpoch": .integer(Int64(identity.grantEpoch))]
+        return ["type": "answer", "id": .string(id), "request": ["principal": principal, "answer": target, "response": response]]
+    }
+
     init(scope: RemoteScope, identity: RemoteIdentity, event: CloudJSONValue) throws {
         let base = "kind workspaceId chatId turnId requestId resolverEpoch expiresAt "
         let fields: RemoteFields

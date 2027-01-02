@@ -1,6 +1,6 @@
 import Foundation
 
-enum RemoteError: Error { case invalid, stale, unavailable, directoryExpired }
+enum RemoteError: Error { case invalid, stale, unavailable, tooLong, directoryExpired }
 enum RemoteHostKind: Sendable { case linux, windows, mac }
 
 struct RemoteScope: Equatable, Sendable {
@@ -117,6 +117,8 @@ struct RemoteReply: Sendable {
 }
 
 actor RemoteRequestPolicy {
+    /// An urgent message travels whole, in one encrypted record: 32730 bytes with the length in front of it.
+    private static let urgentBytes = 32_726
     let scope: RemoteScope
     nonisolated let capabilities: RemoteCapabilities
     private let current: @Sendable () -> Bool
@@ -225,11 +227,12 @@ actor RemoteRequestPolicy {
         try check()
         guard capabilities.offers("AGENT_PROMPT"), let pending = prompts[shown.id], pending == shown,
               pending.expiresAt > now() else { throw RemoteError.stale }
-        let call = try RemoteCall(id: nextID(), prompt: pending, response: pending.validate(response, capabilities: capabilities))
+        let id = nextID(), response = try pending.validate(response, capabilities: capabilities)
+        guard try pending.message(id, response).encodedSize() <= Self.urgentBytes else { throw RemoteError.tooLong }
         guard urgent.count < 256 else { throw RemoteError.unavailable }
         // A second tap or an uncertain completion cannot issue a second answer.
         prompts.removeValue(forKey: pending.id)
-        let fields = try await exchange(call).fields("answered")
+        let fields = try await exchange(RemoteCall(id: id, prompt: pending, response: response)).fields("answered")
         guard let answered = fields["answered"]?.bool else { throw RemoteError.invalid }
         return answered
     }

@@ -417,3 +417,31 @@ extension RemoteRequestPolicyTests {
         #expect(await sink.calls.count == 257)
     }
 }
+
+extension RemoteRequestPolicyTests {
+    @Test func anAnswerThatOneMessageCannotHoldIsNotSent() async throws {
+        let sink = Outbox(), source = try policy(.linux, sink)
+        guard case .object(var event) = prompt(question: true) else { throw RemoteError.invalid }
+        event["questions"] = .array(Array(repeating: ["prompt": "Why", "choices": [], "several": false, "other": true], count: 4))
+        let pending = try await shown(source, .object(event))
+        func words(_ last: Int) -> [String] {
+            // Three bytes each, and six for a control character, which JSON has to escape.
+            [("\u{20AC}", 4096), ("\u{20AC}", 4096), ("\u{1}", 682), ("a", last)].map { String(repeating: $0, count: $1) }
+        }
+        func size(_ words: [String]) throws -> Int {
+            let frame: CloudJSONValue = ["type": "answer", "id": .string(F.turn), "request": [
+                "principal": ["hostId": .string(F.host), "profileId": .string(F.workspace), "controllerId": .string(F.turn), "grantEpoch": 1],
+                "answer": pending.target, "response": ["answers": .array(words.map { ["choices": [], "text": .string($0)] })]]]
+            return try JSONEncoder().encode(frame).count
+        }
+        func answer(_ last: Int) -> RemoteAnswer { .answers(words(last).map { .init(choices: [], text: $0) }) }
+        // One encrypted record holds 32730 bytes, with the length in front of the message.
+        let space = try 32_726 - size(words(0))
+        #expect((1...4095).contains(space))
+        await #expect(throws: RemoteError.tooLong) { _ = try await source.answer(pending, answer(space + 1)) }
+        #expect(await sink.calls.isEmpty)
+        let answered = try await source.answer(pending, answer(space))
+        #expect(answered)
+        #expect(await sink.calls.count == 1)
+    }
+}
