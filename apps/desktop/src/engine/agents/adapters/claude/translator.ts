@@ -937,9 +937,10 @@ export class ClaudeStreamTranslator {
 
   /** A fired or explicitly-stopped one-shot is authoritative cleanup, unlike
    * a possibly-transient empty Stop-hook snapshot. */
-  clearScheduledWakeups(): void {
+  clearScheduledWakeups(taskId?: string): void {
     this.pendingScheduledWakeupReason = null;
-    this.scheduledWakeups.clear();
+    if (taskId) this.scheduledWakeups.delete(taskId);
+    else this.scheduledWakeups.clear();
     this.emitBackgroundTasks();
   }
 

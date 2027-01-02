@@ -7,6 +7,7 @@ import { chatApprovalName, claudeRuleName } from "@zeros/protocol/agent-approval
 import { claudePermissionMode as toSdkPermissionMode, claudeRequiresExplicitApproval } from "@zeros/protocol/agent-events";
 import { claudeAutoUncheckedGate } from "@zeros/protocol/claude-auto-mode";
 import { CLAUDE_MOVABLE_TOOLS, ClaudeSendNow } from "@zeros/protocol/claude-send-now";
+import { CLAUDE_PLANNING_TOOLS, ClaudeWakeups } from "@zeros/protocol/claude-wakeups";
 import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeAvailableCommands, claudeAvailableSubagents, claudeQuestionHookOutput, formatAnswerForClaude } from "@zeros/protocol/agent-events";
 import { claudeBypassHookOutput } from "@zeros/protocol/agent-questions";
 import { TurnUsageLedger } from "../shared/turn-usage";
@@ -170,7 +171,9 @@ import {
 import {
   ClaudeStreamTranslator,
   isScheduledWakeupTaskId,
+  SCHEDULED_WAKEUP_TASK_PREFIX,
 } from "../claude/translator";
+import { readStoppedJobs, saveStoppedJobs } from "./stopped-jobs";
 import {
   claudeCliMissingMessage,
   isPinnedClaudeRuntime,
@@ -835,9 +838,10 @@ interface SdkSession {
    * that require a truly idle persistent query wait on this seam rather than
    * relying on promise-reaction ordering around the result deferred. */
   turnIdle: Deferred<void> | null;
-  /** Serializes the idle interrupt used to cancel a one-shot wake-up with the
-   * next prompt, so the control request can never hit an unrelated turn. */
-  scheduledWakeupStop: Promise<void> | null;
+  /** What Claude planned to start by itself, and what Stop ended of it. */
+  wakeups: ClaudeWakeups;
+  /** `idleSince` from before the run that Claude just announced. */
+  idleBeforeRun: number | null;
   /** Lets the live query read a Send now message during a command. */
   sendNow: ClaudeSendNow | null;
   /** Timer that detaches only the live query after a bounded idle period. */
@@ -1404,6 +1408,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     }
     if (state.claudeSessionId) {
       await this.persistClaudeSessionId(executionId, state.claudeSessionId);
+      state.wakeups = new ClaudeWakeups(await readStoppedJobs(state.claudeSessionId));
     }
     this.sessions.set(executionId, state);
     // Re-advertise modes on resume. Without this the renderer's permission
@@ -1553,7 +1558,8 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       queryCapabilities: new Set(),
       cancelOperation: null,
       turnIdle: null,
-      scheduledWakeupStop: null,
+      wakeups: new ClaudeWakeups(),
+      idleBeforeRun: null,
       sendNow: null,
       idleTeardownTimer: null,
       idleSince: null,
@@ -1621,7 +1627,6 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       state.pendingPromptCalls === reservedPrompts &&
       state.turnlessRunsPending === 0 &&
       !state.providerRunActive &&
-      state.scheduledWakeupStop === null &&
       state.pendingPermissions.size === 0 &&
       state.pendingQuestions.size === 0 &&
       state.input.pendingCount === 0 &&
@@ -1744,23 +1749,6 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       const previousTurnIdle = state.turnIdle;
       if (previousTurnIdle) {
         await previousTurnIdle.promise;
-        state = this.mustState(opts.sessionId);
-        transferPromptReservation(state);
-        if (state.turn) {
-          throw new AgentFailureError({
-            kind: "protocol-error",
-            message: "a prompt is already in flight for this session",
-            stage: "prompt",
-            agentId: this.agentId,
-          });
-        }
-      }
-      // A scheduled-wakeup stop must issue its interrupt while the persistent
-      // query is genuinely idle. A queued prompt that arrives at the previous
-      // turn boundary waits here until that control request has settled.
-      const pendingWakeupStop = state.scheduledWakeupStop;
-      if (pendingWakeupStop) {
-        await pendingWakeupStop.catch(() => undefined);
         state = this.mustState(opts.sessionId);
         transferPromptReservation(state);
         if (state.turn) {
@@ -2380,6 +2368,15 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         this.observeNativePromptReceipt(state, q, msg);
         this.observeSteering(state, msg);
         state.sendNow?.observe(msg);
+        if (state.wakeups.observe(msg)) {
+          if (msg.type === "result") {
+            // A stopped wake-up is no use of the chat.
+            state.providerRunActive = false;
+            state.idleSince ??= state.idleBeforeRun;
+            this.refreshIdleTeardown(state);
+          }
+          continue;
+        }
         const m = msg as unknown as {
           type?: string;
           subtype?: string;
@@ -2468,8 +2465,11 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         const hadProcessWork = state.translator.hasProcessWork;
         let accepted = true;
         let translated = false;
+        // Claude says that it runs before it says why. While a stopped wake-up
+        // can come due, its next frames show whether there is work.
+        const unexplained = m.subtype === "session_state_changed" && m.state === "running" && state.turn === null && state.wakeups.mayRefuse;
         try {
-          accepted = state.translator.feed(msg, {
+          accepted = unexplained || state.translator.feed(msg, {
             preserveTurnActivity: result !== null && state.turn !== null && !resultBelongsToTurn,
           });
           translated = true;
@@ -2509,8 +2509,10 @@ export class ClaudeSdkAdapter implements AgentAdapter {
 
         if (m.type === "system" && m.subtype === "session_state_changed" && m.state && !state.cancelRequested) {
           state.providerRunActive = m.state !== "idle";
-          if (state.providerRunActive) this.markSessionBusy(state);
-          else this.refreshIdleTeardown(state);
+          if (state.providerRunActive) {
+            state.idleBeforeRun = state.idleSince;
+            this.markSessionBusy(state);
+          } else this.refreshIdleTeardown(state);
         }
         if (m.type === "system" && m.subtype === "status" && !m.parent_tool_use_id && !state.cancelRequested) {
           // Native plan entry/exit is authoritative. The creation-time auto
@@ -2944,6 +2946,8 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     const supportsQueueCancellation = state.queryCapabilities.has(
       "interrupt_cancel_queued_v1",
     );
+    state.wakeups.stop();
+    this.saveStoppedJobs(state);
     // A successful interrupt keeps the query and its shell processes alive,
     // whether or not Claude was still answering. If the receipt fails,
     // detachIdleQuery ends the remaining commands too.
@@ -3070,6 +3074,11 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     }
   }
 
+  private saveStoppedJobs({ claudeSessionId, wakeups }: SdkSession): void {
+    const ids = claudeSessionId ? wakeups.changed() : undefined;
+    if (claudeSessionId && ids) saveStoppedJobs(claudeSessionId, ids);
+  }
+
   async stopBackgroundTask(opts: {
     sessionId: string;
     taskId: string;
@@ -3084,68 +3093,12 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       });
     }
     if (isScheduledWakeupTaskId(opts.taskId)) {
-      // ScheduleWakeup's one-shot timers live outside the normal task
-      // registry, so stopTask cannot address them. The Claude runtime's idle
-      // interrupt path is its documented user-abort seam and cancels pending
-      // dynamic-loop wakeups. Stop hooks expose at most one such wakeup (a new
-      // one supersedes the old one), and recurring cron jobs never enter this
-      // branch because task 008 remains intentionally excluded.
-      if (state.scheduledWakeupStop) {
-        await state.scheduledWakeupStop;
-        return;
-      }
-      const operation = Promise.resolve().then(async () => {
-        const q = state.query;
-        if (!q) {
-          throw new AgentFailureError({
-            kind: "transport-closed",
-            message: "Claude scheduled wake-up is no longer connected",
-            stage: "stopBackgroundTask",
-            agentId: this.agentId,
-          });
-        }
-        const turnIdle = state.turnIdle;
-        if (turnIdle) await turnIdle.promise;
-        // The prompt gate above prevents a new turn from entering after the
-        // awaited prompt teardown. Keep the explicit guard as a fail-safe for
-        // any future code path that bypasses prompt().
-        if (
-          state.query !== q ||
-          state.disposed ||
-          state.turn !== null ||
-          state.turnIdle !== null
-        ) {
-          throw new AgentFailureError({
-            kind: "protocol-error",
-            message: "Claude scheduled wake-up is no longer idle",
-            stage: "stopBackgroundTask",
-            agentId: this.agentId,
-          });
-        }
-        try {
-          await q.interrupt();
-        } catch (error) {
-          throw new AgentFailureError({
-            kind: "transport-closed",
-            message: `Claude could not stop the scheduled wake-up: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-            stage: "stopBackgroundTask",
-            agentId: this.agentId,
-          });
-        }
-        state.translator.clearScheduledWakeups();
-      });
-      state.scheduledWakeupStop = operation;
+      // Neither stopTask nor an interrupt ends a planned wake-up, and an
+      // interrupt would end Claude's agents. It is refused when it comes due.
+      state.wakeups.stop(opts.taskId.slice(SCHEDULED_WAKEUP_TASK_PREFIX.length));
+      this.saveStoppedJobs(state);
+      state.translator.clearScheduledWakeups(opts.taskId);
       this.refreshIdleTeardown(state);
-      try {
-        await operation;
-      } finally {
-        if (state.scheduledWakeupStop === operation) {
-          state.scheduledWakeupStop = null;
-        }
-        this.refreshIdleTeardown(state);
-      }
       return;
     }
     const stopTask = (
@@ -4771,8 +4724,8 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     state.sendNow?.close();
     const sendNow: ClaudeSendNow = state.sendNow = new ClaudeSendNow(() => state.sendNow === sendNow ? state.query : null,
       event => this.ctx.emit.onSessionUpdate(this.agentId, event));
-    const ownsActivity = () => !state.disposed && !state.cancelRequested &&
-      !state.input.closed && state.abort === queryAbort && !queryAbort.signal.aborted;
+    const ownsQuery = () => !state.disposed && !state.input.closed && state.abort === queryAbort && !queryAbort.signal.aborted;
+    const ownsActivity = () => ownsQuery() && !state.cancelRequested;
     const fullAccessQuestions = state.permissionMode === "bypass" && typeof this.ctx.emit.onQuestionRequest === "function";
     // A live setModel() override wins over the creation-time env model.
     const model = state.model ?? env?.ANTHROPIC_MODEL?.trim();
@@ -4989,10 +4942,11 @@ export class ClaudeSdkAdapter implements AgentAdapter {
             timeout: LISTENING_HOOK_LIMIT,
             hooks: [
               async (input) => {
-                if (input.hook_event_name === "Stop" && ownsActivity()) {
-                  state.translator.setScheduledWakeups(
-                    input.session_crons ?? [],
-                  );
+                if (input.hook_event_name !== "Stop" || !ownsQuery()) return {};
+                const planned = state.wakeups.list(input.session_crons ?? []);
+                this.saveStoppedJobs(state);
+                if (ownsActivity()) {
+                  state.translator.setScheduledWakeups(planned);
                   this.refreshIdleTeardown(state);
                 }
                 return {};
@@ -5005,16 +4959,20 @@ export class ClaudeSdkAdapter implements AgentAdapter {
             timeout: LISTENING_HOOK_LIMIT,
             hooks: [
               async (input) => {
-                if (
-                  input.hook_event_name === "UserPromptSubmit" &&
-                  ownsActivity() &&
-                  !input.agent_id &&
-                  (input.source === "loop_wakeup" ||
-                    input.source === "schedule_wakeup")
-                ) {
+                if (input.hook_event_name !== "UserPromptSubmit" || input.agent_id) return {};
+                const source = await state.wakeups.source(input.source);
+                if (!ownsQuery()) return {};
+                if (!source) {
+                  const note = state.wakeups.note();
+                  return note ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: note } } : {};
+                }
+                if (state.wakeups.refuses(source, input.prompt ?? "")) {
+                  return { decision: "block", reason: "Stopped", hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } };
+                }
+                if (ownsActivity()) {
                   state.translator.resumeActivity();
                   state.translator.announceWakeup({
-                    source: input.source,
+                    source,
                     prompt: input.prompt,
                     promptId: input.prompt_id,
                   });
@@ -5027,7 +4985,14 @@ export class ClaudeSdkAdapter implements AgentAdapter {
             ],
           },
         ],
-        PostToolUse: [{ matcher: CLAUDE_MOVABLE_TOOLS, timeout: LISTENING_HOOK_LIMIT, hooks: [async (input) => sendNow.note(input)] }],
+        PostToolUse: [{ matcher: CLAUDE_MOVABLE_TOOLS, timeout: LISTENING_HOOK_LIMIT, hooks: [async (input) => sendNow.note(input)] },
+          { matcher: CLAUDE_PLANNING_TOOLS, timeout: LISTENING_HOOK_LIMIT, hooks: [async (input) => {
+            if (input.hook_event_name !== "PostToolUse" || !ownsQuery()) return {};
+            state.wakeups.planned(input.tool_name, input.tool_input, input.tool_response);
+            // Planned while the person pressed Stop.
+            if (state.cancelRequested) state.wakeups.stop();
+            return {};
+          }] }],
         // Claude waits for this before it confirms the compaction. The
         // translator ignores it after a Stop; `ownsActivity` would also drop
         // it for a Compact now that follows one. A subagent's own compaction

@@ -8,6 +8,7 @@
 //   - canUseTool routes to the permission UI and maps allow/deny
 //   - cancel() interrupts the live query
 
+import { providerBindingForResume } from "@zeros/protocol/identities";
 import * as os from "node:os";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -2610,15 +2611,14 @@ describe("ClaudeSdkAdapter", () => {
         idleTimeoutMs: 1_000,
       });
       const { session } = await adapter.newSession({ cwd: "/tmp" });
-      let releaseStop!: () => void;
-      const pendingStop = new Promise<void>((resolve) => {
-        releaseStop = resolve;
+      let releaseTurn!: () => void;
+      const promise = new Promise<void>((resolve) => {
+        releaseTurn = resolve;
       });
       const internals = adapter as unknown as {
-        sessions: Map<string, { scheduledWakeupStop: Promise<void> | null }>;
+        sessions: Map<string, { turnIdle: { promise: Promise<void> } | null }>;
       };
-      internals.sessions.get(session.sessionId)!.scheduledWakeupStop =
-        pendingStop;
+      internals.sessions.get(session.sessionId)!.turnIdle = { promise };
 
       const prompt = adapter.prompt({
         sessionId: session.sessionId,
@@ -2626,7 +2626,7 @@ describe("ClaudeSdkAdapter", () => {
       });
       await adapter.disposeSession(session.sessionId);
       await adapter.loadSession({ sessionId: session.sessionId, cwd: "/tmp" });
-      releaseStop();
+      releaseTurn();
       await prompt;
 
       await vi.advanceTimersByTimeAsync(1_000);
@@ -5308,7 +5308,7 @@ describe("ClaudeSdkAdapter", () => {
     await adapter.dispose();
   });
 
-  it("stops native tasks directly and cancels one-shot wakeups via idle interrupt", async () => {
+  it("stops native tasks directly, and a wake-up without an interrupt, which would end Claude's agents", async () => {
     const { queryFn, control } = makeScriptedQuery(
       [[initMsg("sdk-1"), resultOk("sdk-1")]],
       { keepAliveAfterResult: true },
@@ -5332,7 +5332,7 @@ describe("ClaudeSdkAdapter", () => {
       taskId: "scheduled-wakeup:wake-1",
     });
     expect(control.stoppedTasks).toEqual(["shell-1"]);
-    expect(control.interrupts).toBe(1);
+    expect(control.interrupts).toBe(0);
     await adapter.dispose();
   });
 
@@ -5352,65 +5352,6 @@ describe("ClaudeSdkAdapter", () => {
     expect(failure).toBeInstanceOf(AgentFailureError);
     expect((failure as Error).message).toBe("Claude could not read that background task's output.");
     await adapter.dispose();
-  });
-
-  it("never lets a scheduled-wakeup stop interrupt the next queued reply", async () => {
-    const adapterRef: { current: ClaudeSdkAdapter | null } = { current: null };
-    let interruptSawActiveTurn = false;
-    const { queryFn } = makeScriptedQuery(
-      [[initMsg("sdk-1"), resultOk("sdk-1")]],
-      {
-        keepAliveAfterResult: true,
-        onInterrupt: () => {
-          const sessionState = (
-            adapterRef.current as unknown as {
-              sessions: Map<string, { turn: unknown | null }>;
-            }
-          ).sessions
-            .values()
-            .next().value;
-          interruptSawActiveTurn = sessionState?.turn !== null;
-        },
-      },
-    );
-    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
-    adapterRef.current = adapter;
-    const { session } = await adapter.newSession({ cwd: "/tmp" });
-    const firstPrompt = adapter.prompt({
-      sessionId: session.sessionId,
-      prompt: [textBlock("first reply")] as never,
-    });
-    const sessionState = (
-      adapter as unknown as {
-        sessions: Map<
-          string,
-          {
-            turn: {
-              promise: Promise<unknown>;
-            } | null;
-          }
-        >;
-      }
-    ).sessions.get(session.sessionId)!;
-    let queuedPrompt: Promise<unknown> = Promise.resolve();
-    sessionState.turn!.promise.then(() => {
-      queuedPrompt = adapter.prompt({
-        sessionId: session.sessionId,
-        prompt: [textBlock("queued reply")] as never,
-      });
-      void queuedPrompt.catch(() => undefined);
-    });
-
-    const stopping = adapter.stopBackgroundTask({
-      sessionId: session.sessionId,
-      taskId: "scheduled-wakeup:wake-1",
-    });
-    await firstPrompt;
-    await stopping;
-
-    expect(interruptSawActiveTurn).toBe(false);
-    await adapter.dispose();
-    await queuedPrompt.catch(() => undefined);
   });
 
   it("reports a clear compatibility error when native task stopping is unavailable", async () => {
@@ -7920,7 +7861,8 @@ describe("ClaudeSdkAdapter.steer", () => {
         if (answered || scenario === "kept" || scenario === "preparing" || scenario === "quit") {
           await flushMicrotasks();
           expect(snapshot()).toMatchObject({ tasks: [original], waiting: false, activity: null });
-          expect(records().filter(u => u.toolCallId === records()[0]!.toolCallId)).toHaveLength(1);
+          const rows = records() as Array<{ toolCallId?: string }>;
+          expect(rows.filter(row => row.toolCallId === rows[0]!.toolCallId)).toHaveLength(1);
           await vi.advanceTimersByTimeAsync(40 * 60_000);
           expect(live.control.closes).toBe(0);
           if (answered || scenario === "kept") {
@@ -8963,6 +8905,150 @@ describe("Claude lifecycle wake-up notices", () => {
       await flushMicrotasks();
       expect(emitted.indexOf(wakeups[0])).toBeLessThan(emitted.findIndex(event => event.update.sessionUpdate === "agent_message_chunk" && event.update.content.type === "text" && event.update.content.text === "Checking the deployment again."));
     } finally { await adapter.dispose(); }
+  });
+});
+
+describe("Claude wake-ups after Stop", () => {
+  const blocked = { decision: "block", reason: "Stopped", hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } };
+  const planned = {
+    "a wake-up": { source: "loop_wakeup", tool: "ScheduleWakeup", cron: { id: "wake", schedule: "3 19 31 7 *", recurring: false, loop: true, prompt: "Check the build" } },
+    "a one-time job": { source: "schedule_wakeup", tool: "CronCreate", cron: { id: "once", schedule: "3 19 31 7 *", recurring: false, prompt: "Check the build" } },
+    "a repeating job": { source: "schedule_wakeup", tool: "CronCreate", cron: { id: "every", schedule: "* * * * *", recurring: true, prompt: "Check the build" } },
+  } as const;
+  type Plan = (typeof planned)[keyof typeof planned];
+
+  function chat(live = makePushableQuery({ interrupt: async () => ({ still_queued: [], cancelled: [] }) })) {
+    const emitted: SessionNotification[] = [];
+    const adapter = new ClaudeSdkAdapter(makeCtx(emitted, []), { queryFn: live.queryFn, idleTimeoutMs: 1_000 });
+    const hook = (name: string, input: object, at = 0) =>
+      (live.captured.at(-1)!.hooks as Record<string, Array<{ hooks: Array<(input: Msg) => Promise<unknown>> }>>)[name][at].hooks[0]({ hook_event_name: name, ...input });
+    const list = (...plans: Plan[]) => hook("Stop", { session_crons: plans.map(plan => plan.cron) });
+    const plan = ({ tool, cron }: Plan, id: string = cron.id) => hook("PostToolUse", { tool_name: tool, tool_input: { prompt: cron.prompt }, tool_response: { id } }, 1);
+    let command = 0;
+    /** As the bundled Claude does it: the hook doesn't name the source, the frame before it does. */
+    const due = async ({ source, cron }: Plan) => {
+      const command_uuid = `due-${++command}`;
+      live.push({ type: "system", subtype: "session_state_changed", state: "running" }, { type: "command_lifecycle", command_uuid, state: "started", wakeup_source: source });
+      const answer = await hook("UserPromptSubmit", { prompt: cron.prompt, prompt_id: command_uuid });
+      if (JSON.stringify(answer) === JSON.stringify(blocked)) live.push(
+        { type: "system", subtype: "informational", content: "UserPromptSubmit operation blocked by hook:\nStopped", level: "notice", prevent_continuation: true },
+        { type: "result", subtype: "success", is_error: false, num_turns: 0, stop_reason: null, result: "UserPromptSubmit operation blocked by hook:\nStopped", uuid: `result-${command}` });
+      live.push({ type: "command_lifecycle", command_uuid, state: "completed" }, { type: "system", subtype: "session_state_changed", state: "idle" });
+      await flushMicrotasks();
+      return answer;
+    };
+    const say = async (sessionId: string, text: string, during?: () => Promise<unknown>) => {
+      const turn = adapter.prompt({ sessionId, prompt: [textBlock(text)] });
+      await flushMicrotasks();
+      const command_uuid = String(live.inputsSeen.at(-1)!.uuid);
+      live.push({ ...initMsg("wake-session"), capabilities: ["interrupt_cancel_queued_v1"] }, { type: "command_lifecycle", command_uuid, state: "started" });
+      const told = await hook("UserPromptSubmit", { prompt: text, prompt_id: "message" });
+      await during?.();
+      live.push({ ...resultOk("wake-session"), uuid: `result-${text}`, user_message_uuid: command_uuid }, { type: "command_lifecycle", command_uuid, state: "completed" });
+      await turn;
+      return told;
+    };
+    const tasks = () => (emitted.map(n => n.update).filter(u => u.sessionUpdate === "background_tasks_update").at(-1) as { tasks: Array<{ taskId: string }> }).tasks.map(task => task.taskId);
+    const said = (from: number) => emitted.slice(from).map(n => n.update.sessionUpdate).filter(kind => kind !== "background_tasks_update");
+    return { adapter, live, emitted, list, plan, due, say, tasks, said };
+  }
+
+  it.each(Object.entries(planned).flatMap(([name, plan]) => (["after the answer", "during it"] as const).map(when => ({ name, plan, when }))))(
+    "keeps $name from starting Claude when Stop came $when", async ({ plan, when }) => {
+      const t = chat();
+      try {
+        const { session: { sessionId } } = await t.adapter.newSession({ cwd: "/tmp" });
+        if (when === "during it") {
+          await t.say(sessionId, "watch the build", async () => { await t.plan(plan); await t.adapter.cancel({ sessionId }); });
+        } else {
+          await t.say(sessionId, "watch the build", async () => { await t.plan(plan); await t.list(plan); });
+          await t.adapter.cancel({ sessionId });
+        }
+        let before = t.emitted.length;
+        expect(await t.due(plan)).toEqual(blocked);
+        // Not even a moment of work: the chat would look finished again and turn unread.
+        expect(t.emitted.slice(before)).toEqual([]);
+
+        // Claude still has it in its list, so it is told once, and the block holds on.
+        const told = [await t.say(sessionId, "go on", () => t.list(plan)), await t.say(sessionId, "and on", () => t.list(plan))];
+        expect(JSON.stringify(told).split(plan.cron.id)).toHaveLength(2);
+        expect(t.tasks()).toEqual([]);
+        before = t.emitted.length;
+        expect(await t.due(plan)).toEqual(blocked);
+        expect(t.emitted.slice(before)).toEqual([]);
+
+        // What is planned after Stop runs, also with the same words.
+        const again = { ...plan, cron: { ...plan.cron, id: "again" } } as unknown as Plan;
+        await t.say(sessionId, "check it again", async () => { await t.plan(again); await t.list(again); });
+        before = t.emitted.length;
+        expect(await t.due(again)).toEqual({});
+        expect(t.said(before)).toContain("wakeup_notice");
+      } finally { await t.adapter.dispose(); }
+    });
+
+  it("leaves a send alone that waits behind a stopped wake-up", async () => {
+    const t = chat();
+    try {
+      const { session: { sessionId } } = await t.adapter.newSession({ cwd: "/tmp" });
+      const plan = planned["a repeating job"];
+      await t.say(sessionId, "watch the build", async () => { await t.plan(plan); await t.list(plan); });
+      await t.adapter.cancel({ sessionId });
+      const settled = vi.fn();
+      const turn = t.adapter.prompt({ sessionId, prompt: [textBlock("go on")] }).then(settled);
+      await flushMicrotasks();
+      expect(await t.due(plan)).toEqual(blocked);
+      expect(settled).not.toHaveBeenCalled();
+      t.live.push({ ...resultOk("wake-session"), uuid: "own", user_message_uuid: t.live.inputsSeen.at(-1)!.uuid });
+      await turn;
+    } finally { await t.adapter.dispose(); }
+  });
+
+  it("stops one wake-up and leaves the others", async () => {
+    const interrupt = vi.fn(async () => ({ still_queued: [], cancelled: [] }));
+    const t = chat(makePushableQuery({ interrupt }));
+    try {
+      const { session: { sessionId } } = await t.adapter.newSession({ cwd: "/tmp" });
+      const wake = planned["a wake-up"], once = { ...planned["a one-time job"], cron: { ...planned["a one-time job"].cron, prompt: "Check the deployment" } } as unknown as Plan;
+      await t.say(sessionId, "watch both", async () => { await t.plan(wake); await t.plan(once); await t.list(wake, once); });
+      expect(t.tasks()).toEqual(["scheduled-wakeup:wake", "scheduled-wakeup:once"]);
+      await t.adapter.stopBackgroundTask({ sessionId, taskId: "scheduled-wakeup:wake" });
+      expect(interrupt).not.toHaveBeenCalled();
+      expect(t.tasks()).toEqual(["scheduled-wakeup:once"]);
+      expect(await t.due(wake)).toEqual(blocked);
+      expect(await t.due(once)).toEqual({});
+    } finally { await t.adapter.dispose(); }
+  });
+
+  it("keeps a repeating job stopped after Zeros was closed and the conversation resumes", async () => {
+    const plan = planned["a repeating job"], first = chat(), second = chat();
+    try {
+      const { session: { sessionId } } = await first.adapter.newSession({ cwd: "/tmp" });
+      await first.say(sessionId, "watch the build", async () => { await first.plan(plan); await first.list(plan); });
+      await first.adapter.cancel({ sessionId });
+      await first.adapter.dispose();
+      await second.adapter.loadSession({ sessionId, cwd: "/tmp", providerBinding: providerBindingForResume("claude", "wake-session") });
+      await second.say(sessionId, "go on", () => second.list(plan));
+      expect(second.live.captured[0]?.resume).toBe("wake-session");
+      expect(await second.due(plan)).toEqual(blocked);
+    } finally { await first.adapter.dispose(); await second.adapter.dispose(); }
+  });
+
+  it("doesn't keep Claude open for jobs that are stopped", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const t = chat();
+    try {
+      const { session: { sessionId } } = await t.adapter.newSession({ cwd: "/tmp" });
+      const plan = planned["a repeating job"];
+      await t.say(sessionId, "watch the build", async () => { await t.plan(plan); await t.list(plan); });
+      await t.adapter.cancel({ sessionId });
+      await t.say(sessionId, "go on", () => t.list(plan));
+      await vi.advanceTimersByTimeAsync(600);
+      expect(await t.due(plan)).toEqual(blocked);
+      await vi.advanceTimersByTimeAsync(399);
+      expect(t.live.control.closes).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(t.live.control.closes).toBe(1);
+    } finally { await t.adapter.dispose(); vi.useRealTimers(); }
   });
 });
 
