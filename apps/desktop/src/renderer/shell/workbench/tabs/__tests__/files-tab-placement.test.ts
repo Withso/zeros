@@ -52,7 +52,10 @@ describe("Files tab explorer placement", () => {
       headerTrailingStart,
       filesTab.indexOf("bodyTrailing={", headerTrailingStart),
     );
-    expect(headerTrailing).toContain("headerTrailing={sidebarActions}");
+    expect(headerTrailing.indexOf('label="Close file"')).toBeGreaterThan(0);
+    expect(headerTrailing.indexOf("{sidebarActions}")).toBeGreaterThan(
+      headerTrailing.indexOf('label="Close file"'),
+    );
 
     const sidebarActionsStart = filesTab.indexOf("const sidebarActions");
     const sidebarActions = filesTab.slice(

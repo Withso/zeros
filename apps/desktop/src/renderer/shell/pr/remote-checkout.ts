@@ -26,6 +26,8 @@ interface Facts {
   head: string;
   /** What it merges into. Null on a computer that doesn't say. */
   base: string | null;
+  /** The repository there has an origin. */
+  origin: boolean;
   agentsPush: boolean;
   commit: boolean;
   publish: boolean;
@@ -56,14 +58,21 @@ export interface RemoteCheckout {
   refusals: Partial<Record<"create" | "commit" | "push" | "pull", string>>;
 }
 
+/** A GitHub repository is its origin. For every other one, its branches say so; a computer that can't list them leaves it open. */
+async function hasOrigin(host: PanelActions, github: string | null | undefined): Promise<boolean> {
+  if (github || !await host.supports("git.remoteBranches", 1)) return true;
+  return (await host.read<{ names: string[] }>("git.remoteBranches")).names.some(name => name.startsWith("origin/"));
+}
+
 async function readFacts(host: PanelActions, access: string): Promise<Facts> {
-  const [{ github, may }, push, fetch, merge, rename, target] = await Promise.all([
-    host.access(), host.supports("git.push", 2), host.supports("git.fetch", 2), host.supports("git.merge", 2),
-    host.supports("git.renameBranch", 1), branchTarget(host, { tracking: true }),
+  const allowed = host.access();
+  const [{ github, may }, push, fetch, merge, rename, target, origin] = await Promise.all([
+    allowed, host.supports("git.push", 2), host.supports("git.fetch", 2), host.supports("git.merge", 2),
+    host.supports("git.renameBranch", 1), branchTarget(host, { tracking: true }), allowed.then(({ github }) => hasOrigin(host, github)),
   ]);
   const commit = may.capabilities.includes("commit-local");
   return {
-    access, github: github ?? null, head: target?.published ?? `zeros/${host.target.workspaceId}`, base: target?.base ?? null, agentsPush: !!target?.agentsPush,
+    access, github: github ?? null, head: target?.published ?? `zeros/${host.target.workspaceId}`, base: target?.base ?? null, origin, agentsPush: !!target?.agentsPush,
     commit: commit && may.agents, publish: push && fetch && !!github && may.capabilities.includes("push-publish"), pull: commit, merge, rename: rename && commit,
   };
 }
@@ -113,7 +122,7 @@ export function useRemoteCheckout(workspace: Workspace | null, active: boolean):
     const away = !connected || known?.access !== access ? "Connect to the other computer first." : undefined;
     const publish = away ?? (known?.publish ? undefined : NO_PUBLISH), commit = away ?? (known?.commit ? undefined : NO_COMMIT);
     return {
-      workspace: { ...row, baseBranch: known?.base ?? "", prNumber: pull?.number ?? null, prState: pull?.state === "open" ? "ready" : pull?.state ?? null, prUrl: url },
+      workspace: { ...row, baseBranch: known?.origin ? known.base ?? "" : "", prNumber: pull?.number ?? null, prState: pull?.state === "open" ? "ready" : pull?.state ?? null, prUrl: url },
       originUrl: known?.github ? `https://github.com/${known.github}` : null, head: known?.head ?? "", connected,
       // While that computer is away, nobody can ask it, and what is known has to do.
       settled: !!known && (settled || !known.github || !connected),
