@@ -9,11 +9,13 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
+import build.zeros.android.assertInk
 import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleMessages.agent
 import build.zeros.android.cloud.SampleMessages.retrying
@@ -27,6 +29,7 @@ import build.zeros.core.composer.TileState
 import build.zeros.core.composer.Words
 import build.zeros.core.home.AccountPlace
 import build.zeros.core.live.LiveState
+import build.zeros.design.ZerosColors
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -112,6 +115,8 @@ class WholeScreenTest : AboveFlow() {
         val hint = "90% of the 5-hour limit used"
         compose.mainClock.advanceTimeBy(1000)
         compose.onNodeWithText(hint).assertIsDisplayed()
+        // Quieter than the words, for it is no more than the way to put them away.
+        compose.onNodeWithContentDescription("Close").captureToImage().assertInk(ZerosColors.fg3)
         save("above-007")
         val scale = app.fontScale
         compose.runOnIdle { app.fontScale = 2f }

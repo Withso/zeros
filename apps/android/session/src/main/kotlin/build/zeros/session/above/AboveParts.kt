@@ -347,6 +347,7 @@ internal fun CardTitle(
                     width = 32.dp,
                     height = 28.dp,
                     size = 18.dp,
+                    color = ZerosColors.fg3,
                 )
             }
         }
