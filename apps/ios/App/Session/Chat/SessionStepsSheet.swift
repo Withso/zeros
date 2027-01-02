@@ -39,10 +39,9 @@ struct SessionStepsSheet: View {
 
     var body: some View {
         let work = model.chat.page?.work(last.id) ?? last
-        SessionSheet(title: model.turnChanges[work.id]?.title ?? work.title) {
+        SessionSheet(title: model.turnChanges[work.id]?.title ?? work.title, ground: Color("bg3")) {
             SessionStepsList(work: work, model: model, state: state)
         }
-        .presentationBackground(Color("bg3"))
         .onChange(of: work) { _, now in last = now }
     }
 }
