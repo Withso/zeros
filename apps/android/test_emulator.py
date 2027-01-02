@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 SCRIPT = Path(__file__).with_name("emulator.py")
@@ -21,7 +22,7 @@ def report(*cases):
 
 
 class EmulatorTest(unittest.TestCase):
-    def run_job(self, *attempts, ci=True):
+    def run_job(self, *attempts, ci=True, budget=3600):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             gradle = root / "gradlew"
@@ -33,6 +34,7 @@ mkdir -p "$out" app/build/outputs/managed_device_android_test_additional_output
 echo "$n" > "app/build/outputs/managed_device_android_test_additional_output/$n.png"
 if test -s "$n.xml"; then cp "$n.xml" "$out/TEST-android17.xml"; fi
 cat "$n.log"
+if grep -qx blocked "$n.log"; then exec tail --pid="$PPID" -f /dev/null; fi
 exit "$(cat "$n.status")"
 """)
             gradle.chmod(0o755)
@@ -45,6 +47,7 @@ exit "$(cat "$n.status")"
                 [sys.executable, str(SCRIPT.resolve())], cwd=root,
                 env=dict(PATH=os.environ["PATH"], GITHUB_ACTIONS=str(ci).lower(),
                          RUNNER_TEMP=folder, GITHUB_STEP_SUMMARY=str(summary),
+                         EMULATOR_DEADLINE=str(int(time.time()) + budget),
                          DEVICE="android17", PART="3", PARTS="5"),
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=10,
             )
@@ -54,6 +57,7 @@ exit "$(cat "$n.status")"
             self.summary = summary.read_text() if summary.exists() else ""
             record = root / "test-retries.jsonl"
             self.rows = [json.loads(line) for line in record.read_text().splitlines()] if record.exists() else []
+            self.first_reports = [p.read_text() for p in (root / "app/build/first").rglob("TEST-*.xml")]
             self.pictures = [p.name for p in (root / "app/build").rglob("*.png")]
             return result.returncode
 
@@ -106,6 +110,39 @@ exit "$(cat "$n.status")"
         for xml in ["", report(("wrong", "")), report(("one", "<skipped/>")), report(("one", FAILED))]:
             self.assertNotEqual(0, self.run_job((report(("one", FAILED)), 1, GRADLE_FAILURE), (xml, 0, "")))
             self.assertNotIn("::warning::", self.log)
+
+    def test_expired_budget_does_not_start_retry(self):
+        first = (report(("one", FAILED)), 1, GRADLE_FAILURE)
+        self.assertNotEqual(0, self.run_job(first, (report(("one", "")), 0, ""), budget=-1))
+        self.assertEqual(1, len(self.calls))
+        self.assertIn("No time left", self.summary)
+        self.assertEqual([], self.rows)
+
+    def test_retry_timeout_preserves_first_report(self):
+        first = report(("one", FAILED))
+        self.assertNotEqual(0, self.run_job((first, 1, GRADLE_FAILURE), ("", 0, "blocked"), budget=2))
+        self.assertEqual(2, len(self.calls))
+        self.assertIn("Retry timed out", self.log)
+        self.assertIn("Retry timed out", self.summary)
+        self.assertEqual([first], self.first_reports)
+        self.assertIn("1.png", self.pictures)
+        self.assertEqual([], self.rows)
+
+    def test_inconsistent_retry_has_no_records_or_warnings(self):
+        first = (report(("one", FAILED), ("two", FAILED)), 1, GRADLE_FAILURE)
+        passed = report(("one", ""), ("two", ""))
+        mixed = report(("one", ""), ("two", FAILED))
+        for retry in [(passed, 1, "daemon disappeared"), (mixed, 0, ""), (mixed, 1, "SDK failed")]:
+            with self.subTest(retry=retry):
+                self.assertNotEqual(0, self.run_job(first, retry))
+                self.assertEqual([], self.rows)
+                self.assertNotIn("::warning::", self.log)
+                self.assertNotIn("Passed on retry", self.summary)
+
+    def test_offline_device_can_recover(self):
+        first = (report(("one", "<failure>device offline</failure>")), 1, GRADLE_FAILURE)
+        self.assertEqual(0, self.run_job(first, (report(("one", "")), 0, "")))
+        self.assertEqual([dict(name="android17 / build.zeros.T#one", outcome="passed")], self.rows)
 
     def test_untrusted_text(self):
         xml = report(("::error::&lt;img&gt;&#10;##[error]", "<failure>##[error]::add-mask::%0A</failure>"))

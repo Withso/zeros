@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
 
 BUILD = Path("app/build")
@@ -26,9 +27,11 @@ def log_text(text):
     print(text.replace("::", ": :").replace("##[", "# #["), flush=True)
 
 
-def gradle(task, *args):
+def gradle(task, *args, timeout=None):
     command = ["./gradlew", task, "--console=plain",
                "-Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect", *args]
+    if timeout is not None:
+        command = ["timeout", "--kill-after=10s", str(timeout), *command]
     log = []
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           text=True, errors="replace") as process:
@@ -86,6 +89,12 @@ def save_first_attempt():
             source.rename(saved)
 
 
+def test_failure(status, log):
+    return (status == 1 and log.count("Execution failed for task") == 1
+            and f"Execution failed for task '{TEST}'.\n> There were failing tests." in log
+            and not CRASH.search(log))
+
+
 def main():
     shard = [ARG + "numShards=" + os.environ["PARTS"],
              ARG + "shardIndex=" + str(int(os.environ["PART"]) - 1),
@@ -105,9 +114,7 @@ def main():
     _, failed, _ = results("First run")
     if not failed:
         return status
-    if (not CI or len(failed) > 10 or status != 1
-            or f"Execution failed for task '{TEST}'.\n> There were failing tests." not in log
-            or log.count("Execution failed for task") != 1 or CRASH.search(log)):
+    if not CI or len(failed) > 10 or not test_failure(status, log):
         return 1
     for name, error in failed.items():
         if (not re.fullmatch(r"build\.zeros(?:\.\w+)+#\w+", name, re.ASCII)
@@ -115,14 +122,24 @@ def main():
                 or CRASH.search(error) or len(name) > 480):
             return 1
 
+    remaining = int(os.environ["EMULATOR_DEADLINE"]) - int(time.time())
+    if remaining <= 0:
+        show("No time left for a retry before report uploads.")
+        return 1
     save_first_attempt()
     # A new managed device starts from its clean snapshot. Keep the managed-phone
     # marker used by launcher tests, but don't shard the filtered list again.
     status, log = gradle(TEST, ARG + "numShards=1", ARG + "shardIndex=0",
-                       ARG + "timeout_msec=180000", ARG + "class=" + ",".join(failed))
+                         ARG + "timeout_msec=180000", ARG + "class=" + ",".join(failed), timeout=remaining)
+    if status in (124, 137):
+        show("Retry timed out. Saving the first run’s reports.")
+        return 1
     names, repeated, skipped = results("Retry")
     if names != failed.keys() or skipped or CRASH.search(log):
         sys.exit("Retry did not run exactly the failed tests")
+    if (not repeated and status != 0) or (repeated and not test_failure(status, log)):
+        show("Gradle and the retry report disagree. No retry outcomes recorded.")
+        return 1
     with (Path(os.environ["RUNNER_TEMP"]) / "test-retries.jsonl").open("a", encoding="utf-8") as record:
         for name in failed:
             outcome = "failed" if name in repeated else "passed"
@@ -130,7 +147,7 @@ def main():
                 show(f"Passed on retry: {name}")
                 print(f"::warning::{DEVICE} passed on retry: {name}")
             print(json.dumps(dict(name=f"{DEVICE} / {name}", outcome=outcome)), file=record)
-    return status or int(bool(repeated))
+    return status
 
 
 if __name__ == "__main__":
