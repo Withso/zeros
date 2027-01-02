@@ -65,6 +65,30 @@ struct SendTests {
         #expect(next.queue.delivered?.text == "wait")
     }
 
+    /// Written without a connection for a workspace that is gone by then: the message says so and keeps its words.
+    @Test func aMessageWhoseCountIsRefusedForGoodSaysSo() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let server = SendScript(journal: journal, key: Self.key)
+        let sender = sender(server, journal: journal)
+        sender.pathOnline = false
+        try await sender.send("one", options: SendOptions())
+        try await sender.send("two", options: SendOptions())
+        await sender.posting?.value
+        await server.refuseReads(CloudRefusal(status: 404, code: "not_found"))
+        sender.pathOnline = true
+        await sender.drain()
+        #expect(sender.queue.entries.map(\.state) == [.notSent, .notSent])
+        #expect(sender.queue.entries.map(\.reason) == ["not_found", "not_found"])
+        #expect(try await journal.sendQueue(Self.key).entries.map(\.text) == ["one", "two"])
+        #expect(await server.posts.isEmpty)
+        // Back in the workspace: Retry asks for the count first, as before.
+        await server.refuseReads(nil)
+        await server.stopsAt("0.24.0")
+        await sender.retry(sender.queue.entries[0].id)
+        #expect(await server.posts.isEmpty)
+        #expect(sender.queue.pausedAfterStop)
+    }
+
     @Test(arguments: [true, false])
     func anOfflineSendUsesTheCountFromBeforeTheTapAfterRelaunch(stopped: Bool) async throws {
         let journal = GRDBChatCache.inMemory()
@@ -1111,6 +1135,9 @@ private actor SendScript: ShellTransport {
     func stopsAt(_ count: String) { stopCount = count }
     private var otherStops = 0
     private var readsFail = false
+    private var readsRefused: CloudRefusal?
+    /// The server answers each chat read with this.
+    func refuseReads(_ refusal: CloudRefusal?) { readsRefused = refusal }
     private var stopResult: String?
     private(set) var attempts: [CloudPromptStopRequest] = []
     func stopReply(_ result: String) { stopResult = result }
@@ -1180,6 +1207,7 @@ private actor SendScript: ShellTransport {
 
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) async throws -> CloudPromptListResponse {
         if readsFail { throw URLError(.notConnectedToInternet) }
+        if let readsRefused { throw readsRefused }
         listReads += 1
         if readsToHold > 0 {
             readsToHold -= 1

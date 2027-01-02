@@ -134,6 +134,22 @@ struct WorkspaceBridgeTests {
         await bridge.close()
     }
 
+    /// Rights that change at the moment of connecting refuse that one try. A request waits for the next one.
+    @Test(arguments: ["actor_changed", "actor_busy"]) func aRefusalForTheMomentIsAskedAgain(_ code: String) async throws {
+        let line = TestLine(), clock = TestPause()
+        line.refuses = CloudRefusal(status: 409, code: code)
+        let bridge = WorkspaceBridge(pause: clock.wait) { try await line.open() }
+        var news = await bridge.news().makeAsyncIterator()
+        let file = Task { try await bridge.request("file.read", [:], timeout: .seconds(30)) }
+        #expect(await news.next() == .disconnected(asleep: false))
+        line.refuses = nil
+        await clock.end(.seconds(1))
+        #expect(await news.next() == .connected)
+        line.answer(try await line.asked(), "late but there")
+        _ = try await file.value
+        await bridge.close()
+    }
+
     @Test func losingAccessEndsEverything() async throws {
         let line = TestLine(), bridge = WorkspaceBridge { try await line.open() }
         let file = Task { try await bridge.request("file.read", [:], timeout: .seconds(30)) }

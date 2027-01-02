@@ -145,7 +145,7 @@ struct SendQueueFaceTests {
         try SendQueueFace(queue("a", settled: .refused(reason)), surroundings { $0.canChooseAgent = canChooseAgent })?.action
     }
 
-    @Test(arguments: ["http_403", "http_404", "mismatched_owner", "workspace_archived", "workspace_read_only", "conversation_deleted",
+    @Test(arguments: ["not_found", "http_403", "http_404", "mismatched_owner", "workspace_archived", "workspace_read_only", "conversation_deleted",
                       "payload_too_large", "http_413", "workspace_creator_required"])
     func aMessageThatCanNotBeTakenAnyMoreHasNoButton(reason: String) throws {
         #expect(try button(reason) == nil)

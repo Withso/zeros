@@ -45,8 +45,9 @@ struct LiveAskConnectionTests {
         #expect(socket.closed && connection.session == nil)
     }
 
-    /// Stopped or not started for now: it can be started again, also from the Mac, while this phone shows the chat.
-    @Test(.timeLimit(.minutes(1)), arguments: ["cloud_workspace_not_running", "workspace_unavailable"])
+    /// Refused for now: the workspace can be started again, also from the Mac, while this phone shows the chat, and rights
+    /// that changed at the moment of connecting have changed by the next try.
+    @Test(.timeLimit(.minutes(1)), arguments: ["cloud_workspace_not_running", "workspace_unavailable", "actor_changed", "actor_busy"])
     func aWorkspaceStartedAgainIsHeardAgain(_ code: String) async throws {
         let script = BridgeScript()
         await script.refuseOnce(code)
