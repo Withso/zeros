@@ -74,6 +74,7 @@ import * as path from "node:path";
 import { personalRepoRoot } from "../../../settings/personal-repo";
 import { readClaudeConnectors, readClaudeDiscovery } from "./extensions";
 import { homedir } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
 import { networkChanged, readSessionNetwork, type SessionNetwork } from "../shared/session-network";
 
 import {
@@ -230,6 +231,8 @@ function claudeSettingSources(boundary?: PreparedBoundary, host = false): Claude
  * limit answer at once, so a late answer only means that this computer stood still. The work waits for it then. In seconds.
  */
 const LISTENING_HOOK_LIMIT = 600;
+/** How long a closing query waits for the answer to a planned prompt, which is a matter of milliseconds. */
+const DUE_PROMPT_ANSWER_MS = 300;
 
 /**
  * Says yes for a person who chose Bypass during a turn. A hook and not the permission callback: Claude goes on applying every deny and ask
@@ -1679,25 +1682,27 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     this.clearCommandDiscovery(state);
     state.consumer = null;
     state.queryAllowsBypass = false;
-    state.input.end();
-    try {
-      state.abort.abort();
-    } catch {
-      /* already aborted */
-    }
-    try {
-      q.close();
-    } catch {
-      /* already closed */
-    }
-    const retiringProcesses = [...state.containedProcesses];
-    void this.terminateContainedProcesses(state, retiringProcesses).catch(
-      (error) => {
-        console.error(
-          `[agents] claude-sdk idle process cleanup failed for ${state.zerosSessionId}: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      },
-    );
+    const { input, abort } = state, retiringProcesses = [...state.containedProcesses];
+    void this.closeAfterDuePrompt(state, () => {
+      input.end();
+      try {
+        abort.abort();
+      } catch {
+        /* already aborted */
+      }
+      try {
+        q.close();
+      } catch {
+        /* already closed */
+      }
+      void this.terminateContainedProcesses(state, retiringProcesses).catch(
+        (error) => {
+          console.error(
+            `[agents] claude-sdk idle process cleanup failed for ${state.zerosSessionId}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        },
+      );
+    });
     console.info(
       `[claude-sdk] released idle query for ${state.zerosSessionId}`,
     );
@@ -1949,12 +1954,16 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     // while state.query is still THEIR query), so the old loop can neither
     // clobber the query installed below nor settle a turn that isn't its own.
     if (state.query && !state.input.closed) {
-      state.input.end();
-      try {
-        state.abort.abort();
-      } catch {
-        /* no-op */
-      }
+      const { input, abort } = state;
+      state.query = null;
+      void this.closeAfterDuePrompt(state, () => {
+        input.end();
+        try {
+          abort.abort();
+        } catch {
+          /* no-op */
+        }
+      });
     }
     state.pendingRestart = false;
     state.lastNetwork = undefined;
@@ -2947,7 +2956,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       "interrupt_cancel_queued_v1",
     );
     state.wakeups.stop();
-    this.saveStoppedJobs(state);
+    void this.saveStoppedJobs(state);
     // A successful interrupt keeps the query and its shell processes alive,
     // whether or not Claude was still answering. If the receipt fails,
     // detachIdleQuery ends the remaining commands too.
@@ -3074,9 +3083,10 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     }
   }
 
-  private saveStoppedJobs({ claudeSessionId, wakeups }: SdkSession): void {
-    const ids = claudeSessionId ? wakeups.changed() : undefined;
-    if (claudeSessionId && ids) saveStoppedJobs(claudeSessionId, ids);
+  private async saveStoppedJobs({ claudeSessionId, wakeups }: SdkSession): Promise<void> {
+    if (!claudeSessionId) return;
+    await wakeups.save(ids => saveStoppedJobs(claudeSessionId, ids)).catch((error: unknown) => this.ctx.emit.onAgentStderr(this.agentId,
+      `[claude-sdk] What was stopped couldn't be saved yet: ${error instanceof Error ? error.message : String(error)}`));
   }
 
   async stopBackgroundTask(opts: {
@@ -3096,7 +3106,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // Neither stopTask nor an interrupt ends a planned wake-up, and an
       // interrupt would end Claude's agents. It is refused when it comes due.
       state.wakeups.stop(opts.taskId.slice(SCHEDULED_WAKEUP_TASK_PREFIX.length));
-      this.saveStoppedJobs(state);
+      void this.saveStoppedJobs(state);
       state.translator.clearScheduledWakeups(opts.taskId);
       this.refreshIdleTeardown(state);
       return;
@@ -4548,18 +4558,21 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     for (const questionId of [...state.pendingElicitations.keys()]) {
       this.settleElicitation(state, questionId, { outcome: "dismissed" });
     }
-    try {
-      state.abort.abort();
-    } catch {
-      /* no-op */
-    }
-    state.input.end();
-    try {
-      state.query?.close();
-    } catch {
-      // The retained process-group handle below is authoritative. `close()`
-      // throwing is benign only because teardown still proves that group gone.
-    }
+    const closing = this.closeAfterDuePrompt(state, () => {
+      try {
+        state.abort.abort();
+      } catch {
+        /* no-op */
+      }
+      state.input.end();
+      try {
+        state.query?.close();
+      } catch {
+        // The retained process-group handle below is authoritative. `close()`
+        // throwing is benign only because teardown still proves that group gone.
+      }
+    });
+    if (closing) await closing;
     state.query = null;
     this.clearCommandDiscovery(state);
     const processResults = await Promise.allSettled(
@@ -4570,6 +4583,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     if (state.consumer) {
       await state.consumer.catch(() => {});
     }
+    await this.saveStoppedJobs(state);
     await removeSessionDir(state.zerosSessionId).catch((err) => {
       console.warn(
         `[agents] claude-sdk session-dir cleanup failed for ${state.zerosSessionId}: ${err instanceof Error ? err.message : String(err)}`,
@@ -4579,6 +4593,18 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       (result): result is PromiseRejectedResult => result.status === "rejected",
     );
     if (processFailure) throw processFailure.reason;
+  }
+
+  /** The SDK drops a hook's answer once its query is closed, and Claude takes that for a yes: a planned prompt that comes due
+   * just then would still start it. So its refusal goes out first. */
+  private closeAfterDuePrompt({ wakeups }: SdkSession, close: () => void): Promise<void> | undefined {
+    if (!wakeups.arriving) { close(); return undefined; }
+    return (async () => {
+      for (let waited = 0; wakeups.arriving && waited < DUE_PROMPT_ANSWER_MS; waited += 5) await delay(5);
+      // The SDK writes it after the hook has returned.
+      await delay(5);
+      close();
+    })();
   }
 
   private async terminateContainedProcesses(
@@ -4724,7 +4750,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     state.sendNow?.close();
     const sendNow: ClaudeSendNow = state.sendNow = new ClaudeSendNow(() => state.sendNow === sendNow ? state.query : null,
       event => this.ctx.emit.onSessionUpdate(this.agentId, event));
-    const ownsQuery = () => !state.disposed && !state.input.closed && state.abort === queryAbort && !queryAbort.signal.aborted;
+    const ownsQuery = () => !state.disposed && state.query !== null && !state.input.closed && state.abort === queryAbort && !queryAbort.signal.aborted;
     const ownsActivity = () => ownsQuery() && !state.cancelRequested;
     const fullAccessQuestions = state.permissionMode === "bypass" && typeof this.ctx.emit.onQuestionRequest === "function";
     // A live setModel() override wins over the creation-time env model.
@@ -4944,7 +4970,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
               async (input) => {
                 if (input.hook_event_name !== "Stop" || !ownsQuery()) return {};
                 const planned = state.wakeups.list(input.session_crons ?? []);
-                this.saveStoppedJobs(state);
+                void this.saveStoppedJobs(state);
                 if (ownsActivity()) {
                   state.translator.setScheduledWakeups(planned);
                   this.refreshIdleTeardown(state);
@@ -4958,15 +4984,21 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           {
             timeout: LISTENING_HOOK_LIMIT,
             hooks: [
-              async (input) => {
-                if (input.hook_event_name !== "UserPromptSubmit" || input.agent_id) return {};
+              async (input) => input.hook_event_name !== "UserPromptSubmit" || input.agent_id ? {} : state.wakeups.answer(async () => {
                 const source = await state.wakeups.source(input.source), prompt = input.prompt ?? "";
                 const refused = { decision: "block" as const, reason: "Stopped", hookSpecificOutput: { hookEventName: "UserPromptSubmit" as const, suppressOriginalPrompt: true } };
                 const tell = (note: string | undefined) => note ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit" as const, additionalContext: note } } : {};
                 // Claude still answers for two seconds while its chat closes, and its frames aren't read any more.
                 if (!ownsQuery()) return source || state.wakeups.knows(prompt) ? refused : {};
                 if (!source) return tell(state.wakeups.note());
-                if (state.wakeups.refuses(source, prompt)) return refused;
+                const { refused: stopped, rest, unclear } = state.wakeups.arrives(source, prompt);
+                for (const text of unclear ?? []) this.ctx.emit.onSessionUpdate(this.agentId, { sessionId: state.zerosSessionId, update: {
+                  sessionUpdate: "error_notice", noticeId: `claude-wakeup-unclear-${randomUUID()}`, severity: "warning", recoverable: true,
+                  message: `Zeros didn't run this scheduled prompt, because you may have stopped it: “${text.length > 200 ? `${text.slice(0, 200)}…` : text}”. If you still need it, ask Claude to schedule it again.`,
+                } });
+                // Synthetic, so that Auto mode doesn't take it for the person's own words.
+                if (rest) state.input.push({ type: "user", message: { role: "user", content: rest.text }, parent_tool_use_id: null, isSynthetic: true, uuid: rest.uuid } as SDKUserMessage);
+                if (stopped) return refused;
                 if (ownsActivity()) {
                   state.translator.resumeActivity();
                   state.translator.announceWakeup({
@@ -4978,8 +5010,8 @@ export class ClaudeSdkAdapter implements AgentAdapter {
                   state.providerRunActive = true;
                   this.markSessionBusy(state);
                 }
-                return tell(state.wakeups.leaves(source, prompt));
-              },
+                return {};
+              }),
             ],
           },
         ],

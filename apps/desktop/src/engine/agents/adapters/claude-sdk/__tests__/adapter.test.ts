@@ -12,8 +12,8 @@ import { providerBindingForResume } from "@zeros/protocol/identities";
 import * as os from "node:os";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { addresses } from "../../shared/__tests__/network-fixture";
 import { ClaudeSdkAdapter } from "../adapter";
@@ -8918,8 +8918,8 @@ describe("Claude wake-ups after Stop", () => {
   type Plan = (typeof planned)[keyof typeof planned];
 
   function chat(live = makePushableQuery({ interrupt: async () => ({ still_queued: [], cancelled: [] }) })) {
-    const emitted: SessionNotification[] = [];
-    const adapter = new ClaudeSdkAdapter(makeCtx(emitted, []), { queryFn: live.queryFn, idleTimeoutMs: 1_000 });
+    const emitted: SessionNotification[] = [], stderr: string[] = [];
+    const adapter = new ClaudeSdkAdapter(makeCtx(emitted, [], { stderr }), { queryFn: live.queryFn, idleTimeoutMs: 1_000 });
     const hook = (name: string, input: object, at = 0) =>
       (live.captured.at(-1)!.hooks as Record<string, Array<{ hooks: Array<(input: Msg) => Promise<unknown>> }>>)[name][at].hooks[0]({ hook_event_name: name, ...input });
     const list = (...plans: Plan[]) => hook("Stop", { session_crons: plans.map(plan => plan.cron) });
@@ -8950,7 +8950,7 @@ describe("Claude wake-ups after Stop", () => {
     };
     const tasks = () => (emitted.map(n => n.update).filter(u => u.sessionUpdate === "background_tasks_update").at(-1) as { tasks: Array<{ taskId: string }> }).tasks.map(task => task.taskId);
     const said = (from: number) => emitted.slice(from).map(n => n.update.sessionUpdate).filter(kind => kind !== "background_tasks_update");
-    return { adapter, live, emitted, list, plan, due, say, tasks, said };
+    return { adapter, live, emitted, stderr, hook, list, plan, due, say, tasks, said };
   }
 
   it.each(Object.entries(planned).flatMap(([name, plan]) => (["after the answer", "during it"] as const).map(when => ({ name, plan, when }))))(
@@ -9019,7 +9019,7 @@ describe("Claude wake-ups after Stop", () => {
     } finally { await t.adapter.dispose(); }
   });
 
-  it("tells Claude which part of a joined prompt was stopped, and refuses it when all of it was", async () => {
+  it("gives Claude only what still runs of a joined prompt, and nothing when all of it was stopped", async () => {
     const t = chat();
     try {
       const { session: { sessionId } } = await t.adapter.newSession({ cwd: "/tmp" });
@@ -9027,12 +9027,37 @@ describe("Claude wake-ups after Stop", () => {
       const both = { ...a, cron: { ...a!.cron, prompt: "check A\ncheck B" } } as unknown as Plan;
       await t.say(sessionId, "watch both", async () => { await t.plan(a!); await t.plan(b!); await t.list(a!, b!); });
       await t.adapter.stopBackgroundTask({ sessionId, taskId: "scheduled-wakeup:check A" });
-      const before = t.emitted.length, told = await t.due(both) as { hookSpecificOutput: { additionalContext: string } };
-      expect(told.hookSpecificOutput.additionalContext).toContain("<stopped>check A</stopped>");
-      expect(told.hookSpecificOutput.additionalContext).not.toContain("check B");
+      const before = t.emitted.length;
+      expect(await t.due(both)).toEqual(blocked);
+      expect(t.emitted.slice(before)).toEqual([]);
+      const rest = t.live.inputsSeen.at(-1)!;
+      // Auto mode takes what isn't synthetic for the person's own words.
+      expect(rest).toMatchObject({ type: "user", message: { role: "user", content: "check B" }, isSynthetic: true });
+      const comes = async () => {
+        t.live.push({ type: "command_lifecycle", command_uuid: rest.uuid, state: "started" });
+        await flushMicrotasks();
+        return t.hook("UserPromptSubmit", { prompt: "check B", prompt_id: "rest" });
+      };
+      expect(await comes()).toEqual({});
       expect(t.said(before)).toContain("wakeup_notice");
+      t.live.push({ ...resultOk("wake-session"), uuid: "rest-result" });
+      await flushMicrotasks();
       await t.adapter.cancel({ sessionId });
       expect(await t.due(both)).toEqual(blocked);
+    } finally { await t.adapter.dispose(); }
+  });
+
+  it("tells the person once about a prompt that it refused without knowing whether they had stopped it", async () => {
+    const t = chat();
+    try {
+      const { session: { sessionId } } = await t.adapter.newSession({ cwd: "/tmp" });
+      const plan = planned["a repeating job"], other = { ...plan, cron: { ...plan.cron, prompt: "from nowhere" } } as unknown as Plan;
+      await t.say(sessionId, "watch the build", async () => { await t.plan(plan); await t.list(plan); });
+      await t.adapter.cancel({ sessionId });
+      const before = t.emitted.length;
+      for (const due of [plan, other, other]) expect(await t.due(due)).toEqual(blocked);
+      expect(t.emitted.slice(before).map(({ update }) => update)).toEqual([expect.objectContaining({ sessionUpdate: "error_notice", severity: "warning",
+        message: "Zeros didn't run this scheduled prompt, because you may have stopped it: “from nowhere”. If you still need it, ask Claude to schedule it again." })]);
     } finally { await t.adapter.dispose(); }
   });
 
@@ -9043,6 +9068,96 @@ describe("Claude wake-ups after Stop", () => {
     await t.adapter.dispose();
     expect(await t.due(plan)).toEqual(blocked);
     expect(await t.due({ ...plan, cron: { ...plan.cron, prompt: "a message" } } as unknown as Plan)).toEqual({});
+  });
+
+  const closings: Record<string, (t: ReturnType<typeof chat>, sessionId: string) => unknown> = {
+    "its chat closes": (t, sessionId) => t.adapter.disposeSession(sessionId),
+    "its account changes": (t, sessionId) => t.adapter.capabilityPorts.runtimeConfiguration.updateCredentials({ sessionId, keys: ["ANTHROPIC_API_KEY"], env: { ANTHROPIC_API_KEY: "new-fixture-key" }, authenticationContext: "account-b" }),
+    "the next message needs a new one": async (t, sessionId) => {
+      await t.adapter.updateConfig({ sessionId, env: { CLAUDE_MAX_TURNS: "5" } });
+      void t.adapter.prompt({ sessionId, prompt: [textBlock("go on")] }).catch(() => {});
+    },
+  };
+  // The SDK drops the answer of a hook whose query is closed, and Claude then starts the prompt.
+  it.each(Object.keys(closings).flatMap(how => ["the hook runs", "only its frame came"].map(when => ({ how, when }))))(
+    "answers a stopped prompt before Claude is closed because $how, when $when", async ({ how, when }) => {
+      const t = chat(), plan = planned["a repeating job"];
+      try {
+        const { session: { sessionId } } = await t.adapter.newSession({ cwd: "/tmp" });
+        await t.say(sessionId, "watch the build", async () => { await t.plan(plan); await t.list(plan); });
+        await t.adapter.stopBackgroundTask({ sessionId, taskId: "scheduled-wakeup:every" });
+        const { signal } = t.live.captured[0]!.abortController as AbortController, closed = () => signal.aborted || t.live.control.closes > 0;
+        const ask = async () => ({ answer: await t.hook("UserPromptSubmit", { prompt: plan.cron.prompt, prompt_id: "due" }), closed: closed() });
+        t.live.push({ type: "command_lifecycle", command_uuid: "due", state: "started", wakeup_source: plan.source });
+        await flushMicrotasks();
+        const asked = when === "the hook runs" ? ask() : new Promise(resolve => setTimeout(resolve, 20)).then(ask);
+        const closing = closings[how]!(t, sessionId);
+        expect(await asked).toEqual({ answer: blocked, closed: false });
+        await closing;
+        await vi.waitFor(() => expect(closed()).toBe(true));
+      } finally { await t.adapter.dispose(); }
+    });
+
+  it("closes without an answer that doesn't come", async () => {
+    const t = chat(), plan = planned["a repeating job"];
+    const { session: { sessionId } } = await t.adapter.newSession({ cwd: "/tmp" });
+    await t.say(sessionId, "watch the build", async () => { await t.plan(plan); await t.list(plan); });
+    t.live.push({ type: "command_lifecycle", command_uuid: "due", state: "started", wakeup_source: plan.source });
+    await flushMicrotasks();
+    await t.adapter.disposeSession(sessionId);
+    expect(t.live.control.closes).toBe(1);
+  });
+
+  describe("when what was stopped can't be saved or read", () => {
+    const folder = () => path.join(TMP_DATA, "provider-state", "claude-stopped-jobs"), plan = planned["a repeating job"];
+    const stopAndClose = async (t: ReturnType<typeof chat>, before: () => Promise<void>, after: () => Promise<void>) => {
+      const { session: { sessionId } } = await t.adapter.newSession({ cwd: "/tmp" });
+      await t.say(sessionId, "watch the build", async () => { await t.plan(plan); await t.list(plan); });
+      await before();
+      await t.adapter.cancel({ sessionId });
+      await vi.waitFor(after);
+      return sessionId;
+    };
+    const resumes = async (sessionId: string) => {
+      const t = chat();
+      try {
+        await t.adapter.loadSession({ sessionId, cwd: "/tmp", providerBinding: providerBindingForResume("claude", "wake-session") });
+        await t.say(sessionId, "go on", () => t.list(plan));
+        return await t.due(plan);
+      } finally { await t.adapter.dispose(); }
+    };
+    beforeEach(() => rm(folder(), { recursive: true, force: true }));
+
+    it("says so and saves it again when the chat closes", async () => {
+      const t = chat();
+      const sessionId = await stopAndClose(t, () => writeFile(folder(), "in the way"), async () => expect(t.stderr.join()).toContain("couldn't be saved"));
+      await rm(folder());
+      await t.adapter.dispose();
+      expect(await resumes(sessionId)).toEqual(blocked);
+    });
+
+    it.each(["{half", '{"every":1}', ""])("runs nothing from before when its file says %j", async content => {
+      const t = chat(), file = path.join(folder(), "wake-session.json");
+      const sessionId = await stopAndClose(t, async () => {}, async () => expect(JSON.parse(await readFile(file, "utf8"))).toEqual(["every"]));
+      await writeFile(path.join(folder(), "other.json"), '["x"]');
+      await t.adapter.dispose();
+      await writeFile(file, content);
+      expect(await resumes(sessionId)).toEqual(blocked);
+      expect(await readFile(path.join(folder(), "other.json"), "utf8")).toBe('["x"]');
+    });
+
+    it("forgets a conversation after Claude has ended its jobs by itself", async () => {
+      await mkdir(folder(), { recursive: true });
+      const names = ["old.json", "recent.json"];
+      for (const [i, name] of names.entries()) {
+        await writeFile(path.join(folder(), name), '["x"]');
+        const at = new Date(Date.now() - (i ? 29 : 31) * 86_400_000);
+        await utimes(path.join(folder(), name), at, at);
+      }
+      const t = chat();
+      await stopAndClose(t, async () => {}, async () => expect((await readdir(folder())).sort()).toEqual(["recent.json", "wake-session.json"]));
+      await t.adapter.dispose();
+    });
   });
 
   it("keeps a repeating job stopped after Zeros was closed and the conversation resumes", async () => {
