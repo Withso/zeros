@@ -1,3 +1,4 @@
+/* global DOMParser, Event, crypto, getComputedStyle, window */
 import { expect } from "@playwright/test";
 import { designFrameElementBox, editLayer, openLayersDrawer, showPropertiesTab, pressDesignScrub } from "./ui-smoke-design-helpers.mjs";
 
@@ -228,7 +229,11 @@ export async function runDesignLayoutGesturesSmoke({ page, check }) {
   await expect
     .poll(() => heading.evaluate((el) => getComputedStyle(el).width))
     .toBe("160px");
-  await page.waitForTimeout(150);
+  // This measures Undo after saves finish. A pending drag save can delay Undo.
+  const settled = () => page.waitForFunction(() =>
+    !window.__zerosHarnessDesignSurface.measurement.editing("ws_design_harness"),
+  );
+  await settled();
   await heading.evaluate((el) => {
     window.__layoutRetainedElement = el;
   });
@@ -240,13 +245,15 @@ export async function runDesignLayoutGesturesSmoke({ page, check }) {
       intervals: [10],
     })
     .toBe("100px");
+  const operations = await page.evaluate(() =>
+    window.__zerosHarnessDesignShortcutOperations.slice(-4),
+  );
   check(
     "undo paints before the delayed persistence reply",
-    (await page.evaluate(() =>
-      window.__zerosHarnessDesignShortcutOperations.at(-1),
-    )) === "history:waiting",
+    operations.at(-1) === "history:waiting",
+    JSON.stringify(operations),
   );
-  await page.waitForTimeout(550);
+  await settled();
   await expect
     .poll(() => heading.evaluate((el) => el === window.__layoutRetainedElement))
     .toBe(true);
@@ -257,7 +264,7 @@ export async function runDesignLayoutGesturesSmoke({ page, check }) {
       intervals: [10],
     })
     .toBe("160px");
-  await page.waitForTimeout(550);
+  await settled();
   check(
     "redo retains the mounted document and selected element",
     await heading.evaluate((el) => el === window.__layoutRetainedElement),

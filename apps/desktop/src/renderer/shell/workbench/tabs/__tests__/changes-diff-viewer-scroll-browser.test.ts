@@ -36,6 +36,8 @@ type ChangesDiffScrollWindow = Window & {
     anchorSide?: string;
     anchorLine?: string | null;
     anchorVisible?: boolean;
+    wrappedRows?: number;
+    fontsReady?: boolean;
   }>;
   sampleScrollFrames: boolean;
 };
@@ -147,7 +149,12 @@ it.each(["markerless", "marked"] as const)(
       await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-changes-diff-scroll.html?case=${fixtureCase}&preposition=1`);
       const scroller = page.locator('[aria-label^="Changes diff."] > div').first();
       await browserExpect(scroller).toBeVisible({ timeout: 60_000 });
-      await page.evaluate(async () => await document.fonts.ready);
+      // The blank rows can mount before any text requests the diff font.
+      // Load it before positioning against the six-row wrap.
+      await page.evaluate(async () => {
+        await document.fonts.load('12px "Geist Mono Variable"');
+        await document.fonts.ready;
+      });
       await page.evaluate(
         () =>
           (window as unknown as ChangesDiffScrollWindow).changesDiffScrollFixture
@@ -194,7 +201,7 @@ it.each(["markerless", "marked"] as const)(
       expect(positioned.anchor.side).toBe("new");
       expect(positioned.anchor.visibleBelowStickyHeader).toBe(true);
       expect(positioned.anchor.offset).toBeCloseTo(50.64, 0);
-      await page.evaluate(() => {
+      await scroller.evaluate((list) => {
         const fixtureWindow = window as unknown as ChangesDiffScrollWindow;
         fixtureWindow.scrollSamples = [];
         fixtureWindow.sampleScrollFrames = true;
@@ -207,6 +214,9 @@ it.each(["markerless", "marked"] as const)(
             anchorSide: geometry.anchor.side,
             anchorLine: geometry.anchor.line,
             anchorVisible: geometry.anchor.visibleBelowStickyHeader,
+            wrappedRows: geometry.wrappedContext.visualRows,
+            fontsReady: document.fonts.status === "loaded" && document.fonts.check('12px "Geist Mono Variable"'),
+            scrollTop: list.scrollTop,
           });
           requestAnimationFrame(sample);
         };
