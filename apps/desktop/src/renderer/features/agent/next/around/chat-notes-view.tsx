@@ -1,12 +1,12 @@
 import { TriangleAlert } from "lucide-react";
 import { AgentNoticeText } from "../../agent-notice";
-import { InFrame, Notice, Said } from "../look";
+import { InFrame, Notice, Said, useFrame } from "../look";
 import { forgetNote, useChatNotes, useShowsNotes, type ChatNote } from "./chat-notes";
 import { usePress } from "./use-press";
 
 /** What was said about the next message. Each has its own small button while another one is open. */
 export function NotesAbove({ chatId, looks }: { chatId: string; /** Somebody looks at this chat. */ looks: boolean }) {
-  useShowsNotes(chatId, looks);
+  useShowsNotes(chatId, looks, useFrame().hasBox);
   return <>{useChatNotes(chatId, "above").map((note) => <Above key={note.id} chatId={chatId} note={note} />)}</>;
 }
 function Above({ chatId, note }: { chatId: string; note: ChatNote }) {
@@ -25,5 +25,5 @@ function Above({ chatId, note }: { chatId: string; note: ChatNote }) {
 export const NotesSaid = ({ chatId }: { chatId: string }) => <>{useChatNotes(chatId, "said").map((note) => <SaidNote key={note.id} note={note} />)}</>;
 function SaidNote({ note }: { note: ChatNote }) {
   const { press, busy } = usePress(() => note.main?.run());
-  return <Said sign={note.sign} red={note.red} more={note.more} main={note.main && { label: note.main.label, busy, onClick: press }}>{note.title}</Said>;
+  return <Said sign={note.sign} red={note.red} more={note.more} words={note.details && <AgentNoticeText message={note.details} />} main={note.main && { label: note.main.label, busy, onClick: press }}>{note.title}</Said>;
 }

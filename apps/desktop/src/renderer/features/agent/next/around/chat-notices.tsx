@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { Wallet } from "lucide-react";
 import type { ChatTurnsProps } from "../../chat-turns";
 import { turnKey } from "../../turn-grouping";
-import { InFrame, Notice, useFrame } from "../look";
+import { InFrame, Notice } from "../look";
 import { NotesAbove } from "./chat-notes-view";
 import { noteAnswer } from "./chat-notes";
 import { close, extraUsage, useClosed } from "./extra-usage";
@@ -10,11 +10,11 @@ import { usePassed } from "./ending-view";
 
 /** What concerns the whole chat and not only its last answer, above its box. */
 export function ChatNotices({ chatId, chat, turns, transcriptReadOnly, interactive, surfaceActive }: Pick<ChatTurnsProps, "chatId" | "chat" | "turns" | "transcriptReadOnly" | "interactive" | "surfaceActive">) {
-  const { hasBox } = useFrame(), last = turns.at(-1), newest = last && turnKey(last);
+  const last = turns.at(-1), newest = last && turnKey(last);
   useNewAnswer(chatId, newest);
   if (!chatId || transcriptReadOnly) return null;
   return (<>
-    {hasBox && <NotesAbove key={chatId} chatId={chatId} looks={surfaceActive} />}
+    <NotesAbove key={chatId} chatId={chatId} looks={surfaceActive} />
     {interactive && chat?.agentId === "claude" && <ExtraUsage key={`extra:${chatId}`} turns={turns} />}
   </>);
 }

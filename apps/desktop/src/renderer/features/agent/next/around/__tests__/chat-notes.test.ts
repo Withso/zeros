@@ -7,16 +7,16 @@ import { FrameHost, FrameProvider } from "../../look";
 import { ChatEnd } from "../chat-end";
 import { ChatNotices } from "../chat-notices";
 import * as notes from "../chat-note-words";
-import { noteSent, sayInChat, useChatNow, type ChatNote, type ChatNow } from "../chat-notes";
+import { noteSent, sayInChat, solves, useChatNow, type ChatNote, type ChatNow } from "../chat-notes";
 import { sayNotSent } from "../say-not-sent";
 
-const mocks = vi.hoisted(() => ({ error: vi.fn(), next: true }));
-vi.mock("../../../../../shared/ui/primitives/elements/toast", async (load) => ({ ...await load<object>(), toast: { error: mocks.error } }));
+const mocks = vi.hoisted(() => ({ corner: vi.fn(), next: true }));
+vi.mock("../corner", () => ({ sayInCorner: mocks.corner }));
 vi.mock("../../../../settings/internal-features", async (load) => ({ ...await load<object>(), isInternalFeatureActive: () => mocks.next }));
 vi.mock("../../../../../platform/notify-user", async (load) => ({ ...await load<object>(), backgroundChatToast: () => ({ description: "red-test-check", action: { label: "Open", onClick: () => {} } }) }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const ends: (() => void)[] = [];
-afterEach(() => { for (const end of ends.splice(0)) end(); mocks.error.mockClear(); mocks.next = true; });
+afterEach(() => { for (const end of ends.splice(0)) end(); mocks.corner.mockClear(); mocks.next = true; });
 
 const NOW: ChatNow = { waiting: 0, sending: false, working: false, empty: false, attached: [], model: "opus/high" };
 const turn = (id: string) => ({ userPrompt: { id }, recordedTurnId: id, events: [], providerEvents: [] });
@@ -134,14 +134,25 @@ describe("a message that didn't go out", () => {
     const today = vi.fn();
     act(() => sayNotSent("c1", notes.notSent(new Error("x")), today));
     expect(today).not.toHaveBeenCalled();
-    expect(mocks.error).toHaveBeenCalledExactlyOnceWith("Message not sent", { description: "red-test-check", action: expect.objectContaining({ label: "Open" }), id: "not-sent:c1" });
+    expect(mocks.corner).toHaveBeenCalledExactlyOnceWith({ id: "not-sent:c1", red: true, title: "Message not sent", more: "red-test-check", main: expect.objectContaining({ label: "Open" }) });
+  });
+  it("goes once the message that waits is out, and keeps the reason it knows", async () => {
+    const send = vi.fn(async () => false), { open, press } = chat({ now: { waiting: 2 } });
+    say(notes.queuedNotSent(new Error("The agent stopped."), solves("c1", "send-now", send)));
+    say(notes.notSentNow());
+    expect(open()?.textContent).toBe("Not sentDetailsTry again");
+    await press("Try again");
+    expect(open()).not.toBeNull();
+    send.mockResolvedValue(true);
+    await press("Try again");
+    expect(open()).toBeNull();
   });
   it("isn't said twice when the message that waits says it, and is today's with the switch off", () => {
     chat();
     const today = vi.fn();
     act(() => sayNotSent("c1", null, today));
     expect(today).not.toHaveBeenCalled();
-    expect(mocks.error).not.toHaveBeenCalled();
+    expect(mocks.corner).not.toHaveBeenCalled();
     mocks.next = false;
     sayNotSent("c1", null, today);
     expect(today).toHaveBeenCalledOnce();
@@ -163,6 +174,10 @@ describe("the words", () => {
   });
   it("keeps what was chosen before in sight", () => {
     expect(notes.optionNotChanged("Permissions", "Auto", new Error("x"), () => {})).toMatchObject({ title: "Permissions not changed", more: "Still Auto", details: "x" });
+  });
+  it("says that an Allow came too late only when it did", () => {
+    expect(notes.notAllowed(new Error("This denied action is no longer available to retry.")).title).toBe("Allowed too late, the answer was over");
+    expect(notes.notAllowed(new Error("Engine not connected"))).toMatchObject({ title: "Step not allowed", red: true, details: "Engine not connected" });
   });
   it("has five words at most for each reason it knows", () => {
     for (const error of ["The frame context connection is unavailable.", "The selected frame context changed. Send again to use its current selection.", "Too many selected Design targets.", "The cloud workspace identity is unavailable. Reopen this workspace to send.", "Not connected to the cloud workspace yet.", 'Choose a workspace before sending "a.png"', 'The file for "a.png" is unavailable — attach it again before sending']) {

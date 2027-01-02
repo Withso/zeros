@@ -1,3 +1,5 @@
+import * as notes from "./next/around/chat-note-words";
+import { sayInChat } from "./next/around/chat-notes";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { flushSync } from "react-dom";
 import { MessageSquarePlus, Reply } from "lucide-react";
@@ -40,20 +42,21 @@ type StageText = (
 
 /** Stage selected text, or a reply with its quote, as a `.txt` pill in the
  *  composer. Each gets its own key and file, and the pill shows `label`. */
-export function stageChatText(stage: StageText, kind: "selection" | "reply", text: string, label: string): boolean {
-  const name = chatAttachmentName(kind);
+export function stageChatText(stage: StageText, kind: "selection" | "reply", text: string, label: string, chat?: { id: string | null | undefined; remove: (sourceKey: string) => void }): boolean {
+  const name = chatAttachmentName(kind), sourceKey = `${kind === "selection" ? CHAT_SELECTION_SOURCE : CHAT_REPLY_SOURCE}${crypto.randomUUID()}`;
   const staged = stage({
-    sourceKey: `${kind === "selection" ? CHAT_SELECTION_SOURCE : CHAT_REPLY_SOURCE}${crypto.randomUUID()}`,
+    sourceKey,
     name,
     text,
     label: previewText(label, 120),
   }, { atEnd: true });
   if (!staged) {
-    toast.error("Couldn't add that to the chat.", { description: "The message box isn't available right now." });
+    sayInChat(chat?.id, notes.BOX_NOT_THERE, () => toast.error("Couldn't add that to the chat.", { description: "The message box isn't available right now." }));
     return false;
   }
   if (!staged.ok) {
-    toast.warning(`Added "${name}", but it won't be sent — ${staged.reason ?? "it exceeds this model's attachment budget"}.`);
+    sayInChat(chat?.id, notes.tooLong({ source: sourceKey, name }, chat && (() => chat.remove(sourceKey))),
+      () => toast.warning(`Added "${name}", but it won't be sent — ${staged.reason ?? "it exceeds this model's attachment budget"}.`));
   }
   return true;
 }

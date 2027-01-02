@@ -110,6 +110,7 @@ import { chatAttachmentName, deliverReply, formatReply, replyMessage, replySendB
 import { stageChatText } from "./chat-selection-popup";
 import * as notes from "./next/around/chat-note-words";
 import { forgetNote, noteSent, sayInChat, showsNotes, useChatNow } from "./next/around/chat-notes";
+import { sayInCorner } from "./next/around/corner";
 import { sayNotSent } from "./next/around/say-not-sent";
 import { agentActivity, chatAgentActivity } from "./agent-activity";
 import { backgroundBlocksPrompt } from "./background-task-state";
@@ -1329,7 +1330,7 @@ function AgentChatBody({
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   /** On another computer its own message box takes what is selected here. */
   const remoteBox = useRemoteBox(chatId ?? null), quotes = interactive || (surfaceActive && !!remoteBox);
-  const addChatText = (kind: "selection" | "reply", text: string, label: string) => remoteBox ? remoteBox.add(kind, text, label) : stageChatText(stageTextAttachment, kind, text, label);
+  const addChatText = (kind: "selection" | "reply", text: string, label: string) => remoteBox ? remoteBox.add(kind, text, label) : stageChatText(stageTextAttachment, kind, text, label, { id: chatId, remove: (key) => unstageAttachment(key) });
   const remoteEditBox = useRemoteEditBox(chatId, surfaceActive && !!rewindable && !!editingMessageId, chatThread?.agentId ?? "");
 
   // Cloud modes require the exact session's acknowledgement. Local retains
@@ -1997,9 +1998,9 @@ function AgentChatBody({
             tab,
           });
         } catch {
-          toast.error("Preview could not be opened", {
+          sayInCorner({ red: true, title: "Preview didn’t open", more: "Restart its server first" }, () => toast.error("Preview could not be opened", {
             description: "Restart the server or session, then try again.",
-          });
+          }));
         }
       })();
     },
@@ -2274,6 +2275,7 @@ function AgentChatBody({
   designFrameCaptureRef.current = designFrameContext.capture;
   cloudFrameCaptureRef.current = designFrameContext.captureCloud;
   const composer = useComposerEditor({
+    chatId,
     agentId: session.agentId ?? chatThread?.agentId ?? null,
     agentName: session.agentName ?? session.agentId ?? null,
     agentSupportsImage:
@@ -4819,7 +4821,10 @@ function AgentChatBody({
           return replaceAutomaticDesignFrameAttachments(payload, { attachments: encoded.blocks,
             bubbleAttachments: encoded.bubbleAttachments, segments });
         });
-        if (ok === true) resetFrameDismissal();
+        if (ok === true) {
+          resetFrameDismissal();
+          forgetNote(chatId, "send-now");
+        }
         if (ok === false) {
           sayInChat(chatId, notes.notSentNow(), () => toast.error("Couldn't send now", {
             description:
@@ -4833,6 +4838,7 @@ function AgentChatBody({
     kept: keptQueuedEdit,
   };
   const { exitQueuedEdit, startQueuedEdit, saveQueuedEdit, deleteQueued, copyQueued, sendNowQueued, enter: enterQueued } = useQueuedEdit({
+    chatId: chatId ?? undefined,
     state: queueRows,
     queue: queueActions,
     editor: composer,

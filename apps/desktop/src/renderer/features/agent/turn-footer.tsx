@@ -1,4 +1,5 @@
-import { warnResetFiles } from "./edit-undo";
+import { sayInCorner } from "./next/around/corner";
+import { filesLeft, NOT_UNDONE, warnResetFiles } from "./edit-undo";
 import { triggerGitRefresh } from "@/renderer/shell/use-git-refresh-key";
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
 import { TurnUsageCard } from "./turn-usage-card";
@@ -29,6 +30,7 @@ import {
   MoreHorizontal,
   Play,
   RotateCcw,
+  Undo2,
 } from "lucide-react";
 
 import { cn } from "@/renderer/shared/ui/cn";
@@ -719,27 +721,27 @@ export const TurnFooter = memo(function TurnFooter({
             : "";
         if (res.transcriptRestored && n === 0 && kept === 0) {
           await sessions.hydrateChat(chatId);
-          toast.success("Undid reset — conversation restored", {
+          sayInCorner({ sign: Undo2, title: "Chat is back" }, () => toast.success("Undid reset — conversation restored", {
             description: `${res.messagesRestored} message${res.messagesRestored === 1 ? "" : "s"} brought back.`,
-          });
+          }));
         } else if (res.transcriptRestored) {
           await sessions.hydrateChat(chatId);
-          toast.success("Undid reset — files + conversation restored", {
+          sayInCorner({ sign: Undo2, title: n > 0 ? "Chat and files are back" : "Chat is back", more: kept ? filesLeft(kept) : undefined }, () => toast.success("Undid reset — files + conversation restored", {
             description: `${n} file${n === 1 ? "" : "s"} restored, ${res.messagesRestored} message${res.messagesRestored === 1 ? "" : "s"} brought back.${keptNote}`,
-          });
+          }));
         } else {
-          toast.success(
+          sayInCorner({ sign: Undo2, title: "Only the files are back", more: kept ? `The chat went on, ${filesLeft(kept)}` : "The chat went on since" }, () => toast.success(
             `Undid reset — ${n} file${n === 1 ? "" : "s"} restored`,
             {
               description: `Files were restored; the conversation wasn’t — this chat was continued past the reset.${keptNote}`,
             },
-          );
+          ));
         }
       } catch (err) {
         if (!action.isCurrent()) return;
-        toast.error("Couldn’t undo the reset", {
+        sayInCorner({ ...NOT_UNDONE, details: err instanceof Error ? err.message : undefined }, () => toast.error("Couldn’t undo the reset", {
           description: err instanceof Error ? err.message : String(err),
-        });
+        }));
       } finally { action.dispose(); }
     },
     [chatId, folder, sessions],
@@ -772,7 +774,7 @@ export const TurnFooter = memo(function TurnFooter({
       const res = await turnReset({ chatId, turnId, mode: resetFiles ? "filesAndTranscript" : "transcriptOnly" });
       if (!action.isCurrent()) return;
       if (!res) {
-        toast.error("Couldn’t reset — engine unavailable.");
+        sayInCorner({ red: true, title: "Chat not reset", more: "Zeros is still connecting" }, () => toast.error("Couldn’t reset — engine unavailable."));
         return;
       }
       if (resetFiles && folder && res.applied.length) triggerGitRefresh(folder);
@@ -797,18 +799,18 @@ export const TurnFooter = memo(function TurnFooter({
       if (conflicts > 0 || skipped > 0) {
         warnResetFiles(res, undo);
       } else {
-        toast.success(
+        sayInCorner({ sign: RotateCcw, title: "Chat reset", more: restored > 0 ? `${restored} ${restored === 1 ? "file" : "files"} put back` : undefined, also: undo }, () => toast.success(
           restored > 0
             ? `Reset chat — ${restored} file${restored === 1 ? "" : "s"} restored`
             : "Reset chat",
           { action: undo },
-        );
+        ));
       }
     } catch (err) {
       if (!action.isCurrent()) return;
-      toast.error("Couldn’t reset the chat", {
+      sayInCorner({ red: true, title: "Chat not reset", details: err instanceof Error ? err.message : undefined }, () => toast.error("Couldn’t reset the chat", {
         description: err instanceof Error ? err.message : String(err),
-      });
+      }));
     } finally {
       action.dispose();
       setResetting(false);

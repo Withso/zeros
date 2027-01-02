@@ -27,6 +27,7 @@ import { cloudScopedId, cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId 
 import { executionIdentities, isRemoteSession, slotIdentities } from "../remote-session";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
 import { claudeSessionWritesLostToast } from "../claude-session-writes-lost";
+import { CHAT_NOTES } from "./helpers/chat-notes";
 
 const ast = ts.createSourceFile(
   "sessions-provider.tsx",
@@ -119,7 +120,7 @@ function harness() {
     prebindGoalSnapshotsRef: { current: new Map() }, turnProducedOutputRef: { current: producedOutput },
     questionChatRef: { current: new Map() }, answerAcksRef: { current: new Map() },
     retriedAnswersRef: { current: new Set() }, getClaudeIdleTimeoutMinutes: () => 60,
-    isClaudeWakeupBeyondIdleTimeout: () => false, toast, openClaudeModelsSettings: vi.fn(),
+    isClaudeWakeupBeyondIdleTimeout: () => false, toast, ...CHAT_NOTES, openClaudeModelsSettings: vi.fn(),
     claudeSessionWritesLostToast, writesLostToastsRef: { current: new Set() }, parseCloudScopedId,
     providerQuotaCache: { setData: vi.fn() }, backgroundBlocksPrompt: () => false, cloudSessionMetadata: () => null,
     requestAnimationFrame, cancelAnimationFrame, queueMicrotask,

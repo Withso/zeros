@@ -1,3 +1,4 @@
+import { sayInCorner } from "../next/around/corner";
 import { moderationNotice } from "@zeros/protocol/codex-chat";
 import { nextNotice, NoticeWords } from "../next/around/notice-line";
 import { helpline } from "../next/around/notice-words";
@@ -161,7 +162,7 @@ export async function handleMarkdownActivate(e: SyntheticEvent, ctx: RendererCon
       else ctx.openFile?.(target.path);
     }
     if (target?.kind === "finder") {
-      await revealInFinder(target.path).catch(() => toast.error("Couldn’t show this path in Finder."));
+      await revealInFinder(target.path).catch(() => sayInCorner({ red: true, title: "Finder didn’t open" }, () => toast.error("Couldn’t show this path in Finder.")));
     }
     return;
   }

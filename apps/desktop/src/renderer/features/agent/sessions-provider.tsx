@@ -1,3 +1,7 @@
+import * as notes from "./next/around/chat-note-words";
+import { forgetNote, sayInChat, solves } from "./next/around/chat-notes";
+import { sayInCorner } from "./next/around/corner";
+import { sayNotSent } from "./next/around/say-not-sent";
 import { modeRefusal, PermissionModeChanges } from "./permission-mode-change";
 import { awaitComposerMode } from "./composer-mode";
 import { changeSessionConfigOption, PendingSessionConfigSnapshots, sessionComposerOptions, sessionOptionsBlockSend } from "./session-config-options";
@@ -118,6 +122,7 @@ import {
   persistAuthenticationPrompt,
 } from "./agent-history-client";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
+import { copyToClipboardWithFallback } from "@/renderer/shared/lib/clipboard";
 import { cloudRetryAfterMs, retryableCloudRequest } from "../../platform/cloud-request-retry";
 import { redactLogSecrets } from "@zeros/protocol/scrub";
 import { isQuietProviderUpdate } from "@zeros/protocol/provider-notice-policy";
@@ -611,6 +616,7 @@ export function AgentSessionsProvider({
    *  provider that raises its own effort still needs the new env pushed into the
    *  live session, as a pill click does. */
   const setModelRef = useRef<SessionsActions["setModel"] | null>(null);
+  const setModeAgainRef = useRef<SessionsActions["setMode"] | null>(null);
   const updateConfigRef = useRef<SessionsActions["updateConfig"] | null>(null);
   // One warning per exact session/task/timestamp; bounded against task-id churn.
   const warnedLongWakeupsRef = useRef(new Set<string>());
@@ -995,13 +1001,14 @@ export function AgentSessionsProvider({
           warned.delete(oldest);
         }
         if (showWarning) {
-          toast.info("Claude will stay active", {
+          const wakesIn = msg.chatId ?? state.executionToChatId[msg.notification.executionId ?? msg.notification.sessionId];
+          sayInChat(wakesIn, notes.STAYS_AWAKE(openClaudeModelsSettings), () => toast.info("Claude will stay active", {
             description: "A wake-up is beyond your idle limit.",
             action: {
               label: "Go to settings",
               onClick: openClaudeModelsSettings,
             },
-          });
+          }));
         }
       }
       // The engine's chatId wins over the possibly stale sessionId→chatId index, so a
@@ -1021,7 +1028,8 @@ export function AgentSessionsProvider({
         isCloudWorkspace((chatId ? state.sessions[chatId]?.cwd : undefined) ?? "") || Boolean(chatId && parseCloudScopedId(chatId)),
         writesLostToastsRef.current,
       );
-      if (writesLost) toast.error(writesLost.title, { description: writesLost.description });
+      if (writesLost) sayInChat(chatId, notes.notSaved(isCloudWorkspace((chatId ? state.sessions[chatId]?.cwd : undefined) ?? "") ? "workspace-disk" : "disk"),
+        () => toast.error(writesLost.title, { description: writesLost.description }));
       if (msg.notification.update.sessionUpdate === "session_config_options_update") {
         const slot = chatId ? state.sessions[chatId] : undefined;
         if (!msg.requestId && chatId && slot?.agentId === msg.agentId && !isCloudWorkspace(slot.cwd) && !parseCloudScopedId(chatId)) {
@@ -1423,7 +1431,7 @@ export function AgentSessionsProvider({
       authPersistenceRef.current.set(chatId, saving);
       void saving
         .catch(() =>
-          toast.error("Could not save the message for retry."),
+          sayInChat(chatId, notes.notSaved("other"), () => toast.error("Could not save the message for retry.")),
         )
         .finally(() => {
           if (authPersistenceRef.current.get(chatId) === saving)
@@ -1988,10 +1996,10 @@ export function AgentSessionsProvider({
           } else {
             pauseQueue(chatId, "send-failed");
             // The message stays queued, so Retry is its Send now.
-            toast.error("Queued message wasn't sent", backgroundChatToast(chatId, {
+            sayNotSent(chatId, notes.queuedNotSent(error, solves(chatId, "send-now", () => steerQueuedRef.current?.(chatId, entry.bubbleId, true))), () => toast.error("Queued message wasn't sent", backgroundChatToast(chatId, {
               description: error instanceof Error ? error.message : String(error),
               action: { label: "Retry", onClick: () => void steerQueuedRef.current?.(chatId, entry.bubbleId, true) },
-            }));
+            })));
           }
         }
         return false;
@@ -2663,7 +2671,7 @@ export function AgentSessionsProvider({
         void steerQueuedRef.current?.(chatId, messageId).then(delivered => {
           if (delivered === false && !cancelledSince(cancelGenerationsRef.current, chatId, generation) &&
               sendQueueRef.current.get(chatId)?.some(entry => entry.bubbleId === messageId)) {
-            toast.error("Couldn't send now", { description: "The message stays queued. Choose Send now to retry delivery." });
+            sayInChat(chatId, notes.notSentNow(), () => toast.error("Couldn't send now", { description: "The message stays queued. Choose Send now to retry delivery." }));
           }
         });
       };
@@ -4974,9 +4982,9 @@ export function AgentSessionsProvider({
         response,
       )) {
         void shellOpenUrl(url).catch((error) => {
-          toast.error("Couldn't open the authorization page", {
+          sayInCorner({ red: true, title: "Page didn’t open", details: error instanceof Error ? error.message : undefined, main: { label: "Copy link", onClick: () => void copyToClipboardWithFallback(url) } }, () => toast.error("Couldn't open the authorization page", {
             description: error instanceof Error ? error.message : String(error),
-          });
+          }));
         });
       }
       const reply = {
@@ -5064,10 +5072,10 @@ export function AgentSessionsProvider({
           // Miss 2 — the blocking channel is gone. Deliver the answer the
           // guaranteed way: stop the parked turn, send it as a prompt.
           retriedAnswersRef.current.delete(questionId);
-          toast.warning("Answer didn't reach the agent", {
+          sayInChat(chatId, notes.CAME_LATE, () => toast.warning("Answer didn't reach the agent", {
             description:
               "Delivering it as a message instead — no action needed.",
-          });
+          }));
           void (async () => {
             try {
               await cancel(chatId);
@@ -5164,7 +5172,8 @@ export function AgentSessionsProvider({
       const refused = (reply?: AgentErrorMessage) => {
         if (!stillOwnsMode()) return;
         getStore().patchSession(chatId, { currentModeId: previousModeId });
-        toast.error(modeRefusal(isCloudWorkspace(current.cwd), reply));
+        const refusal = modeRefusal(isCloudWorkspace(current.cwd), reply), still = current.availableModes?.find((mode) => mode.id === previousModeId)?.name;
+        sayInChat(chatId, notes.optionNotChanged("Permissions", still, isCloudWorkspace(current.cwd) ? refusal : undefined, () => setModeAgainRef.current?.(chatId, modeId)), () => toast.error(refusal));
       };
       getStore().patchSession(chatId, { currentModeId: modeId });
       // No timeline row for a mode switch: the toggle already shows the mode. The
@@ -5183,6 +5192,7 @@ export function AgentSessionsProvider({
           10_000,
         );
         if (resp.type === "AGENT_ERROR") refused(resp);
+        else forgetNote(chatId, "option");
       } catch {
         refused();
       } finally {
@@ -5191,6 +5201,7 @@ export function AgentSessionsProvider({
     },
     [bridge, getStore],
   );
+  setModeAgainRef.current = setMode;
 
   const openBoundaryPort = useCallback<SessionsActions["openBoundaryPort"]>(
     async (chatId, portId) => {
@@ -5797,10 +5808,10 @@ export function AgentSessionsProvider({
           if (ownsEntry() && !stoppedLocalSteer()) {
             pauseQueue(chatId, "send-failed");
             // The message stays queued, so Retry is its Send now.
-            toast.error("Queued message wasn't sent", backgroundChatToast(chatId, {
+            sayNotSent(chatId, notes.queuedNotSent(error, solves(chatId, "send-now", () => steerQueuedRef.current?.(chatId, messageId, true))), () => toast.error("Queued message wasn't sent", backgroundChatToast(chatId, {
               description: error instanceof Error ? error.message : String(error),
               action: { label: "Retry", onClick: () => void steerQueuedRef.current?.(chatId, messageId, true) },
-            }));
+            })));
           }
           return false;
         } finally {
@@ -5924,10 +5935,10 @@ export function AgentSessionsProvider({
           !cancelledSince(cancelGenerationsRef.current, chatId, generation)
         ) {
           pauseQueue(chatId, "unconfirmed");
-          toast.error("Couldn’t confirm message delivery", {
+          sayInChat(chatId, notes.NOT_SURE_SENT, () => toast.error("Couldn’t confirm message delivery", {
             description:
               "The instruction remains in this conversation. Review it before sending again.",
-          });
+          }));
         }
         steeredTurnId =
           (resp.type === "AGENT_STEERED" ? resp.turnId : undefined) ??

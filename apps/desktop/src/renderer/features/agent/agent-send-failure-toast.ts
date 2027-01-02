@@ -3,6 +3,8 @@ import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { useSessionsStore } from "./sessions-store";
 import { logEvent } from "../../platform/observability/logging/renderer-log";
 import { backgroundChatToast } from "../../platform/notify-user";
+import { notSentBecause } from "./next/around/chat-note-words";
+import { sayNotSent } from "./next/around/say-not-sent";
 
 /** Closed renderer reasons. Queue readiness maps its terminal causes here. */
 export type AgentSendFailureReason =
@@ -104,7 +106,8 @@ export function notifyAgentSendFailure(input: AgentSendFailureInput): boolean {
   if (input.onRetry && ["queued_timeout", "history_unavailable", "workspace_start_timeout", "workspace_stopped", "workspace_unavailable"].includes(reason)) {
     action = { label: "Retry", onClick: input.onRetry };
   }
-  toast.error(message, { id: `agent-send-failure:${key}`, ...backgroundChatToast(input.chatId, { description, action }) });
+  sayNotSent(input.chatId, notSentBecause(reason, action && { label: action.label === "Retry" ? "Try again" : action.label, run: action.onClick }),
+    () => toast.error(message, { id: `agent-send-failure:${key}`, ...backgroundChatToast(input.chatId, { description, action }) }));
   return true;
 }
 

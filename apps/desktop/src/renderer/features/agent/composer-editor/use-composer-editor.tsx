@@ -4,6 +4,8 @@
 // and paste staging, the image lightbox, and serialize() for submit, drafts and
 // the sent bubble.
 
+import * as notes from "../next/around/chat-note-words";
+import { sayInChat } from "../next/around/chat-notes";
 import {
   useCallback,
   useEffect,
@@ -156,6 +158,8 @@ export interface UseComposerEditorOpts {
   /** False while a retained chat is hidden, so reconstructed image pills do
    *  not acquire and pin full-resolution disk blobs. Defaults true. */
   attachmentImagesActive?: boolean;
+  /** The chat this box belongs to, which says what didn't work with a file. */
+  chatId?: string | null;
   /** Whether a picture opens large. As `attachmentImagesActive` when left out:
    *  a chat whose own editor is off can still show its transcript's pictures. */
   previewsActive?: boolean;
@@ -714,7 +718,7 @@ export function useComposerEditor(
         const text = item.kind === "terminal" ? terminalOutputText(item.query) : item.expansion;
         editor.chain().deleteRange(range).run();
         if (!text) {
-          toast.info("No output to attach yet.");
+          sayInChat(optsRef.current.chatId, notes.NO_OUTPUT, () => toast.info("No output to attach yet."));
           editor.view.focus();
           return;
         }
@@ -1077,7 +1081,7 @@ export function useComposerEditor(
       const read = attachmentVideoFrames(attachment, capturedCwd, signal)
         .then(async (files) => {
           if (!videoStaged()) return;
-          if (files.length === 0) { toast.error("No frames could be extracted from this video."); return; }
+          if (files.length === 0) { sayInChat(optsRef.current.chatId, notes.noPictures(undefined), () => toast.error("No frames could be extracted from this video.")); return; }
           const v = optsRef.current;
           const atts = await filesToAttachments(files, attachmentOptions(v));
           const ed = editorRef.current;
@@ -1088,7 +1092,7 @@ export function useComposerEditor(
           syncSourceKeys(ed);
         })
         .catch((error: unknown) => {
-          if (videoStaged()) toast.error(error instanceof Error ? error.message : "Couldn't attach video frames.");
+          if (videoStaged()) sayInChat(optsRef.current.chatId, notes.noPictures(error), () => toast.error(error instanceof Error ? error.message : "Couldn't attach video frames."));
         })
         .finally(() => {
           if (reads.get(videoId)?.read === read) reads.delete(videoId);
@@ -1149,7 +1153,7 @@ export function useComposerEditor(
             if (current() && untouched(range)) {
               const name = range.groupName ?? range.attachments.map(a => a.name).join(", ");
               const reason = error instanceof Error && error.message ? error.message.replace(/\.?$/, ".") : "";
-              toast.error(`Couldn't copy ${name}`, { description: `${reason} Its path was pasted instead.`.trim() });
+              sayInChat(optsRef.current.chatId, notes.onlyPath(name, error), () => toast.error(`Couldn't copy ${name}`, { description: `${reason} Its path was pasted instead.`.trim() }));
             }
             return null;
           }
@@ -1243,11 +1247,12 @@ export function useComposerEditor(
       const read = await readFolderFiles(folder.entry).catch(() => null);
       if (optsRef.current.cwd !== cwd) return;
       if (!read?.files.length) {
-        toast.error(`Couldn't attach ${folder.name}`, { description: read ? "It has no files to attach." : "Its files couldn't be read." });
+        sayInChat(optsRef.current.chatId, { ...notes.notAttached(folder.name, undefined), more: read ? "It has no files" : "Its files can’t be read" },
+          () => toast.error(`Couldn't attach ${folder.name}`, { description: read ? "It has no files to attach." : "Its files couldn't be read." }));
         continue;
       }
       await insertFiles(read.files, { groupName: folder.name });
-      if (!read.complete) toast(`Attached the first ${read.files.length} files of ${folder.name}`);
+      if (!read.complete) sayInChat(optsRef.current.chatId, notes.onlyFirst(read.files.length, folder.name), () => toast(`Attached the first ${read.files.length} files of ${folder.name}`));
     }
   }, [insertFiles, insertPathMentions]);
   insertDroppedItemsRef.current = insertDroppedItems;

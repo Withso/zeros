@@ -1,3 +1,5 @@
+import * as notes from "../next/around/chat-note-words";
+import { sayInChat } from "../next/around/chat-notes";
 import { ToolResourceLink } from "./tool-resource-link";
 import { embeddedMarkdownResource, ToolMarkdownResource } from "./tool-markdown-resource";
 import { handoverRow } from "./handover-presentation";
@@ -313,11 +315,11 @@ export function SafetyReviewDetail({
     try {
       await ctx.retrySafetyReview(review.retryId);
       // Codex only notes it. A turn that still runs goes on with it by itself.
-      if (!ctx.isStreaming) toast.info("Approved once", { description: "Codex can try it again when you send a message." });
+      if (!ctx.isStreaming) sayInChat(ctx.chatId, notes.ALLOWED_ONCE, () => toast.info("Approved once", { description: "Codex can try it again when you send a message." }));
     } catch (error) {
-      toast.error("Couldn't retry the denied action", {
+      sayInChat(ctx.chatId, notes.notAllowed(error), () => toast.error("Couldn't retry the denied action", {
         description: error instanceof Error ? error.message : String(error),
-      });
+      }));
     } finally {
       setBusy(false);
     }
