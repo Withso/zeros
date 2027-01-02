@@ -461,8 +461,8 @@ export const automationRequests = {
   "automation.run": { owner: "its", input: z.strictObject({ automationId, pullRequest: pullRequest.optional(), again: runId.optional() }), output: z.object({ items: z.array(AutomationRunSchema) }) },
   "automation.runs": {
     owner: "all", input: z.strictObject({ automationId: automationId.optional(), state: z.array(z.enum(RUN_STATES)).optional(), startedBy: z.array(z.enum(RUN_STARTS)).optional(), ...paged }),
-    /** `total` and `since` are those of the whole history, whatever the filter. */
-    output: rows(AutomationRunSchema).extend({ total: z.int().nonnegative(), since: time.nullable() }),
+    /** `total` and `since` are those of the whole history, whatever the filter. `last30Days`: how many of them have their `at` in the 30 times 24 hours before the answer. */
+    output: rows(AutomationRunSchema).extend({ total: z.int().nonnegative(), since: time.nullable(), last30Days: z.int().nonnegative().optional() }),
   },
   "automation.delete": { owner: "its", input: z.strictObject({ automationId, revision }), output: removed },
   "automation.run.stop": ofRun, "automation.run.see": ofRun, "automation.run.keep": ofRun,

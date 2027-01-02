@@ -10,7 +10,7 @@ import { dockSidebarPeek } from "../shell/sidebar-peek";
 import type { SidebarPlace } from "../shell/sidebar-reorder-list";
 import { workspaceLabel } from "../shell/workspace-tabs";
 import { workspacePinned } from "./cloud-workspace-creators";
-import { arrangeSections, SECTION_LAYOUT_DEFAULT, sectionLayout, setSectionLayout, type MovableSectionId } from "./sidebar-section-layout";
+import { arrangeSections, SECTION_LAYOUT_DEFAULT, sectionLayout, setSectionLayout, type HideableSectionId, type MovableSectionId } from "./sidebar-section-layout";
 import {
   createOwnSection, deleteOwnSection, ownSectionLookup, ownSections, placeInOwnSection, restoreOwnSection, sectionWorkspaceId, SECTION_LIMIT, SECTION_LIMIT_REASON, setOwnSectionView, type OwnSection, type OwnSectionId, type SectionPlace,
 } from "./sidebar-sections";
@@ -215,7 +215,7 @@ export function moveSection(owner: string, places: readonly { id: string; label:
   if (placeSection(owner, id, { side: to < from ? "before" : "after", key: beside.id })) announce(`${places[from]!.label}, ${to + 1} of ${places.length}`);
 }
 
-export function setSectionHidden(owner: string, id: MovableSectionId, label: string, hidden: boolean): void {
+export function setSectionHidden(owner: string, id: HideableSectionId, label: string, hidden: boolean): void {
   const rest = sectionLayout(owner).hidden.filter(entry => entry !== id);
   if (layoutSaved(setSectionLayout(owner, { hidden: hidden ? [...rest, id] : rest }), hidden ? "Couldn't hide section" : "Couldn't show section"))
     announce(`${label} ${hidden ? "hidden" : "shown"}`);

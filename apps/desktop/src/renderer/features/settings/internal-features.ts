@@ -25,13 +25,13 @@ export function useIsInternalUser(): boolean {
   return currentStaff(useTeams());
 }
 
-export type InternalFeature = "bots" | "agentChat";
+export type InternalFeature = "bots" | "agentChat" | "automations";
 
 // This persisted key also identifies the preference in the shared cache.
 const STORAGE_KEY = "zeros.internalFeatures";
 
 /** What counts while nothing is stored. */
-const DEFAULT_ON: Record<InternalFeature, boolean> = { bots: true, agentChat: false };
+const DEFAULT_ON: Record<InternalFeature, boolean> = { bots: true, agentChat: false, automations: false };
 
 // A stored retired key must never read as on.
 function flagOn(persisted: PersistedShape, feature: InternalFeature): boolean {

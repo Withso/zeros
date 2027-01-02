@@ -165,6 +165,12 @@ it("moves to another place with its ID, its history and what an older app can't 
   expect(arrived).toMatchObject({ on: true, more: false, automation: { id: "au_7Kd2", on: false, trigger: [schedule, { later }] }, runs: [{ runId: "run_1" }] });
   expect(automationRequests["automation.move.end"].input.parse({ moveId: "move-1", automationId: "au_7Kd2" })).toEqual({ moveId: "move-1", automationId: "au_7Kd2", back: false });
 });
+it("says how many runs the last 30 days had, where the place counts them", () => {
+  const { output } = automationRequests["automation.runs"], history = { items: [], hasMore: false, total: 412, since: "2026-03-02T09:00:00+01:00" };
+  expect(output.parse({ ...history, last30Days: 31 })).toMatchObject({ total: 412, last30Days: 31 });
+  expect(output.parse(history).last30Days).toBeUndefined();
+});
+
 it("knows the eight states of a run", () => {
   expect(RUN_STATES).toEqual(["waiting", "working", "needs_you", "done", "failed", "stopped", "missed", "skipped"]);
   for (const state of RUN_STATES) expect(AutomationRunSchema.parse({ ...run, state }).state).toBe(state);

@@ -24,6 +24,8 @@ export default defineConfig({
       "apps/desktop/src/engine/agent-control/__tests__/**/*.test.ts",
       // Zeros Local CLI: orchestration service, endpoint, CLI and launcher.
       "apps/desktop/src/engine/local-orchestration/__tests__/**/*.test.ts",
+      // Automations kept by this computer: nothing runs while the switch is off.
+      "apps/desktop/src/engine/automations/__tests__/**/*.test.ts",
       "apps/desktop/src/renderer/state/__tests__/**/*.test.ts",
       // Native renderer boundary parsers (pure validation, no Electron host).
       "apps/desktop/src/renderer/platform/__tests__/**/*.test.ts",
@@ -44,6 +46,7 @@ export default defineConfig({
       "apps/desktop/src/renderer/features/command-runs/__tests__/**/*.test.ts",
       "apps/desktop/src/renderer/features/code-review/__tests__/**/*.test.ts",
       "apps/desktop/src/renderer/features/bots/**/__tests__/**/*.test.ts",
+      "apps/desktop/src/renderer/features/automations/__tests__/**/*.test.ts",
       // Desktop bridge commands and workbench contracts.
       "apps/desktop/electron/ipc/commands/__tests__/**/*.test.ts",
       // App log store: repeat coalescing (storm dedup) in apps/desktop/electron/log-store.ts.

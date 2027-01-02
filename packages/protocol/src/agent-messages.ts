@@ -4,6 +4,7 @@
 // drift. use-agent-session.tsx re-exports it for existing import sites.
 
 import type { AgentHandoverOver } from "./agent-handover-result";
+import type { AutomationSender } from "./automations";
 import { moderationNotice } from "./codex-chat";
 import { parseProviderBinaryOverride } from "./provider-notice-policy";
 import type {
@@ -137,6 +138,8 @@ export interface AgentTextMessage {
    *  `[Zeros] From agent …` label. Renderers show a "Sent from" header with
    *  the sender's chat pill instead of that label. */
   localFrom?: LocalMessageChatRef;
+  /** A run of an automation sent this user-role message. Stamped by the place it runs on; a client never sets it. */
+  automation?: AutomationSender;
   /** Zeros Local CLI: a note the engine delivered to a chat following
    *  another (it finished its turn, or waits on a question/permission card).
    *  The provider received it as user input; renderers show a compact
@@ -553,6 +556,7 @@ function isStoredMessageShape(message: unknown, source: StoredAgentMessageSource
         if (segment.type === "text") return isString(segment.text);
         return segment.type === "mention" && isString(segment.label) && isString(segment.path) && isString(segment.kind) && ["file", "folder", "selection"].includes(segment.kind);
       }) && optionalStrings(message, ["retryText", "steeredTurnId", "autoAction"]) &&
+      (message.automation == null || isRecord(message.automation) && isString(message.automation.name)) &&
       (message.authRecovery == null || isRecord(message.authRecovery) && isString(message.authRecovery.text)) &&
       (message.recoveryFailure == null || isRecord(message.recoveryFailure) && isString(message.recoveryFailure.kind) && isString(message.recoveryFailure.message)) &&
       (message.modelFallback == null || isModelFallback(message.modelFallback)) &&

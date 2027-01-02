@@ -33,7 +33,7 @@ import type { SidebarWorkspaceSort } from "../state/sidebar-list-preferences";
 import { selectLiveVisible } from "../state/live-workspace-selectors";
 import { findProjectForFolder } from "../state/workspace-resolution";
 import { projectDisplayName } from "../state/project-identity";
-import { arrangeSections, type MovableSectionId } from "../state/sidebar-section-layout";
+import { arrangeSections, type HideableSectionId, type MovableSectionId } from "../state/sidebar-section-layout";
 import type { OwnSectionView } from "../state/sidebar-section-view";
 import { isOwnSectionId, type OwnSectionId } from "../state/sidebar-sections";
 import { repositoryCollapseKey } from "./sidebar-collapsed-repositories";
@@ -760,7 +760,7 @@ export function sectionRowCount({ entries, workspaces, hidden }: SidebarSection)
 }
 
 /** Hidden sections leave the list with their rows, except the open workspace. */
-export function withoutHiddenSections(sections: SidebarSection[], hidden: readonly MovableSectionId[], keepWorkspaceId: string | null): SidebarSection[] {
+export function withoutHiddenSections(sections: SidebarSection[], hidden: readonly HideableSectionId[], keepWorkspaceId: string | null): SidebarSection[] {
   if (hidden.length === 0) return sections;
   const hiddenIds = new Set<string | null>(hidden);
   return sections.flatMap(section => {

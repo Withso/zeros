@@ -45,6 +45,22 @@ const names = (owner = "local") => arrangeSections(ownSections(owner), sectionLa
 
 const undo = () => (toast.mock.lastCall![1] as { action: { onClick: () => void } }).action.onClick();
 
+describe("From automations", () => {
+  it("hides and comes back, is kept, and never has a place among the others", () => {
+    setSectionHidden("local", "automations", "From automations", true);
+    reopen();
+    expect(sectionLayout("local").hidden).toEqual(["automations"]);
+    expect(sectionLayoutChanged([], sectionLayout("local"), true)).toBe(true);
+    // Who no longer has Automations has nothing to reset.
+    expect(sectionLayoutChanged([], sectionLayout("local"))).toBe(false);
+    expect(placeSection("local", "automations", { side: "before", key: "pinned" })).toBe(false);
+    setSectionHidden("local", "automations", "From automations", false);
+    expect(sectionLayout("local").hidden).toEqual([]);
+    reopen({ local: { order: ["automations", "pinned"], hidden: [], off: false } });
+    expect(names()).toEqual(["pinned", "following"]);
+  });
+});
+
 describe("the order of sections", () => {
   it("starts as Pinned, own sections, Following, with a new one after the last own one wherever that is", () => {
     const week = make("This week"), waiting = make("Waiting");

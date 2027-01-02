@@ -122,6 +122,7 @@ export type WorkspacePage =
   | "dashboard"
   | "customize"
   | "bots"
+  | "automations"
   | "drive"
   | "repo";
 /** Home's durable destinations. Create shares the Home shell/sidebar but has

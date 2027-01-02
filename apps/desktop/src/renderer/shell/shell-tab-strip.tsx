@@ -23,6 +23,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { Bot, HardDrive, Check, ChevronDown, FolderGit2, House, Plus, Server, Settings, X, type LucideIcon } from "lucide-react";
+import { AutomationsIcon } from "../shared/ui/automations-icon";
 import { CustomizeIcon } from "../shared/ui/customize-icon";
 
 import { AgentActivityIndicator } from "../features/agent/agent-activity-indicator";
@@ -182,11 +183,12 @@ const TAB_CLOSE_CLS =
 const STRIP_BUTTON_CLS = "shrink-0 text-fg3 hover:bg-nav-bg-hover hover:text-fg1";
 const STATUS_DOT_BASE_CLS = "size-1.5 rounded-full";
 
-const PAGE_TABS: Record<"dashboard" | "customize" | "drive" | "bots" | "create" | "settings", { label: string; icon: LucideIcon | typeof CustomizeIcon }> = {
+const PAGE_TABS: Record<"dashboard" | "customize" | "drive" | "bots" | "automations" | "create" | "settings", { label: string; icon: LucideIcon | typeof CustomizeIcon }> = {
   dashboard: { label: "Home", icon: House },
   customize: { label: "Customize", icon: CustomizeIcon },
   drive: { label: "Drive", icon: HardDrive },
   bots: { label: "Bots", icon: Bot },
+  automations: { label: "Automations", icon: AutomationsIcon },
   create: { label: "New tab", icon: Plus },
   settings: { label: "Settings", icon: Settings },
 };
@@ -206,15 +208,15 @@ export function ShellTabStrip() {
   const newTabAriaKeys = useShortcutAriaKeys("create-workspace");
   useShellTabHotkeys();
   const { tabs: savedTabs, activeId } = useShellTabs();
-  const { drive: driveEnabled, bots: botsEnabled } = useShellPageAccess();
+  const { drive: driveEnabled, bots: botsEnabled, automations: automationsEnabled } = useShellPageAccess();
   // Mirror the shell's Home fallback without overwriting saved destinations
   // while the current account and placement are being resolved.
   const tabs = useMemo(() => {
-    const unavailable = (kind: string) => (kind === "drive" && !driveEnabled) || (kind === "bots" && !botsEnabled);
+    const unavailable = (kind: string) => (kind === "drive" && !driveEnabled) || (kind === "bots" && !botsEnabled) || (kind === "automations" && !automationsEnabled);
     if (!savedTabs.some(tab => unavailable(tab.destination.kind))) return savedTabs;
     return savedTabs.map(tab => unavailable(tab.destination.kind)
       ? { ...tab, destination: { kind: "dashboard" as const } } : tab);
-  }, [savedTabs, driveEnabled, botsEnabled]);
+  }, [savedTabs, driveEnabled, botsEnabled, automationsEnabled]);
   const workspaces = useShellTabsWorkspaces();
   const { projects } = useProjects();
   const bot = useShownBot(tabs.some((tab) => tab.destination.kind === "bots"));

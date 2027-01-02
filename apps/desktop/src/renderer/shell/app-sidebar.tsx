@@ -107,7 +107,7 @@ import {
   sidebarHiddenPlacements, sidebarRepositoryFilterOwner, sidebarRepositoryIds, useSidebarListPreferences,
 } from "../state/sidebar-list-preferences";
 import { deleteSection, endNewSection, moveSection, moveToSection, pinWorkspace, placeSection, resetSections, saveNewSection, setSectionHidden, setSectionsOff, setShownSections, startNewSection, takeOutOfSections, useNewSectionDraft, useSectionAnnouncement } from "../state/sidebar-section-actions";
-import { arrangeSections, sectionLayoutChanged, useSectionLayout, type MovableSectionId } from "../state/sidebar-section-layout";
+import { arrangeSections, sectionLayoutChanged, useSectionLayout, type HideableSectionId } from "../state/sidebar-section-layout";
 import { isOwnSectionId, ownSectionLookup, SECTION_LIMIT, SECTION_LIMIT_REASON, sectionWorkspaceId, useOwnSections, type OwnSection, type OwnSectionId } from "../state/sidebar-sections";
 import {
   notifyProjectsChanged,
@@ -230,6 +230,7 @@ import { resolveRepoWorkspaceDestination, workspaceLabel } from "./workspace-tab
 import { Surface } from "@/renderer/shared/ui/layout/surface";
 import { useShellPage } from "./use-shell-page";
 import { useBotsAvailable } from "../features/bots/bots-page";
+import { automationsMenuItem, SidebarAutomationsSection, useSidebarAutomations } from "./sidebar-automations";
 
 // --- CONSTANTS ---
 
@@ -464,6 +465,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
   const me = useMyUserId();
   const personSections = useOwnSections(filterOwner);
   const sectionLayout = useSectionLayout(filterOwner);
+  const automations = useSidebarAutomations();
   const listedOwnSections = sectionLayout.off ? NO_OWN_SECTIONS : personSections;
   const sectionOf = useSidebarSections(me, listedOwnSections);
   const keptSectionOf = useSidebarSections(me, personSections);
@@ -741,8 +743,9 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
         return { key: id, label: own?.name ?? SECTION_LABELS[id as keyof typeof SECTION_LABELS], count: count(id), titled: !!own };
       }),
       { key: "mine", label: SECTION_LABELS.mine, count: count("mine") + unplacedRows.length, fixed: true },
+      ...(automations ? [automationsMenuItem(automations)] : []),
     ];
-  }, [buildSections, builtSections, expandedWorkspaceIds, keptSectionOf, personSections, sectionLayout, sharing, unplacedRows]);
+  }, [buildSections, builtSections, expandedWorkspaceIds, keptSectionOf, personSections, sectionLayout, sharing, unplacedRows, automations]);
   const navigableWorkspaces = useMemo(
     () => listedItems.flatMap(item => item.kind === "workspace" ? [item.workspace] : []),
     [listedItems],
@@ -1073,7 +1076,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
   const canPeek = activePage !== "settings" && activePage !== "bots" && activePage !== "drive" && !docked;
   const botsAvailable = useBotsAvailable();
   const railPage: RailPage =
-    effectiveActivePage === "dashboard" || effectiveActivePage === "customize" || effectiveActivePage === "bots" || effectiveActivePage === "drive" || effectiveActivePage === "settings"
+    effectiveActivePage === "dashboard" || effectiveActivePage === "customize" || effectiveActivePage === "bots" || effectiveActivePage === "automations" || effectiveActivePage === "drive" || effectiveActivePage === "settings"
       ? effectiveActivePage
       : effectiveActivePage === "create" ? null : "workspaces";
   const profileSession: ProfileSession | null = isLocalDevelopment()
@@ -1128,10 +1131,10 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
         hidden: sectionLayout.hidden,
         own: personSections.length,
         off: sectionLayout.off,
-        applied: sectionLayoutChanged(personSections, sectionLayout),
+        applied: sectionLayoutChanged(personSections, sectionLayout, !!automations),
         full: personSections.length >= SECTION_LIMIT ? SECTION_LIMIT_REASON : null,
-        onReorder: (keys, moved) => moveSection(filterOwner, menuSections.slice(0, -1).map(({ key, label }) => ({ id: key, label })), moved, keys.indexOf(moved)),
-        onToggleHidden: (key, hidden) => setSectionHidden(filterOwner, key as MovableSectionId, menuSections.find(item => item.key === key)?.label ?? "", hidden),
+        onReorder: (keys, moved) => moveSection(filterOwner, menuSections.filter(({ key }) => key !== "mine" && key !== "automations").map(({ key, label }) => ({ id: key, label })), moved, keys.indexOf(moved)),
+        onToggleHidden: (key, hidden) => setSectionHidden(filterOwner, key as HideableSectionId, menuSections.find(item => item.key === key)?.label ?? "", hidden),
         onOffChange: off => setSectionsOff(filterOwner, off),
         onCreate: () => startNewSection(filterOwner),
         onReset: () => resetSections(filterOwner),
@@ -1487,6 +1490,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
           onCustomize={() => dispatch({ type: "SET_ACTIVE_PAGE", page: "customize" })}
           onDrive={driveAvailable ? () => dispatch({ type: "SET_ACTIVE_PAGE", page: "drive" }) : undefined}
           onBots={botsAvailable ? () => dispatch({ type: "SET_ACTIVE_PAGE", page: "bots" }) : undefined}
+          onAutomations={automations ? () => dispatch({ type: "SET_ACTIVE_PAGE", page: "automations" }) : undefined}
           onCreate={handleCreateWorkspace}
           workspacesOpen={peeking}
           workspacesTooltip={!peeking}
@@ -1653,6 +1657,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
                 </div>,
               ];
             })}
+            {automations && !sectionLayout.hidden.includes("automations") && <SidebarAutomationsSection />}
             {preferences.view.showArchived && !hidden && groupingId !== "status" && (
               <SidebarArchivedSection
                 variant="section"

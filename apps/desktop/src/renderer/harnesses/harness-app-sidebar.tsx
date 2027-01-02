@@ -672,6 +672,7 @@ const SettingsPage = params.has("settings")
 const { RepoPage } = await import("../features/repositories/repo-page");
 const { DashboardPage } = await import("../features/dashboard/dashboard-page");
 const { BotsPage, BotsSidebarSlot } = await import("../features/bots/bots-page");
+const { AutomationsPage } = await import("../features/automations/automations-page");
 const { CustomizePage } = await import("../features/agent-extensions/customize-page");
 const { useProjects, notifyWorkspacesChanged } = await import("../state/use-projects");
 const { AddProjectProvider, useAddProject } =
@@ -1058,8 +1059,8 @@ function Harness() {
   useArchiveWorkspaceHotkey(activeWorkspace, page === "workspace");
   // Mirrors MainShellBody: the title bar, sidebar column and island panel.
   const collapsed = useSidebarCollapsed();
-  // Home and Customize have no sidebar, as in MainShellBody.
-  const sidebarAvailable = page !== "customize" && page !== "dashboard" && !(page === "repo" && !repoProject);
+  // Home, Customize and Automations have no sidebar, as in MainShellBody.
+  const sidebarAvailable = page !== "customize" && page !== "dashboard" && page !== "automations" && !(page === "repo" && !repoProject);
   const peeking = sidebarPeekShown(useSidebarPeekPhase());
   const revealWorkbench = useCallback(() => setWorkbenchCollapsed(false), []);
   useBothSidesToggle({
@@ -1086,6 +1087,8 @@ function Harness() {
       >
         {page === "bots" ? (
           <BotsPage active />
+        ) : page === "automations" ? (
+          <AutomationsPage active />
         ) : page === "customize" ? (
           <div className="absolute inset-0 flex min-h-0 min-w-0">
             <CustomizePage surfaceActive />

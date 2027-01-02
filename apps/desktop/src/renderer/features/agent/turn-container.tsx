@@ -5,6 +5,8 @@
 
 import { Avatar, AvatarFallback, AvatarImage } from "@/renderer/shared/ui/primitives/avatar";
 import { initialsOf } from "@/renderer/shared/lib/initials";
+import type { AutomationSender } from "@zeros/protocol/automations";
+import { AutomationSenderLine } from "./automation-sender-line";
 import type { PromptSender } from "./use-prompt-sender";
 import React, { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
@@ -245,6 +247,7 @@ export const TurnPromptHeader = memo(function TurnPromptHeader({
   forwardedDraft,
   localFrom,
   sender,
+  automation,
   pending = false,
   surfaceActive = true,
   onSideChat,
@@ -298,6 +301,7 @@ export const TurnPromptHeader = memo(function TurnPromptHeader({
   localFrom?: LocalMessageChatRef;
   /** Team sharing: another person sent this message (their roster name and avatar). */
   sender?: PromptSender | null;
+  automation?: AutomationSender;
   /** Sent now into a running turn, but the agent has not read it yet. The
    *  bubble stays dimmed until it does. */
   pending?: boolean;
@@ -410,6 +414,7 @@ export const TurnPromptHeader = memo(function TurnPromptHeader({
     // output above.
     <div className="zeros-agent-turn-prompt group/usermsg flex w-full max-w-(--chat-lane) min-w-0 flex-col items-end pt-5">
       <div className="relative flex w-full min-w-0 flex-col items-end">
+      {automation && <AutomationSenderLine sender={automation} />}
       {localFrom ? (
         // A sender line, as in a chat app: the sending chat's name and logo,
         // right-aligned above its bubble. "Sent from" is for screen readers.

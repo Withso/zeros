@@ -147,6 +147,7 @@ import { useCloudListPending } from "./state/cloud-list-pending";
 import { SettingsPage } from "./features/settings/settings-page";
 import { DashboardPage } from "./features/dashboard/dashboard-page";
 import { CustomizePage } from "./features/agent-extensions/customize-page";
+import { AutomationsPage } from "./features/automations/automations-page";
 import { BotsPage, BotsSidebarSlot } from "./features/bots/bots-page";
 import { RepoPage } from "./features/repositories/repo-page";
 import { usePublishRepositoryIconProjects, useWarmAutomaticRepositoryIcons } from "./features/repositories/repository-icons";
@@ -981,6 +982,7 @@ function MainShellBody({
     activePage === "dashboard" ||
     activePage === "customize" ||
     activePage === "bots" ||
+    activePage === "automations" ||
     activePage === "drive" ||
     activePage === "settings" ||
     activePage === "repo";
@@ -1001,6 +1003,8 @@ function MainShellBody({
             ? "drive"
           : activePage === "bots"
             ? "bots"
+          : activePage === "automations"
+            ? "automations"
           : activeRepoProject
             ? "repo"
             : "dashboard"
@@ -1039,9 +1043,9 @@ function MainShellBody({
   // Bots shows its own list in the sidebar column, in its own slot.
   const botsActive = activeHomePageId === "bots";
   const driveTab = useDriveTab(activeHomePageId === "drive", useActiveOrganization()?.isPersonal);
-  // Home and Customize have no sidebar (Shell-Icon-Rail, 16 Dec): the island
+  // Home, Customize and Automations have no sidebar (Shell-Icon-Rail, 16 Dec): the island
   // takes the width from the rail.
-  const sidebarAvailable = activeHomePageId === "drive" ? driveTab.open : activeHomePageId !== "dashboard" && activeHomePageId !== "customize";
+  const sidebarAvailable = activeHomePageId === "drive" ? driveTab.open : activeHomePageId !== "dashboard" && activeHomePageId !== "customize" && activeHomePageId !== "automations";
   useBothSidesToggle({
     available: {
       sidebar: sidebarAvailable,
@@ -1184,6 +1188,20 @@ function MainShellBody({
                     aria-hidden={!botsActive}
                   >
                     <BotsPage active={botsActive} />
+                  </div>
+                )}
+                {homePageIdsToRender.includes("automations") && (
+                  <div
+                    {...(activeHomePageId !== "automations" ? { inert: "" } : {})}
+                    className={[
+                      "absolute inset-0 flex min-h-0 min-w-0",
+                      activeHomePageId === "automations"
+                        ? "pointer-events-auto visible"
+                        : "pointer-events-none invisible",
+                    ].join(" ")}
+                    aria-hidden={activeHomePageId !== "automations"}
+                  >
+                    <AutomationsPage active={activeHomePageId === "automations"} />
                   </div>
                 )}
                 {homePageIdsToRender.includes("settings") && (

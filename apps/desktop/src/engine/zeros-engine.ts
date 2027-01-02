@@ -99,6 +99,7 @@ import {
 } from "./settings/store";
 import { importLocalSettingsAtBoot, publishSettingsSnapshot } from "./settings/local-layers";
 import { onSettingsNoticesChanged, recordMcpImportNotices } from "./settings/notices";
+import { Automations } from "./automations/automations";
 import { DriveRuntime } from "./drive/runtime";
 import { driveFolders } from "./drive/folders";
 import { onWorktreeContentChange, type GitWatcher } from "./git/watch";
@@ -895,6 +896,7 @@ export class ZerosEngine {
   private readonly driveRuntime = new DriveRuntime();
   /** Reads open pull requests also with no window, and only while the desktop is there to be told. */
   private readonly pullRequests = this.createPullRequestWatch();
+  private readonly automations = new Automations();
   private gitWatcher: GitWatcher | null = null;
   /** Native worktree watching for a packaged Local engine (watch-host.cjs). */
   private watchHost: WatchHostClient | null = null;
@@ -3509,6 +3511,7 @@ export class ZerosEngine {
     this.running = true;
     setPullRequestReadObserver((read) => this.pullRequests?.watch.observeWindowRead(read));
     if (!this.independent) this.pullRequests?.start();
+    this.automations?.start();
     const elapsed = Date.now() - startTime;
     console.log(
       `[Zeros] Engine ready on port ${this.actualPort} (${elapsed}ms)`,
@@ -3605,6 +3608,7 @@ export class ZerosEngine {
     this.activityHeartbeat?.stop();
     setPullRequestReadObserver(null);
     this.pullRequests?.stop();
+    this.automations?.stop();
     const settle = async (operation: () => unknown) => {
       try {
         await operation();
