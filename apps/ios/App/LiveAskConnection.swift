@@ -207,7 +207,12 @@ final class LiveAskConnection {
             guard owner == run else { throw CancellationError() }
             guard let frame = try? BridgeServerFrame.parse(data) else { continue }
             if frame == .rejected { throw BridgeRefused() }
-            if case .ready = frame { connected() }
+            if case .ready = frame {
+                // Said again on an open socket, the workspace's own line to its machine is a new one, maybe to a program
+                // that started again: what still waits is sent again after the chat is loaded, and the rest is over.
+                if session?.ready == true { setAside() }
+                connected()
+            }
             if case let .settled(chat, askID, _, result) = frame, chat == nil || chat == session?.chatId {
                 if let result, let ask = missing.removeValue(forKey: askID) {
                     finish(.init(ask: ask, how: historyEnding(result), replyID: result.replyId))
@@ -401,6 +406,11 @@ final class LiveAskConnection {
         closing?.close()
         guard owner == run, let closing, closing === socket else { return }
         socket = nil
+        setAside()
+    }
+
+    /// Nothing that was open counts any more: the workspace sends again what it still waits on.
+    private func setAside() {
         interrupted.formUnion(session?.outstanding ?? [])
         for ask in (session?.asks ?? []) + (session?.awaitingReceipt ?? []) { missing[ask.id] = ask }
         previousReplies = session?.replyIDs.filter { missing[$0.key] != nil } ?? [:]
