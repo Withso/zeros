@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   COUNTED_SESSION_INVENTORY_OP,
   sessionToolGroups,
@@ -21,7 +21,9 @@ import { cloudMcpCache, cloudMcpKey, readCloudMcpRemoval } from "../agent-extens
 import { claimMcpSignInForChat, mcpSignInToastId } from "../agent-extensions/mcp-sign-in-alerts";
 import { forgetRemovedCloudMcp, removedCloudMcpNamed } from "../agent-extensions/mcp-removed-servers";
 import { restoreCloudServer, restoreLocalServer } from "../agent-extensions/customize/mcp-view-sources";
+import { useInternalFeatureActive } from "../settings/internal-features";
 import { McpChatToastList } from "./mcp-chat-toast-list";
+import { ConnectionNotices } from "./next/around/connection-notices";
 import {
   cloudMcpAddBackAllowed,
   cloudMcpChatToasts,
@@ -36,6 +38,7 @@ import {
   retryLocalMcpChatServerOrCustomize,
   showMcpChatToasts,
   subscribeMcpChatToasts,
+  waitingMcpSignIns,
   type McpChatToast,
 } from "./mcp-chat-toasts-model";
 
@@ -111,7 +114,10 @@ export function McpChatToasts({ chatId, active, cloud, running = true, folder, m
     message.kind !== "tool" ? count
       : message.toolKind === "mcp" ? count + (message.status === "failed" ? 1 : 0)
         : message.status === "failed" || message.status === "completed" ? count + mcpScriptCallFailures(message).length : count, 0), [cloud, messages]);
-  const cloudToasts = useMemo(() => cloud ? cloudMcpChatToasts(messages, { running }) : [], [cloud, messages, running]);
+  const next = useInternalFeatureActive("agentChat");
+  const cloudToasts = useMemo(() => cloud ? cloudMcpChatToasts(messages, { running, started: next }) : [], [cloud, messages, next, running]);
+  const waiting = useMemo(() => next && !cloud ? waitingMcpSignIns(messages, { running }) : [], [cloud, messages, next, running]);
+  const [, closedWait] = useState(0);
   const current = useRef(chatId);
   current.current = chatId;
   // Whether this chat's toasts are still the ones shown, for actions that finish later.
@@ -172,53 +178,63 @@ export function McpChatToasts({ chatId, active, cloud, running = true, folder, m
     await shellOpenUrl(url);
   }, [bridge, sessionQuery, openCustomize]);
 
-  const act = useCallback((target: McpChatToast) => {
-    if (!chatId) return;
-    dismissMcpChatToast(chatId, target.key);
+  /** Does what the button says, and says why when it can't. What was added back is named to `added`. */
+  const run = useCallback(async (target: McpChatToast, added: (name: string) => void) => {
     if (target.source === "cloud" && target.reason === "removed") {
       const organizationId = parseCloudWorkspaceKey(folder)?.organizationId;
       if (!organizationId || !target.canAddBack) return;
-      void (async () => {
-        await restoreCloudServer(cloudMcpKey(organizationId), target.serverKey);
-        forgetRemovedCloudMcp(target.serverKey);
-        cloudMcpCache.invalidate(cloudMcpKey(organizationId));
-        toast.success(`${target.serverName} added back`, { description: "New turns can use it." });
-      })().catch((error: unknown) => toast.error(failureMessage(error, `Couldn’t add ${target.serverName} back.`)));
+      await restoreCloudServer(cloudMcpKey(organizationId), target.serverKey);
+      forgetRemovedCloudMcp(target.serverKey);
+      cloudMcpCache.invalidate(cloudMcpKey(organizationId));
+      added(target.serverName);
       return;
     }
     if (target.source === "cloud") {
       if (target.cloud) openMcpConnection?.(target.cloud);
       return;
     }
-    const run = async () => {
-      if (target.reason === "account-changed") return;
-      if (target.reason === "sign-in-needed" || target.reason === "sign-in-expired") return signInLocally(target);
-      // Its key is edited in Customize, where the server reads "API key rejected" (B8).
-      if (target.reason === "key-rejected") { openCustomize(); return; }
-      if (target.reason === "failed") {
-        if (!bridge) throw new Error("Connect to the local engine to retry.");
-        // Nothing runs it now (a server the agent starts itself): check it in
-        // Customize, unless you have left this chat meanwhile.
-        const origin = { chatId, folder, organization: getActiveCloudOrganizationIdSnapshot() };
-        await retryLocalMcpChatServerOrCustomize((name, params) => workspaceOp(bridge, name, params, 120_000), target.serverKey, openCustomize,
-          () => shownNow.current.mounted && shownNow.current.active && current.current === origin.chatId && shownNow.current.folder === origin.folder
-            && getActiveCloudOrganizationIdSnapshot() === origin.organization);
-        return;
-      }
-      if (target.restoreId) {
-        if (!bridge) throw new Error("Connect to the local engine to add it back.");
-        await restoreLocalServer(bridge, { id: target.restoreId, ...(target.repoRoot ? { repoRoot: target.repoRoot } : {}) });
-      } else {
-        const saved = removedZerosServer(target);
-        if (!saved) return;
-        await restoreCloudServer(saved.key, saved.id);
-        forgetRemovedCloudMcp(saved.id);
-        cloudMcpCache.invalidate(saved.key);
-      }
-      toast.success(`${target.serverName} added back`, { description: "New turns can use it." });
-    };
-    void run().catch((error: unknown) => toast.error(failureMessage(error, `Couldn’t finish that for ${target.serverName}.`)));
-  }, [chatId, bridge, folder, openMcpConnection, openCustomize, signInLocally]);
+    if (target.reason === "account-changed") return;
+    // The new chat signs in where the connection is kept, like the key. Only a sign-in the agent waits for has its own link.
+    if (target.reason === "sign-in-needed" || target.reason === "sign-in-expired") return next && !target.waits ? openCustomize() : signInLocally(target);
+    // Its key is edited in Customize, where the server reads "API key rejected" (B8).
+    if (target.reason === "key-rejected") { openCustomize(); return; }
+    if (target.reason === "failed") {
+      if (!bridge) throw new Error("Connect to the local engine to retry.");
+      // Nothing runs it now (a server the agent starts itself): check it in
+      // Customize, unless you have left this chat meanwhile.
+      const origin = { chatId, folder, organization: getActiveCloudOrganizationIdSnapshot() };
+      await retryLocalMcpChatServerOrCustomize((name, params) => workspaceOp(bridge, name, params, 120_000), target.serverKey, openCustomize,
+        () => shownNow.current.mounted && shownNow.current.active && current.current === origin.chatId && shownNow.current.folder === origin.folder
+          && getActiveCloudOrganizationIdSnapshot() === origin.organization);
+      return;
+    }
+    if (target.restoreId) {
+      if (!bridge) throw new Error("Connect to the local engine to add it back.");
+      await restoreLocalServer(bridge, { id: target.restoreId, ...(target.repoRoot ? { repoRoot: target.repoRoot } : {}) });
+    } else {
+      const saved = removedZerosServer(target);
+      if (!saved) return;
+      await restoreCloudServer(saved.key, saved.id);
+      forgetRemovedCloudMcp(saved.id);
+      cloudMcpCache.invalidate(saved.key);
+    }
+    added(target.serverName);
+  }, [chatId, bridge, folder, next, openMcpConnection, openCustomize, signInLocally]);
+
+  const dismiss = useCallback((target: McpChatToast) => {
+    if (!chatId) return;
+    if (!target.waits) { dismissMcpChatToast(chatId, target.key); return; }
+    markCloudMcpToastsShown(chatId, [target.key]);
+    closedWait((count) => count + 1);
+  }, [chatId]);
+  const act = useCallback((target: McpChatToast) => {
+    if (!chatId) return;
+    dismiss(target);
+    void run(target, (name) => toast.success(`${name} added back`, { description: "New turns can use it." })).catch((error: unknown) =>
+      toast.error(failureMessage(error, target.source === "cloud" ? `Couldn’t add ${target.serverName} back.` : `Couldn’t finish that for ${target.serverName}.`)));
+  }, [chatId, dismiss, run]);
+  /** In the new chat the notice stays until it worked. That it is gone says so. */
+  const actInPlace = useCallback(async (target: McpChatToast) => { await run(target, () => {}); dismiss(target); }, [dismiss, run]);
 
   const canAct = useCallback((target: McpChatToast) => {
     if (target.reason === "account-changed") return false;
@@ -228,7 +244,11 @@ export function McpChatToasts({ chatId, active, cloud, running = true, folder, m
     return true;
   }, [openMcpConnection]);
 
-  if (!active || !chatId || !toasts.length) return null;
-  return <McpChatToastList toasts={toasts} canAct={canAct} onAction={act}
-    onDismiss={(target) => dismissMcpChatToast(chatId, target.key)} className={className} />;
+  if (!active || !chatId) return null;
+  if (next) {
+    const open = waiting.filter((target) => !cloudMcpToastShown(chatId, target.key));
+    return <ConnectionNotices toasts={[...open, ...toasts]} canAct={canAct} onAction={actInPlace} onDismiss={dismiss} />;
+  }
+  if (!toasts.length) return null;
+  return <McpChatToastList toasts={toasts} canAct={canAct} onAction={act} onDismiss={dismiss} className={className} />;
 }
