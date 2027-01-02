@@ -27,6 +27,15 @@ describe("application secret diagnostics", () => {
       expect(chunks.join("") === "before [redacted] after").toBe(true);
     }
   });
+  it("writes a character whole, wherever the held-back part begins", () => {
+    for (let length = 4; length < 12; length++) {
+      const app = new ApplicationEnvironment({ variables: { VALUE: "x".repeat(length) }, files: [] }), chunks: string[] = [];
+      const stream = app.stream(value => chunks.push(value));
+      for (const character of "a🙂b🙂🙂c🙂🙂🙂") stream.push(Buffer.from(character));
+      stream.end();
+      expect(Buffer.concat(chunks.map(chunk => Buffer.from(chunk))).toString()).toBe("a🙂b🙂🙂c🙂🙂🙂");
+    }
+  });
   it("redacts trimmed lines when a multiline value is printed one line at a time", () => {
     const line = "synthetic-private-key-line";
     const app = new ApplicationEnvironment({ variables: { VALUE: ` short\r\n  ${line}  \r\nend` }, files: [] });

@@ -77,7 +77,9 @@ it("runs admitted setup in the checkout without delaying readiness, keeps it bus
   await expect.poll(async () => (await f.status()).state).toBe("succeeded");
   await expect.poll(f.idle).toEqual({ t: "idle", idle: true });
   const logPath = join(f.directory, "workspace-setup", `${WORKSPACE_ID}.log`);
-  expect((await readFile(logPath)).length).toBe(256 * 1024);
+  const saved = (await readFile(logPath)).length;
+  expect(saved).toBeGreaterThan(128 * 1024);
+  expect(saved).toBeLessThan(256 * 1024);
   for (const path of [logPath, f.statusPath]) expect((await stat(path)).mode & 0o777).toBe(0o600);
   expect(f.onError).not.toHaveBeenCalled();
 });

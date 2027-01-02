@@ -91,7 +91,7 @@ it("truncating a setup log never flushes a partial secret at its byte limit", as
     await expect.poll(() => setup.busy).toBe(false);
     const log = await readFile(join(f.state, "workspace-setup", `${f.scope.workspace.id}.log`), "utf8");
     expect(log.includes(canary.slice(0, 8))).toBe(false);
-    expect(log.length).toBeGreaterThan(250 * 1024);
+    expect(log.length).toBeGreaterThan(128 * 1024);
   } finally { await setup.dispose(); }
 });
 

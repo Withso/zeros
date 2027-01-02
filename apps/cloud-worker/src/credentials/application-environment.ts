@@ -113,7 +113,7 @@ export class ApplicationEnvironment {
     return this.text(value);
   }
 
-  stream(write: (text: string) => void, privateText: readonly string[] = []): { push(chunk: Buffer): void; end(truncated?: boolean): void } {
+  stream(write: (text: string) => void, privateText: readonly string[] = []): { push(chunk: Buffer): void; end(): void } {
     const decoder = new StringDecoder("utf8");
     const privateVariants = redactionVariants(privateText);
     let baseline: readonly string[] | undefined, pattern: RegExp | undefined, carry = 0;
@@ -126,6 +126,8 @@ export class ApplicationEnvironment {
         carry = privateVariants.length ? Math.max(this.carry, privateVariants[0]!.length - 1) : this.carry;
       }
       let boundary = final ? pending.length : Math.max(0, pending.length - carry);
+      // Half of a surrogate pair can't be encoded, so a character is never written in two parts.
+      if (boundary && boundary < pending.length && (pending.charCodeAt(boundary - 1) & 0xfc00) === 0xd800) boundary--;
       if (!boundary) return;
       let cursor = 0, output = "";
       if (pattern) {
@@ -140,11 +142,6 @@ export class ApplicationEnvironment {
       output += pending.slice(cursor, boundary);
       pending = pending.slice(boundary); write(output);
     };
-    return { push: chunk => { pending += decoder.write(chunk); drain(false); }, end: truncated => {
-      pending += decoder.end();
-      // A byte cap can cut a secret before its match completes. Discard that
-      // ambiguous suffix instead of publishing it as ordinary final output.
-      drain(!truncated); pending = "";
-    } };
+    return { push: chunk => { pending += decoder.write(chunk); drain(false); }, end: () => { pending += decoder.end(); drain(true); } };
   }
 }
