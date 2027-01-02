@@ -146,10 +146,10 @@ nonisolated struct CheckOutput: Sendable {
     var text: String { lines.map(\.text).joined(separator: "\n") }
 
     init(_ raw: String) {
-        // GitHub writes every line with its time, commands in terminal colors, and a pair of marks around each step.
-        let clean = [#"\x1B\[[0-9;?]*[ -/]*[@-~]"#, #"(?m)^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z "#,
-                     #"(?m)^##\[endgroup\].*(?:\r?\n|$)"#, #"(?m)^##\[(?:group|warning|notice|debug|command|section)\]"#]
-            .reduce(raw) { $0.replacingOccurrences(of: $1, with: "", options: .regularExpression) }
+        // GitHub writes every line with its time, and a pair of marks around each step.
+        let clean = [#"(?m)^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z "#, #"(?m)^##\[endgroup\].*(?:\n|$)"#,
+                     #"(?m)^##\[(?:group|warning|notice|debug|command|section)\]"#]
+            .reduce(SetupLog.plain(raw)) { $0.replacingOccurrences(of: $1, with: "", options: .regularExpression) }
         var parts = clean.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         if parts.last?.isEmpty == true { parts.removeLast() }
         lines = parts.map { part in
