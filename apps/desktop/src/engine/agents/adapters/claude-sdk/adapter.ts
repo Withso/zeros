@@ -2944,11 +2944,11 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     const supportsQueueCancellation = state.queryCapabilities.has(
       "interrupt_cancel_queued_v1",
     );
-    // A successful interrupt keeps the query and its shell processes alive.
-    // If the receipt fails, detachIdleQuery ends the remaining commands too.
+    // A successful interrupt keeps the query and its shell processes alive,
+    // whether or not Claude was still answering. If the receipt fails,
+    // detachIdleQuery ends the remaining commands too.
     state.translator.endActivity({
-      keepCommands: !this.ctx.onHost && !!state.query && supportsQueueCancellation &&
-        (!!state.turn || state.pendingPromptCalls > 0 || opts.foregroundPrompt === true),
+      keepCommands: !this.ctx.onHost && !!state.query && supportsQueueCancellation,
     });
     // Release any OPEN permission gate so a turn blocked inside canUseTool
     // unwinds immediately. interrupt() alone does NOT reliably cancel an

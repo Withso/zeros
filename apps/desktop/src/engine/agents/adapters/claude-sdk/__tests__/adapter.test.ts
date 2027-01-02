@@ -7856,7 +7856,7 @@ describe("ClaudeSdkAdapter.steer", () => {
     await adapter.dispose();
   });
 
-  it.each(["kept", "preparing", "finished during Stop", "refused", "timed out", "host", "background only", "quit"])(
+  it.each(["kept", "preparing", "finished during Stop", "refused", "timed out", "host", "background only", "background agent", "quit"])(
     "tracks a shell command through a Claude interrupt (%s)", async (scenario) => {
       vi.useFakeTimers();
       const emitted: SessionNotification[] = [];
@@ -7888,7 +7888,15 @@ describe("ClaudeSdkAdapter.steer", () => {
         await first;
         const original = snapshot().tasks[0];
         expect(original).toMatchObject({ taskId: "dev", command: "npm run dev" });
-        const turn = scenario === "background only" || scenario === "preparing" ? null : prompt("edit the login page");
+        const agent = { task_id: "look", task_type: "local_agent", run_id: "run-2" };
+        if (scenario === "background agent") {
+          live.push({ type: "system", subtype: "task_started", ...agent, tool_use_id: "agent", is_backgrounded: true },
+            { ...level, tasks: [shell, agent] });
+          await flushMicrotasks();
+          expect(snapshot().tasks).toHaveLength(2);
+        }
+        const answered = scenario === "background only" || scenario === "background agent";
+        const turn = answered || scenario === "preparing" ? null : prompt("edit the login page");
         await flushMicrotasks();
         if (turn) live.push(init);
         await flushMicrotasks();
@@ -7898,6 +7906,9 @@ describe("ClaudeSdkAdapter.steer", () => {
           live.push({ type: "system", subtype: "task_notification", ...shell, status: "completed" }, level);
           await flushMicrotasks();
         }
+        // Claude ends its agents on an interrupt and leaves the commands running.
+        if (scenario === "background agent")
+          live.push({ type: "system", subtype: "task_notification", ...agent, status: "stopped" }, level);
         if (scenario === "timed out") await vi.advanceTimersByTimeAsync(5_000);
         else acknowledge();
         await Promise.all([stopping, duplicate]);
@@ -7906,12 +7917,13 @@ describe("ClaudeSdkAdapter.steer", () => {
           live.push(resultOk("server"));
           await expect(turn).resolves.toMatchObject({ stopReason: "cancelled" });
         }
-        if (scenario === "kept" || scenario === "preparing" || scenario === "quit") {
+        if (answered || scenario === "kept" || scenario === "preparing" || scenario === "quit") {
+          await flushMicrotasks();
           expect(snapshot()).toMatchObject({ tasks: [original], waiting: false, activity: null });
-          expect(records()).toHaveLength(1);
+          expect(records().filter(u => u.toolCallId === records()[0]!.toolCallId)).toHaveLength(1);
           await vi.advanceTimersByTimeAsync(40 * 60_000);
           expect(live.control.closes).toBe(0);
-          if (scenario === "kept") {
+          if (answered || scenario === "kept") {
             const target = { sessionId, taskId: "dev" };
             stopTask.mockRejectedValueOnce(new Error("not stopped"));
             await expect(adapter.stopBackgroundTask(target)).rejects.toThrow();
@@ -7926,7 +7938,7 @@ describe("ClaudeSdkAdapter.steer", () => {
         expect(snapshot().tasks).toEqual([]);
         expect(records().at(-1)).toMatchObject({ rawOutput: { status:
           scenario === "finished during Stop" ? "completed" : "stopped" } });
-        if (["kept", "refused", "timed out", "quit"].includes(scenario)) expect(live.control.closes).toBe(1);
+        if (answered || ["kept", "refused", "timed out", "quit"].includes(scenario)) expect(live.control.closes).toBe(1);
       } finally {
         await adapter.dispose();
         vi.useRealTimers();
