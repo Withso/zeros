@@ -92,7 +92,7 @@ final class WorkspaceStore {
     /// The organization's list was refused as if it didn't exist, as the server answers once your access ends.
     @ObservationIgnored var accessRefused: (@MainActor () -> Void)?
     private let views: ViewPreferences?
-    /// What this organization's reads last answered, kept for the next launch. Nil keeps nothing.
+    /// What this organization's reads last answered, kept for the next time it opens. Nil keeps nothing.
     private let savedReads: SavedCopy?
     /// The messages started here and not sent.
     private let drafts: UnsentDrafts
@@ -276,6 +276,8 @@ final class WorkspaceStore {
         let resource = pages[filter] ?? Resource()
         pages[filter] = resource
         await resource.load {
+            // Beside the server's read, which waits for nothing.
+            let showing = Task { await self.showSaved(filter, in: resource) }
             var ids: [String] = []
             do {
                 var seen = Set<String>(), cursor: String?
@@ -288,12 +290,9 @@ final class WorkspaceStore {
                 }
             } catch {
                 if self.valid, Self.refusesOrganization(error) { self.accessRefused?() }
-                // Nothing to show and no server: the list opens on what an earlier launch saved, and says how old.
-                if resource.value == nil, showsSavedCopy(error), let copy = await self.savedReads?.page(filter),
-                   self.valid, !Task.isCancelled, resource.value == nil {
-                    self.seed(copy.rows)
-                    resource.retain(copy.page)
-                    self.savedPages.insert(filter)
+                await showing.value
+                if showsSavedCopy(error) {
+                    await self.showSaved(filter, in: resource, evenEmpty: true)
                 } else if self.valid, self.savedPages.contains(filter), endsSavedCopy(error) {
                     // The server answered and gave no list: the copy an earlier launch saved no longer stands.
                     self.savedPages.remove(filter)
@@ -306,14 +305,30 @@ final class WorkspaceStore {
                 throw error
             }
             let page = WorkspacePage(ids: ids, confirmedAt: self.now())
+            await showing.value
             self.savedPages.remove(filter)
             if let copy = self.savedReads {
-                // What the next launch opens on without a connection: the newest, each row as this launch last read it.
+                // What Home opens on the next time: the newest, each row as this launch last read it.
                 let saved = ids.prefix(CloudWorkspaceListQuery.pageLimit).compactMap { self.confirmed[$0]?.document }
                 self.saves.enqueue { await copy.save(saved, at: page.confirmedAt, filter: filter) }
             }
             return page
         }
+    }
+
+    /// Until the server answers, a list is what this account last saw of it on this phone. One without workspaces shows only
+    /// while the server can't be reached: there may be some by now.
+    private func showSaved(_ filter: ListFilter, in resource: Resource<WorkspacePage>, evenEmpty: Bool = false) async {
+        guard resource.value == nil, let copy = await savedReads?.page(filter), evenEmpty || !copy.rows.isEmpty,
+              valid, !Task.isCancelled, resource.value == nil else { return }
+        seed(copy.rows)
+        resource.retain(copy.page)
+        savedPages.insert(filter)
+    }
+
+    /// The server hasn't confirmed this workspace in this launch: what the saved copy says you may do here is no answer.
+    func isOnlySaved(_ key: ChatCacheKey.Workspace) -> Bool {
+        confirmed[key.workspaceID]?.order == 0 && (details[key]?.value == nil || savedDetails.contains(key))
     }
 
     /// One page of a list, its rows confirmed, and the cursor of the next.
@@ -467,7 +482,8 @@ final class WorkspaceStore {
     /// Workspaces whose changes the account stream should announce: those of the list on screen, which stays until the one
     /// Home asks for is in, plus the one open.
     func followTargets(open: ChatCacheKey.Workspace?) -> [AccountStreamTarget] {
-        var ids = documents(shownFilter).filter { $0.archivedAt == nil }.map(\.id)
+        // Of a saved list the server may have taken some away since.
+        var ids = documents(shownFilter).filter { $0.archivedAt == nil && confirmed[$0.id]?.order != 0 }.map(\.id)
         if let open, open.organizationID == owner.organizationID, !ids.contains(open.workspaceID) { ids.insert(open.workspaceID, at: 0) }
         return ids.map { AccountStreamTarget(organizationId: owner.organizationID, workspaceId: $0) }
     }
