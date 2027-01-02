@@ -3,6 +3,8 @@ import Foundation
 /// One open chat. No disk state or transport ownership.
 actor RemoteHistory {
     private let source: RemoteRequestPolicy
+    /// Who works in the chat, as its computer lists it.
+    private let agent: String?
     private let now: @Sendable () -> Duration
     private let sleep: @Sendable (Duration) async throws -> Void
     private var stored = RemoteStoredHistory()
@@ -13,22 +15,33 @@ actor RemoteHistory {
     private var nextChange: Duration?
     private var newestLimit = 200
     private var refreshing = false
-    private var waiting: [(RemoteFields, Int)]?
-    /// The window lacks something the computer sent, so nothing can follow it before a read.
-    private var behind = false
     /// The latest place the computer told of that no read has reached.
     private var told: String?
     /// One reader at a time follows what is told. A new page replaces it.
     private var reader = 0
     private var following = false
+    /// The window lacks something the computer sent, so nothing can follow it before a read.
+    private var behind = false
+    /// What came since then, in order. A read shows where it belongs.
+    private var waiting = [RemoteWindow.Entry]()
+    /// How often events were left out. A read that was asked for before doesn't know their place.
+    private var omissions = 0
+    /// The window begins inside a turn whose message hasn't been read.
+    private var lacksOpening = false
+    private var reads = 0
+    /// The last read failed or couldn't tell where the waiting events belong. From then on one read follows at a time.
+    private var nextAttempt: Duration?
+    private var reading = false
+    private var readers = [CheckedContinuation<Void, Never>]()
     private(set) var queued = [String]()
     private(set) var paused = false
     private(set) var runningTurn: String?
 
-    init(_ source: RemoteRequestPolicy,
+    init(_ source: RemoteRequestPolicy, agent: String? = nil,
          now: @escaping @Sendable () -> Duration = { .seconds(ProcessInfo.processInfo.systemUptime) },
          sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.source = source
+        self.agent = agent
         self.now = now
         self.sleep = sleep
     }
@@ -42,17 +55,14 @@ actor RemoteHistory {
             try await refreshStored(limit: limit)
             try await changed()
         } else {
-            if waiting != nil || behind { try await catchUp(deferred: false, limit: limit) }
-            else { try await refreshWindow(limit) }
+            let seen = reads
+            await begin()
+            defer { end() }
+            // What another reader got meanwhile serves this one too.
+            if seen == reads || behind { try await catchUp(limit: limit, attempts: 3) }
+            try await readOpening()
         }
         return try snapshot()
-    }
-
-    private func refreshWindow(_ limit: Int) async throws {
-        epoch += 1
-        let value = try await read(.window, ["limit": .integer(Int64(limit))])
-        try window.read(value, before: nil, scope: source.scope)
-        revision += 1
     }
 
     private func refreshStored(limit: Int) async throws {
@@ -77,12 +87,21 @@ actor RemoteHistory {
             guard before == stored.before else { throw RemoteError.stale }
             if try reset(value) { return try await newest(limit: newestLimit) }
             try stored.read(value, older: true)
+            revision += 1
         } else {
-            guard let before = window.before else { throw RemoteError.unavailable }
-            let value = try await read(.window, ["limit": .integer(Int64(limit)), "before": .integer(Int64(before))])
-            try window.read(value, before: before, scope: source.scope)
+            guard let before = window.before, let shown = window.shown.first?.seq else { throw RemoteError.unavailable }
+            await begin()
+            defer { end() }
+            guard before == window.before else { return try snapshot() }
+            // A turn is shown from its message on, so one page can be too little to show more.
+            for page in 0..<Self.mostPages {
+                guard let before = window.before, page == 0 || window.shown.first?.seq == shown else { break }
+                let earlier = try await readPage(page == 0 ? limit : 200, before: before)
+                window.insert(earlier.entries, hasOlder: earlier.hasOlder)
+                revision += 1
+            }
+            try await catchUpOnTheRest()
         }
-        revision += 1
         return try snapshot()
     }
 
@@ -104,7 +123,9 @@ actor RemoteHistory {
         return true
     }
 
-    func receive(_ value: CloudJSONValue, from scope: RemoteScope, sequence: Int, at time: Int) async throws {
+    /// Takes an event when it comes and in that order. It never waits, because an answer is matched to what came before it.
+    /// `true` when the event alone doesn't tell everything: then `follow()` reads the rest.
+    func take(_ value: CloudJSONValue, from scope: RemoteScope, sequence: Int, at time: Int) throws -> Bool {
         try source.check()
         guard scope == source.scope, sequence > lastSequence, sequence <= remoteMaxInt, (0...remoteMaxInt).contains(time),
               value["workspaceId"] == .string(scope.workspaceID), value["chatId"] == .string(scope.chatID) else {
@@ -113,31 +134,53 @@ actor RemoteHistory {
         if try activity(value) {
             lastSequence = sequence
             // A change whose read failed is tried again with the next event.
-            if usesStoredHistory { try await changed() }
-            return
+            return usesStoredHistory
         }
         if usesStoredHistory {
             let event = try value.fields("kind workspaceId chatId cursor")
             guard event["kind"] == "history" else { throw RemoteError.invalid }
             told = try event.cursor("cursor")
             lastSequence = sequence
-            try await changed()
-        } else {
-            guard source.capabilities.offers("messages.window") else { throw RemoteError.unavailable }
-            let event = try value.fields("kind workspaceId chatId turnId operationId sender state text stopReason interruption update capability reason")
-            if waiting != nil {
-                guard let count = waiting?.count, count < 200 else { throw RemoteError.invalid }
-                var check = window
-                _ = try check.append(event, at: time)
-                waiting?.append((event, time))
-                lastSequence = sequence
-                return
-            }
-            let appended = try !behind && window.append(event, at: time)
-            lastSequence = sequence
-            if appended { revision += 1 }
-            else { try await catchUp(deferred: event["kind"] == "deferred") }
+            return true
         }
+        guard source.capabilities.offers("messages.window") else { throw RemoteError.unavailable }
+        if value["kind"] == "deferred" {
+            try checkDeferred(value)
+            omit()
+        } else {
+            let event = try RemoteWindow.Entry(live: value, at: time)
+            if !behind, window.append(event) {
+                lastSequence = sequence
+                revision += 1
+                return false
+            }
+            behind = true
+            waiting.append(event)
+            // More than anyone needs to wait for. A read has them all.
+            if waiting.count > 1_000 { omit() }
+        }
+        lastSequence = sequence
+        return true
+    }
+
+    /// Reads until everything that came has its place. One at a time: who calls it meanwhile needn't wait.
+    func follow() async throws {
+        if usesStoredHistory { return try await changed() }
+        guard !following else { return }
+        following = true
+        defer { following = false }
+        while behind {
+            if let time = nextAttempt, time > now() { try await sleep(time - now()) }
+            await begin()
+            defer { end() }
+            guard behind else { return }
+            try await catchUp(limit: nil, attempts: nextAttempt == nil ? 3 : 1)
+            try await readOpening()
+        }
+    }
+
+    private func checkDeferred(_ value: CloudJSONValue) throws {
+        _ = try value.fields("kind workspaceId chatId turnId").id("turnId")
     }
 
     // Only running messages enter a transcript. Stored history supplies its own rows.
@@ -193,51 +236,135 @@ actor RemoteHistory {
         return true
     }
 
-    private func catchUp(deferred: Bool, limit: Int = 200) async throws {
-        let prior = window.lastSequence
-        behind = true
-        for attempt in 0..<3 {
-            let owner = epoch + 1
-            waiting = []
-            defer { if epoch == owner { waiting = nil } }
-            try await refreshWindow(limit)
-            guard let events = waiting, !events.isEmpty else {
-                behind = false
-                return
-            }
-            // A deferred batch occupies at least one slot. If more arrived, only
-            // another authoritative read can tell which identical chunks overlap.
-            if attempt == 0, deferred, window.lastSequence == prior + 1 {
-                var next = window
-                if try events.allSatisfy({ try next.append($0.0, at: $0.1) }) {
-                    window = next
-                    behind = false
-                    revision += 1
-                    return
-                }
-            }
-        }
-        throw RemoteError.stale
+    // MARK: Numbered history
+
+    private static let mostPages = 60
+
+    /// One read at a time. Whoever comes meanwhile waits and shares what it brings.
+    private func begin() async {
+        guard reading else { return reading = true }
+        await withCheckedContinuation { readers.append($0) }
     }
+
+    private func end() {
+        if readers.isEmpty { reading = false } else { readers.removeFirst().resume() }
+    }
+
+    private func readPage(_ limit: Int, before: Int? = nil) async throws -> RemoteWindow.Page {
+        var fields: RemoteFields = ["limit": .integer(Int64(limit))]
+        fields["before"] = before.map { .integer(Int64($0)) }
+        return try await RemoteWindow.Page(read(.window, fields), before: before, scope: source.scope)
+    }
+
+    private func omit() {
+        behind = true
+        waiting = []
+        omissions += 1
+    }
+
+    /// Reads what is new and finds the place of the events that came meanwhile. It never guesses: what can't be told yet
+    /// waits for the next small read.
+    private func catchUp(limit: Int?, attempts: Int) async throws {
+        defer { nextAttempt = behind ? now() + .seconds(1) : nil }
+        for attempt in 0..<attempts {
+            let asked = (live: window.live.count, waiting: waiting.count, omissions: omissions)
+            // Room for what comes while the answer travels. A chat that hasn't been read begins with a whole page.
+            let few = window.confirmed == 0 ? 200 : min(200, waiting.count * 2 + 6)
+            let page = try await readPage(attempt == 0 ? limit ?? few : few)
+            let answered = (live: window.live.count, waiting: waiting.count)
+            let live = try await install(page)
+            reads += 1
+            revision += 1
+            guard omissions == asked.omissions else { continue }
+            if let live {
+                // What was shown live doesn't follow what was read, so it has to find its place like the rest.
+                guard !behind else { omit(); continue }
+                behind = true
+                waiting = live
+                place(atLeast: asked.live, atMost: answered.live)
+            } else if behind { place(atLeast: asked.waiting, atMost: answered.waiting) }
+            guard behind else { return }
+        }
+    }
+
+    /// Puts a page into the window. Returns what was shown live if that couldn't stay where it was.
+    private func install(_ newest: RemoteWindow.Page) async throws -> [RemoteWindow.Entry]? {
+        var page = newest, left = Self.mostPages - 1
+        if window.confirmed > 0 { try await extend(&page, to: window.last, pages: &left) }
+        var live = window.live, fit = try window.take(page)
+        if fit == .apart, window.confirmed > 0 {
+            try await extend(&page, to: window.confirmed, pages: &left)
+            live = window.live
+            fit = try window.take(page)
+        }
+        if fit == .whole { return nil }
+        if fit == .apart {
+            window = try RemoteWindow(page)
+            lacksOpening = true
+        }
+        return live.isEmpty ? nil : live
+    }
+
+    /// Reads back until a page meets what is held. What lies too far back isn't worth it: the chat starts anew.
+    private func extend(_ page: inout RemoteWindow.Page, to last: Int, pages left: inout Int) async throws {
+        while page.hasOlder, let first = page.entries.first?.seq, first > last + 1, first - last - 1 <= left * 200 {
+            let earlier = try await readPage(min(200, first - last - 1), before: first)
+            left -= 1
+            page.entries.insert(contentsOf: earlier.entries, at: 0)
+            page.hasOlder = earlier.hasOlder
+        }
+    }
+
+    private func place(atLeast least: Int, atMost most: Int) {
+        let fits = window.recorded(waiting, atLeast: least, atMost: most)
+        guard let count = fits.first else { return waiting = [] }
+        // What was here before the read is in the history for sure. The rest waits for the next one.
+        guard fits.count == 1 else { return waiting.removeFirst(least) }
+        waiting.removeFirst(count)
+        while let next = waiting.first, window.append(next) { waiting.removeFirst() }
+        behind = !waiting.isEmpty
+    }
+
+    /// A turn is shown from the message that opened it, however long it is.
+    private func readOpening() async throws {
+        for _ in 1..<Self.mostPages {
+            guard lacksOpening, !window.hasOpening, let before = window.before else { break }
+            let earlier = try await readPage(200, before: before)
+            window.insert(earlier.entries, hasOlder: earlier.hasOlder, isShown: false)
+            revision += 1
+        }
+        lacksOpening = false
+        try await catchUpOnTheRest()
+    }
+
+    /// Something can go missing while an earlier page travels.
+    private func catchUpOnTheRest() async throws {
+        if behind, nextAttempt == nil { try await catchUp(limit: nil, attempts: 3) }
+    }
+
+    // MARK: Stored history
 
     private func changed() async throws {
         guard !refreshing, !following else { return }
         following = true
         let own = reader
         defer { if reader == own { following = false } }
-        while let cursor = stored.cursor, let notice = told, notice != cursor {
+        while let cursor = stored.cursor, let told, told != cursor {
+            let notice = self.told
             if let deadline = nextChange, deadline > now() {
                 try await sleep(deadline - now())
                 guard reader == own else { throw RemoteError.stale }
                 continue
             }
             nextChange = now() + .seconds(1)
-            do { try await changes() } catch {
+            do {
+                try await changes()
+            } catch {
                 // Only what was told meanwhile gets a read of its own.
-                guard reader == own, told != notice else { throw error }
+                guard reader == own, self.told != notice else { throw error }
                 continue
             }
-            if told == notice { told = nil }
+            if self.told == notice { self.told = nil }
         }
     }
 
@@ -257,7 +384,8 @@ actor RemoteHistory {
     func snapshot() throws -> TranscriptSnapshot {
         try source.check()
         var availability = stored.availability
-        let messages = try usesStoredHistory ? stored.messages : window.messages(source.scope, availability: &availability)
+        let messages = try usesStoredHistory ? stored.messages
+            : RemoteWindowRows(window, scope: source.scope, agent: agent).messages(availability: &availability)
         // Reserve one unloaded index while the beginning is unknown.
         let first = (usesStoredHistory ? stored.before != nil : window.before != nil) ? 1 : 0
         var rows = [Int: CloudIndexedMessage]()

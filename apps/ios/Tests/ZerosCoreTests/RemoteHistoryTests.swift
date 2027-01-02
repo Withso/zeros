@@ -67,6 +67,12 @@ private final class TestTime: @unchecked Sendable {
     func advance(_ duration: Duration) { lock.withLock { time += duration } }
 }
 
+extension RemoteHistory {
+    func receive(_ value: CloudJSONValue, from scope: RemoteScope, sequence: Int, at time: Int) async throws {
+        if try take(value, from: scope, sequence: sequence, at: time) { try await follow() }
+    }
+}
+
 struct RemoteHistoryTests {
     private typealias F = HistoryFixture
     private func names(_ kind: RemoteHostKind) -> [String] {
@@ -107,9 +113,7 @@ struct RemoteHistoryTests {
     @Test func pagingThroughAPartialTurnAndLiveToolUpdates() async throws {
         let pages = try Pages(["tail", "middle", "start"].map(F.read))
         let history = RemoteHistory(try source(.linux, pages))
-        _ = try await history.newest()
-        _ = try await history.older()
-        await #expect(throws: RemoteError.self) { _ = try await history.older() } // overlapping seq
+        await #expect(throws: RemoteError.invalid) { _ = try await history.newest() } // overlapping seq
         let calls = await pages.calls
         #expect(calls.map { $0.params["before"] } == [nil, 3, 2])
         let update: CloudJSONValue = ["kind": "update", "workspaceId": .string(F.workspace), "chatId": .string(F.chat),
@@ -189,9 +193,10 @@ struct RemoteHistoryTests {
     }
 
     @Test func earlierChunksKeepTheIdentityAlreadyShown() async throws {
-        let pages = try Pages(["tail", "middle"].map(F.read))
+        let pages = try Pages([F.read("tail"), "refused", F.read("middle")])
         let history = RemoteHistory(try source(.windows, pages))
-        let before = try await history.newest()
+        await #expect(throws: RemoteError.directoryExpired) { _ = try await history.newest() }
+        let before = try await history.snapshot()
         let after = try await history.older()
         #expect(before.rows[1]?.msgId == after.rows[1]?.msgId)
         #expect(fields(after, 1)["text"] == "Looking at the workspace.gogo")
@@ -440,21 +445,22 @@ extension RemoteHistoryTests {
 }
 
 extension RemoteHistoryTests {
-    @Test func newestSupersedesDeferredReadWithoutLosingLaterText() async throws {
+    @Test func newestSharesTheDeferredReadWithoutLosingLaterText() async throws {
         let gate = Gate()
-        let pages = Pages([window(["a"]), window(["a", "b"]), window(["a", "b"])])
+        let pages = Pages([window(["a"]), window(["a", "b"]), window(["a", "b", "b"]), window(["a", "b", "b"])])
         let history = try suspended(.linux, pages, call: 2, gate: gate)
         _ = try await history.newest()
         let marker: CloudJSONValue = ["kind": "deferred", "workspaceId": .string(F.workspace),
                                       "chatId": .string(F.chat), "turnId": .string(F.turn)]
         let delayed = Task { try await history.receive(marker, from: F.scope(), sequence: 1, at: 101) }
         await gate.entered()
-        _ = try await history.newest()
+        let newest = Task { try await history.newest() }
         try await history.receive(F.text("b"), from: F.scope(), sequence: 2, at: 102)
         await gate.release()
-        await #expect(throws: RemoteError.stale) { try await delayed.value }
-        let last = try await history.snapshot()
+        try await delayed.value
+        let last = try await newest.value
         #expect(fields(last, 0)["text"] == "abb")
+        #expect(await pages.calls.count <= 4)
         await #expect(throws: RemoteError.stale) { try await history.receive(F.text("b"), from: F.scope(), sequence: 2, at: 102) }
     }
 
@@ -474,13 +480,11 @@ extension RemoteHistoryTests {
         }
         if unfinished {
             let pending = try await history.newest()
-            #expect(fields(pending, 1)["missing"] == 2)
-            #expect(fields(pending, 2)["text"] == "CC")
+            #expect(fields(pending, 0)["text"] == "startABCC")
         }
         let result = try await history.newest()
-        #expect(fields(result, 1)["missing"] == 2)
-        #expect(fields(result, 2)["text"] == "CC")
-        #expect(result.rows.count == 3)
+        #expect(fields(result, 0)["text"] == "startABCC")
+        #expect(result.rows.count == 1)
     }
 
     @Test(arguments: [false, true])
@@ -644,8 +648,8 @@ extension RemoteHistoryTests {
     @Test(arguments: [false, true])
     func aFailedCatchUpDoesNotHideWhatIsMissing(explicitly: Bool) async throws {
         let full = window(["a", "b", "c"])
-        let pages = Pages([window(["a"]), "refused", full])
-        let history = RemoteHistory(try source(.linux, pages))
+        let pages = Pages([window(["a"]), "refused", full]), clock = TestTime()
+        let history = RemoteHistory(try source(.linux, pages), now: { clock.now }, sleep: { clock.advance($0) })
         let before = try await history.newest()
         let marker: CloudJSONValue = ["kind": "deferred", "workspaceId": .string(F.workspace),
                                       "chatId": .string(F.chat), "turnId": .string(F.turn)]
