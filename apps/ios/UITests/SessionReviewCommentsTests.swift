@@ -17,10 +17,31 @@ final class SessionReviewCommentsTests: SessionAsksCase {
             press(app.buttons["Try again"].firstMatch)
         }
         expand(app)
-        XCTAssertTrue(app.buttons["status-activity"].waitForExistence(timeout: 10))
-        press(app.buttons["status-activity"].firstMatch)
+        let activity = app.buttons["status-activity"].firstMatch
+        XCTAssertTrue(activity.waitForExistence(timeout: 10))
+        reach(activity, in: app)
+        press(activity)
         XCTAssertTrue(app.navigationBars["Activity"].waitForExistence(timeout: 5))
         return app
+    }
+
+    /// At the largest text a row can stand below the screen, or under the button at the bottom.
+    @MainActor private func reach(_ row: XCUIElement, in app: XCUIApplication) {
+        for _ in 0..<5 where !row.isHittable || row.frame.maxY > app.frame.height * 0.84 { app.swipeUp(velocity: .slow) }
+    }
+
+    /// One comment, opened from the pull request's activity: its words end under the file's name.
+    @MainActor func testACommentEndsUnderItsTitle() throws {
+        let app = comments("-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
+        let first = element(app, "review-github:T1")
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        reach(first, in: app)
+        press(first)
+        let bar = app.navigationBars["ActivityLead.swift"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        XCTAssertTrue(words(app, "yes, the Mac has the same").waitForExistence(timeout: 5))
+        try checkEndsUnderTitle(app, in: app, after: bar.buttons.element(boundBy: 0), pulling: -45, pulls: 4,
+                                picture: "session-157-under-the-title")
     }
 
     @MainActor private func expand(_ app: XCUIApplication) {

@@ -273,6 +273,16 @@ final class SessionAsksTests: SessionAsksCase {
         goes(app, "trouble-card")
     }
 
+    /// The longest text of all sheets: no line of it stays readable beside the title it passes.
+    @MainActor func testALongPlanEndsUnderItsTitle() throws {
+        let app = launch("asks-59", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"])
+        press(app.buttons["plan-open"])
+        let bar = app.navigationBars["Plan"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        try checkEndsUnderTitle(app, in: app, after: bar.buttons["Close"].firstMatch, pulling: -35, pulls: 4,
+                                picture: "session-59-under-the-title")
+    }
+
     /// Opens a sample and waits for its card. With `picture` it keeps the frame's picture under that name.
     @MainActor private func open(_ sample: String, _ identifier: String, picture: String? = nil,
                                  line: UInt = #line) -> XCUIApplication {

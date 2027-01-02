@@ -32,6 +32,7 @@ struct ComposerChatsSheet: View {
             .scrollContentBackground(.hidden)
             .contentMargins(.top, 8, for: .scrollContent)
             .listSectionSpacing(0)
+            .endsUnderTitle()
             .overlay {
                 if !search.isEmpty, here.isEmpty, elsewhere.isEmpty { ContentUnavailableView.search(text: search) }
             }

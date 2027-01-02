@@ -39,10 +39,9 @@ struct SessionStepsSheet: View {
 
     var body: some View {
         let work = model.chat.page?.work(last.id) ?? last
-        SessionSheet(title: model.turnChanges[work.id]?.title ?? work.title) {
+        SessionSheet(title: model.turnChanges[work.id]?.title ?? work.title, ground: Color("bg3")) {
             SessionStepsList(work: work, model: model, state: state)
         }
-        .presentationBackground(Color("bg3"))
         .onChange(of: work) { _, now in last = now }
     }
 }
@@ -83,7 +82,6 @@ private struct SessionStepsList: View {
                 .padding(.bottom, 24)
             }
             .accessibilityIdentifier("steps-sheet")
-            .scrollEdgeEffectStyle(.soft, for: .top)
             .defaultScrollAnchor(work.isRunning ? .bottom : .top, for: .initialOffset)
             .defaultScrollAnchor(.top, for: .alignment)
             .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { visible = $1 }

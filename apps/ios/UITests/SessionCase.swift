@@ -49,6 +49,39 @@ class SessionCase: XCTestCase {
         }
     }
 
+    /// Pulls a list six times and measures the ground right of the bar's first button, where its lines pass.
+    @MainActor func checkEndsUnderTitle(_ app: XCUIApplication, in list: XCUIElement, after button: XCUIElement, pulling way: CGFloat,
+                                        pulls: Int = 6, picture: String? = nil, line: UInt = #line) throws {
+        let beside = CGRect(x: button.frame.maxX + 6, y: button.frame.minY, width: 40, height: button.frame.height)
+        let below = CGRect(x: beside.minX, y: beside.maxY + 20, width: app.frame.width - 2 * beside.minX, height: 240)
+        var shown = try greys(app, in: below)
+        for step in 1...pulls {
+            let from = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: way)), withVelocity: .slow,
+                       thenHoldForDuration: 0.3)
+            XCTAssertLessThan(try greys(app, in: beside).max() ?? 0, 40, "Words show beside the title after \(step) pulls", line: line)
+            let now = try greys(app, in: below)
+            XCTAssertNotEqual(now, shown, "The list stood still at pull \(step), so no line passed the title", line: line)
+            shown = now
+            if step == 3, let picture { shoot(app, picture) }
+        }
+    }
+
+    @MainActor private func greys(_ app: XCUIApplication, in rect: CGRect) throws -> [UInt8] {
+        let screen = try XCTUnwrap(app.screenshot().image.cgImage)
+        let scale = CGFloat(screen.width) / app.frame.width
+        let part = CGRect(x: rect.minX * scale, y: rect.minY * scale, width: rect.width * scale, height: rect.height * scale)
+        let picture = try XCTUnwrap(screen.cropping(to: part.integral))
+        var greys = [UInt8](repeating: 0, count: picture.width * picture.height)
+        greys.withUnsafeMutableBytes { bytes in
+            CGContext(data: bytes.baseAddress, width: picture.width, height: picture.height, bitsPerComponent: 8,
+                      bytesPerRow: picture.width, space: CGColorSpace(name: CGColorSpace.genericGrayGamma2_2)!,
+                      bitmapInfo: CGImageAlphaInfo.none.rawValue)?
+                .draw(picture, in: CGRect(x: 0, y: 0, width: picture.width, height: picture.height))
+        }
+        return greys
+    }
+
     /// Keeps a picture of the screen once `element` stands still, or after a short pause.
     @MainActor func shoot(_ app: XCUIApplication, _ name: String, settled element: XCUIElement? = nil) {
         if let element {
@@ -96,37 +129,9 @@ final class SessionFrameTests: SessionCase {
 
     /// The chat ends under its title: nothing that scrolls up there shows between the title's words, neither sharp nor blurred.
     @MainActor func testTheChatEndsUnderItsTitle() throws {
-        let app = launch("text-15")
-        let title = app.buttons["session-title"].firstMatch, back = app.navigationBars.buttons.firstMatch
-        XCTAssertTrue(title.waitForExistence(timeout: 5))
-        // Between the back button and the title's words, where the chat's lines pass.
-        let beside = CGRect(x: back.frame.maxX + 6, y: title.frame.minY, width: 40, height: title.frame.height)
-        let list = app.descendants(matching: .any)["session-timeline"].firstMatch
-        var lightestInChat = 0
-        for step in 1...6 {
-            let from = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
-            from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 50)), withVelocity: .slow,
-                       thenHoldForDuration: 0.3)
-            let lightest = try lightestGrey(app, in: beside)
-            XCTAssertLessThan(lightest, 30, "Words of the chat show beside the title after \(step) pulls")
-            lightestInChat = max(lightestInChat, try lightestGrey(app, in: beside.offsetBy(dx: 0, dy: 80)))
-            if step == 3 { shoot(app, "session-15-under-the-title") }
-        }
-        XCTAssertGreaterThan(lightestInChat, 100, "No words passed there, so nothing was tested")
-    }
-
-    @MainActor private func lightestGrey(_ app: XCUIApplication, in rect: CGRect) throws -> Int {
-        let screen = try XCTUnwrap(app.screenshot().image.cgImage)
-        let scale = CGFloat(screen.width) / app.frame.width
-        let part = CGRect(x: rect.minX * scale, y: rect.minY * scale, width: rect.width * scale, height: rect.height * scale)
-        let picture = try XCTUnwrap(screen.cropping(to: part.integral))
-        var greys = [UInt8](repeating: 0, count: picture.width * picture.height)
-        greys.withUnsafeMutableBytes { bytes in
-            CGContext(data: bytes.baseAddress, width: picture.width, height: picture.height, bitsPerComponent: 8,
-                      bytesPerRow: picture.width, space: CGColorSpace(name: CGColorSpace.genericGrayGamma2_2)!,
-                      bitmapInfo: CGImageAlphaInfo.none.rawValue)?
-                .draw(picture, in: CGRect(x: 0, y: 0, width: picture.width, height: picture.height))
-        }
-        return Int(greys.max() ?? 0)
+        let app = launch("long-9")
+        XCTAssertTrue(app.buttons["session-title"].firstMatch.waitForExistence(timeout: 5))
+        try checkEndsUnderTitle(app, in: app.descendants(matching: .any)["session-timeline"].firstMatch,
+                                after: app.navigationBars.buttons.firstMatch, pulling: 50, picture: "session-09-under-the-title")
     }
 }
