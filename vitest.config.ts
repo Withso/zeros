@@ -38,6 +38,7 @@ export default defineConfig({
       "apps/desktop/src/renderer/features/remote-hosts/__tests__/**/*.test.ts",
       // Feature-owned renderer helpers and interaction contracts.
       "apps/desktop/src/renderer/features/agent-extensions/__tests__/**/*.test.ts",
+      "apps/desktop/src/renderer/features/automations/__tests__/**/*.test.ts",
       "apps/desktop/src/renderer/features/design-workspace/__tests__/**/*.test.ts",
       "apps/desktop/src/renderer/features/repositories/__tests__/**/*.test.ts",
       "apps/desktop/src/renderer/features/drive/__tests__/**/*.test.ts",
