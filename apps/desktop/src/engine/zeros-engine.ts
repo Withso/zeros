@@ -957,7 +957,10 @@ export class ZerosEngine {
   private readonly vaultConfirmation = new McpVaultConfirmation(line => this.writeHostControl(line));
   private vaultTransactionCount = 0;
   private vaultRevision = 0;
+  /** The newest change the desktop hasn't confirmed as stored. */
   private pendingVaultRevision?: number;
+  private vaultSaving = false;
+  private vaultSaveFailures = 0;
   private readonly launchedMcp: LaunchedMcpServers;
   /** Start failures and masked output of This computer's MCP servers, for Customize. */
   private readonly mcpServerLogs = new McpServerLogs(path.join(zerosDataDir(), "logs", "mcp"));
@@ -1387,7 +1390,7 @@ export class ZerosEngine {
       this.vaultTransactionCount++;
       if (this.vaultPersistTimer) { clearTimeout(this.vaultPersistTimer); this.vaultPersistTimer = null; }
       try {
-        const result = await commitMcpCredentials(this.ensureMcpVault(), server, changes, root, write, previous, snapshot => this.vaultConfirmation.persist(snapshot), settingsLocked);
+        const result = await commitMcpCredentials(this.ensureMcpVault(), server, changes, root, write, previous, snapshot => this.persistExplicitSave(snapshot), settingsLocked);
         this.reloadGateway();
         return result;
       } finally { this.vaultTransactionCount--; this.scheduleVaultPersist(); }
@@ -1395,7 +1398,7 @@ export class ZerosEngine {
     this.workspace.setMcpSettingsLock(write => withMcpSettingsLock(() => this.ensureMcpVault(), write));
     this.workspace.setMcpLocalStore({
       vault: () => this.ensureMcpVault(),
-      persist: snapshot => this.vaultConfirmation.persist(snapshot),
+      persist: snapshot => this.persistExplicitSave(snapshot),
       holdVaultPersist: () => this.holdMcpVaultPersist(),
       // zeros.db has no file watcher: reload as a settings-file save and its watcher do.
       afterWrite: ({ credentials }) => { this.loadMcpRegistry(); this.reloadGateway(credentials); },
@@ -2603,7 +2606,7 @@ export class ZerosEngine {
   private ensureMcpVault(): OAuthVault {
     if (!this.mcpVault) {
       this.mcpVault = new OAuthVault(() => {
-        if (this.independent) this.pendingVaultRevision = ++this.vaultRevision;
+        this.pendingVaultRevision = ++this.vaultRevision;
         this.scheduleVaultPersist();
       });
       if (this.mcpVaultSeed) {
@@ -2621,6 +2624,17 @@ export class ZerosEngine {
     return () => { this.vaultTransactionCount--; this.scheduleVaultPersist(); };
   }
 
+  private async persistExplicitSave(snapshot: VaultSnapshot): Promise<void> {
+    try {
+      await this.vaultConfirmation.persist(snapshot);
+    } catch (error) {
+      // It may have been stored all the same, so the state in use has to follow it.
+      // An independent engine may only stop with nothing pending, so there only changes count.
+      if (!this.independent) this.pendingVaultRevision = ++this.vaultRevision;
+      throw error;
+    }
+  }
+
   /** With the local store on (dev and Alpha), move This computer MCP servers from
    *  TOML into zeros.db once, then re-resolve so sessions and gateways read
    *  the store. Off, or after a refused vault write, TOML stays the source. */
@@ -2630,7 +2644,7 @@ export class ZerosEngine {
       const report = await importMcpServersFromToml({
         vault: this.ensureMcpVault(),
         vaultSeeded: () => this.mcpVaultSeeded,
-        persist: (snapshot) => this.vaultConfirmation.persist(snapshot),
+        persist: (snapshot) => this.persistExplicitSave(snapshot),
         holdVaultPersist: () => this.holdMcpVaultPersist(),
         // Gateways move to the account keys before the import carries over any refresh that landed on an old key.
         afterImport: async () => {
@@ -2670,7 +2684,7 @@ export class ZerosEngine {
       await this.mcpVaultSeeded;
       const purged = await purgeExpiredMcpServers({
         vault: () => this.ensureMcpVault(),
-        persist: (snapshot) => this.vaultConfirmation.persist(snapshot),
+        persist: (snapshot) => this.persistExplicitSave(snapshot),
         holdVaultPersist: () => this.holdMcpVaultPersist(),
       });
       if (purged.length) console.log(`[Zeros] Deleted ${purged.length} removed MCP server(s) past the 30-day restore window, with their saved keys.`);
@@ -2680,30 +2694,56 @@ export class ZerosEngine {
   }
 
   /** Coalesce a burst of vault writes (e.g. a refresh that rotates several
-   *  tokens) into one control-fd message. */
-  private scheduleVaultPersist(): void {
-    if (this.independent && this.pendingVaultRevision === undefined) return;
-    if (this.vaultPersistTimer || this.vaultTransactionCount) return;
+   *  tokens) into one control-fd message. A new change doesn't wait for the
+   *  pause after a failed save. */
+  private scheduleVaultPersist(pause?: number): void {
+    if (this.pendingVaultRevision === undefined || !this.hasDesktop()) return;
+    if (this.vaultSaving || this.vaultTransactionCount) return;
+    if (this.vaultPersistTimer) {
+      if (pause || !this.vaultSaveFailures) return;
+      clearTimeout(this.vaultPersistTimer);
+    }
     this.vaultPersistTimer = setTimeout(() => {
       this.vaultPersistTimer = null;
-      void this.flushVaultPersist().catch(() => {});
-    }, 250);
+      void this.saveVaultInBackground();
+    }, pause ?? 250);
+    this.vaultPersistTimer.unref();
+  }
+
+  /** One at a time: explicit saves need the other places for a confirmation. */
+  private async saveVaultInBackground(): Promise<void> {
+    this.vaultSaving = true;
+    const saved = await this.flushVaultPersist().then(() => true, () => false);
+    this.vaultSaving = false;
+    if (saved) this.scheduleVaultPersist();
+    else this.retryVaultPersist();
+  }
+
+  private retryVaultPersist(): void {
+    if (this.pendingVaultRevision === undefined || !this.hasDesktop() || this.teardown || this.mcpGatewayRetired) return;
+    if (!this.vaultSaveFailures++) console.warn("[Zeros] The sign-ins of connected services could not be stored yet; trying again.");
+    const pause = Math.min(5000 * 2 ** (this.vaultSaveFailures - 1), 300_000);
+    // Until the stored sign-ins arrive, this vault may hold less than the desktop does.
+    void this.mcpVaultSeeded.then(() => this.scheduleVaultPersist(pause));
   }
 
   /** Ask the host to persist the current vault to safeStorage. Written to the
    *  dedicated control fd (ZEROS_CONTROL_FD) — a private engine→host pipe the host
    *  never logs and the relay never sees, so the plaintext token blob stays off
-   *  stdout/main.log AND off the renderer. No-op when there's no control fd (a
-   *  standalone / CLI engine has no safeStorage host to persist to). */
+   *  stdout/main.log AND off the renderer. The pipe keeps the order, so a
+   *  snapshot sent later is also stored later, whatever happens to its answer. */
   private async flushVaultPersist(): Promise<void> {
-    if (!this.mcpVault || this.vaultTransactionCount) return;
-    if (this.independent) {
-      const revision = this.pendingVaultRevision;
-      if (revision === undefined) return;
-      await this.vaultConfirmation.persist(this.mcpVault.snapshot());
-      if (this.pendingVaultRevision === revision) this.pendingVaultRevision = undefined;
-      return;
-    }
+    const revision = this.pendingVaultRevision;
+    if (!this.mcpVault || this.vaultTransactionCount || revision === undefined) return;
+    await this.vaultConfirmation.persist(this.mcpVault.snapshot());
+    this.vaultSaveFailures = 0;
+    if (this.pendingVaultRevision === revision) this.pendingVaultRevision = undefined;
+  }
+
+  /** A desktop that quits stops answering right away, so a stop sends what is
+   *  still unconfirmed and doesn't wait. */
+  private sendLastVault(): void {
+    if (!this.mcpVault || this.vaultTransactionCount || this.pendingVaultRevision === undefined) return;
     this.publishPrivateHostControl(vaultControlLine(this.mcpVault.snapshot()));
   }
 
@@ -2715,7 +2755,12 @@ export class ZerosEngine {
       clearTimeout(this.vaultPersistTimer);
       this.vaultPersistTimer = null;
     }
-    await this.flushVaultPersist();
+    try {
+      await this.flushVaultPersist();
+    } catch (error) {
+      this.retryVaultPersist();
+      throw error;
+    }
     if (this.pendingVaultRevision !== undefined || this.vaultTransactionCount)
       throw new Error("The latest encrypted save has not been confirmed.");
   }
@@ -2727,20 +2772,18 @@ export class ZerosEngine {
   ): Promise<"busy" | "stopping" | { error: unknown }> {
     if (!ZerosEngine.isIdleForHandoff(engine)) return "busy";
     const checkpoint = async (): Promise<() => boolean> => {
-      await engine.checkpointProfile();
-      const vault = engine.mcpVault;
-      if (!vault) return () => !engine.mcpVault && !engine.vaultTransactionCount;
       const seeded = await Promise.race([
         engine.mcpVaultSeeded.then(() => true),
         new Promise<boolean>(resolve => setImmediate(() => resolve(false))),
       ]);
+      if (engine.mcpVault && !seeded) throw new Error("Vault unavailable");
+      await engine.checkpointProfile();
+      const vault = engine.mcpVault;
+      if (!vault) return () => !engine.mcpVault && !engine.vaultTransactionCount;
       if (!seeded || engine.vaultTransactionCount) throw new Error("Vault unavailable");
-      const timer = engine.vaultPersistTimer;
-      if (timer) clearTimeout(timer);
-      engine.vaultPersistTimer = null;
       const snapshot = vault.snapshot();
       const unchanged = () => engine.mcpVault === vault && !engine.vaultTransactionCount &&
-        !engine.vaultPersistTimer && isDeepStrictEqual(snapshot, vault.snapshot());
+        engine.pendingVaultRevision === undefined && isDeepStrictEqual(snapshot, vault.snapshot());
       try {
         if (!await confirmed(snapshot)) {
           if (!unchanged()) return () => false;
@@ -2748,8 +2791,8 @@ export class ZerosEngine {
         }
         return unchanged;
       } catch (error) {
-        // The failed checkpoint must not swallow the ordinary debounced save.
-        if (timer) engine.scheduleVaultPersist();
+        // A change made meanwhile is saved the ordinary way.
+        engine.scheduleVaultPersist();
         throw error;
       }
     };
@@ -2868,6 +2911,11 @@ export class ZerosEngine {
     return engine.isProfileIdle() && engine.workingChatCount() === 0 &&
       !engine.pendingQuestionRequests.size && !engine.pendingPermissionRequests.size &&
       ![...engine.localQueues.values()].some(queue => [...queue.values()].some(Boolean));
+  }
+
+  /** Only a desktop can store and confirm; a standalone / CLI engine has none. */
+  private hasDesktop(): boolean {
+    return this.independent ? !!this.desktopWrite : Number(process.env.ZEROS_CONTROL_FD) > 2;
   }
 
   private writeHostControl(line: string): void {
@@ -3662,8 +3710,9 @@ export class ZerosEngine {
       // Flush a pending debounced persist so a clean stop never drops a token.
       clearTimeout(this.vaultPersistTimer);
       this.vaultPersistTimer = null;
-      await settle(() => this.flushVaultPersist());
+      if (this.independent) await settle(() => this.flushVaultPersist());
     }
+    if (!this.independent) await settle(() => this.sendLastVault());
     await settle(() => this.scopedMcpGateways.stop());
     await settle(() => this.mcpCallback?.stop());
     this.mcpHost.close();
@@ -11218,7 +11267,7 @@ export class ZerosEngine {
       if (this.independent && (this.pendingVaultRevision !== undefined || this.vaultTransactionCount)) {
         // The last desktop may have left before confirming its encrypted write.
         // Only an acknowledgement for this exact revision makes its seed authoritative.
-        if (!this.vaultPersistTimer) void this.flushVaultPersist().catch(() => {});
+        this.scheduleVaultPersist();
         this.markMcpVaultSeeded();
         return;
       }
@@ -11236,6 +11285,8 @@ export class ZerosEngine {
         // retained OAuth providers and would invalidate a live connection.
         if (Object.keys(data).length && (!this.independent || !isDeepStrictEqual(this.mcpVault.snapshot(), data)))
           this.mcpVault.restore(data);
+        // A save from before this may still be on its way; what was restored has to follow it.
+        if (this.pendingVaultRevision !== undefined) this.pendingVaultRevision = ++this.vaultRevision;
       } else this.mcpVaultSeed = data;
       this.markMcpVaultSeeded();
     }
