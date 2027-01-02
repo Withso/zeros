@@ -237,7 +237,7 @@ struct NewChatPage: View {
                 .overlay { ModelMenuButton(menu: menu, openings: 0, choose: choose) }
             }
         } add: {
-            AttachmentAddMenu(composer: draft, plain: true)
+            AttachmentAddMenu(composer: draft, plain: true, isQuiet: true)
         } tiles: {
             tiles
         }

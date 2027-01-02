@@ -256,6 +256,8 @@ struct AttachmentAddMenu<Composer: AttachmentComposer>: View {
     /// The disc's size: 40pt on the pill, 36pt on the chat's writing card.
     var side: CGFloat = 40
     var plain = false
+    /// Grey, in the field of a new session and a new chat.
+    var isQuiet = false
     #if DEBUG
     private var fixture: Bool {
         let arguments = ProcessInfo.processInfo.arguments
@@ -296,7 +298,7 @@ struct AttachmentAddMenu<Composer: AttachmentComposer>: View {
             }
         } label: {
             if plain {
-                ComposerRoundFace(image: "lucide-plus", side: 36, filled: false)
+                ComposerPlus(isQuiet: isQuiet)
             } else {
                 ComposerDisc(image: "lucide-plus", side: side)
             }

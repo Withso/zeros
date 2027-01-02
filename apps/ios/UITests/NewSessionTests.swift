@@ -877,7 +877,8 @@ extension NewSessionTests {
         XCTAssertEqual(notice.firstMatch.label, "Skipped 2 submodules it can’t read")
         let first = app.descendants(matching: .any).matching(NSPredicate(
             format: "identifier == 'message-text' AND label == 'You said: Read this project'")).firstMatch
-        XCTAssertGreaterThanOrEqual(notice.firstMatch.frame.minY, first.frame.maxY)
+        // 10 inside the bubble, then as far as between any two things in the chat.
+        XCTAssertGreaterThanOrEqual(notice.firstMatch.frame.minY, first.frame.maxY + 20)
     }
 
     @MainActor func testEmptyStartReopenedBeforeFirstSendKeepsNotice() {
@@ -1106,6 +1107,8 @@ extension NewSessionTests {
                 XCTAssertTrue(card.wait(for: \.label, toEqual: "Read this project, Creating the workspace…", timeout: 10))
                 XCTAssertTrue(app.buttons["stop"].isHittable)
                 shoot(app, "after-creating")
+                // As in the chat that takes its place: only a field where nothing was sent yet has a grey one.
+                XCTAssertGreaterThan(app.buttons["add-attachment"].middleGreys().ink, 200)
                 XCTAssertTrue(card.wait(for: \.label, toEqual: "Read this project, It takes longer than usual…", timeout: 95))
                 XCTAssertFalse(app.buttons["retry-create"].exists)
                 XCTAssertTrue(app.buttons["stop"].isHittable)
