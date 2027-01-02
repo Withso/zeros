@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// A chat that is being read for the first time: quiet bars where its messages will stand, nothing that moves. They come
-/// after half a second, so that a fast chat opens without them.
+/// after a moment, so that a fast chat opens without them.
 struct SessionSkeleton: View {
     private let delay: Duration
     @State private var shown: Bool
