@@ -7,7 +7,7 @@ import { CloudProviderError } from "./provider-error.js";
 import { ProviderStopCheck } from "./provider-stop.js";
 import { cloudV2ProviderStopDueTerm } from "./lifecycle.js";
 import { CloudV2SweepProbe } from "./sweep-probe.js";
-import type { CloudV2ProviderStopBinding } from "./store.js";
+import { PROVIDER_STOP_BRAKE_PER_10_MINUTES, type CloudV2ProviderStopBinding } from "./store.js";
 
 // Boat archived a resumed VM on its own (Alpha 2026-11-18, d84e98b8): the workspace stayed `running` and its waiting
 // messages sat for 12 minutes. The provider stop finishes that stop and wakes for the waiting messages.
@@ -188,11 +188,36 @@ database("Boat archived a running VM on its own", () => {
     expect((await workspace()).state).toBe("running");
   });
 
+  it("leaves a VM alone that came back and stopped again between the two reads, until a later check", async () => {
+    const answers = [{ state: "archived", stoppedAt: new Date() }, { state: "archived", stoppedAt: new Date(Date.now() + 3_000) }];
+    const confirming = new ProviderStopCheck({ mode: "on", store: f.cp.store, compute: { inspect: async () => answers.shift()! }, schedule: () => {}, wait: async () => {} });
+    expect(await confirming.check(await binding(), "dial")).toBe("unknown");
+    expect((await workspace()).state).toBe("running");
+    expect(await stops()).toEqual([]);
+  });
+
   it("holds back stops while many are happening across workspaces", async () => {
     await withSystemTx(pool, tx => tx.query(`INSERT INTO cloud_v2_provider_stops (workspace_id,sandbox_id,worker_boot_id,stop_generation,trigger,mode,provider_state,outcome)
       SELECT $1,'bx_fixture1234',gen_random_uuid(),0,'dial','on','archived','stopped' FROM generate_series(1,20)`, [f.workspace.id]));
     expect(await check().check(await binding(), "dial")).toBe("braked");
     expect((await workspace()).state).toBe("running");
+  });
+
+  it("holds most back when many VMs are reported archived at the same moment, and goes on once that has passed", async () => {
+    const same = (await pool.query(`SELECT string_agg(quote_ident(column_name),',') AS names FROM information_schema.columns WHERE table_name='cloud_v2_workspaces'
+      AND is_generated='NEVER' AND column_name NOT IN ('id','number','boat_sandbox_id','worker_boot_id','worker_token_hash')`)).rows[0].names;
+    const many = (await withSystemTx(pool, tx => tx.query(`INSERT INTO cloud_v2_workspaces (id,number,boat_sandbox_id,worker_boot_id,worker_token_hash,${same})
+      SELECT gen_random_uuid(),1000+n,'bx_many'||n,gen_random_uuid(),sha256(n::text::bytea),${same} FROM cloud_v2_workspaces,generate_series(1,60) n WHERE id=$1
+      RETURNING id,boat_sandbox_id,worker_boot_id,encode(worker_token_hash,'hex') AS hash,access_epoch::text`, [f.workspace.id]))).rows
+      .map(row => ({ workspaceId: row.id, sandboxId: row.boat_sandbox_id, bootId: row.worker_boot_id, workerTokenHash: row.hash, accessEpoch: row.access_epoch }));
+    const results = await Promise.all(many.map(row => check().check(row, "dial")));
+    // Each check counts what is committed, so the ones in flight at the limit, one per connection, can still pass it.
+    const passed = results.filter(result => result === "stopped").length;
+    expect(passed).toBeGreaterThanOrEqual(PROVIDER_STOP_BRAKE_PER_10_MINUTES);
+    expect(passed).toBeLessThan(PROVIDER_STOP_BRAKE_PER_10_MINUTES + pool.options.max!);
+    expect(results.filter(result => result === "braked")).toHaveLength(many.length - passed);
+    await withSystemTx(pool, tx => tx.query("UPDATE cloud_v2_provider_stops SET detected_at=detected_at-interval '11 minutes'"));
+    expect(await check().check(many[results.indexOf("braked")]!, "suspect")).toBe("stopped");
   });
 
   it("re-checks an archiving VM a bounded number of times", async () => {

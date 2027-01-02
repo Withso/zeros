@@ -504,7 +504,7 @@ export const cloudFeatures = {
   ageRemoval: false,
   runtimeLiveUpdates: false, // Never replace the worker while an agent works.
   executionAuthCache: "off", // Only compared so far. Check rights live.
-  providerStopRecovery: "observe", // Record the event without intervening.
+  providerStopRecovery: "on", // Boat confirmed twice that the machine has died: end its turns and wake for what waits.
   readyCopyVerifyFork: false, // Each verification costs an extra start.
   checkpointRetry: false, // Retention already retries checkpoints.
   actingUserDefault: false, // Design and the direct way to files and terminals don't work in a shared workspace yet.
