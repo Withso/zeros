@@ -34,7 +34,8 @@ export class LifetimeDesktop {
   /** The program for the next launches; null starts one that ends at once. */
   program: (args: string[]) => string | null = () => this.cli;
   onLaunch: (args: string[]) => void = () => {};
-  onAsk: (child: ChildProcess) => void = () => {};
+  /** Runs before an engine is asked to end. False loses the question on the way. */
+  onAsk: (child: ChildProcess) => boolean | void = () => {};
   /** Runs before the window hears that an engine still works. */
   onBusy: () => void = () => {};
 
@@ -116,7 +117,7 @@ export class LifetimeDesktop {
     input.write = ((line: string) => {
       if (line.includes("host.changeLifetime")) {
         launched.asked.push(Date.now());
-        this.onAsk(child);
+        if (this.onAsk(child) === false) return true;
       }
       return write(line);
     }) as typeof input.write;

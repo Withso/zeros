@@ -10,6 +10,7 @@ import { openMacLedger } from "../../src/engine/host/mac-ledger";
 import { promptQueueKey } from "../../src/engine/host/prompt-queue";
 import { SqlitePromptStore } from "../../src/engine/host/prompt-store";
 import { HostReceiptLedger } from "../../src/engine/host/receipt-ledger";
+import { changeLifetime } from "../../src/engine/local-lifetime";
 import { claimProfile } from "../../src/engine/profile-owner";
 import { lifetimeChannel } from "../local-engine-lifetime";
 import { LifetimeDesktop } from "./lifetime-desktop";
@@ -66,6 +67,16 @@ describe.runIf(process.platform === "linux")("Local lifetime recovery", () => {
     root = sidecar.defaultProjectRoot();
   };
   const service = ([kind]: string[]) => kind === "engine";
+  const request = {} as Parameters<import("../ipc/router").CommandHandler>[1];
+  const restart = async () => (await import("../ipc/commands/app")).engineRestart({}, request);
+  const ask = (op: string, params: object) => desktop.ask(sidecar.currentPort()!, sidecar.currentLocalToken(), op, params);
+  const attached = async (control: string | undefined) => {
+    desktop.reset(control);
+    desktop.store.commit({ independent: true, root: desktop.directory });
+    await window();
+    await sidecar.spawnEngine(root);
+    return desktop.owner!.bootId;
+  };
   const fake = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   /** This launch has ended. Nothing runs until the next one, so its wait can pass at once. */
   const failedLaunch = async (count: number) => {
@@ -254,6 +265,120 @@ describe.runIf(process.platform === "linux")("Local lifetime recovery", () => {
       expect(desktop.launched).toHaveLength(4);
     }, 60_000);
 
+    it.each([["while it is asked", 0], ["after it was asked in vain", 31_000]])("restarts an engine that no longer answers, %s, and keeps the request", async (_, later) => {
+      await waitForWork(fake);
+      process.kill(desktop.latest.child.pid!, "SIGSTOP");
+      await passUntil(() => desktop.latest.asked.length > 1);
+      await vi.advanceTimersByTimeAsync(later);
+      const first = restart();
+      first.catch(() => {});
+      await passUntil(() => desktop.launched.length > 1);
+      expect(await settled(first)).toBe(sidecar.currentPort());
+      expect(sidecar.getEnginePid()).toBe(desktop.latest.child.pid);
+      expect(await settled(restart())).toBe(sidecar.currentPort());
+      expect(desktop.kinds).toEqual(["serve", "serve", "serve"]);
+      expect(desktop.store.read()).toBeNull();
+      await answersBusy();
+      desktop.finish();
+      await switched("service");
+      expect(desktop.kinds).toEqual(["serve", "serve", "serve", "engine attach"]);
+    }, 60_000);
+
+    it.each([["SIGUSR2", "serve", "engine attach", "service"], ["SIGURG", "engine attach", "serve", "sidecar"]] as const)("leaves a restart to the switch once the engine said that it stops: %s", async (signal, before, after, mode) => {
+      if (signal === "SIGURG") await attached("1");
+      else {
+        desktop.reset("1");
+        await window();
+        await sidecar.spawnEngine(root);
+      }
+      let restarted: ReturnType<typeof restart> | undefined;
+      desktop.latest.child.stdio[3]!.on("data", chunk => {
+        if (String(chunk).includes("engine.lifetimeDraining")) restarted = restart();
+      });
+      process.emit(signal);
+      await switched(mode);
+      expect(await restarted).toBe(sidecar.currentPort());
+      expect(desktop.kinds).toEqual([before, after]);
+      expect(host.stop).not.toHaveBeenCalled();
+    }, 60_000);
+
+    it.each([["SIGUSR2", "serve", "service"], ["SIGURG", "engine recover", "sidecar"]] as const)("gives up after three engines that ended when asked: %s", async (signal, next, wanted) => {
+      if (signal === "SIGURG") await attached("1");
+      else {
+        desktop.reset("1");
+        await window();
+        await sidecar.spawnEngine(root);
+      }
+      const [first] = desktop.kinds;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      const ready: number[] = [];
+      host.emit.mockImplementation((name: string) => { if (name === "engine-restarted") ready.push(Date.now()); });
+      desktop.onAsk = child => { process.kill(child.pid!, "SIGKILL"); };
+      process.emit(signal);
+      await vi.waitFor(() => expect(ready).toHaveLength(3), { timeout: 25_000 });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(desktop.kinds).toEqual([first, next, next, next]);
+      expect(desktop.launched.map(({ asked }) => asked.length)).toEqual([1, 1, 1, 0]);
+      for (const index of [1, 2]) expect(desktop.launched[index]!.asked[0]! - ready[index - 1]!).toBeGreaterThanOrEqual(1_000);
+      expect(desktop.latest.child).toMatchObject({ exitCode: null, signalCode: null });
+      expect(sidecar.currentPort()).not.toBeNull();
+      expect(warnings.filter(line => line.includes("lifetime"))).toEqual([
+        "[Zeros] The Local engine ended three times when it was asked to stop. The lifetime switch waits for a new request.",
+      ]);
+      desktop.onAsk = () => {};
+      process.emit(signal);
+      await switched(wanted);
+      expect(desktop.launched).toHaveLength(5);
+    }, 60_000);
+
+    it("counts only engines in a row that ended when asked", async () => {
+      desktop.reset("1");
+      await window();
+      await sidecar.spawnEngine(root);
+      fake();
+      const answers = ["ends", "ends", "busy", "ends", "ends"];
+      desktop.onAsk = child => {
+        const answer = answers.shift();
+        if (answer === "ends") process.kill(child.pid!, "SIGKILL");
+        else if (answer) desktop.work();
+      };
+      desktop.onBusy = () => { if (fs.existsSync(desktop.working)) desktop.finish(); };
+      process.emit("SIGUSR2");
+      await vi.waitFor(() => expect(desktop.launched).toHaveLength(6), { timeout: 30_000 });
+      await switched("service");
+      expect(desktop.kinds).toEqual(["serve", "serve", "serve", "serve", "serve", "engine attach"]);
+      expect(warnings.filter(line => line.includes("lifetime"))).toEqual([]);
+    }, 60_000);
+
+    it.each([["the window's engine", "SIGUSR2", "sidecar"], ["the service", "SIGURG", "service"]] as const)("says once that %s refused, also after a wait", async (_, signal, mode) => {
+      if (signal === "SIGUSR2") await waitForWork(fake);
+      else {
+        await attached("1");
+        fake();
+        desktop.work();
+        process.emit(signal);
+        await answersBusy();
+      }
+      host.encrypt.mockImplementation(() => { throw new Error("No storage"); });
+      await ask("mcp.gateway.setHeaderSecret", { url: "https://mcp.invalid/one", headerName: "X-Fixture", value: "kept" });
+      desktop.finish();
+      const incomplete = () => warnings.filter(line => line === "[Zeros] Local lifetime switch incomplete.").length;
+      await vi.waitFor(() => expect(incomplete()).toBe(1), { timeout: 15_000 });
+      const { asked } = desktop.latest, before = asked.length;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(asked).toHaveLength(before);
+      expect(incomplete()).toBe(1);
+      process.emit(signal);
+      process.emit(signal);
+      await vi.waitFor(() => expect(incomplete()).toBeGreaterThan(1), { timeout: 15_000 });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(incomplete()).toBe(2);
+      expect(asked).toHaveLength(before + 1);
+      expect(desktop.launched).toHaveLength(1);
+      expect(desktop.owner?.mode).toBe(mode);
+    }, 60_000);
+
     it("follows the newest request", async () => {
       await waitForWork(fake);
       process.emit("SIGURG");
@@ -361,17 +486,7 @@ describe.runIf(process.platform === "linux")("Local lifetime recovery", () => {
   describe("a window that uses the service", () => {
     /** The guards refuse temporary folders, so this one is in the checkout. Nothing starts an engine in it. */
     const project = resolve("packages/protocol");
-    const request = {} as Parameters<import("../ipc/router").CommandHandler>[1];
     const open = async (path: string) => (await import("../ipc/commands/sidecar")).openProjectFolderPath({ path }, request);
-    const restart = async () => (await import("../ipc/commands/app")).engineRestart({}, request);
-    const ask = (op: string, params: object) => desktop.ask(sidecar.currentPort()!, sidecar.currentLocalToken(), op, params);
-    const attached = async (control: string | undefined) => {
-      desktop.reset(control);
-      desktop.store.commit({ independent: true, root: desktop.directory });
-      await window();
-      await sidecar.spawnEngine(root);
-      return desktop.owner!.bootId;
-    };
     const attachesAgain = async () => {
       await failedLaunch(desktop.launched.length);
       await vi.waitFor(() => expect(sidecar.currentPort()).not.toBeNull(), { timeout: 20_000 });
@@ -531,6 +646,66 @@ describe.runIf(process.platform === "linux")("Local lifetime recovery", () => {
       expect(host.stop).toHaveBeenCalledOnce();
     }, 60_000);
 
+    it("restarts it while it has not answered a switch, and keeps the request", async () => {
+      const boot = await attached("1");
+      desktop.work();
+      desktop.onAsk = () => false;
+      process.emit("SIGURG");
+      await vi.waitFor(() => expect(desktop.latest.asked).toHaveLength(1));
+      desktop.onAsk = () => {};
+      await restart();
+      const second = desktop.owner!;
+      expect(second).toMatchObject({ mode: "service" });
+      expect(second.bootId).not.toBe(boot);
+      await restart();
+      expect(desktop.owner).toMatchObject({ mode: "service" });
+      expect(desktop.owner!.bootId).not.toBe(second.bootId);
+      expect(desktop.kinds).toEqual(["engine attach", "engine attach", "engine attach"]);
+      desktop.finish();
+      await vi.waitFor(() => expect(desktop.owner?.mode).toBe("sidecar"), { timeout: 20_000 });
+    }, 60_000);
+
+    it("restarts it after it refused because it was answering a switch", async () => {
+      const boot = await attached("1");
+      desktop.work();
+      desktop.onAsk = () => false;
+      process.emit("SIGURG");
+      await vi.waitFor(() => expect(desktop.latest.asked).toHaveLength(1));
+      desktop.onAsk = () => {};
+      host.stop.mockImplementationOnce(async () => {
+        desktop.latest.child.stdin!.write(changeLifetime + "\n");
+        return new Error("Not stopped");
+      });
+      await restart();
+      expect(host.stop).toHaveBeenCalledTimes(2);
+      expect(desktop.owner).toMatchObject({ mode: "service" });
+      expect(desktop.owner!.bootId).not.toBe(boot);
+      expect(desktop.kinds).toEqual(["engine attach", "engine attach"]);
+    }, 60_000);
+
+    it("stays attached when it answers neither a switch nor a restart", async () => {
+      const boot = await attached("1");
+      const pid = sidecar.getEnginePid();
+      desktop.onAsk = () => false;
+      fake();
+      process.emit("SIGURG");
+      await vi.waitFor(() => expect(desktop.latest.asked).toHaveLength(1));
+      host.stop.mockResolvedValueOnce(new Error("Not stopped"));
+      let refused: Error | undefined;
+      restart().catch((error: Error) => { refused = error; });
+      await passUntil(() => refused !== undefined);
+      expect(refused!.message).toBe("The engine did not confirm that it stopped.");
+      expect(desktop.owner!.bootId).toBe(boot);
+      expect(sidecar.getEnginePid()).toBe(pid);
+      expect(desktop.store.read()).toMatchObject({ independent: false, revoked: boot });
+      const again = restart();
+      again.catch(() => {});
+      await passUntil(() => desktop.launched.length > 1);
+      await ownEngine();
+      expect(await again).toBe(sidecar.currentPort());
+      expect(desktop.kinds).toEqual(["engine attach", "serve"]);
+    }, 60_000);
+
     it("leaves a window alone that never used it", async () => {
       desktop.reset(undefined);
       await window();
@@ -643,6 +818,29 @@ describe.runIf(process.platform === "linux")("Local lifetime recovery", () => {
       expect(warnings.filter(line => line.includes("service"))).toEqual([
         "[Zeros] The Local engine service failed to start three times. It is switched off, and this window uses its own engine.",
       ]);
+    }, 60_000);
+
+    it("starts counting again for a new request", async () => {
+      desktop.reset("1");
+      await window();
+      await sidecar.spawnEngine(root);
+      desktop.program = args => service(args) ? null : desktop.cli;
+      fake();
+      process.emit("SIGUSR2");
+      await failedLaunch(2);
+      process.emit("SIGURG");
+      await failedLaunch(3);
+      await ownEngine();
+      process.emit("SIGUSR2");
+      await vi.waitFor(() => expect(desktop.launched).toHaveLength(5), { timeout: 20_000 });
+      await failedLaunch(5);
+      expect(desktop.kinds.at(-1)).toBe("engine attach");
+      await failedLaunch(6);
+      await failedLaunch(7);
+      await ownEngine();
+      expect(desktop.kinds).toEqual(["serve", "engine attach", "engine attach", "serve",
+        "engine attach", "engine attach", "engine attach", "serve"]);
+      expect(warnings.filter(line => line.includes("failed to start three times"))).toHaveLength(1);
     }, 60_000);
 
     it("gives the window its own engine for this session when the choice cannot be saved", async () => {
