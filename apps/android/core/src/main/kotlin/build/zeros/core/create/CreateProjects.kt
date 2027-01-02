@@ -44,6 +44,8 @@ public enum class ComputerState {
 public data class CreateRepository(
     val repository: String,
     val defaultBranch: String?,
+    /** GitHub's number, which stays when the repository is renamed. */
+    val repositoryId: String? = null,
 )
 
 @Serializable

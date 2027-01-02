@@ -20,25 +20,33 @@ import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosType
 import build.zeros.home.R
 
+/** Why the server makes no workspace, where there is more to say than that. [repository] is what GitHub keeps closed. */
+@Composable
+public fun creationRefusal(
+    problem: CreateProblem?,
+    organization: Organization,
+    repository: String?,
+): String? =
+    when (problem) {
+        CreateProblem.CloudOff -> stringResource(R.string.home_cloud_off)
+        CreateProblem.Hold -> stringResource(R.string.creating_hold, organization.name)
+        CreateProblem.Pro -> stringResource(R.string.creating_pro)
+        CreateProblem.GitHub -> stringResource(R.string.creating_github)
+        CreateProblem.GitHubExpired -> stringResource(R.string.creating_expired).replace('\n', ' ')
+        CreateProblem.Sso -> stringResource(R.string.creating_sso)
+        CreateProblem.NoAccess -> repository?.let { stringResource(R.string.creating_access, it) }
+        else -> null
+    }
+
 @Composable
 internal fun SessionEditor.CreationProblem(organization: Organization) {
     val saved = state
-    val problem = problem(organization)
+    val current = problem(organization)
+    // What stands in the way now is newer than why the last request was refused.
+    val problem = current?.takeUnless { it == CreateProblem.Building } ?: refused ?: current
     val project = draft.project
     val message =
         when (problem) {
-            CreateProblem.CloudOff -> {
-                stringResource(R.string.home_cloud_off)
-            }
-
-            CreateProblem.Hold -> {
-                stringResource(R.string.creating_hold, organization.name)
-            }
-
-            CreateProblem.Pro -> {
-                stringResource(R.string.creating_pro)
-            }
-
             CreateProblem.NoAgents -> {
                 stringResource(R.string.creating_agents)
             }
@@ -67,26 +75,18 @@ internal fun SessionEditor.CreationProblem(organization: Organization) {
                 stringResource(R.string.creating_admin)
             }
 
-            CreateProblem.GitHub -> {
-                stringResource(R.string.creating_github)
-            }
-
             CreateProblem.GitHubExpired -> {
                 ExpiredConnection()
                 return
             }
 
-            CreateProblem.Sso -> {
-                stringResource(R.string.creating_sso)
-            }
-
-            CreateProblem.NoAccess -> {
-                val name = deniedRepository ?: project?.name ?: return
-                stringResource(R.string.creating_access, name)
-            }
-
             else -> {
+                val refusal = creationRefusal(problem, organization, deniedRepository ?: project?.name)
                 when {
+                    refusal != null -> {
+                        refusal
+                    }
+
                     saved?.problem != null -> {
                         Text(
                             stringResource(R.string.creating_failed),

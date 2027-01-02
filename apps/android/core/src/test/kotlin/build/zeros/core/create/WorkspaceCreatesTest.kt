@@ -112,8 +112,12 @@ class WorkspaceCreatesTest {
                     refuse?.let {
                         val status =
                             when (it) {
-                                "repository_branch_not_found", "github_repository_unavailable", "not_found" -> 404
-                                "github_cloud_access_denied", "pro_required" -> 403
+                                "repository_branch_not_found", "not_found" -> 404
+
+                                "github_cloud_access_denied", "pro_required", "organization_member_on_hold",
+                                "github_repository_unavailable", "github_sso_required",
+                                -> 403
+
                                 else -> 409
                             }
                         val body =
@@ -393,6 +397,87 @@ class WorkspaceCreatesTest {
                     .size,
             )
             assertEquals(2, phone.posts.size)
+        }
+
+    @Test fun `a refused first request returns the words with its reason and keeps the key`() =
+        runTest {
+            val reasons =
+                mapOf(
+                    "pro_required" to CreateProblem.Pro,
+                    "organization_member_on_hold" to CreateProblem.Hold,
+                    "github_repository_unavailable" to CreateProblem.NoAccess,
+                    "github_sso_required" to CreateProblem.Sso,
+                    "github_authorization_expired" to CreateProblem.GitHubExpired,
+                    "not_found" to CreateProblem.ChooseProject,
+                    "cloud_source_review_required" to CreateProblem.Failed,
+                )
+            for ((code, problem) in reasons) {
+                val phone = Phone(this)
+                phone.refuse = code
+                val creates = phone.open()
+                phone.begin(creates)
+                advanceTimeBy(120_000)
+                val refused = phone.restart()
+                advanceTimeBy(120_000)
+                val state = refused.state.value!!
+                assertEquals("first", state.draft.field.words.text, code)
+                assertEquals(problem, state.problem, code)
+                assertTrue(state.pending.isEmpty(), code)
+                assertEquals(1, phone.posts.size, code)
+                phone.refuse = null
+                assertNotNull(refused.submit(state.draft), code)
+                runCurrent()
+                assertEquals(2, phone.posts.size, code)
+                assertEquals(1, phone.posts.distinctBy { it.headers["Idempotency-Key"] }.size, code)
+                phone.scope.cancel()
+            }
+        }
+
+    @Test fun `a refused first request on screen waits there with its reason`() =
+        runTest {
+            val phone = Phone(this)
+            phone.refuse = "pro_required"
+            val creates = phone.open()
+            creates.edit { it.choose(project).copy(field = field("first")) }
+            val id = assertNotNull(creates.submit(creates.state.value!!.draft, visible = true))
+            runCurrent()
+            val pending =
+                creates.state.value!!
+                    .pending
+                    .getValue(id)
+            assertEquals(CreateStage.Failed, pending.stage)
+            assertEquals(CreateProblem.Pro, pending.problem)
+            assertTrue(pending.canMoveToDraft)
+            assertTrue(creates.recoverDraft(id, explicit = false))
+            assertEquals(CreateProblem.Pro, creates.state.value!!.problem)
+        }
+
+    @Test fun `a create that nobody answered is asked again until the server answers`() =
+        runTest {
+            val phone = Phone(this)
+            phone.lose = true
+            val creates = phone.open()
+            val id = phone.begin(creates)
+            advanceTimeBy(60_000)
+            assertEquals(
+                CreateStage.Unknown,
+                creates.state.value!!
+                    .pending
+                    .getValue(id)
+                    .stage,
+            )
+            val next = phone.restart()
+            advanceTimeBy(60_000)
+            phone.lose = false
+            advanceTimeBy(16_000)
+            phone.ready()
+            assertTrue(
+                next.state.value!!
+                    .pending
+                    .isEmpty(),
+            )
+            assertEquals(1, phone.handed.size)
+            assertEquals(1, phone.posts.distinctBy { it.headers["Idempotency-Key"] }.size)
         }
 
     @Test fun `a second create and new writing stay separate when both fail`() =
@@ -1067,12 +1152,14 @@ class WorkspaceCreatesTest {
             assertTrue(phone.handed.isEmpty())
         }
 
-    @Test fun `a first refusal at receipt authorization cannot release a second creation`() =
+    @Test fun `a refusal at receipt authorization after a lost reply cannot release a second creation`() =
         runTest {
             val phone = Phone(this)
-            phone.refuse = "github_cloud_access_denied"
+            phone.lose = true
             val creates = phone.open()
             val id = phone.begin(creates)
+            phone.lose = false
+            phone.refuse = "github_cloud_access_denied"
             advanceTimeBy(16_000)
             val state = creates.state.value!!
             assertTrue(state.draft.field.isEmpty)
@@ -1310,6 +1397,65 @@ class WorkspaceCreatesTest {
             }
         }
 
+    /** A project keeps the name its repository had when it joined. The workspace has the one GitHub gives it now. */
+    @Test fun `a repository renamed since it joined its project still gets the first message`() =
+        runTest {
+            val phone = Phone(this)
+            val renamed =
+                phone.document("running", ""","projectId":"one"""").replace("example/project", "example/renamed")
+            phone.receipt = renamed.replace("running", "creating")
+            phone.detail = renamed
+            val creates = phone.open()
+            phone.begin(creates)
+            advanceTimeBy(6000)
+            assertEquals(1, phone.handed.size)
+            assertEquals(1, phone.posts.size)
+        }
+
+    @Test fun `a renamed repository of several is known by its number`() =
+        runTest {
+            val phone = Phone(this)
+            val numbered =
+                several.copy(
+                    repositories =
+                        several.repositories.zip(
+                            listOf("71", "72"),
+                        ) { it, id -> it.copy(repositoryId = id) },
+                )
+
+            fun report(number: String?) {
+                val github = number?.let { ""","github":{"repositoryId":"$it"}""" }.orEmpty()
+                val now =
+                    checkouts.replace(
+                        """"example/web","branch":"work"""",
+                        """"example/renamed"$github,"branch":"work"""",
+                    )
+                phone.detail = phone.document("running", ""","projectId":"one"""" + now)
+            }
+            phone.receipt = phone.document("creating", ""","projectId":"one"""")
+            report(null)
+            val creates = phone.open()
+            creates.edit { it.choose(numbered).copy(field = field("first")) }
+            val id = assertNotNull(creates.submit(creates.state.value!!.draft))
+            advanceTimeBy(60_000)
+
+            fun stage() =
+                creates.state.value!!
+                    .pending
+                    .getValue(id)
+                    .stage
+            assertEquals(CreateStage.Creating, stage())
+            report("404")
+            advanceTimeBy(20_000)
+            assertEquals(CreateStage.Unknown, stage())
+            assertTrue(phone.handed.isEmpty())
+            report("72")
+            assertTrue(creates.retry(id))
+            runCurrent()
+            assertEquals(1, phone.handed.size)
+            assertEquals(1, phone.posts.size)
+        }
+
     @Test fun `a replay with a different project id cannot be delivered to a matching repository`() =
         runTest {
             val phone = Phone(this)
@@ -1467,9 +1613,12 @@ class WorkspaceCreatesTest {
     @Test fun `an access check can require Pro even after a receipt was saved`() =
         runTest {
             val phone = Phone(this)
-            phone.refuse = "pro_required"
+            phone.lose = true
             val creates = phone.open()
             val id = phone.begin(creates)
+            phone.lose = false
+            phone.refuse = "pro_required"
+            advanceTimeBy(6000)
             val pending =
                 phone
                     .restart()

@@ -142,6 +142,26 @@ class NewSessionFlowTest {
         text("next").assertIsDisplayed()
     }
 
+    /** Earlier versions of the app didn't read GitHub's number of a repository. */
+    @Test
+    fun aDraftSavedWithoutRepositoryNumbersKeepsItsProject() {
+        setup.projects += SampleProject("Mobile", listOf("sample/android", "sample/api"))
+        setup.hasNumbers = false
+        open()
+        tap("Choose project")
+        tap("Mobile")
+        button("Close").performClick()
+        app.waitUntil { text(words).isDisplayed() }
+        setup.hasNumbers = true
+        app.resetPhone()
+        app.waitUntil { text(words).isDisplayed() }
+        tap(words)
+        app.waitUntil {
+            compose.onAllNodes(hasContentDescription("Send") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+        text("Mobile").assertIsDisplayed()
+    }
+
     @Test
     fun sendIncludesTheLastEditAndChoicesWhileSaving() {
         val accepted = mutableListOf<CreateDraft>()

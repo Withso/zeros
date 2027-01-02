@@ -5,6 +5,7 @@ import build.zeros.core.CloudFailure
 import build.zeros.core.Placement
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceAccess
+import build.zeros.core.WorkspaceRepository
 import build.zeros.core.WorkspaceResponse
 import build.zeros.core.WorkspaceState
 import build.zeros.core.auth.AccountKey
@@ -72,13 +73,14 @@ internal class CreateRunner(
             checkStopped(start)
             return
         }
-        var errors = 0
+        var errors = if (start.stage == CreateStage.Unknown) PATIENCE else 0
         while (true) {
             val item =
                 state.value
                     ?.pending
                     ?.get(start.id)
-                    ?.takeIf { it.attempt == start.attempt && it.active } ?: return
+                    ?.takeIf { it.attempt == start.attempt && (it.active || it.stage == CreateStage.Unknown) }
+                    ?: return
             if (!online.value) {
                 change(item) { it.copy(stage = CreateStage.Waiting) }
                 online.first { it }
@@ -86,7 +88,12 @@ internal class CreateRunner(
             }
             try {
                 if (item.workspaceId == null) {
-                    if (!change(item) { it.copy(stage = progress(it), dispatched = true, mayHaveReceipt = true) }) {
+                    val asked =
+                        change(item) {
+                            val stage = if (errors < PATIENCE) progress(it) else it.stage
+                            it.copy(stage = stage, dispatched = true, mayHaveReceipt = true)
+                        }
+                    if (!asked) {
                         delay(POLL)
                         continue
                     }
@@ -143,8 +150,11 @@ internal class CreateRunner(
                     }
 
                     workspace.state.known == WorkspaceState.Running -> {
-                        if (!workspace.hasCheckouts(item)) throw CloudFailure(CloudFailure.Reason.Unreadable)
-                        prepare(item, workspace)
+                        when (workspace.hasCheckouts(item)) {
+                            true -> prepare(item, workspace)
+                            false -> throw CloudFailure(CloudFailure.Reason.Unreadable)
+                            null -> change(item) { it.copy(stage = progress(it, workspace), retryStart = false) }
+                        }
                     }
 
                     item.retryStart && (
@@ -180,8 +190,15 @@ internal class CreateRunner(
                         continue
                     }
 
-                    item.workspaceId == null && !item.mayHaveReceipt && failure.beforeAllocation -> {
-                        failed(item, createProblem(failure.code), failure = failure)
+                    // A first request is checked before anything is made. After one without an answer, a refusal
+                    // doesn't tell whether that one was carried out.
+                    item.workspaceId == null && !item.mayHaveReceipt &&
+                        failure.reason == CloudFailure.Reason.Refused && failure.code != "idempotency_conflict" -> {
+                        // The project or the organization's cloud workspaces are gone, and the lists say which.
+                        val isGone = failure.code == "not_found"
+                        val problem = if (isGone) CreateProblem.ChooseProject else createProblem(failure.code)
+                        failed(item, problem, failure = failure)
+                        return
                     }
 
                     failure.reason == CloudFailure.Reason.Refused &&
@@ -196,6 +213,7 @@ internal class CreateRunner(
                                 repository = failure.repository,
                             )
                         }
+                        return
                     }
 
                     failure.reason == CloudFailure.Reason.Refused -> {
@@ -204,15 +222,18 @@ internal class CreateRunner(
 
                     else -> {
                         errors++
+                        val unsure = errors >= PATIENCE
                         change(item) {
                             it.copy(
-                                stage = if (errors >= 3) CreateStage.Unknown else CreateStage.Checking,
+                                stage = if (unsure) CreateStage.Unknown else CreateStage.Checking,
                                 uncertain = true,
                             )
                         }
+                        // Silence can end at any time. What this version can't use stays like that.
+                        if (unsure && failure.reason != CloudFailure.Reason.Unreachable) return
                     }
                 }
-                delay(POLL)
+                delay(if (errors < PATIENCE) POLL else POLL * 3)
             }
         }
     }
@@ -234,7 +255,7 @@ internal class CreateRunner(
             if (!workspace.belongsTo(item)) throw CloudFailure(CloudFailure.Reason.Unreadable)
             val result =
                 if (item.stopRequested && workspace.archivedAt == null &&
-                    workspace.state.known == WorkspaceState.Creating && workspace.hasCheckouts(item) &&
+                    workspace.state.known == WorkspaceState.Creating && workspace.hasCheckouts(item) == true &&
                     state.value
                         ?.pending
                         ?.get(item.id)
@@ -280,23 +301,41 @@ internal class CreateRunner(
         val selected = item.selection.project ?: return false
         if (organizationId != this@CreateRunner.organizationId || placement.known != Placement.Cloud ||
             creatorUserId != account.accountId || id.isBlank() ||
-            (item.workspaceId != null && !id.equals(item.workspaceId, true)) ||
-            !repository.equals(selected.repositories.firstOrNull()?.repository, true)
+            (item.workspaceId != null && !id.equals(item.workspaceId, true))
         ) {
             return false
         }
-        if (projectId != null && !projectId.equals(selected.id, true)) return false
-        if (project != null && !project.id.equals(selected.id, true)) return false
-        return true
+        val ids = listOfNotNull(projectId, project?.id)
+        // A project keeps the name its repository had when it joined, so the name counts only without a project.
+        if (ids.isEmpty()) return repository.equals(selected.repositories.firstOrNull()?.repository, true)
+        return ids.all { it.equals(selected.id, true) }
     }
 
-    /** Only the detail includes the project's checkouts. A legacy single checkout may have no project. */
-    private fun Workspace.hasCheckouts(item: PendingCreate): Boolean {
+    /**
+     * Only the detail includes the project's checkouts. A legacy single checkout may have no project. Null while GitHub's
+     * number of a renamed repository isn't reported yet.
+     */
+    private fun Workspace.hasCheckouts(item: PendingCreate): Boolean? {
         val expected = checkNotNull(item.selection.project).repositories
         if (expected.size > 1 && project == null && projectId == null) return false
         val actual = repositories ?: return expected.size == 1
-        return actual.size == expected.size &&
-            actual.indices.all { actual[it].repository.equals(expected[it].repository, true) }
+        if (actual.size != expected.size) return false
+        if (expected.size == 1) return true
+        val same = expected.zip(actual) { chosen, checkout -> checkout.isOf(chosen) }
+        return when {
+            false in same -> false
+            null in same -> null
+            else -> true
+        }
+    }
+
+    private fun WorkspaceRepository.isOf(chosen: CreateRepository): Boolean? {
+        val number = github?.repositoryId
+        return when {
+            number != null && chosen.repositoryId != null -> number == chosen.repositoryId
+            repository.equals(chosen.repository, true) -> true
+            else -> if (chosen.repositoryId == null) false else null
+        }
     }
 
     private fun progress(
@@ -426,6 +465,7 @@ internal class CreateRunner(
 
     private companion object {
         const val POLL = 5000L
+        const val PATIENCE = 3
         val ACCESS_PROBLEMS =
             setOf(
                 CreateProblem.Hold,
@@ -437,37 +477,6 @@ internal class CreateRunner(
             )
     }
 }
-
-/** Only a refusal known to precede the receipt transaction can give the draft back. */
-private val CloudFailure.beforeAllocation: Boolean
-    get() =
-        when (status) {
-            400, 422 -> {
-                code == "invalid_request"
-            }
-
-            404 -> {
-                code == "repository_branch_not_found"
-            }
-
-            409 -> {
-                code in
-                    setOf(
-                        "repository_not_in_project",
-                        "project_unavailable",
-                        "repository_not_installed",
-                        "repository_branch_required",
-                        "cloud_computer_rebuild_required",
-                        "cloud_computer_build_required",
-                        "cloud_unavailable",
-                        "cloud_computer_preparation_failed",
-                    )
-            }
-
-            else -> {
-                false
-            }
-        }
 
 /** The worker confirms the target before its next Git report reaches the workspace list. */
 private fun Workspace.withTarget(target: String): Workspace =

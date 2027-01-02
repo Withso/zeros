@@ -74,6 +74,9 @@ internal class SampleCreation {
     var windows: androidx.activity.result.ActivityResultRegistryOwner? = null
     var projects = listOf(SampleProject("Library"))
     var denied: String? = null
+
+    /** GitHub’s number with each repository of a project. */
+    var hasNumbers = true
     var branches = listOf("main", "next", "release")
     var pulls = listOf("Update search")
     var fork: String? = null
@@ -96,6 +99,7 @@ internal class SampleCreation {
                                 project.repos.forEach { repo ->
                                     addJsonObject {
                                         put("repository", repo)
+                                        if (hasNumbers) put("repositoryId", "${repo.hashCode().toUInt()}")
                                         put("defaultBranch", project.defaultBranch)
                                     }
                                 }
