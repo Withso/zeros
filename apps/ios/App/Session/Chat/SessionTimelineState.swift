@@ -59,12 +59,15 @@ extension SessionTimelineState {
         facts.isListed = store.metadata != nil
         facts.hasList = sessions?.value != nil
         facts.isDeleted = !facts.isListed && sessions?.value?.chatDeletions.contains(model.key.chatID) == true
-        // Keep the first bubble through listing. In an older chat a new send alone cannot stand for its history.
-        facts.isCreated = store.created && (!facts.isListed || store.metadata?.historyCache?.messageCount == 1)
+        // Keep the first bubble through listing: the server lists a chat before it has any of its rows. In an older chat a
+        // new send alone cannot stand for its history.
+        let outgoing = SessionOutgoing.messages(model), messages = store.metadata?.historyCache?.messageCount
+        facts.isCreated = (store.created && (!facts.isListed || messages == 1))
+            || outgoing.contains { $0.id == store.sender.opening }
         facts.items = model.chat.page?.items.count
         facts.isRead = store.transcript.value != nil
         // The first message, while it is changed, leaves a moment before the new one comes.
-        facts.outgoing = SessionOutgoing.messages(model).count + (model.changesSent ? 1 : 0)
+        facts.outgoing = outgoing.count + (model.changesSent ? 1 : 0)
         // A chat made here is read only once the workspace lists it.
         facts.missed = facts.isListed ? store.transcript.missed : sessions?.missed == true
         facts.online = store.sender.pathOnline
