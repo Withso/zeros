@@ -230,7 +230,10 @@ internal class SessionEditor(
                 draft = next.draft
                 if (local == null) {
                     firstVisit = draft == CreateDraft(id)
-                    field = composers.localField(draft.field, scope) { edited -> edit(draft.copy(field = edited)) }
+                    field =
+                        composers.localField(draft.field, scope, hasSettings = true) { edited ->
+                            edit(draft.copy(field = edited))
+                        }
                 } else {
                     local.restore(draft.field)
                 }

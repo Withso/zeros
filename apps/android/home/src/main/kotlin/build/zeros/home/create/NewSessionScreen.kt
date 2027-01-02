@@ -1,7 +1,6 @@
 package build.zeros.home.create
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,8 +21,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -277,11 +274,10 @@ internal fun NewSessionScreen(
                             ZerosMenuItem(
                                 stringResource(R.string.create_start),
                                 ::branches,
+                                icon = DesignR.drawable.ic_branch,
                                 role = ZerosMenuRole.Opens,
                                 note = start?.withShortWords(),
-                            ) {
-                                BranchIcon()
-                            }
+                            )
                             val choice = editor.agent.choice
                             val options = editor.agent.offered.options
                             val model = AgentNames.button(choice?.copy(effort = null), options)
@@ -352,18 +348,6 @@ private fun SettingsButton(
             }
         }
     SessionSettings(field.modelAnchor, text, color, !empty, open)
-}
-
-@Composable
-private fun BranchIcon() {
-    Canvas(Modifier.size(18.dp)) {
-        val stroke = Stroke(1.5.dp.toPx())
-        val x = size.width * .25f
-        drawCircle(ZerosColors.fg2, x / 2, Offset(x, x * 3), style = stroke)
-        drawCircle(ZerosColors.fg2, x / 2, Offset(x * 3, x), style = stroke)
-        drawLine(ZerosColors.fg2, Offset(x, x * .5f), Offset(x, x * 2.5f), stroke.width)
-        drawLine(ZerosColors.fg2, Offset(x, x * 2), Offset(x * 2.5f, x), stroke.width)
-    }
 }
 
 @Composable

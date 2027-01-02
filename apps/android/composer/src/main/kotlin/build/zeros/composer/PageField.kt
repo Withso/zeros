@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -13,14 +14,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import build.zeros.composer.intake.DropArea
 import build.zeros.composer.over.AddableChats
 import build.zeros.composer.voice.Dictation
@@ -51,7 +55,7 @@ internal class FirstMessage(
     private val composer: Composer,
 ) : PageField,
     ComposerActions by composer {
-    val anchor = ZerosMenuAnchor((-8).dp)
+    val anchor = settingsAnchor()
     override val state get() = composer.state
     override val dictation get() = composer.dictation
     override val locked get() = false
@@ -101,6 +105,9 @@ public fun NewChatPage(
     )
 }
 
+/** The menu of [SessionSettings] covers the upper edge of the field a little. */
+internal fun settingsAnchor() = ZerosMenuAnchor((-12).dp, offsetX = (-11).dp)
+
 @Composable
 public fun SessionSettings(
     anchor: ZerosMenuAnchor,
@@ -112,12 +119,15 @@ public fun SessionSettings(
     Row(
         Modifier
             .zerosMenuButton(anchor)
+            .clip(RoundedCornerShape(12.dp))
             .clickable(enabled, role = Role.Button, onClick = open)
             .heightIn(min = 48.dp)
             .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Canvas(Modifier.size(19.dp)) {
+        // It is part of the word, so it grows with it, unlike the round buttons.
+        val large = ((LocalDensity.current.fontScale - 1) / .6f).coerceIn(0f, 1f)
+        Canvas(Modifier.size(lerp(19.dp, 26.dp, large))) {
             val stroke = Stroke(1.5.dp.toPx())
             for (side in listOf(false, true)) {
                 val x = size.width * if (side) .68f else .32f
@@ -133,7 +143,7 @@ public fun SessionSettings(
         }
         Text(
             text,
-            Modifier.padding(start = 8.dp),
+            Modifier.padding(start = 10.dp),
             color,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

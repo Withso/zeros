@@ -122,6 +122,10 @@ private fun Field(
     content: (@Composable () -> Unit)?,
 ) {
     val microphone = rememberMicrophone(dictation)
+    val onPage =
+        actions is build.zeros.composer.PageField &&
+            (actions !is build.zeros.composer.LocalField || actions.onStop == null)
+    val place = if (onPage) FieldRoom.OnPage else FieldRoom.InChat
     val voice = look.dictation
     if (voice is DictationState.On) {
         val edited = state.words.edited
@@ -132,12 +136,10 @@ private fun Field(
             modifier = modifier,
             before = edited.words.shown(0, edited.start),
             after = edited.words.shown(edited.end, edited.words.text.length),
+            isOnPage = onPage,
         ) { if (look.tiles.isNotEmpty()) TileRow(look, state, actions) }
         return
     }
-    val onPage =
-        actions is build.zeros.composer.PageField &&
-            (actions !is build.zeros.composer.LocalField || actions.onStop == null)
     val isOpen =
         onPage ||
             state.isFocused || state.isWanted || state.hasPhotos ||
@@ -173,9 +175,10 @@ private fun Field(
     val showSend = look.stop == null || hasDraft
     LaunchedEffect(isOpen) { if (!isOpen) state.isTall = false }
     BackHandler(isTall) { state.isTall = false }
-    val shape = RoundedCornerShape(lerp(24.dp, 22.dp, open.value))
+    val shape = RoundedCornerShape(lerp(24.dp, place.corner, open.value))
     FieldLayout(
         way = way,
+        place = place,
         isTall = isTall,
         isWritten = isWritten,
         hasStop = look.stop != null,
@@ -199,7 +202,7 @@ private fun Field(
                 .then(if (isTall) Modifier.shrinks { state.isTall = false } else Modifier),
         head = { if (look.isChanging) ChangingHead(look.isSentAgain, actions::stopChanging) },
         tiles = { if (look.tiles.isNotEmpty()) TileRow(look, state, actions) },
-        words = { WordsPlace(look, state, actions, home, isAtRest, isTall) { lines = it } },
+        words = { WordsPlace(look, state, actions, home, onPage, isAtRest, isTall) { lines = it } },
         restLine = { if (!isAllOpen) RestLine(state) },
         grow = { if ((hasRow && lines >= GROWS_FROM) || isTall) GrowButton(isTall) { state.isTall = !state.isTall } },
         plus = {
@@ -209,6 +212,7 @@ private fun Field(
                 onClick = { state.over = Over.Plus },
                 modifier = Modifier.zerosMenuButton(state.plusMenu),
                 size = 20.dp,
+                color = if (onPage) ZerosColors.fg2 else ZerosColors.fg1,
             )
         },
         controls = {
@@ -321,6 +325,7 @@ private fun WordsPlace(
     state: ComposerState,
     actions: ComposerActions,
     home: String,
+    onPage: Boolean,
     isAtRest: Boolean,
     isTall: Boolean,
     onLines: (Int) -> Unit,
@@ -349,6 +354,7 @@ private fun WordsPlace(
             words = words,
             readOnly = (actions as? build.zeros.composer.PageField)?.locked == true,
             hint = hint,
+            isCursorFirst = onPage,
             home = home,
             touches = touches,
             isTall = isTall,

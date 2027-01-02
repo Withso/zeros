@@ -8,6 +8,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -44,6 +45,7 @@ import build.zeros.core.composer.replace
 import build.zeros.core.composer.updated
 import build.zeros.core.link.LinkState
 import build.zeros.core.link.WorkspaceLink
+import build.zeros.design.ZerosMenuAnchor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -88,8 +90,13 @@ public class Composers(
     public fun localField(
         initial: Draft,
         owner: CoroutineScope,
+        /** For a page with [SessionSettings]. Their menu has another place than the one of the model in a field. */
+        hasSettings: Boolean = false,
         onChange: (Draft) -> Unit,
-    ): LocalField = LocalField(initial, intake, owner, ears, onChange)
+    ): LocalField {
+        val menu = if (hasSettings) settingsAnchor() else ZerosMenuAnchor((-8).dp, offsetX = (-4).dp)
+        return LocalField(initial, menu, intake, owner, ears, onChange)
+    }
 
     public val lastChoice: AgentChoice? get() = choices.last.value
 

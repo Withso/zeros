@@ -31,6 +31,46 @@ internal class FieldWay(
     val tall: () -> Float,
 )
 
+/** What stands where in the open field. On a page of its own it has more room around the words than below a chat. */
+internal class FieldRoom(
+    val corner: Dp,
+    /** From the edge to the words. */
+    val side: Dp,
+    val above: Dp,
+    /** Above words that stand below a tile. */
+    val belowTiles: Dp,
+    val below: Dp,
+    /** From the edge to the first and to the last button. */
+    val edge: Dp,
+    val plus: Dp,
+    val microphone: Dp,
+) {
+    companion object {
+        val InChat =
+            FieldRoom(
+                corner = 22.dp,
+                side = 16.dp,
+                above = 12.dp,
+                belowTiles = 12.dp,
+                below = 6.dp,
+                edge = 0.dp,
+                plus = 44.dp,
+                microphone = 40.dp,
+            )
+        val OnPage =
+            FieldRoom(
+                corner = 28.dp,
+                side = 19.dp,
+                above = 16.dp,
+                belowTiles = 13.dp,
+                below = 9.dp,
+                edge = 4.dp,
+                plus = 46.dp,
+                microphone = 42.dp,
+            )
+    }
+}
+
 /**
  * The places of the field. At rest the words stand between + and the microphone. Open, they have a line of their own and
  * the buttons a row below them. Every part stays the same one all the time, so the cursor isn't lost on the way. What is
@@ -39,6 +79,7 @@ internal class FieldWay(
 @Composable
 internal fun FieldLayout(
     way: FieldWay,
+    place: FieldRoom,
     isTall: Boolean,
     /** Whether the [restLine] says something. */
     isWritten: Boolean,
@@ -90,7 +131,7 @@ internal fun FieldLayout(
         val width = room.maxWidth - 2 * edge
         val free = Constraints(maxWidth = width)
 
-        fun buttonsAt(progress: Float) = Buttons(this, progress, hasStop, isSendAtRest, showMicrophone, showSend)
+        fun buttonsAt(progress: Float) = Buttons(this, place, progress, hasStop, isSendAtRest, showMicrophone, showSend)
         val buttons = buttonsAt(open)
         val plusPlace = plusPart.measure(buttons.of(buttons.plus))
         val micPlace = micPart.measure(buttons.of(buttons.microphone))
@@ -108,10 +149,11 @@ internal fun FieldLayout(
             middle: Int,
             sendAlpha: Float,
         ) {
-            var end = room.maxWidth - edge - buttons.behind
+            val last = room.maxWidth - edge - buttons.edge
+            var end = last - buttons.behind
             sendPlace.placeRelativeWithLayer(
                 // It has its place at once, and only the others make room for it.
-                room.maxWidth - edge - sendPlace.width,
+                last - sendPlace.width,
                 middle - sendPlace.height / 2,
             ) { alpha = sendAlpha }
             end -= buttons.send
@@ -133,7 +175,8 @@ internal fun FieldLayout(
 
         val top = listOf(headPart, tilesPart).map { it.measure(free) }
         val growPlace = growPart.measure(free)
-        val rowRoom = width - Buttons.PLUS_OPEN.roundToPx() - buttonsAt(1f).end
+        val controlsStart = (place.edge + place.plus).roundToPx()
+        val rowRoom = width - controlsStart - buttonsAt(1f).end
         val controlsPlace = controlsPart.measure(Constraints(maxWidth = maxOf(rowRoom, 0)))
         // Larger words keep the room above and below them, and the buttons keep their size.
         val rowHeight =
@@ -143,10 +186,10 @@ internal fun FieldLayout(
                 ZerosType.small.lineHeight.roundToPx() + 2 * PADDING.roundToPx(),
             )
 
-        val side = 16.dp.roundToPx()
+        val side = place.side.roundToPx()
         val textWidth = width - side - if (growPlace.width > 0) growPlace.width else side
-        val above = PADDING.roundToPx()
-        val below = 6.dp.roundToPx()
+        val above = (if (top.last().height > 0) place.belowTiles else place.above).roundToPx()
+        val below = place.below.roundToPx()
         val taken = 2 * edge + top.sumOf { it.height } + above + below + rowHeight
         val textRoom = if (room.hasBoundedHeight) maxOf(room.maxHeight - taken, line) else Constraints.Infinity
         val tall = if (textRoom == Constraints.Infinity) 0f else way.tall()
@@ -189,9 +232,9 @@ internal fun FieldLayout(
             }
             if (open < 1f) linePlace.placeRelativeWithLayer(textStart, textTop) { alpha = 1 - open }
 
-            plusPlace.placeRelative(edge, middle - plusPlace.height / 2)
+            plusPlace.placeRelative(edge + buttons.edge, middle - plusPlace.height / 2)
             controlsPlace.placeRelativeWithLayer(
-                edge + Buttons.PLUS_OPEN.roundToPx(),
+                edge + controlsStart,
                 middle - controlsPlace.height / 2,
             ) { alpha = late }
             placeEnd(middle, if (isSendAtRest) 1f else late)
@@ -202,20 +245,22 @@ internal fun FieldLayout(
 /** How wide the buttons are on the way. They stand a little closer when the field is open. */
 private class Buttons(
     private val scope: MeasureScope,
+    place: FieldRoom,
     private val open: Float,
     hasStop: Boolean,
     isSendAtRest: Boolean,
     showMicrophone: Boolean,
     showSend: Boolean,
 ) {
-    val plus = between(PLUS_AT_REST, PLUS_OPEN)
-    val microphone = if (showMicrophone) between(44.dp, 40.dp) else 0
+    val edge = between(0.dp, place.edge)
+    val plus = between(PLUS_AT_REST, place.plus)
+    val microphone = if (showMicrophone) between(44.dp, place.microphone) else 0
     val stop = if (hasStop) between(44.dp, 42.dp) else 0
     val send = if (showSend) between(if (isSendAtRest) SEND else 0.dp, SEND) else 0
 
     /** The microphone alone leaves 2 more. */
     val behind = between(if (isSendAtRest) 0.dp else 2.dp, 0.dp)
-    val end = microphone + stop + send + behind
+    val end = microphone + stop + send + behind + edge
 
     fun of(width: Int) = Constraints(minWidth = width, maxWidth = width)
 
@@ -226,7 +271,6 @@ private class Buttons(
 
     companion object {
         val PLUS_AT_REST = 46.dp
-        val PLUS_OPEN = 44.dp
         private val SEND = 44.dp
     }
 }
