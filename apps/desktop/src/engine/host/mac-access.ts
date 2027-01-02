@@ -19,7 +19,7 @@ const configuration = z.strictObject({
 });
 const result = z.strictObject({ status: z.int(), data: z.unknown(), code: z.string().optional() });
 const command = z.strictObject({ type: z.literal("host.macAccess"), id: z.uuid(), account: z.uuid(), config: configuration.nullable() });
-const devicesOf = z.strictObject({ type: z.literal("host.macDevices"), id: z.uuid(), account: z.uuid(), remove: z.uuid().optional() });
+const devicesOf = z.strictObject({ type: z.literal("host.macDevices"), id: z.uuid(), account: z.uuid(), remove: z.union([z.uuid(), z.literal("all")]).optional() });
 const answer = z.strictObject({ type: z.literal("host.macAnswer"), id: z.uuid(), result });
 type Configuration = z.infer<typeof configuration>;
 type Write = (line: string) => void;

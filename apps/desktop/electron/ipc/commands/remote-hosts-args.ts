@@ -155,6 +155,6 @@ export const REMOTE_HOSTS_ARGS: Record<string, z.ZodType> = {
   remote_hosts_pair_abandon: AbandonArgs, remote_hosts_forget: ForgetArgs, remote_hosts_resync: HostArgs, remote_hosts_uncertain: HostArgs,
   remote_hosts_uncertain_status: UncertainArgs, remote_hosts_uncertain_retry: UncertainArgs, remote_hosts_uncertain_dismiss: UncertainArgs,
   remote_hosts_ssh_identity: IdentityArgs, remote_hosts_ssh_scan: ScanArgs, remote_hosts_pair_recover: RecoverArgs,
-  remote_hosts_mac_access: MacArgs, remote_hosts_remove_machine: RemoveMachineArgs, remote_hosts_github: GithubArgs, remote_hosts_local_devices: LocalDevicesArgs, remote_hosts_consent_answer: ConsentAnswerArgs, remote_hosts_handout: HandoutArgs,
+  remote_hosts_mac_access: MacArgs, remote_hosts_mac_leave: NoArgs, remote_hosts_remove_machine: RemoveMachineArgs, remote_hosts_github: GithubArgs, remote_hosts_local_devices: LocalDevicesArgs, remote_hosts_consent_answer: ConsentAnswerArgs, remote_hosts_handout: HandoutArgs,
   remote_hosts_page: PageArgs,
 };

@@ -13,7 +13,7 @@ import { cloudPrCheckAnnotations, cloudPrCheckLog, cloudPrDiscover, cloudPrRevie
 import { setCommand } from "../router";
 import { editHistory } from "./edit-history";
 import {
-  remoteHostsAnswer, remoteHostsConnect, remoteHostsConsentAnswer, remoteHostsLocalDevices, remoteHostsDisconnect, remoteHostsFeature, remoteHostsFiles, remoteHostsForget, remoteHostsHandout, remoteHostsHistory, remoteHostsList, remoteHostsMacAccess, remoteHostsOpenWorkspace, remoteHostsPage, remoteHostsOperate, remoteHostsPair, remoteHostsPairAbandon, remoteHostsPairAnswer, remoteHostsPairCancel, remoteHostsPairRecover, remoteHostsPairings, remoteHostsPending, remoteHostsPrompts, remoteHostsRead, remoteHostsRemoveMachine, remoteHostsGithub, remoteHostsSshIdentity, remoteHostsSshScan,
+  remoteHostsAnswer, remoteHostsConnect, remoteHostsConsentAnswer, remoteHostsLocalDevices, remoteHostsDisconnect, remoteHostsFeature, remoteHostsFiles, remoteHostsForget, remoteHostsHandout, remoteHostsHistory, remoteHostsList, remoteHostsMacAccess, remoteHostsMacLeave, remoteHostsOpenWorkspace, remoteHostsPage, remoteHostsOperate, remoteHostsPair, remoteHostsPairAbandon, remoteHostsPairAnswer, remoteHostsPairCancel, remoteHostsPairRecover, remoteHostsPairings, remoteHostsPending, remoteHostsPrompts, remoteHostsRead, remoteHostsRemoveMachine, remoteHostsGithub, remoteHostsSshIdentity, remoteHostsSshScan,
   remoteHostsResync, remoteHostsUncertain, remoteHostsUncertainDismiss, remoteHostsUncertainRetry, remoteHostsUncertainStatus, remoteHostsWatch,
 } from "./remote-hosts";
 import { cursorSubscription } from "./cursor-subscription";
@@ -279,6 +279,7 @@ export function registerAllCommands(): void {
   setCommand("remote_hosts_feature", remoteHostsFeature);
   setCommand("remote_hosts_list", remoteHostsList);
   setCommand("remote_hosts_mac_access", remoteHostsMacAccess);
+  setCommand("remote_hosts_mac_leave", remoteHostsMacLeave);
   setCommand("remote_hosts_connect", remoteHostsConnect);
   setCommand("remote_hosts_disconnect", remoteHostsDisconnect);
   setCommand("remote_hosts_watch", remoteHostsWatch);

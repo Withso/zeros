@@ -17,6 +17,7 @@ const notes = z.array(z.uuid()).max(100);
  */
 export class OwnMachines {
   private readonly freeing = new Map<string, Promise<void>>();
+  private left?: Promise<boolean>;
 
   constructor(private readonly deps: {
     account: string; folder: string; relay: string | undefined;
@@ -38,6 +39,31 @@ export class OwnMachines {
       return true;
     }
     return false;
+  }
+
+  /** This computer itself still has to leave the account. */
+  get leaving(): boolean { return this.read(this.leavingFile).length > 0; }
+
+  /** Written down before anything ends here: it outlives the app and a Zeros that can't be reached. It throws when that fails. */
+  leaves(machineId: string): void {
+    this.save(this.leavingFile, [...this.read(this.leavingFile).filter(id => id !== machineId), machineId]);
+  }
+
+  /**
+   * True once Zeros has said that this computer is gone, or that it doesn't know it, and that isn't written down any more.
+   * A request without an answer may still arrive there, and a note goes on at the next start: each would end whatever has
+   * the same number by then.
+   */
+  leave(): Promise<boolean> {
+    return this.left ??= this.tryLeave().finally(() => { this.left = undefined; });
+  }
+
+  private async tryLeave() {
+    for (const id of this.read(this.leavingFile)) {
+      if (!await this.remove(id)) return false;
+      try { this.save(this.leavingFile, this.read(this.leavingFile).filter(other => other !== id)); } catch { /* It stays written down. */ }
+    }
+    return !this.leaving;
   }
 
   /** Goes on with rooms an earlier run could not free. */
@@ -88,18 +114,21 @@ export class OwnMachines {
   }
 
   private get file() { return `removed-computers-${this.deps.account}.json`; }
+  private get leavingFile() { return `leaving-computers-${this.deps.account}.json`; }
 
-  private read(): string[] {
+  private read(file = this.file): string[] {
     try {
-      const text = readPrivateFile(this.deps.folder, this.file, 16 * 1024);
+      const text = readPrivateFile(this.deps.folder, file, 16 * 1024);
       return text ? notes.parse(JSON.parse(text)) : [];
     } catch { return []; }
   }
 
   private write(ids: string[]) {
-    try {
-      if (ids.length) writePrivateFile(this.deps.folder, this.file, JSON.stringify(ids.slice(-100)), { exclusive: false });
-      else removePrivateFile(this.deps.folder, this.file);
-    } catch { /* A room nobody uses goes by itself after 30 days. */ }
+    try { this.save(this.file, ids); } catch { /* A room nobody uses goes by itself after 30 days. */ }
+  }
+
+  private save(file: string, ids: string[]) {
+    if (ids.length) writePrivateFile(this.deps.folder, file, JSON.stringify(ids.slice(-100)), { exclusive: false });
+    else removePrivateFile(this.deps.folder, file);
   }
 }

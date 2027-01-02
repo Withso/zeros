@@ -216,6 +216,7 @@ const commandTable: Record<string, CommandHandler> = {
   remote_hosts_feature: notImpl("remote_hosts_feature", 1),
   remote_hosts_list: notImpl("remote_hosts_list", 1),
   remote_hosts_mac_access: notImpl("remote_hosts_mac_access", 1),
+  remote_hosts_mac_leave: notImpl("remote_hosts_mac_leave", 1),
   remote_hosts_connect: notImpl("remote_hosts_connect", 1),
   remote_hosts_disconnect: notImpl("remote_hosts_disconnect", 1),
   remote_hosts_watch: notImpl("remote_hosts_watch", 1),

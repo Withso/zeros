@@ -10,11 +10,17 @@ export interface MacDevices {
 }
 type Serving = { controllers: Pick<HostControllers, "revoke">; transport: { connected(controllerId: string): number } };
 
-/** Also while nothing serves: then a removal only has to be there at the next start. */
-export function macDevices(db: Database.Database, identity: HostIdentity, serving: () => Serving | undefined = () => undefined) {
+/**
+ * Also while nothing serves: then a removal only has to be there at the next start. `"all"` ends every device and what
+ * each person chose here, and only then: a device that is connected would keep its connection.
+ */
+export function macDevices(db: Database.Database, identity: HostIdentity, serving?: () => Serving | undefined) {
   return (remove?: string): MacDevices => {
-    const live = serving();
-    if (remove !== undefined) (live?.controllers ?? new HostControllers(db, identity, { macProjects: () => [] })).revoke(remove);
+    const live = serving?.();
+    if (remove === "all") {
+      if (serving) throw new Error("This Mac can still be reached.");
+      new HostDirectoryStore(db).release(Date.now());
+    } else if (remove !== undefined) (live?.controllers ?? new HostControllers(db, identity, { macProjects: () => [] })).revoke(remove);
     const rows = db.prepare(`SELECT controller_id AS id, display_name AS name, device_key AS key, issued_at AS addedAt FROM host_controllers
       WHERE host_id = ? AND profile_id = ? AND credential_kind = 'device' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)
       ORDER BY issued_at, controller_id`).all(identity.hostId, identity.profileId, Date.now()) as Array<Omit<MacDevices["devices"][number], "connected">>;
