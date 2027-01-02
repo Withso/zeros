@@ -50,6 +50,7 @@ import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { localWorkShowsEverywhere } from "../features/team/organization-capabilities";
 import { useCloudWorkspaceAsleep, useCloudWorkspaceStatus } from "./sidebar-cloud-mark";
 import { useCloudWorkspaceRestart, useCloudWorkspaceStop } from "./cloud-workspace-stop";
+import { useStopWorkspace } from "./stop-agent-dialog";
 import { useCloudLiveTurn } from "./sidebar-cloud-live";
 import { useRemoteActivity } from "../features/remote-hosts/remote-activity";
 import type { RemoteMachine } from "../features/remote-hosts/remote-workspaces-sync";
@@ -371,7 +372,7 @@ export function SidebarWorkspaceRow({
   const remoteUnread = useRemoteWorkspaceUnread(workspace.path);
   const setupAcknowledged = useSetupFailureAcknowledged(workspace.id);
   const runFailed = useRunFailureShown(workspace.path);
-  const stopCloud = useCloudWorkspaceStop(cloudRow ? workspace.path : null);
+  const stopCloud = useStopWorkspace({ folder: workspace.path, name: label, stop: useCloudWorkspaceStop(cloudRow ? workspace.path : null) });
   const restartCloud = useCloudWorkspaceRestart(cloudRow ? workspace.path : null);
   const rename = useWorkspaceRename(workspace);
   const renameOffline = useRemoteChange(workspace.path, "workspace.rename") === "not-connected";
@@ -636,7 +637,7 @@ export function SidebarWorkspaceRow({
         archiveDisabled={archiving || modeSwitching}
         onRestart={archiving ? undefined : restartCloud?.onRestart}
         restartDisabledReason={restartCloud?.disabledReason}
-        onStop={archiving ? undefined : stopCloud}
+        onStop={archiving ? undefined : stopCloud.request}
         onContinue={canContinue ? continueOnNewBranch.request : undefined}
         // A stopped cloud machine runs no Git until it is opened.
         continueDisabled={ownWorking || modeSwitching || cloudAsleep}
@@ -656,6 +657,7 @@ export function SidebarWorkspaceRow({
         <PopoverAnchor asChild>{row}</PopoverAnchor>
       </WorkspaceContextMenu>
       {continueOnNewBranch.dialog}
+      {stopCloud.dialog}
       {sharing && machine && (
         <RemoteShareDialog workspaceKey={workspace.path} name={label} machine={machine.name} onClose={() => setSharing(false)} />
       )}
