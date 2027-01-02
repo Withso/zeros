@@ -168,12 +168,14 @@ private struct SessionTitleGround: View {
     var body: some View {
         GeometryReader { space in
             VStack(spacing: 0) {
-                ZerosColor.canvas.frame(height: space.safeAreaInsets.top)
+                // The fade ends where the chat begins, so that nothing at rest at its top is under it.
+                ZerosColor.canvas.frame(height: max(0, space.safeAreaInsets.top + SessionChatMetrics.top - Self.fade))
                 LinearGradient(colors: [ZerosColor.canvas, ZerosColor.canvas.opacity(0)], startPoint: .top, endPoint: .bottom)
                     .frame(height: Self.fade)
                 Spacer(minLength: 0)
             }
-            .ignoresSafeArea(edges: .top)
+            // A row of photos runs into the margins beside the notch.
+            .ignoresSafeArea(edges: [.top, .horizontal])
         }
         .allowsHitTesting(false).accessibilityHidden(true)
     }

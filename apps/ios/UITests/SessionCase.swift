@@ -102,14 +102,17 @@ final class SessionFrameTests: SessionCase {
         // Between the back button and the title's words, where the chat's lines pass.
         let beside = CGRect(x: back.frame.maxX + 6, y: title.frame.minY, width: 40, height: title.frame.height)
         let list = app.collectionViews.firstMatch
+        var lightestInChat = 0
         for step in 1...6 {
             let from = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
             from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 50)), withVelocity: .slow,
                        thenHoldForDuration: 0.3)
             let lightest = try lightestGrey(app, in: beside)
             XCTAssertLessThan(lightest, 30, "Words of the chat show beside the title after \(step) pulls")
+            lightestInChat = max(lightestInChat, try lightestGrey(app, in: beside.offsetBy(dx: 0, dy: 80)))
             if step == 3 { shoot(app, "session-15-under-the-title") }
         }
+        XCTAssertGreaterThan(lightestInChat, 100, "No words passed there, so nothing was tested")
     }
 
     @MainActor private func lightestGrey(_ app: XCUIApplication, in rect: CGRect) throws -> Int {
