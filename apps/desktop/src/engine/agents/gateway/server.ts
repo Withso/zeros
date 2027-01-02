@@ -58,6 +58,7 @@ import { re2CompatibleTools } from "./re2-schema";
 import { reportedServerIcons, type McpServerIcon } from "./server-icons";
 import { gatewayToolMode, isReadOnlyTool, type McpToolMode } from "./tool-permissions";
 import { McpGatewayCallers, type McpGatewayCaller } from "./callers";
+import { sessionMayUse } from "./allowed-tools";
 import { reportMcpProgress } from "@zeros/protocol/mcp-progress";
 import { isLostMcpSession } from "./lost-session";
 
@@ -996,14 +997,26 @@ export class McpGateway {
     return mode === "ask" && this.alwaysAllowed.get(backend.name)?.has(tool.name) ? "allow" : mode;
   }
 
+  private routed(route: ToolRoute): { backend: GatewayBackend; tool: McpToolLike } | null {
+    const catalog = this.backendCatalogs.get(route.server);
+    const backend = catalog?.backend ?? this.backendList.find((row) => row.name === route.server);
+    return backend ? { backend, tool: catalog?.tools.find((row) => row.name === route.tool) ?? { name: route.tool } } : null;
+  }
+
+  /** The gateway is shared, so a chat with its own list of tools is held to it here. */
+  private offeredTo(caller: McpGatewayCaller | undefined, route: ToolRoute | undefined): boolean {
+    if (!caller?.tools) return true;
+    const routed = route && this.routed(route);
+    return !!routed && sessionMayUse(caller.tools, routed.backend, routed.tool);
+  }
+
   /** A tool set to Ask waits for the person in the chat that called it,
    * whatever that chat's permission mode (D51). A call from no known chat,
    * a denial or no answer returns a tool error, so the turn goes on. */
   private async askBeforeCall(caller: McpGatewayCaller | undefined, route: ToolRoute, args: Record<string, unknown>, signal: AbortSignal): Promise<ReturnType<typeof toolText> | null> {
-    const catalog = this.backendCatalogs.get(route.server);
-    const backend = catalog?.backend ?? this.backendList.find((row) => row.name === route.server);
-    if (!backend) return null;
-    const tool = catalog?.tools.find((row) => row.name === route.tool) ?? { name: route.tool };
+    const routed = this.routed(route);
+    if (!routed) return null;
+    const { backend, tool } = routed;
     if (this.toolMode(backend, tool) !== "ask") return null;
     if (!caller) return toolText(`${backend.name} needs your approval for ${route.tool}, and this call didn't come from a Zeros chat. It did not run.`);
     // This computer servers save in zeros.db; Zeros servers in the control plane, only where the person may change them.
@@ -1048,19 +1061,20 @@ export class McpGateway {
       { name: GATEWAY_NAME, version: GATEWAY_VERSION },
       { capabilities: { tools: { listChanged: true } } },
     );
-    server.setRequestHandler(ListToolsRequestSchema, async () => ({
-      tools: (dialect === "re2" ? this.re2Aggregated : this.aggregated) as never,
-    }));
+    server.setRequestHandler(ListToolsRequestSchema, async () => {
+      const tools = dialect === "re2" ? this.re2Aggregated : this.aggregated;
+      return { tools: (caller?.tools ? tools.filter((tool) => this.offeredTo(caller, this.route.get(tool.name))) : tools) as never };
+    });
     server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
       const asked = this.route.get(req.params.name);
-      if (!asked) throw new Error(this.unroutedToolMessage(req.params.name));
+      if (!asked || !this.offeredTo(caller, asked)) throw new Error(this.unroutedToolMessage(req.params.name));
       const args = (req.params.arguments ?? {}) as Record<string, unknown>;
       const quiet = reportMcpProgress(extra._meta?.progressToken, (notification) => extra.sendNotification(notification));
       const refused = await this.askBeforeCall(caller, asked, args, extra.signal).finally(quiet);
       if (refused) return refused as never;
       // The backend set can change while a person answers; route again.
       const r = this.route.get(req.params.name);
-      if (!r || r.server !== asked.server || r.tool !== asked.tool) throw new Error(this.unroutedToolMessage(req.params.name));
+      if (!r || r.server !== asked.server || r.tool !== asked.tool || !this.offeredTo(caller, r)) throw new Error(this.unroutedToolMessage(req.params.name));
       let client = this.backendClients.get(r.server);
       if (!client) throw new Error(`backend "${r.server}" is not connected`);
       try {
@@ -1073,7 +1087,7 @@ export class McpGateway {
           // open a new session to it, then send the call once more.
           if (!isLostMcpSession(error)) throw error;
           const reopened = await this.reopenBackend(r.server, client);
-          if (!reopened) throw error;
+          if (!reopened || !this.offeredTo(caller, r)) throw error;
           client = reopened;
           return (await this.runOnBackend(r.server, () =>
             reopened.callTool({ name: r.tool, arguments: args }),

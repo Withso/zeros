@@ -1,9 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
+import type { SessionTools } from "@zeros/protocol/session-tools";
 
 /** The chat (execution) an agent-facing gateway session belongs to. */
 export interface McpGatewayCaller {
   agentId: string;
   executionId: string;
+  /** The only tools this chat may see and call here. Absent: every tool. */
+  tools?: SessionTools;
 }
 
 /** `expired`: nobody answered before the wait ended or the turn stopped. */

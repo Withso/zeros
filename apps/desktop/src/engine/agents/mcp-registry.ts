@@ -185,6 +185,9 @@ const MCP_LAYER_PRECEDENCE: readonly SettingsLayerName[] = [
  *  fronts the server's tools on localhost. Consumed by the gateway host and
  *  surfaced here so the partition stays stable and testable. */
 export interface GatewayBackend {
+  /** What a session's list of tools names it by: its zeros.db row or its
+   *  control-plane id. Absent for a settings-file server, which goes by name. */
+  serverId?: string;
   /** Native organisation broker; tokens remain in the control plane. The
    * identity fences gateway reuse across account and workspace admissions. */
   authorizationKey?: string;
@@ -529,7 +532,7 @@ function storedEntry(row: McpServerRecord, repoId: string | null): ComposeEntry 
   const toolPermissions = storedToolPermissions(row);
   const off = mcpOffTools(row);
   return {
-    raw: mcpStoredServerSettings(row, !!account), layer: storedSource(row),
+    raw: mcpStoredServerSettings(row, !!account), layer: storedSource(row), serverId: row.id,
     ...(account ? { credentialKey: mcpAccountKey(account.id) } : {}),
     ...(account && (account.identity ?? account.label) ? { account: (account.identity ?? account.label)! } : {}),
     ...(off.length ? { offTools: off } : {}),
@@ -616,6 +619,7 @@ function composeMcpRegistry(
 interface ComposeEntry {
   raw: unknown;
   layer: SettingsLayerName;
+  serverId?: string;
   secretRoot?: string;
   credentialKey?: string;
   /** Store rows only: Ask and group rules, which the settings shape can't hold. */
@@ -642,7 +646,7 @@ function composeEntries(entries: readonly ComposeEntry[], warnings: string[]): R
   /** Endpoint plus key of each header sign-in, so two keys for one endpoint both run. */
   const keyedTargets = new Set<string>();
 
-  for (const { raw: entry, layer, secretRoot, credentialKey, offTools, toolPermissions, storeId, account } of entries) {
+  for (const { raw: entry, layer, serverId, secretRoot, credentialKey, offTools, toolPermissions, storeId, account } of entries) {
     const parsed = mcpServerSchema.safeParse(entry);
     if (!parsed.success) continue;
     // A URL whose query keeps a value in the vault is only ever opened by the gateway, which adds the value;
@@ -680,6 +684,7 @@ function composeEntries(entries: readonly ComposeEntry[], warnings: string[]): R
       else sharedTargets.add(target);
       gatewayBackends.push({
         name: s.name,
+        ...(serverId ? { serverId } : {}),
         ...(key ? { credentialKey: key } : {}),
         ...(s.header_names ? { headerNames: s.header_names } : {}),
         ...(s.oauth_client_mode ? { clientMode: s.oauth_client_mode } : {}),

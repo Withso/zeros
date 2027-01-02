@@ -133,6 +133,7 @@ describe("organisation MCP admission on Local", () => {
     const servers = await fixture.runtime.resolve("workspace", {});
     expect(servers).toEqual([{ name: "zeros-gateway", transport: "http", url: "http://127.0.0.1:1234/mcp", headersFromEnv: { Authorization: "ZEROS_MCP_GATEWAY_CAPABILITY" }, defaultToolsApproval: "approve", toolTimeoutSec: 2_147_483_647 }]);
     expect(fixture.host.authorize).not.toHaveBeenCalled();
+    expect(fixture.backends()[0]!.serverId).toBe(one);
     await expect(fixture.backends()[0]!.authorization!(false)).resolves.toEqual({ Authorization: "only-this-user" });
     fixture.switchAccount();
     await expect(fixture.backends()[0]!.authorization!(false)).rejects.toThrow(/account or workspace/);

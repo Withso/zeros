@@ -274,7 +274,7 @@ export class OrganizationMcpRuntime {
         const toolPermissions = gatewayToolPermissionsFromCloud(server.tool_permissions);
         // U9: the person's own rules for this server, applied beside the admin's.
         const memberToolPermissions = gatewayToolPermissionsFromCloud(server.member_tool_permissions);
-        backends.push({ name: server.name, transport: server.transport, url: server.url,
+        backends.push({ name: server.name, serverId: server.id, transport: server.transport, url: server.url,
           auth: server.auth === "oauth" ? "oauth" : "header", source: "user",
           disabledTools: server.disabled_tools,
           // The account it signs in as, for the Ask card (B10). Display only.
