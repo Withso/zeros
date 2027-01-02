@@ -654,6 +654,22 @@ it("stops the turn of a device that was removed, and drops what it had waiting",
   } finally { await close(); }
 });
 
+it("ends what every device may do here at once, but not while it is serving", async () => {
+  const { close, db, host, identity, principal } = await servedMac();
+  try {
+    const { macDevices } = await import("../mac-devices"), serving = macDevices(db, identity, () => host), off = macDevices(db, identity);
+    const before = off();
+    expect(before).toMatchObject({ machineId: expect.any(String), devices: [{ id: principal.controllerId }] });
+    expect(() => serving("all")).toThrow();
+    expect(() => macDevices(db, identity, () => undefined)("all")).toThrow();
+    expect(off()).toEqual(before);
+    expect(host.controllers.grant(principal.controllerId)).toBeTruthy();
+    expect(off("all")).toEqual({ machineId: null, devices: [] });
+    expect(off()).toEqual({ machineId: null, devices: [] });
+    expect(host.controllers.grant(principal.controllerId)).toBeUndefined();
+  } finally { await close(); }
+});
+
 it("withdraws Local questions on deselection without cancelling Local work", async () => {
   const { close, ports, host, answer, pending, cards, sync } = await activeMac();
   try {

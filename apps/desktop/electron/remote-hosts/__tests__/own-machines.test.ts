@@ -31,7 +31,8 @@ function setup() {
       return reply;
     } });
   const file = join(folder, `removed-computers-${account}.json`);
-  return { machineId, said, waits, relay, open, noted: () => existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) as string[] : [], answer: (next: typeof zeros) => { zeros = next; } };
+  const leaving = join(folder, `leaving-computers-${account}.json`);
+  return { folder, leaving: () => existsSync(leaving) ? JSON.parse(readFileSync(leaving, "utf8")) as string[] : [], machineId, said, waits, relay, open, noted: () => existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) as string[] : [], answer: (next: typeof zeros) => { zeros = next; } };
 }
 
 it.each([204, 404, 409])("ends the access first and then frees the room, which Relay answers with %s", async status => {
@@ -83,4 +84,46 @@ it("removes it from an older Zeros, which keeps no rooms", async () => {
   expect(await own.remove(w.machineId)).toBe(true);
   w.answer(() => ({ status: 404, data: null }));
   expect(await own.remove(w.machineId)).toBe(false);
+});
+
+it("writes down that this computer leaves, and keeps that until Zeros has answered", async () => {
+  const w = setup(), own = w.open();
+  expect(own.leaving).toBe(false);
+  expect(await own.leave()).toBe(true);
+  expect(w.said).toEqual([]);
+  own.leaves(w.machineId);
+  own.leaves(w.machineId);
+  expect([own.leaving, w.leaving(), w.said]).toEqual([true, [w.machineId], []]);
+  for (const reply of [undefined, { status: 503, data: null }, { status: 403, code: "forbidden", data: null }] as const) {
+    w.answer(() => reply);
+    expect(await own.leave()).toBe(false);
+    expect(w.leaving()).toEqual([w.machineId]);
+  }
+  // The next start of the app.
+  const next = w.open();
+  expect(next.leaving).toBe(true);
+  w.said.length = 0;
+  w.answer(() => ({ status: 200, data: { removal } }));
+  // Relay doesn't answer, which nobody waits for.
+  expect(await Promise.all([next.leave(), next.leave()])).toEqual([true, true]);
+  expect([next.leaving, w.leaving(), w.noted()]).toEqual([false, [], [w.machineId]]);
+  await next.settled();
+  expect(w.said.filter(what => what === "release")).toHaveLength(4);
+});
+
+it.each([["Zeros forgot it", () => ({ status: 404, code: "not_found", data: null })], ["an older Zeros removed it", (what: string) => ({ status: what === "delete" ? 204 : 404, data: null })]] as const)("has left the account when %s", async (_, answer) => {
+  const w = setup(), own = w.open();
+  w.answer(answer);
+  own.leaves(w.machineId);
+  expect(await own.leave()).toBe(true);
+  expect([w.leaving(), w.noted()]).toEqual([[], []]);
+});
+
+it("says at once when it can't be written down that this computer leaves, and takes it back", () => {
+  const w = setup(), own = w.open();
+  own.leaves(w.machineId);
+  own.stays();
+  expect([own.leaving, w.leaving()]).toEqual([false, []]);
+  rmSync(w.folder, { recursive: true });
+  expect(() => own.leaves(w.machineId)).toThrow();
 });

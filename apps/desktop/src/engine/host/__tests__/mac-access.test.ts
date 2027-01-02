@@ -205,3 +205,23 @@ it("serves another account at once instead of the one that waited", async () => 
   expect(runs.map(run => run.account)).toEqual([account, other]);
   await runtime.stop();
 });
+
+it("takes the word that every device goes, and says so when it can't be done", async () => {
+  const gone = { machineId: null, devices: [] }, readDevices = vi.fn((_profile: unknown, remove?: string) => {
+    if (remove !== "all") throw new Error("unexpected");
+    return gone;
+  });
+  const start = vi.fn(async ({ signal, opened }: { signal: AbortSignal; opened?(devices: (remove?: string) => never): void }) => {
+    opened?.(() => { throw new Error("serving"); });
+    return { hostId: account, ready: Promise.resolve(), ended: new Promise<void>(resolve => signal.addEventListener("abort", () => resolve())), outcome: Promise.resolve(null), refresh: vi.fn(), reachableSince: () => undefined };
+  });
+  const runtime = new MacAccess({ data: "/unused", profileKey: randomBytes(32), ports: {} as never }, start, async () => {}, undefined, () => null, readDevices);
+  const write = vi.fn(), id = randomUUID(), all = () => runtime.accept({ type: "host.macDevices", id, account, remove: "all" }, write), said = () => JSON.parse(write.mock.lastCall![0]);
+  await runtime.configure(config, write);
+  await all();
+  expect(said()).toEqual({ type: "engine.macDevices", id, devices: null });
+  expect(readDevices).not.toHaveBeenCalled();
+  await runtime.accept({ type: "host.macAccess", id: randomUUID(), account, config: null }, write);
+  await all();
+  expect(said()).toEqual({ type: "engine.macDevices", id, devices: gone });
+});

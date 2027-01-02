@@ -35,6 +35,8 @@ const ALLOW_UNINVOKED = new Set([
   // adopts it in F1-7 (S3 Part 4). Until then there is no nativeInvoke site.
   "cloud_workspace_outbox_enqueue",
   "cloud_workspace_outbox_list",
+  // Its button in Settings lands separately. Until then there is no nativeInvoke site.
+  "remote_hosts_mac_leave",
 ]);
 
 /** Pull the string literals out of `ALLOWED_COMMANDS = new Set<string>([ … ])`. */

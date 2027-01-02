@@ -27,6 +27,7 @@ import { controlPlaneFetch } from "../../control-plane-fetch";
 import { DeviceRegistrations, machineRequest } from "../../remote-hosts/device-registration";
 import { OwnComputerAdding } from "../../remote-hosts/adding-client";
 import { OwnMachines } from "../../remote-hosts/own-machines";
+import { LeavingAccount } from "../../remote-hosts/leaving-account";
 import { RemoteHostsEntitlements } from "../../remote-hosts/entitlement";
 import {
   AbandonArgs, AnswerArgs, CatalogArgs, ConsentAnswerArgs, FeatureArgs, FilesArgs, ForgetArgs, GithubArgs, HandoutArgs, HistoryArgs, HostArgs, IdentityArgs, LocalDevicesArgs, MacArgs, NoArgs, OperateArgs, PageArgs, PairArgs, PairingAnswerArgs, PairingArgs, PromptsArgs, ReadArgs, RecoverArgs, RemoveMachineArgs, ScanArgs, UncertainArgs, WatchArgs, WorkspaceArgs,
@@ -137,7 +138,10 @@ const cloudQuestions = new CloudQuestions({
   always: handover => handoverAlways(service.handoverHosts(), handover, "server"),
 });
 /** The app's stream to Zeros says that something waits for this person, or it opened. */
-export function remoteQuestionsHeard(opened: boolean): void { cloudQuestions.heard(opened); }
+export function remoteQuestionsHeard(opened: boolean): void {
+  cloudQuestions.heard(opened);
+  if (opened) goOnLeaving();
+}
 
 /** GitHub for programs on the person's own computers. */
 const github = new GithubStandings({
@@ -270,6 +274,7 @@ const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms
 /** This Mac woke, was unlocked or has its network back. */
 export function remoteHostsReachable(): void {
   service.reconnect();
+  goOnLeaving();
 }
 
 export function remoteHostsSleeping(sleeping: boolean): void {
@@ -440,7 +445,10 @@ export const remoteHostsFeature: CommandHandler = async (args, event) => {
   }
   const result = service.setEnabled(after, true, request, focus, hidden);
   if (result.enabled && current && macOrigin() && !ownMac) void forMac(current).catch(() => undefined);
-  if (result.enabled && current && service.authorizer === entitlements) machinesOf(current);
+  if (result.enabled && current && service.authorizer === entitlements) {
+    machinesOf(current);
+    goOnLeaving();
+  }
   // A page that asked before now was told nothing.
   if (result.enabled && macOrigin()) emitEvent("mac-access-changed", {});
   return result;
@@ -475,9 +483,17 @@ function forMac(owner: RemoteHostsIdentity) {
       if (sameIdentityOf(signedInIdentity(), owner)) await entitlements.ensure(owner);
     };
     const mac = import("../../remote-hosts/mac-desktop").then(module => module.macDesktop({
-      owner, current, settled, origin, base: controlPlaneBaseUrl(), changed: () => emitEvent("mac-access-changed", {}), devicesChanged: () => emitEvent("mac-devices-changed", {}),
+      owner, current, settled, origin, base: controlPlaneBaseUrl(), changed: () => emitEvent("mac-access-changed", {}), devicesChanged: () => {
+        emitEvent("mac-devices-changed", {});
+        // The engine may just have come.
+        goOnLeaving();
+      },
       request: machineRequest({ token: getValidAccessTokenForMain, base: controlPlaneBaseUrl, fetch: controlPlaneFetch }),
-    }));
+    })).then(mac => {
+      // The app ended before this Mac was off.
+      if (machinesOf(owner).machines.leaving) void mac.access.disable().catch(() => undefined);
+      return mac;
+    });
     ownMac = { owner, mac };
     // Asked for again: the next time it may be readable.
     mac.catch(() => { if (ownMac?.mac === mac) ownMac = undefined; });
@@ -516,7 +532,8 @@ export const remoteHostsMacAccess: CommandHandler = async (args, event) => {
   }
   if (request.action === "enable") {
     const { askForMac } = await import("../../remote-hosts/mac-access");
-    const refused = await mac.enable(async () => await askForMac(window) && await allowed());
+    const { leaving } = machinesOf(owner);
+    const refused = await leaving.switchesOn(mac.enable(async () => await askForMac(window) && await allowed() && await leaving.left()));
     if (refused) return await allowed() ? { ...view(), refused } : null;
   } else if (request.action === "read") await mac.tried();
   else if (request.action === "disable") {
@@ -526,7 +543,27 @@ export const remoteHostsMacAccess: CommandHandler = async (args, event) => {
   return await allowed() ? view() : null;
 };
 
-let ownMachines: { owner: RemoteHostsIdentity; machines: OwnMachines; adding: OwnComputerAdding } | undefined;
+/** Ends remote access to this Mac and takes it out of the person's account, for all their devices. It rejects when nothing has changed. */
+export const remoteHostsMacLeave: CommandHandler = async (args, event) => {
+  parsed(NoArgs, args);
+  const asked = macAsked(event);
+  if (!asked || !await asked.allowed()) throw new Error("Unavailable");
+  try { return await machinesOf(asked.owner).leaving.leave(); }
+  finally { tellLeft(); }
+};
+function tellLeft() {
+  emitEvent("mac-access-changed", {});
+  emitEvent("mac-devices-changed", {});
+}
+
+/** A chance to finish what this Mac's leaving still needs: an engine, or Zeros. */
+function goOnLeaving() {
+  const owner = signedInIdentity();
+  if (!owner || service.authorizer !== entitlements || !entitlements.entitled(owner)) return;
+  void machinesOf(owner).leaving.goOn().then(left => { if (left) tellLeft(); });
+}
+
+let ownMachines: { owner: RemoteHostsIdentity; machines: OwnMachines; adding: OwnComputerAdding; leaving: LeavingAccount } | undefined;
 function machinesOf(owner: RemoteHostsIdentity) {
   if (!ownMachines || !sameIdentityOf(ownMachines.owner, owner)) {
     const send = machineRequest({ token: getValidAccessTokenForMain, base: controlPlaneBaseUrl, fetch: controlPlaneFetch });
@@ -537,11 +574,13 @@ function machinesOf(owner: RemoteHostsIdentity) {
       held();
       return reply;
     };
-    ownMachines = { owner, adding: new OwnComputerAdding({ account: owner.account, request }), machines: new OwnMachines({
+    const machines = new OwnMachines({
       account: owner.account, folder: app.getPath("userData"),
       relay: typeof __ZEROS_INTERNAL_RELAY_TARGET__ === "object" ? __ZEROS_INTERNAL_RELAY_TARGET__?.account?.origin : undefined,
       request,
-    }) };
+    });
+    ownMachines = { owner, machines, adding: new OwnComputerAdding({ account: owner.account, request }),
+      leaving: new LeavingAccount({ machines, mac: () => macOrigin() ? forMac(owner) : null, signedIn: () => sameIdentityOf(signedInIdentity(), owner) }) };
     ownMachines.machines.resume();
   }
   return ownMachines;
