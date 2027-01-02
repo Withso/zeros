@@ -260,14 +260,14 @@ private struct Harness {
     let script = Script()
     let vault = TestVault()
     let cache = GRDBChatCache.inMemory()
-    func actor(now: @escaping @Sendable () -> Date = Date.init,
+    func actor(keys: DeviceKeyStore? = nil, now: @escaping @Sendable () -> Date = Date.init,
                events: (@Sendable (URLRequest, EventObserver) async throws -> SecurityEventEnd)? = nil,
                sleep: (@Sendable (TimeInterval) async throws -> Void)? = nil,
                savedIdentity: @escaping @Sendable (ChatCacheKey.Account) async -> CloudMeResponse? = { _ in nil }) -> AuthSession {
         AuthSession(config: .init(channel: .alpha, version: "1.2.3", clientID: script.client),
                     vault: vault, cache: cache, send: script.send, events: events, now: now,
                     sleep: sleep ?? { await script.slept($0) },
-                    savedIdentity: savedIdentity)
+                    keys: keys, savedIdentity: savedIdentity)
     }
 
     /// Who the saved copy says this iPhone's sign-in belongs to.
@@ -1605,5 +1605,947 @@ struct NativeAuthTests {
         try await waitUntil { waits.count == 1 }
         #expect(try await session.signOutOutcome(.current) == .revoked)
         await #expect(throws: AuthFailure.signedOut) { _ = try await read.value }
+    }
+}
+
+private final class DeviceStorage: DeviceKeyStorage, @unchecked Sendable {
+    let removalDirectory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    deinit { try? FileManager.default.removeItem(at: removalDirectory) }
+
+    private let lock = NSLock()
+    private var value: Data?
+    private var blocked = false
+    var empty: Bool { lock.withLock { value == nil } }
+    func block(_ flag: Bool) { lock.withLock { blocked = flag } }
+    func load() throws -> Data {
+        try lock.withLock {
+            guard !blocked, let value else { throw AuthFailure.storage }
+            return value
+        }
+    }
+    func save(_ data: Data?) throws {
+        try lock.withLock {
+            guard !blocked else { throw AuthFailure.storage }
+            value = data
+        }
+    }
+}
+
+struct DeviceKeyTests {
+    @Test func followsBoundSignInOnly() async throws {
+        let h = Harness(), storage = DeviceStorage()
+        let keys = DeviceKeyStore(storage: storage)
+        let first = h.actor(keys: keys)
+        try await h.login(first)
+        let signer = try await first.deviceSigner(for: first.access())
+        let message = Data(UUID().uuidString.utf8)
+        let signature = try await signer.sign(message)
+        let key = try Curve25519.Signing.PublicKey(rawRepresentation: signer.publicKey)
+        let verified = key.isValidSignature(signature, for: message)
+        #expect(verified)
+        #expect(Mirror(reflecting: signer).children.isEmpty)
+        #expect(Mirror(reflecting: keys).children.isEmpty)
+        let hidden = String(reflecting: signer) == String(describing: signer) && signer.description == "<private>"
+        #expect(hidden)
+        _ = try await first.afterUnauthorized(first.access())
+        let restarted = h.actor(keys: keys)
+        _ = try await restarted.restore()
+        let again = try await restarted.deviceSigner(for: restarted.access())
+        let same = again.publicKey == signer.publicKey
+        #expect(same)
+        // Two valid signatures of one key can differ.
+        let stillVerified = try await key.isValidSignature(again.sign(message), for: message)
+        #expect(stillVerified)
+        _ = try await restarted.signOut(.current)
+        #expect(storage.empty)
+        try await h.login(restarted)
+        let different = try await restarted.deviceSigner(for: restarted.access()).publicKey != signer.publicKey
+        #expect(different)
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await signer.sign(message) }
+        _ = try await restarted.signOut(.all)
+        #expect(storage.empty)
+    }
+
+    @Test func signOutFencesSigningBeforeRevokeReturns() async throws {
+        let h = Harness(), storage = DeviceStorage()
+        let session = h.actor(keys: DeviceKeyStore(storage: storage))
+        try await h.login(session)
+        let signer = try await session.deviceSigner(for: session.access())
+        await h.script.holdRevokes(true)
+        let ending = Task { try await session.signOut(.current) }
+        while await h.script.waitingRevokes == 0 { await Task.yield() }
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await signer.sign(Data()) }
+        await h.script.releaseRevokes()
+        _ = try await ending.value
+        #expect(storage.empty)
+    }
+
+    @Test func corruptOrForeignBinding() throws {
+        let storage = DeviceStorage(), keys = DeviceKeyStore(storage: storage)
+        var bound = BoundRefresh(account: .init(environment: "alpha", accountID: UUID().uuidString),
+                                 sub: UUID().uuidString, sid: UUID().uuidString, refresh: UUID().uuidString)
+        bound.deviceBinding = try keys.create(for: bound)
+        var other = BoundRefresh(account: .init(environment: "alpha", accountID: UUID().uuidString),
+                                 sub: bound.sub, sid: bound.sid, refresh: bound.refresh)
+        other.deviceBinding = bound.deviceBinding
+        #expect(throws: DeviceKeyError.unavailable) { _ = try keys.sign(Data(), for: other) }
+        try storage.save(Data())
+        #expect(throws: DeviceKeyError.unavailable) { _ = try keys.sign(Data(), for: bound) }
+    }
+
+    @Test func disabledOrUnbound() async throws {
+        let h = Harness(), session = h.actor()
+        try await h.login(session)
+        let issued = try await session.access()
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await session.deviceSigner(for: issued) }
+        let storage = DeviceStorage()
+        let restored = h.actor(keys: DeviceKeyStore(storage: storage))
+        _ = try await restored.restore()
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await restored.deviceSigner(for: issued) }
+        #expect(storage.empty)
+    }
+
+    @Test func failsClosed() async throws {
+        let h = Harness(), storage = DeviceStorage()
+        let session = h.actor(keys: DeviceKeyStore(storage: storage))
+        storage.block(true)
+        try await h.login(session)
+        let issued = try await session.access()
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await session.deviceSigner(for: issued) }
+        storage.block(false)
+        let signer = try await session.deviceSigner(for: issued)
+        #expect(await signer.current())
+        #expect(await h.script.grants == 1)
+        #expect(await h.script.revokes == 0)
+        storage.block(true)
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await signer.sign(Data()) }
+        storage.block(false)
+        try storage.save(Data(repeating: 0, count: 32))
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await signer.sign(Data()) }
+        storage.block(true)
+        await #expect(throws: AuthFailure.storage) { _ = try await session.signOut(.current) }
+        storage.block(false)
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await session.deviceSigner(for: issued) }
+    }
+}
+
+private final class AuthTrace: AuthVault, RelayPrivate, @unchecked Sendable {
+    enum Event: Equatable, RelayPrivate {
+        case request(URL?, String?, [String: String], [String: String]?, URLRequest.CachePolicy, TimeInterval)
+        case write(Data?)
+
+        static func expected(_ url: String, bearer: String? = nil, body: [String: String]? = nil) -> Self {
+            var headers = ["accept": "application/json", "x-zeros-client": "ios/alpha/1.2.3"]
+            if body != nil { headers["content-type"] = "application/json" }
+            if let bearer {
+                headers["authorization"] = "Bearer " + bearer
+                headers["x-zeros-team-sharing"] = "1"
+                headers["x-zeros-client-features"] = "workspace-title-code-points"
+            }
+            return .request(URL(string: url), body == nil ? "GET" : "POST", headers, body, .reloadIgnoringLocalCacheData, 20)
+        }
+    }
+
+    private let lock = NSLock()
+    private let vault = TestVault()
+    private var trace: [Event] = []
+    var events: [Event] { lock.withLock { trace } }
+
+    func record(_ request: URLRequest) throws {
+        var headers: [String: String] = [:]
+        for (key, value) in request.allHTTPHeaderFields ?? [:] { headers[key.lowercased()] = value }
+        var body: [String: String]?
+        if let data = request.httpBody {
+            guard let fields = try? JSONDecoder().decode([String: String].self, from: data) else { throw AuthFailure.storage }
+            body = fields
+        }
+        lock.withLock {
+            trace.append(.request(request.url, request.httpMethod, headers, body, request.cachePolicy, request.timeoutInterval))
+        }
+    }
+
+    func read() throws -> AuthRecord? { try vault.read() }
+    func write(_ value: AuthRecord?) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try value.map { try encoder.encode($0) }
+        lock.withLock { trace.append(.write(data)) }
+        try vault.write(value)
+    }
+}
+
+extension DeviceKeyTests {
+    @Test func disabledSignInKeepsCloudRecordAndWriteOrder() async throws {
+        let h = Harness(), trace = AuthTrace(), now = Date()
+        let session = AuthSession(config: .init(channel: .alpha, version: "1.2.3", clientID: h.script.client),
+                                  vault: trace, cache: h.cache, send: { request in
+            try trace.record(request)
+            return try await h.script.send(request)
+        }, now: { now }, sleep: { _ in })
+        let start = try await session.begin(), code = UUID().uuidString
+        let items = URLComponents(url: start, resolvingAgainstBaseURL: false)?.queryItems
+        guard let challenge = items?.first(where: { $0.name == "code_challenge" })?.value else { throw AuthFailure.callback }
+        _ = try await session.complete(h.callback(start, fields: "code=" + code))
+        guard case .request(_, _, _, let body, _, _) = trace.events.first,
+              let verifier = body?["code_verifier"],
+              Data(SHA256.hash(data: Data(verifier.utf8))).urlSafe == challenge else { throw AuthFailure.callback }
+        let first = await h.script.rotation, access = await h.script.lastAccess
+        _ = try await session.afterUnauthorized(session.access())
+        let second = await h.script.rotation, renewed = await h.script.lastAccess
+        _ = try await session.signOut(.current)
+
+        struct Legacy: Encodable, RelayPrivate {
+            let account: ChatCacheKey.Account
+            let sub, sid, refresh: String
+            let method: String
+            let since: Date
+        }
+        struct Envelope: Encodable, RelayPrivate {
+            let active: Legacy?
+            let pending: [PendingRevoke] = []
+            let cleanup: Set<ChatCacheKey.Account>
+        }
+        let account = ChatCacheKey.Account(environment: "alpha", accountID: h.script.account)
+        func saved(_ refresh: String?) throws -> AuthTrace.Event {
+            let active = refresh.map { Legacy(account: account, sub: h.script.subject, sid: h.script.sid,
+                                               refresh: $0, method: "GoogleOAuth", since: now) }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            return .write(try encoder.encode(Envelope(active: active, cleanup: active == nil ? [account] : [])))
+        }
+        let auth = "https://api.workos.com/user_management/authenticate"
+        let expected: [AuthTrace.Event] = [
+            .expected(auth, body: ["grant_type": "authorization_code", "code": code,
+                                   "code_verifier": verifier, "client_id": h.script.client]),
+            .expected("https://api-alpha.zeros.build/v1/me", bearer: access),
+            try saved(first),
+            .expected(auth, body: ["grant_type": "refresh_token", "refresh_token": first, "client_id": h.script.client]),
+            try saved(second),
+            .expected("https://api-alpha.zeros.build/auth/ios-revoke", bearer: renewed, body: ["scope": "current"]),
+            try saved(nil), .write(nil),
+        ]
+        let matches = trace.events == expected
+        #expect(matches)
+    }
+}
+
+extension DeviceKeyTests {
+    @Test(arguments: [true, false])
+    func retriesRemovalWithoutAnotherRevoke(restart: Bool) async throws {
+        let h = Harness(), storage = DeviceStorage()
+        let keys = DeviceKeyStore(storage: storage)
+        let session = h.actor(keys: keys)
+        try await h.login(session)
+        let signer = try await session.deviceSigner(for: session.access())
+        storage.block(true)
+        await #expect(throws: AuthFailure.storage) { _ = try await session.signOut(.current) }
+        let pending = try h.vault.read()?.cleanup.isEmpty == false
+        #expect(pending)
+        #expect(!storage.empty)
+        #expect(await !signer.current())
+        let retry = restart ? h.actor(keys: keys) : session
+        func finish() async throws {
+            if restart { _ = try await retry.restore() }
+            else { _ = try await retry.signOut(.current) }
+        }
+        await #expect(throws: AuthFailure.storage) { try await finish() }
+        storage.block(false)
+        let remains = try Curve25519.Signing.PrivateKey(rawRepresentation: storage.load()).publicKey.rawRepresentation == signer.publicKey
+        #expect(remains)
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await signer.sign(Data()) }
+        try await finish()
+        #expect(storage.empty)
+        #expect(h.vault.empty)
+        #expect(await h.script.revokes == 1)
+        #expect(await h.script.grants == 1)
+        #expect(await !signer.current())
+    }
+
+    @Test func traceDetectsSamePathAndSameSlotSubstitutions() throws {
+        let a = AuthTrace(), b = AuthTrace()
+        var request = URLRequest(url: URL(string: "https://example.invalid/")!)
+        request.httpMethod = "POST"
+        request.httpBody = try JSONEncoder().encode(["scope": "current"])
+        try a.record(request)
+        request.httpBody = try JSONEncoder().encode(["scope": "all"])
+        try b.record(request)
+        let distinctRequests = a.events != b.events
+        #expect(distinctRequests)
+        try a.write(AuthRecord())
+        var record = AuthRecord()
+        record.cleanup.insert(.init(environment: "alpha", accountID: UUID().uuidString))
+        try b.write(record)
+        let distinctWrites = a.events.last != b.events.last
+        #expect(distinctWrites)
+    }
+}
+
+extension DeviceKeyTests {
+    @Test func signOutStopsQueuedRecords() async throws {
+        let h = Harness(), storage = DeviceStorage()
+        let session = h.actor(keys: DeviceKeyStore(storage: storage))
+        try await h.login(session)
+        let signer = try await session.deviceSigner(for: session.access())
+        let noise = RelaySession(binding: Data(count: 32), send: .init(size: .bits256), receive: .init(size: .bits256))
+        let stream = RelayStream(id: .init(stream: 1, generation: 1), session: noise)
+        try stream.admit()
+        let grant = try RelayGrant(RelayObject(field: ["grantEpoch": 1, "repositories": ["one": ["read"]]]))
+        let connection = RelayConnection(stream: stream, signer: signer, host: Data(count: 32), transcript: Data(),
+                                         grant: grant, clock: .system)
+        try await connection.queue(relayFrame(Data(#"{"type":"read"}"#.utf8)))
+        _ = try await session.signOut(.current)
+        await #expect(throws: RelayError.invalid) { _ = try await connection.next() }
+        #expect(!connection.active)
+    }
+}
+
+extension DeviceKeyTests {
+    @Test(arguments: [true, false])
+    func removesOrphanAfterInterruptedSignOut(restart: Bool) async throws {
+        let h = Harness(), storage = DeviceStorage()
+        let keys = DeviceKeyStore(storage: storage)
+        let session = h.actor(keys: keys)
+        try await h.login(session)
+        let signer = try await session.deviceSigner(for: session.access())
+        storage.block(true)
+        h.vault.interruptNextWrite()
+        await #expect(throws: AuthFailure.storage) { _ = try await session.signOut(.current) }
+        #expect(h.vault.empty)
+        #expect(!storage.empty)
+        storage.block(false)
+        if restart {
+            let restored = try await h.actor(keys: keys).restore()
+            #expect(restored == nil)
+        } else {
+            _ = try await session.signOut(.current)
+        }
+        #expect(storage.empty)
+        #expect(h.vault.empty)
+        #expect(await !signer.current())
+        #expect(await h.script.grants == 1)
+        #expect(await h.script.revokes == 1)
+    }
+}
+
+extension DeviceKeyTests {
+    @Test(arguments: [true, false])
+    func offlineSignOutStaysLocalWhenBothStoresAreBlocked(restart: Bool) async throws {
+        let h = Harness(), storage = DeviceStorage()
+        let keys = DeviceKeyStore(storage: storage)
+        let session = h.actor(keys: keys)
+        try await h.login(session)
+        let issued = try await session.access()
+        let signer = try await session.deviceSigner(for: issued)
+        await h.script.setNetwork(false)
+        h.vault.failWrites(true)
+        storage.block(true)
+        await #expect(throws: AuthFailure.storage) { _ = try await session.signOut(.current) }
+        #expect(!storage.empty)
+        #expect(!h.vault.empty)
+        #expect(await !signer.current())
+        let attempts = await h.script.refused
+        #expect(attempts > 0)
+
+        storage.block(false)
+        h.vault.failWrites(false)
+        await h.script.setNetwork(true)
+        let held = try Curve25519.Signing.PrivateKey(rawRepresentation: storage.load()).publicKey.rawRepresentation == signer.publicKey
+        #expect(held)
+        let retry = restart ? h.actor(keys: DeviceKeyStore(storage: storage)) : session
+        if restart {
+            let restored = try await retry.restore()
+            #expect(restored == nil)
+        } else {
+            _ = try await retry.signOut(.current)
+        }
+        await retry.owedSignOutsSent()
+        let available = (try? await retry.deviceSigner(for: issued)) != nil
+        #expect(!available)
+        #expect(storage.empty)
+        #expect(h.vault.empty)
+        #expect(await h.script.revokes == 0)
+        #expect(await h.script.grants == 1)
+        #expect(await h.script.refused == attempts)
+        try #require(h.vault.empty)
+        try await h.login(retry)
+        let fresh = try await retry.deviceSigner(for: retry.access())
+        let replaced = fresh.publicKey != signer.publicKey
+        #expect(replaced)
+        let reopened = h.actor(keys: keys)
+        _ = try await reopened.restore()
+        let retained = try await reopened.deviceSigner(for: reopened.access()).publicKey == fresh.publicKey
+        #expect(retained)
+        #expect(await !signer.current())
+    }
+
+    @Test func lateDeviceCleanupCannotEndAnotherSignIn() async throws {
+        let h = Harness(), storage = DeviceStorage()
+        let keys = DeviceKeyStore(storage: storage)
+        let ending = h.actor(keys: keys)
+        try await h.login(ending)
+        await h.script.setNetwork(false)
+        storage.block(true)
+        h.vault.failWrites(true)
+        await #expect(throws: AuthFailure.storage) { _ = try await ending.signOut(.current) }
+        let next = h.actor(keys: DeviceKeyStore(storage: storage), savedIdentity: { _ in h.savedMe(h.script.account) })
+        let cached = await next.restoreSaved()
+        #expect(cached == nil)
+        await #expect(throws: AuthFailure.storage) { _ = try await next.restore() }
+        h.vault.failWrites(false)
+        await #expect(throws: AuthFailure.storage) { _ = try await next.restore() }
+        storage.block(false)
+        await h.script.setNetwork(true)
+        let restored = try await next.restore()
+        try #require(restored == nil)
+        try await h.login(next)
+        let signer = try await next.deviceSigner(for: next.access())
+        _ = try await ending.signOut(.current)
+        #expect(await signer.current())
+        #expect(await h.script.revokes == 0)
+        #expect(await h.script.grants == 2)
+    }
+}
+
+private extension AuthTrace {
+    var routes: [String] {
+        events.compactMap { event in
+            guard case .request(let url, _, _, _, _, _) = event else { return nil }
+            return url?.path
+        }
+    }
+}
+
+private final class EnrollmentStorage: DeviceKeyStorage, RelayPrivate, @unchecked Sendable {
+    private let storage = DeviceStorage()
+    let creations = Tally()
+    var removalDirectory: URL { storage.removalDirectory }
+    var empty: Bool { storage.empty }
+    func block(_ value: Bool) { storage.block(value) }
+    func load() throws -> Data { try storage.load() }
+    func save(_ data: Data?) throws {
+        if data != nil { creations.add() }
+        try storage.save(data)
+    }
+}
+
+struct DeviceEnrollmentTests {
+    // The sorted bytes of a sign-in without enrollment. Only the script supplies session values.
+    private func legacy(_ h: Harness) async -> Data {
+        let refresh = await h.script.rotation
+        return Data(#"{"active":{"account":{"accountID":"\#(h.script.account)","environment":"alpha"},"method":"GoogleOAuth","refresh":"\#(refresh)","sid":"\#(h.script.sid)","since":700000000,"sub":"\#(h.script.subject)"},"cleanup":[],"pending":[]}"#.utf8)
+    }
+
+    @Test func signInWithoutEnrollmentStillWritesTheLegacyBytes() async throws {
+        let h = Harness(), trace = AuthTrace()
+        let session = AuthSession(config: .init(channel: .alpha, version: "1.2.3", clientID: h.script.client),
+                                  vault: trace, cache: h.cache, send: h.script.send,
+                                  now: { Date(timeIntervalSinceReferenceDate: 700_000_000) }, sleep: { _ in })
+        try await h.login(session)
+        let same = await trace.events == [.write(legacy(h))]
+        #expect(same)
+        let access = try await session.access()
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await session.deviceSigner(for: access) }
+        #expect(trace.events.count == 1)
+    }
+
+    private func otherAccess() async throws -> AuthAccess {
+        let other = Harness(), checked = other.actor()
+        try await other.login(checked)
+        return try await checked.access()
+    }
+
+    private func existing(_ h: Harness, _ store: EnrollmentStorage, clock: LoginClock = LoginClock()) async throws -> AuthSession {
+        try h.vault.write(JSONDecoder().decode(AuthRecord.self, from: await legacy(h)))
+        return h.actor(keys: DeviceKeyStore(storage: store), now: clock.now, savedIdentity: { _ in h.savedMe(h.script.account) })
+    }
+
+    @Test(arguments: [false, true])
+    func checkedLegacySignInEnrollsOnlyOnFirstNeed(offline: Bool) async throws {
+        let h = Harness(), storage = EnrollmentStorage()
+        let session = try await existing(h, storage)
+        if offline {
+            await h.script.setNetwork(false)
+            await #expect(throws: AuthFailure.self) { _ = try await session.restore() }
+            let cached = await session.restoreSaved()
+            #expect(cached != nil)
+            let stale = try await otherAccess()
+            await #expect(throws: DeviceKeyError.unavailable) { _ = try await session.deviceSigner(for: stale) }
+            #expect(storage.creations.count == 0)
+            await h.script.setNetwork(true)
+            _ = try await session.verify()
+        } else {
+            _ = try await session.restore()
+        }
+        await session.owedSignOutsSent()
+        let access = try await session.afterUnauthorized(session.access())
+        _ = try await h.list(session)
+        #expect(storage.creations.count == 0)
+        guard var record = try h.vault.read(), var previous = record.active else { throw AuthFailure.storage }
+        let owed = BoundRefresh(account: previous.account, sub: UUID().uuidString, sid: UUID().uuidString, refresh: UUID().uuidString)
+        record.pending.append(PendingRevoke(bound: owed, scope: .current))
+        try h.vault.write(record)
+        let grants = await h.script.grants
+        let signers = try await withThrowingTaskGroup(of: DeviceSigner.self) { group in
+            for _ in 0..<10 { group.addTask { try await session.deviceSigner(for: access) } }
+            var results = [DeviceSigner]()
+            for try await signer in group { results.append(signer) }
+            return results
+        }
+        let same = signers.count == 10 && signers.allSatisfy { $0.publicKey == signers.first?.publicKey }
+        #expect(same)
+        #expect(storage.creations.count == 1)
+        guard let after = try h.vault.read(), let pin = after.active?.deviceBinding else { throw AuthFailure.storage }
+        previous.deviceBinding = pin
+        record.active = previous
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let preserved = try encoder.encode(record) == encoder.encode(after)
+        #expect(preserved)
+        #expect(await h.script.grants == grants)
+        #expect(await h.script.revokes == 0)
+    }
+
+    @Test func optionalFailureStillOpensCloudAndRetriesLocally() async throws {
+        let h = Harness(), storage = EnrollmentStorage(), trace = AuthTrace()
+        storage.block(true)
+        let session = AuthSession(config: .init(channel: .alpha, version: "1.2.3", clientID: h.script.client),
+                                  vault: h.vault, cache: h.cache, send: { request in
+            try trace.record(request)
+            return try await h.script.send(request)
+        }, now: Date.init, sleep: { _ in }, keys: DeviceKeyStore(storage: storage))
+        try await h.login(session)
+        let access = try await session.access()
+        let list = try await h.list(session)
+        let valid = try JSONDecoder().decode(CloudJSONValue.self, from: list) == ["workspaces": []]
+        #expect(valid)
+        let missing = try h.vault.read()?.active?.deviceBinding == nil
+        #expect(missing)
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await session.deviceSigner(for: access) }
+        storage.block(false)
+        let signer = try await session.deviceSigner(for: access)
+        #expect(await signer.current())
+        #expect(trace.routes == ["/user_management/authenticate", "/v1/me", "/v1/cloud-v2/workspaces"])
+        _ = try await session.signOut(.current)
+        #expect(storage.empty)
+        try await h.login(session)
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await session.deviceSigner(for: access) }
+        let different = try await session.deviceSigner(for: session.access()).publicKey != signer.publicKey
+        #expect(different)
+    }
+
+    @Test(arguments: [true, false])
+    func failedMarkCannotPublishOrReuseTheUnmarkedKey(restart: Bool) async throws {
+        let h = Harness(), storage = EnrollmentStorage()
+        let session = try await existing(h, storage)
+        _ = try await session.restore()
+        await session.owedSignOutsSent()
+        let access = try await session.access()
+        h.vault.failWrites(true)
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await session.deviceSigner(for: access) }
+        #expect(storage.creations.count == 1)
+        let first = try storage.load()
+        _ = try await h.list(session)
+        h.vault.failWrites(false)
+        let next = restart ? h.actor(keys: .init(storage: storage)) : session
+        if restart { _ = try await next.restore(); await next.owedSignOutsSent() }
+        #expect(storage.creations.count == 1)
+        let signer = try await next.deviceSigner(for: next.access())
+        let replaced = try storage.load() != first
+        #expect(replaced)
+        #expect(storage.creations.count == 2)
+        #expect(await signer.current())
+        _ = try await next.signOut(.current)
+        #expect(storage.empty)
+    }
+}
+
+extension DeviceEnrollmentTests {
+    @Test func enrollmentWaitsForRenewalAndStopsAsSignOutStarts() async throws {
+        let h = Harness(), storage = EnrollmentStorage()
+        let session = try await existing(h, storage)
+        _ = try await session.restore()
+        await session.owedSignOutsSent()
+        let old = try await session.access()
+        await h.script.holdGrants(true)
+        let renewal = Task { try await session.afterUnauthorized(old) }
+        try await waitUntil { await h.script.waitingGrants == 1 }
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await session.deviceSigner(for: old) }
+        await h.script.releaseGrants()
+        let fresh = try await renewal.value
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await session.deviceSigner(for: old) }
+        #expect(storage.creations.count == 0)
+        let signer = try await session.deviceSigner(for: fresh)
+        await h.script.holdRevokes(true)
+        let ending = Task { try await session.signOut(.current) }
+        try await waitUntil { await h.script.waitingRevokes == 1 }
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await session.deviceSigner(for: fresh) }
+        #expect(await !signer.current())
+        await h.script.releaseRevokes()
+        _ = try await ending.value
+        #expect(storage.empty)
+    }
+
+    @Test func noEnrollmentAgainstChangedOrIncompleteRecords() async throws {
+        let h = Harness(), storage = EnrollmentStorage(), clock = LoginClock()
+        let session = try await existing(h, storage, clock: clock)
+        _ = try await session.restore()
+        await session.owedSignOutsSent()
+        let issued = try await session.access()
+        guard let saved = try h.vault.read(), let bound = saved.active else { throw AuthFailure.storage }
+        for change in 0..<6 {
+            var record = saved
+            switch change {
+            case 0: record.cleanup.insert(bound.account)
+            case 1: record.active?.refused = true
+            case 2: record.active?.refresh = UUID().uuidString
+            case 3: record.active = BoundRefresh(account: bound.account, sub: bound.sub, sid: UUID().uuidString, refresh: bound.refresh)
+            case 4: record.active = BoundRefresh(account: .init(environment: "alpha", accountID: UUID().uuidString),
+                                                 sub: bound.sub, sid: bound.sid, refresh: bound.refresh)
+            default: record.active?.deviceBinding = Data(count: 32)
+            }
+            try h.vault.write(record)
+            await #expect(throws: DeviceKeyError.unavailable) { _ = try await session.deviceSigner(for: issued) }
+        }
+        try h.vault.write(saved)
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return (try? await session.deviceSigner(for: issued)) == nil
+        }
+        #expect(await cancelled.value)
+        clock.advance(3601)
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await session.deviceSigner(for: issued) }
+        #expect(storage.creations.count == 0)
+    }
+
+    @Test func knownKeyIsNeverReplacedWhileUnavailableOrDamaged() async throws {
+        let h = Harness(), storage = EnrollmentStorage(), clock = LoginClock()
+        let session = h.actor(keys: .init(storage: storage), now: clock.now)
+        try await h.login(session)
+        let issued = try await session.access()
+        let signer = try await session.deviceSigner(for: issued)
+        storage.block(true)
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await session.deviceSigner(for: issued) }
+        storage.block(false)
+        try storage.save(Data())
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await session.deviceSigner(for: issued) }
+        #expect(storage.creations.count == 2)
+        #expect(await !signer.current())
+    }
+
+    @Test func renewalWindowAndUncommittedRotationStopSigning() async throws {
+        let h = Harness(), storage = EnrollmentStorage(), clock = LoginClock()
+        let session = h.actor(keys: .init(storage: storage), now: clock.now)
+        try await h.login(session)
+        let issued = try await session.access()
+        let signer = try await session.deviceSigner(for: issued)
+        clock.advance(3570)
+        #expect(await !signer.current())
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await session.deviceSigner(for: issued) }
+        h.vault.failWrites(true)
+        await #expect(throws: AuthFailure.storage) { _ = try await session.afterUnauthorized(issued) }
+        #expect(await !signer.current())
+        #expect(storage.creations.count == 1)
+    }
+
+    @Test func aFailedAuthSaveStillRejectsLogin() async throws {
+        let h = Harness(), storage = EnrollmentStorage()
+        let session = h.actor(keys: .init(storage: storage))
+        h.vault.failWrites(true)
+        await #expect(throws: AuthFailure.binding) { try await h.login(session) }
+        #expect(storage.empty)
+        #expect(h.vault.empty)
+        #expect(await h.script.revokes == 1)
+    }
+}
+
+extension DeviceEnrollmentTests {
+    @Test func noEnrollmentWhileRetryingAnOwedSignOut() async throws {
+        let h = Harness(), storage = EnrollmentStorage()
+        let session = try await existing(h, storage)
+        _ = try await session.restore()
+        await session.owedSignOutsSent()
+        guard var record = try h.vault.read(), let active = record.active else { throw AuthFailure.storage }
+        let owed = BoundRefresh(account: active.account, sub: active.sub, sid: UUID().uuidString, refresh: UUID().uuidString)
+        await h.script.owe(owed.refresh)
+        record.pending.append(PendingRevoke(bound: owed, scope: .current))
+        try h.vault.write(record)
+        await h.script.holdGrants(true)
+        _ = try await session.verify()
+        try await waitUntil { await h.script.waitingGrants == 1 }
+        let issued = try await session.access()
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await session.deviceSigner(for: issued) }
+        #expect(storage.creations.count == 0)
+        await h.script.releaseGrants()
+        await session.owedSignOutsSent()
+        _ = try await session.deviceSigner(for: issued)
+        #expect(storage.creations.count == 1)
+    }
+
+    @Test func revocationStopsSigningWithoutAnotherRequest() async throws {
+        let h = Harness(), storage = EnrollmentStorage()
+        let session = AuthSession(config: .init(channel: .alpha, version: "1.2.3", clientID: h.script.client),
+                                  vault: h.vault, cache: h.cache, send: { request in
+            if let url = request.url, url.path == "/v1/cloud-v2/workspaces" {
+                let response = try #require(HTTPURLResponse(url: url, statusCode: 401, httpVersion: nil, headerFields: nil))
+                return (Data(#"{"error":{"code":"session_revoked"}}"#.utf8), response)
+            }
+            return try await h.script.send(request)
+        }, now: Date.init, sleep: { _ in }, keys: .init(storage: storage))
+        try await h.login(session)
+        let issued = try await session.access()
+        let signer = try await session.deviceSigner(for: issued)
+        do { _ = try await h.list(session); Issue.record("Expected refusal") }
+        catch is AuthHTTPError {}
+        #expect(await !signer.current())
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await session.deviceSigner(for: issued) }
+        #expect(await h.script.grants == 1)
+        #expect(await h.script.revokes == 0)
+    }
+
+    @Test func interruptedEnrollmentCannotReopenAfterFailedRemoval() async throws {
+        let h = Harness(), storage = EnrollmentStorage()
+        let session = try await existing(h, storage)
+        _ = try await session.restore()
+        await session.owedSignOutsSent()
+        let issued = try await session.access()
+        h.vault.failWrites(true)
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await session.deviceSigner(for: issued) }
+        #expect(!storage.empty)
+        storage.block(true)
+        await h.script.setNetwork(false)
+        await #expect(throws: AuthFailure.storage) { _ = try await session.signOut(.current) }
+        h.vault.failWrites(false)
+        storage.block(false)
+        await h.script.setNetwork(true)
+        let restarted = h.actor(keys: .init(storage: storage))
+        let restored = try await restarted.restore()
+        #expect(restored == nil)
+        #expect(storage.empty)
+        #expect(await h.script.grants == 1)
+        #expect(await h.script.revokes == 0)
+    }
+}
+
+private final class EnrollmentVault: AuthVault, RelayPrivate, @unchecked Sendable {
+    let vault = TestVault()
+    let attempts = Tally()
+    private let lock = NSLock()
+    private var blocked = true
+    func allowMarks() { lock.withLock { blocked = false } }
+    func read() throws -> AuthRecord? { try vault.read() }
+    func write(_ record: AuthRecord?) throws {
+        if record?.active?.deviceBinding != nil {
+            attempts.add()
+            if lock.withLock({ blocked }) { throw AuthFailure.storage }
+        }
+        try vault.write(record)
+    }
+}
+
+extension DeviceEnrollmentTests {
+    @Test func onlyTheOptionalMarkFailsDuringLoginAndFirstUse() async throws {
+        let h = Harness(), storage = EnrollmentStorage(), vault = EnrollmentVault(), trace = AuthTrace()
+        let session = AuthSession(config: .init(channel: .alpha, version: "1.2.3", clientID: h.script.client),
+                                  vault: vault, cache: h.cache, send: { request in
+            try trace.record(request)
+            return try await h.script.send(request)
+        }, now: Date.init, sleep: { _ in }, keys: .init(storage: storage))
+        try await h.login(session)
+        guard let active = try vault.read()?.active else { throw AuthFailure.storage }
+        let rotation = await h.script.rotation
+        let unmarked = active.deviceBinding == nil && active.refresh == rotation
+        #expect(unmarked)
+        #expect(vault.attempts.count == 1)
+        let issued = try await session.access()
+        _ = try await h.list(session)
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await session.deviceSigner(for: issued) }
+        #expect(vault.attempts.count == 2)
+        vault.allowMarks()
+        let signer = try await session.deviceSigner(for: issued)
+        let same = try await session.deviceSigner(for: issued).publicKey == signer.publicKey
+        #expect(same)
+        #expect(vault.attempts.count == 3)
+        #expect(storage.creations.count == 3)
+        _ = try await h.list(session)
+        #expect(trace.routes == ["/user_management/authenticate", "/v1/me", "/v1/cloud-v2/workspaces", "/v1/cloud-v2/workspaces"])
+        #expect(await h.script.revokes == 0)
+    }
+
+    @Test func interruptedAuthorityWriteIsNotAnOptionalMarkFailure() async throws {
+        let h = Harness(), storage = EnrollmentStorage()
+        let session = h.actor(keys: .init(storage: storage))
+        h.vault.interruptNextWrite()
+        await #expect(throws: AuthFailure.binding) { try await h.login(session) }
+        #expect(storage.creations.count == 0)
+        #expect(storage.empty)
+        #expect(await h.script.revokes == 1)
+        let stale = try await otherAccess()
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await session.deviceSigner(for: stale) }
+    }
+}
+
+extension DeviceEnrollmentTests {
+    @Test(arguments: [false, true])
+    func renewalCannotReplaceAnotherDurableSignIn(marked: Bool) async throws {
+        let h = Harness(), storage = EnrollmentStorage()
+        let session = try await existing(h, storage)
+        _ = try await session.restore()
+        await session.owedSignOutsSent()
+        let issued = try await session.access()
+        if marked { _ = try await session.deviceSigner(for: issued) }
+        await h.script.holdGrants(true)
+        let renewal = Task { try await session.afterUnauthorized(issued) }
+        try await waitUntil { await h.script.waitingGrants == 1 }
+        guard var record = try h.vault.read(), let old = record.active else { throw AuthFailure.storage }
+        var replacement = BoundRefresh(account: old.account, sub: old.sub, sid: UUID().uuidString, refresh: UUID().uuidString)
+        let keys = DeviceKeyStore(storage: storage)
+        replacement.deviceBinding = try keys.create(for: replacement)
+        record.active = replacement
+        try h.vault.write(record)
+        let count = storage.creations.count
+        await h.script.releaseGrants()
+        if let fresh = try? await renewal.value {
+            let accessible = (try? await session.deviceSigner(for: fresh)) != nil
+            #expect(!accessible)
+        }
+        let saved = try h.vault.read()?.active
+        let retained = saved?.sid == replacement.sid && saved?.refresh == replacement.refresh &&
+            saved?.deviceBinding == replacement.deviceBinding
+        #expect(retained)
+        #expect(storage.creations.count == count)
+        let valid = (try? keys.publicKey(for: replacement)) != nil
+        #expect(valid)
+    }
+
+    @Test(arguments: [false, true])
+    func confirmedRevocationFencesOldAndNewSigners(snapshot: Bool) async throws {
+        let h = Harness(), storage = EnrollmentStorage(), refusals = Tally()
+        let session = AuthSession(config: .init(channel: .alpha, version: "1.2.3", clientID: h.script.client),
+                                  vault: h.vault, cache: h.cache, send: { request in
+            let path = snapshot ? "/v1/auth/snapshot" : "/v1/auth/sessions/revoke-others"
+            if let url = request.url, url.path == path {
+                refusals.add()
+                if snapshot && refusals.count == 2 { h.vault.failRead(after: 0) }
+                let reply = try #require(HTTPURLResponse(url: url, statusCode: 401, httpVersion: nil, headerFields: nil))
+                return (Data(#"{"error":{"code":"session_revoked"}}"#.utf8), reply)
+            }
+            return try await h.script.send(request)
+        }, now: Date.init, sleep: { _ in }, keys: .init(storage: storage))
+        try await h.login(session)
+        let issued = try await session.access()
+        let signer = try await session.deviceSigner(for: issued)
+        if snapshot {
+            await #expect(throws: AuthFailure.storage) { try await session.socketClosed(4001, using: issued) }
+            #expect(h.vault.failedReads == 1)
+        } else {
+            do { try await session.revokeOthers(); Issue.record("Expected refusal") }
+            catch let failure as AuthHTTPError { #expect(failure.status == 401) }
+        }
+        #expect(refusals.count == 2)
+        #expect(await !signer.current())
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await signer.sign(Data()) }
+        let fresh = try await session.access()
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await session.deviceSigner(for: fresh) }
+        #expect(storage.creations.count == 1)
+        #expect(await h.script.grants == 2)
+    }
+
+    @Test func unmarkedSignOutWithFailedVaultCannotEnrollOnRestart() async throws {
+        let h = Harness(), storage = EnrollmentStorage()
+        let session = try await existing(h, storage)
+        _ = try await session.restore()
+        await session.owedSignOutsSent()
+        await h.script.setNetwork(false)
+        h.vault.failWrites(true)
+        await #expect(throws: AuthFailure.storage) { _ = try await session.signOut(.current) }
+        #expect(storage.empty)
+        #expect(!h.vault.empty)
+        h.vault.failWrites(false)
+        await h.script.setNetwork(true)
+        let next = h.actor(keys: .init(storage: storage))
+        if try await next.restore() != nil {
+            let issued = try await next.access()
+            await #expect(throws: DeviceKeyError.unavailable) { _ = try await next.deviceSigner(for: issued) }
+        }
+        #expect(storage.creations.count == 0)
+        #expect(await h.script.revokes == 0)
+    }
+
+    @Test func delayedSignerLookupCannotFollowAnAccountChange() async throws {
+        let h = Harness(), storage = EnrollmentStorage()
+        let session = h.actor(keys: .init(storage: storage))
+        try await h.login(session)
+        let issued = try await session.access()
+        let delayed = { try await session.deviceSigner(for: issued) }
+        _ = try await session.signOut(.current)
+        await h.script.changeBinding(account: true)
+        try await h.login(session)
+        let changed = try h.vault.read()?.active?.account.accountID != h.script.account
+        #expect(changed)
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await delayed() }
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await session.deviceSigner(for: issued) }
+        _ = try await session.deviceSigner(for: session.access())
+    }
+
+    @Test(arguments: [false, true])
+    func savedRenewalRestoresThisSignInsEligibility(marked: Bool) async throws {
+        let h = Harness(), storage = EnrollmentStorage()
+        let session = try await existing(h, storage)
+        _ = try await session.restore()
+        await session.owedSignOutsSent()
+        let access = try await session.access()
+        let first = marked ? try await session.deviceSigner(for: access) : nil
+        h.vault.failWrites(true)
+        await #expect(throws: AuthFailure.storage) { _ = try await session.afterUnauthorized(access) }
+        await #expect(throws: DeviceKeyError.unavailable) { _ = try await session.deviceSigner(for: access) }
+        h.vault.failWrites(false)
+        let fresh = try await session.access()
+        let signer = try await session.deviceSigner(for: fresh)
+        let same = first == nil || first?.publicKey == signer.publicKey
+        #expect(same)
+        #expect(await signer.current())
+        #expect(storage.creations.count == 1)
+        #expect(await h.script.grants == 3)
+    }
+}
+
+extension DeviceEnrollmentTests {
+    @Test func interruptedRotationCanRecoverOnlyItsOwnWrite() async throws {
+        let h = Harness(), storage = EnrollmentStorage()
+        let session = h.actor(keys: .init(storage: storage))
+        try await h.login(session)
+        let issued = try await session.access()
+        let signer = try await session.deviceSigner(for: issued)
+        h.vault.interruptNextWrite()
+        await #expect(throws: AuthFailure.storage) { _ = try await session.afterUnauthorized(issued) }
+        #expect(await !signer.current())
+        let fresh = try await session.access()
+        let same = try await session.deviceSigner(for: fresh).publicKey == signer.publicKey
+        #expect(same)
+        #expect(storage.creations.count == 1)
+    }
+
+    @Test func refusedRotationCannotDeleteAReplacementKey() async throws {
+        let h = Harness(), storage = EnrollmentStorage()
+        let keys = DeviceKeyStore(storage: storage)
+        let session = h.actor(keys: keys)
+        try await h.login(session)
+        let issued = try await session.access()
+        await h.script.configure(invalid: true)
+        await h.script.holdGrants(true)
+        let renewal = Task { try await session.afterUnauthorized(issued) }
+        try await waitUntil { await h.script.waitingGrants == 1 }
+        guard var record = try h.vault.read(), let old = record.active else { throw AuthFailure.storage }
+        var replacement = BoundRefresh(account: old.account, sub: old.sub, sid: UUID().uuidString, refresh: UUID().uuidString)
+        replacement.deviceBinding = try keys.create(for: replacement)
+        record.active = replacement
+        try h.vault.write(record)
+        await h.script.releaseGrants()
+        let rejected = (try? await renewal.value) == nil
+        #expect(rejected)
+        let kept = try h.vault.read()?.active?.deviceBinding == replacement.deviceBinding
+        #expect(kept)
+        let valid = (try? keys.publicKey(for: replacement)) != nil
+        #expect(valid)
     }
 }

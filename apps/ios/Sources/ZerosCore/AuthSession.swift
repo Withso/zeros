@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public struct AuthAccess: Sendable, Equatable {
@@ -37,6 +38,31 @@ public actor AuthSession {
     }
 
     private let wire: NativeAuthWire
+    private let keys: DeviceKeyStore?
+    private struct DeviceSession: RelayPrivate {
+        let account: ChatCacheKey.Account
+        let sub: String
+        let sid: String
+        let rotation: SHA256.Digest
+        var binding: Data?
+
+        init(_ bound: BoundRefresh) {
+            account = bound.account
+            sub = bound.sub
+            sid = bound.sid
+            rotation = SHA256.hash(data: Data(bound.refresh.utf8))
+            binding = bound.deviceBinding
+        }
+
+        func matches(_ bound: BoundRefresh) -> Bool {
+            account == bound.account && sub == bound.sub && sid == bound.sid && binding == bound.deviceBinding &&
+                rotation == SHA256.hash(data: Data(bound.refresh.utf8))
+        }
+    }
+
+    private var deviceSession: DeviceSession?
+    private var authorityChecks = 0
+    private var localRemovalOnly = false
     private let vault: any AuthVault
     private let cache: any ChatCache
     private let now: @Sendable () -> Date
@@ -97,15 +123,73 @@ public actor AuthSession {
     init(config: NativeAuthConfig, vault: any AuthVault, cache: any ChatCache, send: @escaping @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse),
          events: (@Sendable (URLRequest, EventObserver) async throws -> SecurityEventEnd)? = nil,
          now: @escaping @Sendable () -> Date, sleep: @escaping @Sendable (TimeInterval) async throws -> Void,
-         savedIdentity: @escaping @Sendable (ChatCacheKey.Account) async -> CloudMeResponse? = { _ in nil },
+         keys: DeviceKeyStore? = nil, savedIdentity: @escaping @Sendable (ChatCacheKey.Account) async -> CloudMeResponse? = { _ in nil },
          signedOut: @escaping @Sendable () async -> Void = {}) {
         wire = NativeAuthWire(config: config, send: send, sleep: sleep)
+        self.keys = keys
         self.vault = vault
         self.cache = cache
         self.now = now
         self.savedIdentity = savedIdentity
         self.signedOut = signedOut
         self.events = events
+    }
+
+    // Only a computer request holding this run's checked access can enroll a saved sign-in.
+    func deviceSigner(for issued: AuthAccess) throws -> DeviceSigner {
+        guard issued.generation == generation, issued.bearer == current?.value else { throw DeviceKeyError.unavailable }
+        let started = issued.generation
+        try enrollDevice(started)
+        let (keys, bound, _) = try deviceScope(started)
+        let publicKey = try keys.publicKey(for: bound)
+        return DeviceSigner(publicKey: publicKey, current: { [weak self] in
+            guard let self else { return false }
+            return await self.deviceCurrent(started)
+        }) { [weak self] message in
+            guard let self else { throw DeviceKeyError.unavailable }
+            return try await self.sign(message, generation: started)
+        }
+    }
+
+    private func enrollDevice(_ started: UUID) throws {
+        guard deviceSession?.binding == nil else { return }
+        let (keys, bound, _) = try deviceScope(started)
+        let pin = try keys.create(for: bound)
+        // A crash here leaves an unmarked key. The next attempt replaces it.
+        var (_, _, record) = try deviceScope(started)
+        record.active?.deviceBinding = pin
+        do { try vault.write(record) }
+        catch { throw DeviceKeyError.unavailable }
+        deviceSession?.binding = pin
+    }
+
+    private func finishSignIn() {
+        transitioning = false
+        if keys != nil, current != nil { try? enrollDevice(generation) }
+    }
+
+    private func deviceCurrent(_ started: UUID) -> Bool {
+        guard let (keys, bound, _) = try? deviceScope(started) else { return false }
+        return (try? keys.publicKey(for: bound)) != nil
+    }
+
+    private func sign(_ message: Data, generation started: UUID) throws -> Data {
+        let (keys, bound, _) = try deviceScope(started)
+        return try keys.sign(message, for: bound)
+    }
+
+    private func deviceScope(_ started: UUID) throws -> (DeviceKeyStore, BoundRefresh, AuthRecord) {
+        guard let keys, let deviceSession, let current, generation == started, !transitioning,
+              !signingOut, !localRemovalOnly, !needsRefresh, flight == nil, authorityChecks == 0,
+              unsaved == nil, terminal == nil, current.expiry.timeIntervalSince(now()) > 60, !Task.isCancelled,
+              let record = try? vault.read(), record.cleanup.isEmpty, record.unbound == nil,
+              let bound = record.active, deviceSession.matches(bound),
+              bound.account.environment == wire.config.environment, bound.account.accountID == current.me.user.id,
+              bound.refused != true, refusedSession != bound.sid,
+              record.pending.isEmpty || (othersSend == nil && everywhereSends.isEmpty),
+              !record.pending.contains(where: { $0.bound.sid == bound.sid || $0.everywhere(of: bound.sub) }),
+              (try? keys.removalPending()) == false else { throw DeviceKeyError.unavailable }
+        return (keys, bound, record)
     }
 
     public func begin(fresh: Bool = false) async throws -> URL {
@@ -127,6 +211,9 @@ public actor AuthSession {
     private func checkCanBegin() throws -> AuthRecord? {
         let record = try vault.read()
         guard !transitioning, current == nil, record?.active == nil, record?.unbound == nil, record?.cleanup.isEmpty != false else { throw AuthFailure.busy }
+        if let keys, try keys.removalPending() {
+            try retryDeviceRemoval(record)
+        }
         return record
     }
 
@@ -143,7 +230,7 @@ public actor AuthSession {
         self.attempt = nil
         let code = try attempt.code(from: callback, scheme: wire.config.scheme, now: now())
         transitioning = true
-        defer { transitioning = false }
+        defer { finishSignIn() }
         let reply = try await wire.grant(["grant_type": "authorization_code", "code": code,
                                           "code_verifier": attempt.verifier], refreshing: false)
         return try await bind(reply, method: reply.authentication_method, since: now())
@@ -159,6 +246,7 @@ public actor AuthSession {
             let bound = BoundRefresh(account: owner, sub: hints.sub, sid: hints.sid, refresh: reply.refresh_token,
                                      method: method, since: since)
             try saveActive(bound)
+            if keys != nil { deviceSession = DeviceSession(bound) }
             publish(reply, hints, me)
             wait(as: nil, sid: hints.sid)
             return me
@@ -188,7 +276,7 @@ public actor AuthSession {
     public func restoreAccount() async throws -> CloudMeResponse {
         guard var waiting = condemned, !transitioning else { throw AuthFailure.signedOut }
         transitioning = true
-        defer { transitioning = false }
+        defer { finishSignIn() }
         // The screen may have stood there for longer than an access token lasts.
         if Date(timeIntervalSince1970: try waiting.reply.hints(config: wire.config).exp).timeIntervalSince(now()) <= 60 {
             waiting.reply = try await rotateUnbound(waiting.unbound)
@@ -229,7 +317,9 @@ public actor AuthSession {
         if let terminal { throw terminal }
         guard !transitioning else { throw AuthFailure.busy }
         if let current { return current.me }
-        guard let saved = try vault.read() else { return nil }
+        var recordAtLaunch = try vault.read()
+        if keys != nil { recordAtLaunch = try retryDeviceRemoval(recordAtLaunch) }
+        guard let saved = recordAtLaunch else { return nil }
         // A sign-out the server didn't hear is sent at each launch until the server answers, so "other devices sign
         // out when you're online" holds. It goes once the launch is done, so a server slow to answer never holds the
         // app at its opening screen, and it never restores a login.
@@ -427,6 +517,7 @@ public actor AuthSession {
     /// an answer turning it down then ends it as it would have ended the launch.
     public func restoreSaved() async -> CloudMeResponse? {
         guard terminal == nil, !transitioning, current == nil, flight == nil,
+              keys == nil || (try? keys?.removalPending()) == false,
               // A sign-out still owed is for a session already gone from this iPhone. It is sent once this sign-in is
               // checked, so it doesn't keep this one from its saved copy.
               let record = try? vault.read(), let bound = record.active, record.unbound == nil, record.cleanup.isEmpty,
@@ -435,6 +526,7 @@ public actor AuthSession {
               let me = await savedIdentity(bound.account), me.user.id == bound.account.accountID,
               // Nothing changed the sign-in while the saved copy was read.
               terminal == nil, !transitioning, current == nil,
+              keys == nil || (try? keys?.removalPending()) == false,
               (try? vault.read())?.active?.account == bound.account else { return nil }
         saved = me
         return me
@@ -485,18 +577,36 @@ public actor AuthSession {
         }
     }
 
-    private func saveActive(_ bound: BoundRefresh) throws {
+    private func saveActive(_ bound: BoundRefresh, replacing previous: BoundRefresh? = nil) throws {
         unsaved = bound
         var record = try vault.read() ?? AuthRecord()
+        if let previous {
+            guard let active = record.active, DeviceSession(previous).matches(active),
+                  previous.refused == active.refused, record.unbound == nil, record.cleanup.isEmpty else {
+                unsaved = nil
+                throw AuthFailure.signedOut
+            }
+        }
         record.active = bound
         record.unbound = nil
-        try vault.write(record)
+        do { try vault.write(record) }
+        catch {
+            // An interrupted write may already have committed. Keep signing blocked until renewal succeeds.
+            if let previous, deviceSession?.matches(previous) == true,
+               let saved = try? vault.read()?.active, DeviceSession(bound).matches(saved) {
+                deviceSession = DeviceSession(bound)
+            }
+            throw error
+        }
         unsaved = nil
     }
 
     /// The sign-in to refresh or sign out: the saved one, as last refreshed.
     private func active() throws -> BoundRefresh? {
-        guard let bound = try vault.read()?.active else { return nil }
+        try vault.read()?.active.map(latest)
+    }
+
+    private func latest(_ bound: BoundRefresh) -> BoundRefresh {
         guard let unsaved, unsaved.account == bound.account, unsaved.sid == bound.sid else { return bound }
         return unsaved
     }
@@ -558,6 +668,7 @@ public actor AuthSession {
 
     private func publish(_ reply: TokenReply, _ hints: TokenReply.Hints, _ me: CloudMeResponse) {
         let expiry = Date(timeIntervalSince1970: hints.exp)
+        localRemovalOnly = false
         current = Access(value: reply.access_token, expiry: expiry, me: me)
         endSaved()
         checked = nil
@@ -607,16 +718,26 @@ public actor AuthSession {
 
     private func refresh(retry: Bool = true) async throws -> Access {
         if let flight { return try await flight.value }
-        guard let bound = try active() else { throw AuthFailure.signedOut }
+        guard let durable = try vault.read()?.active else { throw AuthFailure.signedOut }
+        let bound = latest(durable)
+        if let deviceSession, !deviceSession.matches(durable) { throw AuthFailure.signedOut }
         let started = generation
         needsRefresh = true
+        func retire(_ value: BoundRefresh, replacing previous: BoundRefresh? = nil) async throws {
+            if keys != nil {
+                guard let active = try vault.read()?.active, DeviceSession(previous ?? value).matches(active) else {
+                    throw AuthFailure.signedOut
+                }
+            }
+            try await forget(value, pending: nil)
+        }
         func check() async throws -> Access {
             try checkRotation(started)
             let reply: TokenReply
             do { reply = try await rotate(bound, retry: retry) }
             catch AuthFailure.invalidGrant {
                 try checkRotation(started)
-                try await forget(bound, pending: nil)
+                try await retire(bound, replacing: durable)
                 throw AuthFailure.invalidGrant
             }
             guard started == generation else { throw AuthFailure.signedOut }
@@ -627,13 +748,13 @@ public actor AuthSession {
             } catch {
                 try checkRotation(started)
                 try? await wire.revoke(reply.access_token, scope: .current)
-                try await forget(bound, pending: nil)
+                try await retire(bound, replacing: durable)
                 throw AuthFailure.binding
             }
             var next = bound
             next.refresh = reply.refresh_token
             // Rotation is irreversible upstream. Commit before any more awaits or in-memory publication.
-            try saveActive(next)
+            try saveActive(next, replacing: keys == nil ? nil : durable)
             try checkRotation(started)
             let me: CloudMeResponse
             if let current { me = current.me }
@@ -641,7 +762,7 @@ public actor AuthSession {
                 do {
                     me = try await wire.me(reply, expected: bound.account.accountID)
                 } catch AuthFailure.clientDisabled {
-                    try await forget(next, pending: nil)
+                    try await retire(next)
                     throw AuthFailure.clientDisabled
                 } catch let refusal as AuthHTTPError where refusal.status == 401 {
                     // The server answered who the sign-in is with a refusal. Only a revocation it confirms ends the
@@ -651,13 +772,13 @@ public actor AuthSession {
                     catch AuthFailure.unavailable { revoked = false }
                     catch { throw Self.signInFailure(error) }
                     if revoked {
-                        try await forget(next, pending: nil)
+                        try await retire(next)
                         throw AuthFailure.signedOut
                     }
                     throw AuthFailure.refused
                 } catch AuthFailure.binding {
                     try? await wire.revoke(reply.access_token, scope: .current)
-                    try await forget(next, pending: nil)
+                    try await retire(next)
                     throw AuthFailure.binding
                 } catch {
                     throw Self.signInFailure(error)
@@ -667,6 +788,12 @@ public actor AuthSession {
             // Checked, the sign-in opens on the saved copy again when the server can't be reached.
             if refusedSession == bound.sid { refusedSession = nil }
             if bound.refused != nil { try? changeRefused(of: bound, to: nil) }
+            if keys != nil {
+                if current == nil {
+                    guard let saved = try vault.read()?.active, DeviceSession(next).matches(saved) else { throw AuthFailure.signedOut }
+                }
+                deviceSession = current == nil || deviceSession?.matches(durable) == true ? DeviceSession(next) : nil
+            }
             publish(reply, hints, me)
             return Access(value: reply.access_token, expiry: Date(timeIntervalSince1970: hints.exp), me: me)
         }
@@ -752,29 +879,43 @@ public actor AuthSession {
     private func checkAuthority(using issued: AuthAccess) async throws {
         if let terminal { throw terminal }
         guard !transitioning, issued.generation == generation, current != nil else { throw AuthFailure.signedOut }
+        if keys != nil { authorityChecks += 1 }
+        defer { if keys != nil { authorityChecks -= 1 } }
         let fresh = try await refreshedAccess()
         let revoked: Bool
         do { revoked = try await wire.snapshotConfirmsRevocation(fresh: fresh.bearer) }
         catch let failure as AuthFailure where failure.isUpgrade { throw stopForUpgrade(failure) }
         guard terminal == nil, revoked,
-              !transitioning, flight == nil, current?.value == fresh.bearer, generation == fresh.generation,
-              let bound = try vault.read()?.active else { return }
+              !transitioning, flight == nil, current?.value == fresh.bearer, generation == fresh.generation else { return }
+        deviceSession = nil
+        guard let bound = try vault.read()?.active else { return }
         try await forget(bound, pending: nil)
         throw AuthFailure.signedOut
     }
 
     public func revokeOthers() async throws {
+        if keys != nil { authorityChecks += 1 }
+        defer { if keys != nil { authorityChecks -= 1 } }
         let first = try await access()
         do {
             do { _ = try await wire.request(.revokeOthers, bearer: first.bearer, body: [:]) }
             catch let error as AuthHTTPError where error.status == 401 {
+                if generation == first.generation, error.code == "session_revoked" || error.code == "account_deleted" {
+                    deviceSession = nil
+                }
                 let fresh = try await afterUnauthorized(first)
                 _ = try await wire.request(.revokeOthers, bearer: fresh.bearer, body: [:])
             }
         } catch let failure as AuthFailure where failure.isUpgrade { throw stopForUpgrade(failure) }
         catch AuthFailure.clientDisabled {
+            deviceSession = nil
             if let bound = try vault.read()?.active { try await forget(bound, pending: nil) }
             throw AuthFailure.clientDisabled
+        } catch let error as AuthHTTPError {
+            if generation == first.generation, error.code == "session_revoked" || error.code == "account_deleted" {
+                deviceSession = nil
+            }
+            throw error
         }
     }
 
@@ -805,6 +946,9 @@ public actor AuthSession {
                 if let bound = try vault.read()?.active { try await forget(bound, pending: nil) }
                 throw AuthFailure.clientDisabled
             }
+            if keys != nil, error.code == "session_revoked" || error.code == "account_deleted" || (error.status == 401 && attempt > 0) {
+                deviceSession = nil
+            }
             guard error.status == 401, attempt == 0,
                   error.code != "session_revoked", error.code != "account_deleted" else { throw error }
             issued = try await afterUnauthorized(issued)
@@ -828,7 +972,12 @@ public actor AuthSession {
         }
         backoff?.cancel()
         if let flight { _ = try? await flight.value }
-        if var unbound = try vault.read()?.unbound {
+        var stored = try vault.read()
+        if keys != nil {
+            stored = try retryDeviceRemoval(stored)
+            if localRemovalOnly, stored?.active != nil || stored?.unbound != nil { return .refused }
+        }
+        if var unbound = stored?.unbound {
             var result: RevokeResult = .needsFreshBearer
             if let unboundAccess { result = await revoke(unboundAccess, scope: scope) }
             if result == .needsFreshBearer {
@@ -857,7 +1006,13 @@ public actor AuthSession {
         }
         // A refresh on its way can find the session already ended. Nothing is left to send the sign-out with then, so
         // only this device's holds: one of every session wasn't heard.
-        guard var bound = try active() else { return scope == .current ? .revoked : .refused }
+        guard var bound = try active() else {
+            if keys != nil, let stored, !stored.cleanup.isEmpty {
+                for owner in stored.cleanup { try await cache.purge(owner) }
+                try changeVault { $0.cleanup.subtract(stored.cleanup) }
+            }
+            return scope == .current ? .revoked : .refused
+        }
         var result: RevokeResult = .needsFreshBearer
         if let current, !needsRefresh, current.expiry.timeIntervalSince(now()) > 60 {
             result = await revoke(current.value, scope: scope)
@@ -905,6 +1060,25 @@ public actor AuthSession {
         }
     }
 
+    @discardableResult
+    private func retryDeviceRemoval(_ saved: AuthRecord?) throws -> AuthRecord? {
+        guard let keys else { return saved }
+        let pending = try keys.removalPending()
+        if pending { localRemovalOnly = true }
+        var record = saved
+        if pending, let bound = record?.active {
+            // A failed removal can also cover a key whose enrollment was interrupted before the mark.
+            record?.active = nil
+            record?.cleanup.insert(bound.account)
+            try vault.write(record)
+        }
+        guard record?.active == nil else { return record }
+        do { try keys.remove() }
+        catch { throw AuthFailure.storage }
+        if pending { try keys.finishRemoval() }
+        return record
+    }
+
     private func forget(_ bound: BoundRefresh, pending: AuthScope?) async throws {
         let previousTransition = transitioning
         transitioning = true
@@ -912,6 +1086,12 @@ public actor AuthSession {
         wake?.cancel()
         wake = nil
         current = nil
+        deviceSession = nil
+        let removed = (try? keys?.remove()) != nil || keys == nil
+        if !removed {
+            localRemovalOnly = true
+            try? keys?.markRemoval()
+        }
         saved = nil
         unsaved = nil
         checked = nil
@@ -927,13 +1107,20 @@ public actor AuthSession {
             if let pending { record.pending.append(PendingRevoke(bound: bound, scope: pending)) }
             try vault.write(record)
         } catch {
-            try? vault.write(nil)
+            do { try vault.write(nil) }
+            catch {
+                if let keys, removed, bound.deviceBinding == nil {
+                    localRemovalOnly = true
+                    try? keys.markRemoval()
+                }
+            }
             await signedOut()
             try await cache.purge(bound.account)
             throw AuthFailure.storage
         }
         await signedOut()
         try await cache.purge(bound.account)
+        guard removed else { throw AuthFailure.storage }
         try changeVault { $0.cleanup.remove(bound.account) }
     }
 }
