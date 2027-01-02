@@ -207,12 +207,13 @@ final class SessionAsksTests: SessionAsksCase {
         XCTAssertTrue(card.waitForExistence(timeout: 10) && lines.waitForExistence(timeout: 5))
         shoot(app, "session-54-largest", settled: card)
         XCTAssertFalse(allow.isHittable, "The card opens with Allow once under the finger")
+        // Before the first swipe: a box of its own would show the last line too once it is scrolled.
+        let last = lines.descendants(matching: .any)["Added: .animation(nil, value: on)"]
+        XCTAssertTrue(last.exists && last.frame.maxY <= lines.frame.maxY + 1, "The last line is hidden in a box of its own")
         card.swipeUp(velocity: .slow)
         shoot(app, "session-54-largest-lines", settled: card)
         for _ in 0..<12 where !allow.isHittable { card.swipeUp(velocity: .slow) }
         XCTAssertTrue(allow.isHittable, "The buttons can't be reached")
-        let last = lines.descendants(matching: .any)["Added: .animation(nil, value: on)"]
-        XCTAssertTrue(last.exists && last.frame.maxY <= lines.frame.maxY + 1, "The last line is hidden in a box of its own")
         XCTAssertGreaterThanOrEqual(app.buttons["ask-deny"].frame.minY, lines.frame.maxY, "A button stands over the lines")
         shoot(app, "session-54-largest-buttons", settled: allow)
         press(allow)
