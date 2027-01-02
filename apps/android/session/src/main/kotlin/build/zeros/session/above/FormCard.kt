@@ -450,7 +450,7 @@ private fun MenuField(
             maxLines = LINES,
             style = AboveType.value,
         )
-        Icon(painterResource(DesignR.drawable.ic_chevron_down), null, Modifier.size(16.dp), ZerosColors.fg1)
+        Icon(painterResource(DesignR.drawable.ic_chevron_down), null, Modifier.size(16.dp), ZerosColors.fg3)
     }
 }
 

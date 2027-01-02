@@ -24,6 +24,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
+import build.zeros.android.assertInk
 import build.zeros.android.cloud.SampleChat
 import build.zeros.android.cloud.SampleContent
 import build.zeros.android.cloud.SampleMessages
@@ -36,6 +37,7 @@ import build.zeros.android.session.workspace.pictureWithDialogs
 import build.zeros.core.WireJson
 import build.zeros.core.WorkspaceState
 import build.zeros.core.live.LiveState
+import build.zeros.design.ZerosColors
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -217,6 +219,8 @@ class NewChatFramesTest : AboveFlow() {
                     }
                 assertTrue(ink)
             }
+            // As on Home.
+            row.captureToImage().assertInk(ZerosColors.fg2, right = 40.dp.roundToPx())
         }
     }
 

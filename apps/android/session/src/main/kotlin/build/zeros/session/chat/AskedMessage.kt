@@ -180,7 +180,7 @@ private fun Bubble(
                 }
             Column {
                 if (isLong && isFolded) {
-                    DrawWords(text.take(SEEN), names, style, onWeb, FOLD, Modifier.fadesOut())
+                    DrawWords(text.take(SEEN), names, style, onWeb, FOLD, Modifier.fadesOut(), TextOverflow.Clip)
                 } else {
                     Words(text, names, style, selection, onWeb)
                 }
@@ -237,6 +237,8 @@ private fun DrawWords(
     onWeb: (String) -> Unit,
     lines: Int,
     modifier: Modifier = Modifier,
+    /** Nothing where the words fade out. */
+    overflow: TextOverflow = TextOverflow.Ellipsis,
 ) {
     val visible = remember(text, names) { names.takeWhile { it.end <= text.length } }
     val shown =
@@ -255,13 +257,13 @@ private fun DrawWords(
             }
         }
     if (visible.isEmpty()) {
-        Text(shown, modifier, ZerosColors.fg1, overflow = TextOverflow.Ellipsis, maxLines = lines, style = style)
+        Text(shown, modifier, ZerosColors.fg1, overflow = overflow, maxLines = lines, style = style)
     } else {
         BoxWithConstraints(modifier) {
             Text(
                 shown,
                 color = ZerosColors.fg1,
-                overflow = TextOverflow.Ellipsis,
+                overflow = overflow,
                 maxLines = lines,
                 style = style,
                 inlineContent = sentPills(visible, maxWidth, style.lineHeight),
