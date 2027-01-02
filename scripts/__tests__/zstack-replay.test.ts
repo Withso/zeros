@@ -85,6 +85,22 @@ describe("isolated eval replay", () => {
     expect(await replayCase(entry, { cwd: "/repo", prepare: async () => projection, run })).toMatchObject({ status: "unverified", code });
     expect(projection.dispose).toHaveBeenCalledOnce();
   });
+  it("reports a missing local database before either integration check runs", async () => {
+    const test = "scripts/release/sample.integration.test.ts", run = vi.fn();
+    vi.stubEnv("TEST_DATABASE_URL", undefined);
+    try {
+      const result = await replayCase({ ...entry, kind: "seeded", check: `pnpm exec vitest run ${test}` },
+        { cwd: "/repo", prepare: async () => ({ ...prepared(), files: [test] }), run });
+      expect(result).toMatchObject({ status: "unverified", code: "database_unavailable" });
+      expect(run).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+  });
+  it.each(["spawn_failed", "test_report_invalid", "deadline"])("preserves %s before planting the bug", async code => {
+    const run = vi.fn().mockResolvedValueOnce({ status: "failed", code });
+    expect(await replayCase(entry, { cwd: "/repo", prepare: async () => prepared(), run }))
+      .toMatchObject({ status: "unverified", code });
+    expect(run).toHaveBeenCalledOnce();
+  });
   it("does not run the parent when fixed is red or compare unrelated assertion failures", async () => {
     const projection = prepared(), run = vi.fn(async () => red);
     expect(await replayCase(entry, { cwd: "/repo", prepare: async () => projection, run })).toMatchObject({ status: "unverified", code: "fixed_failed" });
@@ -108,6 +124,7 @@ describe("isolated eval replay", () => {
   it("applies only one exact seed, refusing stale or ambiguous mutation targets", () => {
     const seed = { file: "module.ts", before: "if (current === request)", after: "if (true)" };
     expect(applySeed("if (current === request) commit();", seed)).toBe("if (true) commit();");
+    expect(() => applySeed("aaa", { ...seed, before: "aa" })).toThrow("zstack_seed_not_applicable");
     expect(() => applySeed("already different", seed)).toThrow("zstack_seed_not_applicable");
     expect(() => applySeed("if (current === request) if (current === request)", seed)).toThrow("zstack_seed_not_applicable");
     expect(() => applySeed("if (current === request)", { ...seed, file: ".env.agent" })).toThrow("zstack_seed_invalid");

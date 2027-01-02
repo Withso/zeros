@@ -43,8 +43,8 @@ branch, preferably with a test or check rather than more prose.
 1. Edit only the canonical files here.
 2. Run `pnpm design:docs` to regenerate the provider copies.
 3. `pnpm check:ui` fails when a copy is stale; CI already runs it.
-4. Put each new eval case in `evals/cases/<id>.json` and each guidance lesson in
-   `changes/<id>.md`, one file each, so parallel PRs never conflict. Don't
+4. For lost work, security or money, follow `evals/README.md` to plant the bug.
+   Put each guidance lesson in `changes/<id>.md`. Don't
    append lessons to a shared playbook anchor from a feature branch.
 5. At each pack version, the pack owner folds every waiting fragment into its
    target (a principle, skill, playbook or `gotchas.md`), deletes it and writes
@@ -52,7 +52,7 @@ branch, preferably with a test or check rather than more prose.
 6. `scripts/__tests__/zstack-pack.test.ts` enforces the size budgets, the
    fragment cap and that every case a principle cites exists. When it fails,
    fold or cut; don't raise a budget to fit new text.
-7. Validate evals with `node scripts/zstack/evals.mjs --validate`.
+7. Validate cases and mutations with `node scripts/zstack/check-seeds.mjs`.
 
 Changes to safety rules in `AGENTS.md` or `RULES.md`, or to credential policy,
 need the owner. Every other pack change goes through normal

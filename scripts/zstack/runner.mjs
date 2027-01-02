@@ -6,10 +6,23 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { assertExecutablePlan } from "./check-plan.mjs";
 
-export function childEnvironment(env = process.env) {
+export function localDatabase(env = process.env) {
+  const value = env.TEST_DATABASE_URL;
+  // Query parameters can override the host parsed from the authority.
+  if (typeof value !== "string" || !/^postgres(?:ql)?:\/\/(?:[A-Za-z0-9._%:-]+@)?(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?\/[A-Za-z0-9_-]+$/.test(value)) return;
+  if (!URL.canParse(value)) return;
+  const url = new URL(value);
+  if (url.port === "0" || !["/postgres", "/zeros_test"].includes(url.pathname)) return;
+  if (url.hostname === "localhost") url.hostname = "127.0.0.1";
+  return url.href;
+}
+
+export function childEnvironment(env = process.env, database = false) {
   // No credentials, loader hooks or arbitrary runtime flags inherited by checks.
   const keys = ["PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "TZ", "TERM", "CI", "SYSTEMROOT"];
+  const address = database && localDatabase(env);
   return { ...Object.fromEntries(keys.filter(key => typeof env[key] === "string").map(key => [key, env[key]])),
+    ...(address ? { TEST_DATABASE_URL: address } : {}),
     NO_COLOR: "1", FORCE_COLOR: "0", GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" };
 }
 
@@ -84,7 +97,7 @@ export async function runCommand(command, { cwd, spawn = spawnProcess, kill, sig
       resolve(result(exitCode, stopped ?? code ?? (exitCode === 0 ? "ok" : "check_failed"), tests));
     };
     try {
-      child = spawn(argv[0], argv.slice(1), { cwd, env: childEnvironment(env), shell: false,
+      child = spawn(argv[0], argv.slice(1), { cwd, env: childEnvironment(env, command.database), shell: false,
         detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
       const consume = (chunk, isStdout) => {
         if (done || stopped) return;

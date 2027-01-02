@@ -1,5 +1,5 @@
 {
   "file": "scripts/ci/pr-rules.mjs",
-  "before": "const missing = automationAuthor ? [] : missingPrSections(body);",
+  "before": "const missing = PR_SECTIONS.filter(section => !names.has(section.toLowerCase()));",
   "after": "const missing = [];"
 }

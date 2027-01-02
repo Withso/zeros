@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { appendFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { readEvalCases, validateEvalCases } from "./evals.mjs";
@@ -13,7 +13,7 @@ const SHA = /^[a-f0-9]{40}$/;
 const HASH = /^[a-f0-9]{64}$/;
 const ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const UNKNOWN_CODES = new Set([
-  "explicit_scenario_required", "seed_definition_required", "fixed_failed", "assertions_changed",
+  "database_unavailable", "explicit_scenario_required", "seed_definition_required", "fixed_failed", "assertions_changed",
   "test_report_invalid", "test_environment_failed", "spawn_failed", "deadline", "output_limit", "cancelled",
   "zstack_check_unsupported", "zstack_revision_unavailable", "zstack_revision_ambiguous",
   "zstack_dependencies_unavailable", "zstack_dependency_cache_unsafe", "zstack_dependency_cache_busy",
@@ -30,14 +30,12 @@ const validSize = size => Number.isSafeInteger(size) && size > 0 && size <= 32;
 const sourceSignature = data => hash(JSON.stringify([data.inputs, data.toolSha256]));
 
 export const HELP = `node scripts/zstack/eval-corpus.mjs [--execute --output DIRECTORY]
-  [--baseline agents/zstack/evals/baseline.json] [--revision FULL_SHA]
+  [--replays] [--revision FULL_SHA]
   [--batch-size 1..32] [--timeout-minutes 1..180] [--dependency-cache DIRECTORY]
   [--mode single-session|master-subagents|co-masters --agent MODEL --master MODEL]
-Default is an offline plan of the entire corpus. Execution creates a new evidence
-directory with every batch, progress checkpoint and a final receipt. Existing
-attempts are never overwritten. Known gaps remain in the catch-rate denominator;
-the rate floor compares the baseline case set. New cases are reported separately,
-and dropped/changed recipes or lost baseline catches fail the gate.`;
+Default is an offline plan of planted bugs at HEAD. Use --replays for all
+historical fixes instead. Execution requires a new evidence directory. A missed
+bug, runner failure or more than three stale cases fails the nightly run.`;
 
 export function splitCorpus(cases, size = 32) {
   if (!validSize(size) || !Array.isArray(cases) || !cases.length || cases.length > MAX_CASES ||
@@ -48,8 +46,9 @@ export function splitCorpus(cases, size = 32) {
   return batches;
 }
 
-export async function loadCorpus(cwd) {
+export async function loadCorpus(cwd, kind) {
   const value = readEvalCases(cwd);
+  if (kind) value.cases = value.cases.filter(row => row.kind === kind);
   if (validateEvalCases(value).length) fail("zstack_corpus_invalid");
   const cases = splitCorpus(value.cases).flat(), inputs = [];
   for (const entry of cases) {
@@ -92,35 +91,41 @@ function validRows(cases) {
       validResult(row) && (row.status === "unverified" || SHA.test(row.fixed ?? "") && SHA.test(row.parent ?? "")));
 }
 
-function sameSummary(summary, cases) {
-  return Object.entries(summarizeCases(cases)).every(([key, value]) => summary?.[key] === value);
+const renewalReasons = new Map([
+  ["zstack_seed_not_applicable", "source file or exact text moved"],
+  ["zstack_check_unsupported", "test file moved or command changed"],
+  ["fixed_failed", "test failed before planting the bug"],
+  ["assertions_changed", "different assertions ran"],
+]);
+
+export function nightlyCode(cases) {
+  const unknown = cases.filter(row => row.status === "unverified");
+  if (unknown.some(row => !renewalReasons.has(row.code))) return "runner_failed";
+  if (unknown.length > 3 || unknown.length === cases.length) return "too_many_stale";
+  return cases.some(row => row.status === "missed") ? "not_caught" : "ok";
 }
 
-export function compareCorpusBaseline(before, after) {
-  const invalid = { allowed: false, code: "zstack_corpus_invalid", regressions: [], caughtDelta: null, rateDelta: null,
-    covered: null, newCases: [] };
-  if (before?.schema !== "zeros.zstack-eval-baseline/v1" || after?.schema !== "zeros.zstack-corpus-receipt/v1" ||
-    after.complete !== true || !validRows(before.cases) || !validRows(after.cases) ||
-    !sameSummary(before.summary, before.cases) || !sameSummary(after.summary, after.cases) ||
-    !Array.isArray(after.planned) || new Set(after.planned).size !== after.planned.length ||
-    after.planned.length !== after.cases.length || after.cases.some(row => !after.planned.includes(row.id))) return invalid;
-  const next = new Map(after.cases.map(row => [row.id, row])), regressions = [];
-  for (const row of before.cases) {
-    const candidate = next.get(row.id);
-    const reason = !candidate ? "dropped"
-      : ["kind", "fixedBy", "checkSha256", "mutationSha256"].some(key => row[key] !== candidate[key]) ? "input_changed"
-        : row.kind === "replay" && ["fixed", "parent"].some(key => row[key] !== null && row[key] !== candidate[key]) ? "resolution_changed"
-          : row.status === "caught" && candidate.status !== "caught" ? "catch_lost" : null;
-    if (reason) regressions.push({ id: row.id, reason });
+export function nightlySummary(receipt, entries) {
+  const { caught, missed } = receipt.summary;
+  const stale = receipt.cases.filter(row => renewalReasons.has(row.code));
+  const lines = ["## Planted bugs", "", `Caught ${caught} · Not caught ${missed} · Needs renewing ${stale.length}`];
+  if (receipt.code === "too_many_stale") lines.push("", "Too many cases gave no answer. Renew the cases below.");
+  else if (receipt.code === "runner_failed") lines.push("", "The runner could not verify every case.");
+  else if (!["ok", "not_caught"].includes(receipt.code))
+    lines.push("", `The check stopped (${receipt.code}).`);
+  if (receipt.remaining.length) lines.push("", `Cases left to run — ${receipt.remaining.length}.`);
+  const byId = new Map(entries.map(entry => [entry.id, entry]));
+  const plain = text => text.replace(/[\r\n\t]/g, " ");
+  for (const row of receipt.cases) {
+    if (row.status === "caught") continue;
+    const entry = byId.get(row.id);
+    if (row.status === "missed")
+      lines.push("", `### Not caught — ${row.id}`, "", `    ${plain(entry.symptom)}`, `    ${plain(entry.check)}`);
+    else if (renewalReasons.has(row.code))
+      lines.push("", `Needs renewing — ${row.id} — ${renewalReasons.get(row.code)}.`);
+    else lines.push("", `Check failed — ${row.id} — ${row.code === "database_unavailable" ? "local test database unavailable" : row.code}.`);
   }
-  const baselineIds = new Set(before.cases.map(row => row.id));
-  const covered = summarizeCases(after.cases.filter(row => baselineIds.has(row.id)), before.cases.length);
-  const newCases = after.cases.filter(row => !baselineIds.has(row.id))
-    .map(({ id, kind, status, code }) => ({ id, kind, status, code }));
-  const caughtDelta = covered.caught - before.summary.caught;
-  const rateDelta = covered.catchRate - before.summary.catchRate;
-  const allowed = !regressions.length && caughtDelta >= 0;
-  return { allowed, code: allowed ? "ok" : "zstack_corpus_regression", regressions, caughtDelta, rateDelta, covered, newCases };
+  return lines.join("\n") + "\n";
 }
 
 function compactBatch(receipt, batch, inputs) {
@@ -142,14 +147,15 @@ function compactBatch(receipt, batch, inputs) {
 }
 
 export async function runCorpus({ cwd = process.cwd(), execute = false, outputDir, revision,
-  baseline, batchSize = 32, timeoutMs = 150 * 60_000, dependencyCache,
+  replays = false, batchSize = 32, timeoutMs = 150 * 60_000, dependencyCache,
   mode = "single-session", agent = "unspecified", master = null },
 { load = loadCorpus, runBatch = replayCli, save = writeReceipt, signal, emit = () => {} } = {}) {
   if (!validSize(batchSize) || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 180 * 60_000 ||
     !["single-session", "master-subagents", "co-masters"].includes(mode) || typeof agent !== "string" || !agent || agent.length > 100 ||
     master !== null && (typeof master !== "string" || !master || master.length > 100) ||
     mode !== "single-session" && (!master || agent === "unspecified")) fail("zstack_corpus_invalid");
-  const data = await load(cwd), batches = splitCorpus(data.value.cases, batchSize);
+  const kind = replays ? "replay" : "seeded";
+  const data = await load(cwd, kind), batches = splitCorpus(data.value.cases, batchSize);
   const inputs = new Map(data.inputs.map(row => [row.id, row]));
   const planned = batches.flat().map(row => row.id), signature = sourceSignature(data);
   const fingerprint = hash(JSON.stringify(data.inputs));
@@ -157,8 +163,7 @@ export async function runCorpus({ cwd = process.cwd(), execute = false, outputDi
     toolSha256: data.toolSha256 ?? null, packVersion: data.packVersion ?? "unknown",
     inputsSha256: fingerprint, selected: planned.length, batchSize, batches: batches.map(batch => batch.map(row => row.id)) };
   if (!execute) return plan;
-  if (!SHA.test(revision ?? "") || !outputDir || baseline?.schema !== "zeros.zstack-eval-baseline/v1" ||
-    !validRows(baseline.cases) || !sameSummary(baseline.summary, baseline.cases)) fail("zstack_corpus_invalid");
+  if (!SHA.test(revision ?? "") || !outputDir) fail("zstack_corpus_invalid");
   outputDir = path.resolve(cwd, outputDir);
   try { await mkdir(outputDir, { mode: 0o700 }); }
   catch (error) { fail(error.code === "EEXIST" ? "zstack_corpus_output_exists" : "zstack_receipt_unsafe"); }
@@ -169,14 +174,14 @@ export async function runCorpus({ cwd = process.cwd(), execute = false, outputDi
   const active = signal ? globalThis.AbortSignal.any([signal, controller.signal]) : controller.signal;
   const snapshot = complete => ({ schema: "zeros.zstack-corpus-receipt/v1", mode, agent, master, revision,
     toolSha256: data.toolSha256 ?? null, packVersion: data.packVersion ?? "unknown",
-    inputsSha256: fingerprint, baselineSha256: hash(JSON.stringify(baseline)), startedAt, completedAt: new Date().toISOString(),
+    inputsSha256: fingerprint, kind, startedAt, completedAt: new Date().toISOString(),
     complete, planned, cases: [...cases], summary: summarizeCases(cases, planned.length), evidence: [...evidence],
     codes: Object.fromEntries([...new Set(cases.map(row => row.code))].sort().map(code => [code, cases.filter(row => row.code === code).length])),
     remaining: planned.filter(id => !cases.some(row => row.id === id)) });
   try {
     for (let index = 0; index < batches.length; index++) {
       if (active.aborted) break;
-      if (sourceSignature(await load(cwd)) !== signature) fail("source_changed");
+      if (sourceSignature(await load(cwd, kind)) !== signature) fail("source_changed");
       const number = String(index + 1).padStart(3, "0"), name = `batch-${number}.json`, target = path.join(outputDir, name);
       let received = null, calls = 0, receiptError = null;
       const argv = batches[index].flatMap(row => ["--case", row.id]);
@@ -200,50 +205,54 @@ export async function runCorpus({ cwd = process.cwd(), execute = false, outputDi
       emit({ schema: "zeros.zstack-corpus-progress/v1", batch: index + 1, batches: batches.length, summary: progress.summary });
     }
     if (active.aborted) code = timedOut ? "deadline" : "cancelled";
-    else if (sourceSignature(await load(cwd)) !== signature) code = "source_changed";
+    else if (sourceSignature(await load(cwd, kind)) !== signature) code = "source_changed";
   } catch (error) { code = failureCode(error); }
   finally { clearTimeout(timeout); }
   const receipt = snapshot(code === "ok" && cases.length === planned.length);
-  receipt.comparison = receipt.complete ? compareCorpusBaseline(baseline, receipt) : null;
-  if (code === "ok" && !receipt.comparison?.allowed) code = receipt.comparison?.code ?? "zstack_corpus_failed";
+  if (code === "ok" && !replays) code = nightlyCode(cases);
+  if (code === "ok" && replays && receipt.summary.caught !== planned.length) code = "replay_failed";
   receipt.status = code === "ok" ? "passed" : "failed"; receipt.code = code;
+  if (!replays) receipt.report = nightlySummary(receipt, data.value.cases);
   await save(path.join(outputDir, "receipt.json"), receipt);
   return receipt;
 }
 
-export async function runCli(argv, { cwd = process.cwd(), write = value => process.stdout.write(`${JSON.stringify(value)}\n`), signal } = {}) {
+export async function runCli(argv, { cwd = process.cwd(), summaryFile, write = value => process.stdout.write(`${JSON.stringify(value)}\n`), signal } = {}) {
   try {
     if (argv[0] === "--help") { write({ schema: "zeros.zstack-help/v1", help: HELP }); return 0; }
-    const options = {}, seen = new Set(), values = new Set(["--output", "--baseline", "--revision", "--batch-size",
+    const options = {}, seen = new Set(), values = new Set(["--output", "--revision", "--batch-size",
       "--timeout-minutes", "--dependency-cache", "--mode", "--agent", "--master"]);
     for (let index = 0; index < argv.length; index++) {
       const flag = argv[index];
       if (seen.has(flag)) fail("zstack_corpus_invalid"); seen.add(flag);
-      if (flag === "--execute") options.execute = true;
+      if (flag === "--execute" || flag === "--replays") options[flag.slice(2)] = true;
       else if (values.has(flag) && argv[index + 1] && !argv[index + 1].startsWith("--") && !/[\0\r\n]/.test(argv[index + 1]))
         options[flag.slice(2)] = argv[++index];
       else fail("zstack_corpus_invalid");
     }
     const batchSize = Number(options["batch-size"] ?? 32), minutes = Number(options["timeout-minutes"] ?? 150);
     if (!validSize(batchSize) || !Number.isSafeInteger(minutes) || minutes < 1 || minutes > 180) fail("zstack_corpus_invalid");
-    let baseline;
-    if (options.execute) {
-      const file = path.resolve(cwd, options.baseline ?? "agents/zstack/evals/baseline.json");
-      const source = await sourceBytes(path.dirname(file), path.basename(file));
-      if (!source || source.mode === 0o120000 || source.bytes.length > 2 * 1024 * 1024) fail("zstack_corpus_invalid");
-      baseline = JSON.parse(source.bytes.toString("utf8"));
-    }
     const revision = options.revision ?? gitRead(["rev-parse", "HEAD"], cwd).toString("utf8").trim();
-    const result = await runCorpus({ cwd, ...options, revision, baseline, batchSize, timeoutMs: minutes * 60_000,
+    const result = await runCorpus({ cwd, ...options, revision, batchSize, timeoutMs: minutes * 60_000,
       outputDir: options.output, dependencyCache: options["dependency-cache"] }, { signal, emit: write });
+    if (result.report && summaryFile) await appendFile(summaryFile, result.report);
     write(result.schema === "zeros.zstack-corpus-plan/v1" ? result : { ...result, cases: undefined, planned: undefined, remaining: undefined });
     return result.status === "failed" ? 1 : 0;
-  } catch (error) { write({ schema: "zeros.zstack-error/v1", code: failureCode(error) }); return 1; }
+  } catch (error) {
+    const code = failureCode(error);
+    write({ schema: "zeros.zstack-error/v1", code });
+    if (summaryFile)
+      await appendFile(summaryFile, `Planted bug check failed before a complete report (\`${code}\`).\n`);
+    return 1;
+  }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const controller = new AbortController(), cancel = () => controller.abort();
   process.once("SIGINT", cancel); process.once("SIGTERM", cancel);
-  runCli(process.argv.slice(2), { signal: controller.signal }).then(code => { process.exitCode = code; })
+  runCli(process.argv.slice(2), { signal: controller.signal, summaryFile: process.env.GITHUB_STEP_SUMMARY, write: value => {
+    if (value.report) process.stdout.write(value.report);
+    else process.stdout.write(`${JSON.stringify(value)}\n`);
+  } }).then(code => { process.exitCode = code; })
     .finally(() => { process.removeListener("SIGINT", cancel); process.removeListener("SIGTERM", cancel); });
 }

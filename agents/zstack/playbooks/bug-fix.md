@@ -30,5 +30,5 @@ Numbers refer to `agents/zstack/principles.md`.
    static gates (`zstack-verify`).
 6. **Review** your own full diff (`zstack-review`), then deliver
    (`integrate-pr.md`).
-7. **Learn.** If the bug escaped an existing check, add an eval case and
-   strengthen that check (`zstack-learn`).
+7. **Learn.** Keep the regression test. Plant the bug on current source only
+   for lost work, security or money (`zstack-eval`).

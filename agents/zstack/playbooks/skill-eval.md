@@ -22,4 +22,4 @@ experiment. The candidate sessions it starts need the user's authorization.
    means a biased judge or an ambiguous rubric.
 7. **Report** the variant, rubric, per-candidate notes, verdict, your synthesis
    and whether to adopt it. A change that does not improve behavior is not
-   adopted, and replay evals (`zstack-eval`) must not regress either way.
+   adopted, and planted bugs must still be caught (`zstack-eval`).

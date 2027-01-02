@@ -41,57 +41,61 @@ describes the owning boundary; it does not claim that the retired runtime is
 still used. Cases formerly using free-form cloud labels are assigned to the
 actual desktop, control-plane, worker or script boundary exercised by the check.
 
-Add cases under `cases/<id>.json`; do not append to the legacy `cases.json`.
-Consolidated lesson references use `git show 7b6eb9e6:agents/zstack/changes/<id>.md`
-so the original rule remains reviewable after its fragment is removed.
+## Plant a bug
 
-## Whole-corpus runs
+Keep a regression test for every fix. Add a planted bug only for lost work,
+security or money. Renew moved targets and tests. Keep cases whose code and
+test still exist. If both are gone for good, remove both files and stale citations.
 
-```sh
-node scripts/zstack/eval-corpus.mjs
-mkdir -p .context
-node scripts/zstack/eval-corpus.mjs --execute --output .context/eval-attempt-01
+For example, `seeded-read-safety-during-retry` restores a read that could
+enable writes before recovery. Copy its two files under a new kebab-case ID.
+
+1. In `cases/<id>.json` set `id`, `kind` (`seeded`), `area`, `fixedBy` (fix SHA
+   or `pr:<number>`), `symptom` (what a person sees), `rule` and `check`.
+   Use one supported Vitest command with exact test paths. An optional
+   `-t 'keeps a failed read unsafe'` selects a title fragment.
+2. In `seeds/<id>.json` name the source file and one exact replacement.
+   Include enough context for `before` to occur once. Restore the actual bug.
+
+```json
+{
+  "file": "apps/desktop/src/renderer/state/use-recovering-read.ts",
+  "before": "readError: recovery.readError,",
+  "after": "readError: read.error,"
+}
 ```
 
-The first command plans every case in deterministic ID order. Execution uses
-the same replay engine in sequential batches of at most 32, with a 150-minute
-corpus deadline by default. `--batch-size` can lower that bound;
-`--timeout-minutes` accepts 1–180. `--revision <full-sha>` pins seeded execution;
-otherwise it uses HEAD. Mode, models and dependency-cache options match the
-replay tool. Create the output's parent first; each attempt needs a new output
-directory. `plan.json`, `batch-NNN.json`, `progress-NNN.json` and `receipt.json`
-retain coverage and partial results, including cancellation or malformed batches.
-Receipts exclude raw child output. The original failure is never overwritten.
+3. Install both frozen dependency graphs and commit the source and test.
+   Run the example below with your ID. Allow about 15 seconds for a small
+   unit case and a minute for a database case. Use a new receipt path each time.
 
-`baseline.json` is a composite observation: B1's original 359-case run found
-169 caught, 4 missed and 186 unverified; a separate mainline replay of its four
-new cases caught all four. That makes 363 cases, 173 catches (47.6584%), four
-misses and 186 verification gaps. It was not one 363-case run. The source groups
-record revisions, times and evidence hashes. No missing revision or unsupported
-check was replaced to raise the score.
+```sh
+node scripts/zstack/check-seeds.mjs
+mkdir -p .context
+node scripts/zstack/eval-replay.mjs --case seeded-read-safety-during-retry \
+  --revision "$(git rev-parse HEAD)" --execute --receipt .context/read-retry.json
+```
 
-The gate compares every baseline case, not just totals. It refuses missing or
-duplicate results, changed kind/fix/check/seed recipes, lost individual catches
-and a lower catch rate over the **same baseline case set**, retaining its
-unverified cases in the denominator. The receipt's overall summary still counts
-every current case. `comparison.covered` reports the baseline cases' current
-results, and `comparison.newCases` lists additions with their status and code.
-For example, a new unverified scenario is reported without failing unchanged
-baseline coverage; a new catch cannot offset a lost baseline catch. A previously
-unresolved fix may become resolved when its recipe is unchanged. Once known, a
-replay's fixed commit and parent remain pinned. Seed execution advances with the
-source revision while retaining its mutation fingerprint. Partial runs always fail;
-an exit of 1 from a batch is expected for known misses or gaps only when its
-complete, valid receipt agrees with that exit.
+Require `caught`. The runner changes a disposable copy. The same assertion
+must pass first and fail after planting. A skip or broken import proves nothing.
 
-The `Zstack Eval Corpus` workflow runs nightly at 03:40 UTC and by manual
-dispatch on Ubuntu 24.04, pinned for Playwright's OS dependencies. It checks out
-full history and objects, installs both pnpm graphs and Chromium, and uploads the
-evidence even on failure. It uses read-only repository
-permissions and no live-provider credentials. Its first hosted execution and
-native macOS coverage are separate from local runner tests.
+## Nightly run
 
-Changing the baseline is a reviewed evidence update: retain the prior raw
-receipts, state the source revisions and reasons for any recipe change, and
-show the before/after per-case comparison. Do not delete an unverified case,
-convert an infrastructure failure to a catch, or silently lower the floor.
+Install Chromium with `pnpm exec playwright install chromium`. Use a disposable
+local PostgreSQL 18 database. The tests reset its schema. Only integration
+cases receive `TEST_DATABASE_URL`. Use a loopback address, database `postgres`
+or `zeros_test`, and no query parameters. Cases run sequentially.
+
+```sh
+TEST_DATABASE_URL=postgres://postgres@127.0.0.1:5432/postgres \
+  node scripts/zstack/eval-corpus.mjs --execute --output .context/night-01
+```
+
+The job reports caught, not caught and needs renewing. A miss, a runner
+failure, more than three stale cases or no answers fails the night. The
+pre-merge check catches missing tests and moved or ambiguous replacements.
+
+Historical replays compare a fixed commit with its parent. Use the single
+case command above or add `--replays` to the corpus command for all fixes.
+Scenarios remain written records because they have no executable comparison.
+Neither contributes to the nightly result. See `../tools.md` for runner limits.

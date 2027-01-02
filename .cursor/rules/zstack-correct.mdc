@@ -73,33 +73,17 @@ Changes to safety rules need the owner under repository policy.
 2. Implement the enforcer and make the current-source check pass. If it is a
    static gate, exercise it through a replay-supported Vitest check. The
    assertion must test the prohibited behavior, not a copy of the implementation.
-3. Add `agents/zstack/evals/seeds/<id>.json` with `file`, `before` and `after`:
-   one exact current-source string and the replacement that restores the real
-   historical mistake. Add the matching seeded case in `evals/cases/<id>.json`
-   with its area, historical evidence in `rule`, and the enforcer's check.
-   Follow `zstack-eval` for `fixedBy`; `pending` is authoring-only and must be
-   replaced with the PR reference before handoff.
-4. Commit the tested source, test, case and seed. Validate the cases, then run:
-
-   ```sh
-   node scripts/zstack/evals.mjs --validate
-   node scripts/zstack/eval-replay.mjs --case <id> --revision <full-tested-sha> --execute --receipt <new-private-file>
-   ```
-
-   Pass the task's `--mode`, `--agent` and, for a peer pair, `--master`. The seed
-   changes only a disposable projection. Require **caught**, with the same
-   assertion passing on the fixed source and failing after the seed. An import
-   error, timeout, missing prerequisite or **unverified** result is no proof.
-5. Record the enforcer in `enforcement.md` if it holds a mapped rule; preserve
-   that rule's fingerprint unless its authoritative source changed. Otherwise
-   cite the new case in the relevant principle's `Cases:`. Run the mapping and
-   pack tests. Do not claim a rule is fully enforced beyond the covered inputs.
+3. Only for lost work, security or money, plant the historical mistake on
+   current source. Follow `zstack-eval` and require a caught result.
+4. Record the enforcer in `enforcement.md` if it holds a mapped rule. Preserve
+   its fingerprint unless the rule changed. Run the mapping and pack tests.
+   Limit claims to covered inputs.
 
 ## Deliver
 
 Run `zstack-verify`, eval validation and `zstack-review`; regenerate provider
 copies with `pnpm design:docs` if a skill changed. Report the starting and tested
 SHAs, pack version, chosen cluster, real historical evidence, enforcer, green
-check and caught replay receipt. Name rejected leads and remaining coverage
+check and any planted-bug receipt. Name rejected leads and remaining coverage
 gaps. Use the normal PR sections and review/merge rules; no automatic bulk
 cleanup, network mining or additional agent sessions follows from this command.

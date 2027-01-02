@@ -505,6 +505,7 @@ describe("chat selection popup", { timeout: 15_000 }, () => {
       expect(await calls(page)).toEqual([]);
       // Starting inside the existing HTML selection drags that selection in Chromium instead of making a new one; choose different text.
       await select(page, "#p1", "#p1");
+      expect(await page.evaluate(() => document.getSelection()?.toString())).toContain("Two things I set");
       await expect.poll(() => actions(page).isVisible()).toBe(true);
     } finally { await page.close(); }
   });

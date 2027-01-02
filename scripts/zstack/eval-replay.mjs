@@ -12,7 +12,7 @@ export const HELP = `node scripts/zstack/eval-replay.mjs --case ID [--case ID ..
   [--mode single-session|master-subagents|co-masters --agent MODEL --master MODEL]
 Default is an offline plan. Execution prefetches missing promised Git objects
 and caches historical pnpm graphs outside the checkout (offline store first).
-Each case gets 120 seconds per side and four Vitest workers; at most 32 cases
+Each case gets 120 seconds per side and up to two Vitest workers; at most 32 cases
 run sequentially. --revision pins seeds. Child output is discarded. Caught,
 missed and unverified results are distinct. See agents/zstack/tools.md.`;
 

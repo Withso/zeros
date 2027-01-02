@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { mkdtemp, rm, open, mkdir, rename, realpath } from "node:fs/promises";
+import { createConnection } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { repositoryPath } from "./check-plan.mjs";
 import { resolveFix, revisionTree, projectRevision, sourceBytes, linkDependencies } from "./source.mjs";
-import { runCommand } from "./runner.mjs";
+import { localDatabase, runCommand } from "./runner.mjs";
 
 const fail = () => { throw new Error("zstack_check_unsupported"); };
 function words(text) {
@@ -84,18 +85,34 @@ export async function prepareReplay(entry, { cwd, scratch = os.tmpdir(), cacheRo
   } catch (error) { await dispose(); throw error; }
 }
 
+async function databaseAvailable() {
+  const address = localDatabase();
+  if (!address) return false;
+  const url = new URL(address);
+  return new Promise(resolve => {
+    const socket = createConnection({ host: url.hostname === "[::1]" ? "::1" : url.hostname, port: Number(url.port || 5432) });
+    const finish = available => { socket.destroy(); resolve(available); };
+    socket.once("connect", () => finish(true));
+    socket.once("error", () => finish(false));
+    socket.setTimeout(2000, () => finish(false));
+  });
+}
+
 export async function replayCase(entry, { cwd, scratch, cacheRoot, prepare = prepareReplay, run = runCommand, signal, timeoutMs = 120_000 } = {}) {
   const startedAt = new Date().toISOString(); let projection, green = null, red = null;
   const result = (status, code) => ({ id: entry.id, kind: entry.kind, status, code, startedAt, completedAt: new Date().toISOString(),
     fixed: projection?.fixed ?? null, parent: projection?.parent ?? null,
     checkSha256: createHash("sha256").update(entry.check).digest("hex"), green, red });
   try {
-    if (entry.kind !== "replay") return result("unverified", "explicit_scenario_required");
+    if (entry.kind === "scenario") return result("unverified", "explicit_scenario_required");
     projection = await prepare(entry, { cwd, scratch, cacheRoot, signal });
     const command = parseReplayCheck(entry.check, projection.files);
-    command.argv.push("--maxWorkers=4");
+    command.database = entry.kind === "seeded" && command.tests.some(file => file.endsWith(".integration.test.ts"));
+    if (command.database && !await databaseAvailable()) return result("unverified", "database_unavailable");
+    command.argv.push(command.database ? "--maxWorkers=1" : "--maxWorkers=2");
     green = await run(command, { cwd: projection.green, signal, timeoutMs });
-    if (green.status !== "passed" || green.tests?.passed < 1) return result("unverified", "fixed_failed");
+    if (green.status !== "passed" || green.tests?.passed < 1)
+      return result("unverified", green.code === "tests_failed" || green.code === "ok" ? "fixed_failed" : green.code);
     red = await run(command, { cwd: projection.red, signal, timeoutMs });
     if (red.code === "ok") return result("missed", "parent_passed");
     if (red.code !== "tests_failed") return result("unverified", red.code);
@@ -114,7 +131,8 @@ export function applySeed(text, seed) {
   if (!seed || Object.keys(seed).sort().join(",") !== "after,before,file" || !repositoryPath(seed.file) ||
     typeof seed.before !== "string" || !seed.before.length || seed.before.length > 16_384 ||
     typeof seed.after !== "string" || seed.after.length > 16_384 || seed.before === seed.after) throw new Error("zstack_seed_invalid");
-  if (text.split(seed.before).length !== 2) throw new Error("zstack_seed_not_applicable");
+  const start = text.indexOf(seed.before);
+  if (start < 0 || text.indexOf(seed.before, start + 1) >= 0) throw new Error("zstack_seed_not_applicable");
   return text.replace(seed.before, () => seed.after);
 }
 
@@ -132,14 +150,15 @@ export async function replaySeed(entry, seed, { revision, ...options }) {
     try {
       await projectRevision(cwd, revision, green, tree); await projectRevision(cwd, revision, red, tree);
       const input = await sourceBytes(red, seed.file);
-      if (!input || input.mode === 0o120000) throw new Error("zstack_seed_invalid");
+      if (!input) throw new Error("zstack_seed_not_applicable");
+      if (input.mode === 0o120000) throw new Error("zstack_seed_invalid");
       await replaceProjectionFile(red, seed.file, Buffer.from(applySeed(input.bytes.toString("utf8"), seed)));
       dependencies.push(await linkDependencies(cwd, green, files, { cacheRoot, signal }));
       dependencies.push(await linkDependencies(cwd, red, files, { cacheRoot, signal }));
       return { fixed: revision, parent: revision, green, red, files, dispose };
     } catch (error) { await dispose(); throw error; }
   };
-  const result = await replayCase({ ...entry, kind: "replay" }, { ...options, prepare });
+  const result = await replayCase(entry, { ...options, prepare });
   return { ...result, kind: "seeded", mutationSha256: createHash("sha256").update(JSON.stringify(seed)).digest("hex") };
 }
 

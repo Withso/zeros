@@ -63,7 +63,7 @@ design-system rules; this is the procedure around them.
 8. **Deliver and learn** (`integrate-pr.md`, `zstack-learn`). State the Local
    and cloud impact. When the user approves a new direction, update the owning
    primitive or token, its checked-in frame, and its enforcing check. Run
-   `pnpm design:docs` for generated changes. An escaped
-   mistake gets an eval case. Close a shipped round on the canvas: every board
+   `pnpm design:docs` for generated changes. Plant bugs only for lost work, security or money.
+   Close a shipped round on the canvas. Every board
    matches a render of its page, loaders included; a logged decision updates
    its board; a board refits when rows go.

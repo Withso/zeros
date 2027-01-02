@@ -1,5 +1,5 @@
 {
   "file": "apps/desktop/src/renderer/shell/pr/cloud-pr-status-reads.ts",
-  "before": "if (previous && (previous.pending || Date.now() < previous.retryAt)) return previous.result;",
-  "after": "if (previous && previous.pending) return previous.result;"
+  "before": "if (previous && Date.now() < previous.retryAt && (previous.failures > 0 || refsVersion <= previous.refsVersion)) return previous.result;",
+  "after": "if (previous && Date.now() < previous.retryAt && previous.failures === 0 && refsVersion <= previous.refsVersion) return previous.result;"
 }

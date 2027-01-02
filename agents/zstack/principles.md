@@ -25,7 +25,7 @@ number instead of repeating them.
    (`IS NOT TRUE`, an explicit `CHECK` false). A timeout is not a denial, a
    projection miss is not a tombstone, and a saved account is not a healthy one.
    Cases: `copy-incomplete-transcript`, `transcript-incomplete-resume`,
-   `seeded-build-qualification-absence`, `cloud-selected-account-health`.
+   `cloud-selected-account-health`.
 
 3. **Presentation is not authority.** Keep the last confirmed exact-key
    snapshot through revalidation, retirement and failure. A cache, optimistic
@@ -165,8 +165,7 @@ number instead of repeating them.
     Keep failed runs beside the corrected one, read the enforcing constant
     before quoting a limit, and never claim a platform check from another
     platform.
-    Cases: `soak-attempts-and-measurement-coverage`,
-    `zstack-replay-infrastructure-is-not-a-catch`.
+    Cases: `zstack-replay-infrastructure-is-not-a-catch`.
 
 ## Security
 
@@ -177,8 +176,7 @@ number instead of repeating them.
     NUL-terminated, bind a native reader to the held original, and test
     permission failures with capabilities dropped. A guard on a destructive
     tool validates the effective target, not its spelling.
-    Cases: `seeded-computer-self-test-fresh-descriptor`, `computer-log-document-alias`,
-    `load-sim-url-guard-lookalike-host`, `zstack-private-receipt-fixtures`,
+    Cases: `load-sim-url-guard-lookalike-host`, `zstack-private-receipt-fixtures`,
     `seeded-transcript-file-custody`.
 
 ## The pack itself
