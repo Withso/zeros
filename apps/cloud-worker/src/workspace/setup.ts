@@ -12,8 +12,8 @@ import { RepositorySetupError, RepositorySetupSource } from "./repository-setup"
 import { commandRunner } from "./commands";
 import { OwnGroup } from "../resources/own-process";
 import { operationEnvironment, type OperationEnvironment } from "../sharing/operation-environment";
+import { MAX_LOG_BYTES, SetupLog } from "./setup-log";
 
-const MAX_LOG_BYTES = 256 * 1024;
 const SETUP_TIMEOUT_MS = 3_600_000;
 export type SetupRunner = (file: string, args: readonly string[], options: {
   cwd: string; env: NodeJS.ProcessEnv; signal: AbortSignal; output(chunk: Buffer): void; scriptFd?: number;
@@ -120,7 +120,7 @@ function usesGitLfs(checkoutPath: string): boolean {
 /** Admission is durable before execution. An interrupted or failed script is
  * left for the user to inspect; worker restarts never execute it again. */
 /** The newest lines of this workspace's setup output, for agent tools. The
- * log was redacted as it was written and is capped at MAX_LOG_BYTES. */
+ * log was redacted as it was written and stays below MAX_LOG_BYTES. */
 export async function readSetupOutput(directory: string, workspaceId: string, maxLines: number, maxBytes = MAX_LOG_BYTES): Promise<{ lines: string[]; truncated: boolean } | undefined> {
   let file: FileHandle;
   try { file = await open(join(directory, "workspace-setup", `${workspaceId}.log`), constants.O_RDONLY | constants.O_NOFOLLOW); }
@@ -146,8 +146,9 @@ export interface SetupInfo {
   log: string; truncated: boolean;
 }
 
-/** The whole saved setup log, already redacted and capped at MAX_LOG_BYTES as it was written. Line ends become CRLF
- * for the tab's terminal, which does not convert them. */
+/** The whole saved setup log, already redacted as it was written. Line ends become CRLF for the tab's terminal, which
+ * does not convert them. `truncated` says that its end is missing, as in a log of an earlier worker; a middle that was
+ * left out is told by a line of the log. */
 async function readSetupLog(directory: string, workspaceId: string): Promise<{ log: string; truncated: boolean }> {
   let file: FileHandle;
   try { file = await open(join(directory, "workspace-setup", `${workspaceId}.log`), constants.O_RDONLY | constants.O_NOFOLLOW); }
@@ -257,9 +258,11 @@ export class WorkspaceSetup {
   }
 
   async output(maxLines: number, maxBytes?: number) {
-    const saved = await readSetupOutput(this.options.directory, this.options.workspace.id, maxLines, maxBytes).catch(() => undefined);
+    const saved = await this.reading(() => readSetupOutput(this.options.directory, this.options.workspace.id, maxLines, maxBytes)).catch(() => undefined);
     return saved && { ...saved, lines: saved.lines.map(line => this.options.application?.text(line) ?? line) };
   }
+  private log?: SetupLog;
+  private reading<T>(read: () => Promise<T>): Promise<T> { return this.log ? this.log.read(read) : read(); }
   private running = false;
   get busy(): boolean { return this.running || this.planning || !!this.admission; }
 
@@ -421,7 +424,7 @@ export class WorkspaceSetup {
     const state = this.running ? "running" : !status ? null
       : status.state === "succeeded" ? "passed" : status.state === "failed" ? "failed" : "stopped";
     const saved = options.statusOnly || options.omitLog ? { log: "", truncated: false }
-      : await readSetupLog(this.options.directory, this.options.workspace.id);
+      : await this.reading(() => readSetupLog(this.options.directory, this.options.workspace.id));
     return { hasCommand: this.selected(), command: selection?.kind === "script" ? selection.path : selection?.command ?? null,
       state, ...saved };
   }
@@ -526,14 +529,10 @@ export class WorkspaceSetup {
     const directory = join(this.options.directory, "workspace-setup");
     const statusPath = join(directory, `${workspace.id}.json`);
     let staging: string | undefined;
-    let statusFile: FileHandle | undefined, log: FileHandle | undefined, snapshot: FileHandle | undefined, source: RepositorySetupSource | undefined;
-    let writes = Promise.resolve(), bytes = 0, received = 0, truncated = false;
+    let statusFile: FileHandle | undefined, logFile: FileHandle | undefined, snapshot: FileHandle | undefined, source: RepositorySetupSource | undefined;
+    let log: SetupLog | undefined;
     const application = this.options.application ?? new ApplicationEnvironment();
-    const writeOutput = (text: string) => {
-      if (bytes >= MAX_LOG_BYTES) return;
-      const bounded = Buffer.from(text).subarray(0, MAX_LOG_BYTES - bytes); bytes += bounded.length;
-      writes = writes.then(async () => { await log!.write(bounded); }).catch(() => { this.options.onStorageError?.(); });
-    };
+    const writeOutput = (text: string) => { log!.write(text); };
     let output = application.stream(writeOutput);
     try {
       await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -581,7 +580,8 @@ export class WorkspaceSetup {
       }
       // Keep descriptors throughout execution: a checkout cannot redirect an
       // already admitted status/log write by replacing its pathname.
-      log = await open(join(directory, `${workspace.id}.log`), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+      logFile = await open(join(directory, `${workspace.id}.log`), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+      log = this.log = new SetupLog(logFile, () => this.options.onStorageError?.());
       again?.admitted();
       let code: number | null = null, failed = false, timedOut = false;
       if (!this.controller.signal.aborted) {
@@ -620,17 +620,12 @@ export class WorkspaceSetup {
           code = await (this.options.runner ?? runSetup)("bash", args, {
             cwd: source?.cwd ?? workspace.checkoutPath, env: this.environment(), signal: this.controller.signal,
             ...(snapshot ? { scriptFd: snapshot.fd } : {}),
-            output: chunk => {
-              if (chunk.length > MAX_LOG_BYTES - received) truncated = true;
-              if (received >= MAX_LOG_BYTES) return;
-              const bounded = chunk.subarray(0, MAX_LOG_BYTES - received); received += bounded.length;
-              output.push(bounded);
-            },
+            output: chunk => { output.push(chunk); },
           });
         } catch (error) { failed = true; if (error instanceof RepositorySetupError) status.reason = error.reason; }
         finally { clearTimeout(deadline); }
       }
-      output.end(truncated); await writes;
+      output.end(); await log.written();
       status.state = timedOut ? "failed" : this.controller.signal.aborted ? "interrupted" : !failed && code === 0 ? "succeeded" : "failed";
       status.finishedAt = new Date(Math.max(Date.now(), again?.startedAt ?? 0)).toISOString(); status.exitCode = timedOut ? null : code;
       if (timedOut) status.reason = "timed_out";
@@ -642,7 +637,8 @@ export class WorkspaceSetup {
     } catch { this.options.onStorageError?.(); }
     finally {
       if (staging) await rm(staging, { force: true }).catch(() => {});
-      await writes; await source?.close().catch(() => {}); await snapshot?.close().catch(() => {}); await log?.close().catch(() => {}); await statusFile?.close().catch(() => {});
+      await log?.written(); if (this.log === log) this.log = undefined;
+      await source?.close().catch(() => {}); await snapshot?.close().catch(() => {}); await logFile?.close().catch(() => {}); await statusFile?.close().catch(() => {});
     }
   }
 
