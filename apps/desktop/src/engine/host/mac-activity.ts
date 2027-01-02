@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { remoteDecisionOption } from "@zeros/protocol/remote-agents";
+import type { RemoteSender } from "@zeros/protocol/remote-authority";
 import { cardKind } from "../local-orchestration/cards";
 import type { LocalEnginePorts } from "../local-orchestration/engine-ports";
 import { storedMessageChanged } from "../db/messages";
@@ -13,7 +14,7 @@ import type { HistoryProtection, RunningTurn } from "./stored-history-row";
 
 type SharedChat = { native: string; workspaceId: string; chatId: string; folder: string };
 type Live = SharedChat & {
-  local: string; execution: string; operation: string; startedAt: number; turnId: string; fromMac: boolean;
+  local: string; execution: string; operation: string; startedAt: number; turnId: string; fromMac: boolean; sender?: RemoteSender;
 };
 type Ask = Extract<HostAgentEvent, { kind: "permission" | "question" }>;
 type Offer = { turn: Live; card: LocalPendingCardRecord; event: Ask };
@@ -35,7 +36,7 @@ export class MacActivity {
 
   constructor(private readonly ports: LocalEnginePorts, private readonly protection: HistoryProtection,
     private readonly shared: (local: string) => SharedChat | null,
-    private readonly remote: (local: string, operation: string) => string | undefined) {}
+    private readonly remote: (local: string, operation: string) => Pick<RunningTurn, "turnId" | "sender"> | undefined) {}
 
   view(): MacActivityView {
     const turns = new Map<string, Live>();
@@ -50,7 +51,7 @@ export class MacActivity {
       } else {
         const remote = this.remote(local, activeTurn.turnId);
         turns.set(local, { ...shared, local, execution: executionId, operation: activeTurn.turnId,
-          startedAt: activeTurn.startedAt, turnId: remote ?? randomUUID(), fromMac: !remote });
+          startedAt: activeTurn.startedAt, turnId: remote?.turnId ?? randomUUID(), fromMac: !remote, sender: remote?.sender });
       }
     }
     const begun = [...turns.values()].filter(turn => this.turns.get(turn.local) !== turn);

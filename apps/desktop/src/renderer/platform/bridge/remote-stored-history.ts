@@ -206,9 +206,9 @@ function messageOf({ msgId: id, createdAt, message }: RemoteHistoryRow): AgentMe
   const row = { id, createdAt };
   switch (message.kind) {
     case "text": {
-      const { sender: _, attachments, ...rest } = message;
+      const { sender, attachments, ...rest } = message;
       return {
-        ...rest, ...row,
+        ...rest, ...row, ...(sender && { fromDevice: true }),
         ...(attachments && { attachments: attachments.map(file => ({ ...file, mimeType: fileMediaType(file.name)?.mimeType ?? FILE_DOWNLOAD_MIME_TYPE })) }),
       };
     }

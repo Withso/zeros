@@ -1,5 +1,6 @@
 import { decodeStoredAgentMessage, readQuestionStamp, type AgentMessage } from "@zeros/protocol/agent-messages";
 import { REMOTE_TRANSCRIPT_ENTRY_MAX_BYTES, RemoteToolKindSchema } from "@zeros/protocol/remote-agents";
+import type { RemoteSender } from "@zeros/protocol/remote-authority";
 import { RemoteHistoryRowSchema, type RemoteHistoryMessage, type RemoteHistoryRow } from "@zeros/protocol/remote-history";
 import type { PersistedMessageRow } from "../db/messages";
 import { clipped, remoteToolUpdate, type HostPathRoots } from "./agent-updates";
@@ -59,13 +60,15 @@ function matched(value: unknown, wire: HistoryProtection): boolean {
   return !!value && typeof value === "object" && Object.values(value).some(child => matched(child, wire));
 }
 
-/** `operation` is the message that opened it, `turnId` what its events call it. */
-export interface RunningTurn { operation: string; turnId: string }
+/** `operation` is the message that opened it, `turnId` what its events call it, and `sender` the device that sent it. */
+export interface RunningTurn { operation: string; turnId: string; sender?: RemoteSender }
 
-/** The prompts of the turn that runs carry its events' id, which is how a device knows they belong together. */
+/** The prompts of the turn that runs carry its events' id, which is how a device knows they belong together. The one that opened it
+ * names its sender, which is how a device knows that the turn ends here when nobody answers. */
 function ofTurn(message: RemoteHistoryMessage, msgId: string, running: RunningTurn | undefined): RemoteHistoryMessage {
   if (!running || !(message.kind === "text" && message.role === "user" || message.kind === "omitted" && message.userTurn)) return message;
-  return (message.steeredTurnId ?? msgId) === running.operation ? { ...message, turnId: running.turnId } : message;
+  if ((message.steeredTurnId ?? msgId) !== running.operation) return message;
+  return { ...message, turnId: running.turnId, ...(running.sender && message.kind === "text" && !message.steeredTurnId && { sender: running.sender }) };
 }
 
 export function projectHistoryRow(row: PersistedMessageRow, roots: HostPathRoots & { running?: RunningTurn }, wire: HistoryProtection,

@@ -1464,7 +1464,10 @@
                 },
                 {
                   "msgId": "00000000-0000-4000-8000-000000000117", "ord": 6, "createdAt": 1767603655000,
-                  "message": {"turnId":"f794ec37-a29a-486a-97d6-5a15643eb4fd","kind":"text","role":"user","text":"Run the tests."}
+                  "message": {
+                    "turnId": "f794ec37-a29a-486a-97d6-5a15643eb4fd", "kind": "text", "role": "user", "text": "Run the tests.",
+                    "sender": {"accountId":"00000000-0000-4000-8000-000000000301","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","operationId":"00000000-0000-4000-8000-000000000117","name":null}
+                  }
                 }
               ],
               "hasOlder": true

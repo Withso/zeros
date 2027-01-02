@@ -503,7 +503,7 @@ it.each(["typed on the Mac", "sent from a device"])("gives the stored prompt the
     const read = async (operation: string, params: object) => {
       const answer = await host.adapter.read(principal, { principal, operation, destination, params: { chatId, ...params } }, false, history);
       if (!answer.ok) throw new Error(answer.reason);
-      return answer.result as { cursor: string; rows: Array<{ msgId: string; message: { turnId?: string } }> };
+      return answer.result as { cursor: string; rows: Array<{ msgId: string; message: { turnId?: string; sender?: unknown } }> };
     };
     const running = async () => {
       const snapshot = await host.adapter.prepareSnapshot(principal);
@@ -530,12 +530,14 @@ it.each(["typed on the Mac", "sent from a device"])("gives the stored prompt the
     expect(turnId).toMatch(/^[0-9a-f-]{36}$/);
     const changed = await read("chats.historyChanges", { since: cursor });
     expect(changed.rows).toMatchObject([{ msgId: operation, message: { turnId } }]);
+    // Only a turn that a device sent ends here when nobody answers, so its prompt names the sender.
+    expect(changed.rows[0]!.message.sender).toEqual(remote && { controllerId: principal.controllerId, accountId: expect.any(String), operationId: operation, name: null });
     await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: "history" })));
 
     upsertChatMessagesBulk(a.chat.id, [say("steer", { steeredTurnId: operation }), say("answer", { role: "agent", turnId: operation })]);
-    expect((await read("chats.historyChanges", { since: changed.cursor })).rows).toMatchObject([
-      { msgId: "steer", message: { turnId } }, { msgId: "answer", message: { turnId: operation } },
-    ]);
+    const { rows: later } = await read("chats.historyChanges", { since: changed.cursor });
+    expect(later).toMatchObject([{ msgId: "steer", message: { turnId } }, { msgId: "answer", message: { turnId: operation } }]);
+    expect(later.some(({ message }) => "sender" in message)).toBe(false);
   } finally {
     history?.close();
     await close();
