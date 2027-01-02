@@ -2033,13 +2033,15 @@ struct WorkspaceCreator: View {
                 }
                 .padding(.horizontal, 16).frame(minHeight: 48)
                 .background(ZerosColor.surface, in: Capsule()).accessibilityAddTraits(.isStaticText)
-            } else if organization.seat == "hold" {
-                Text("You’re on hold in \(organization.name). Ask an owner to free a seat.")
             } else {
-                Text("New workspaces need Pro.")
+                seatWords(organization, held: organization.seat == "hold")
             }
         }
         .font(.subheadline).foregroundStyle(ZerosColor.secondary).multilineTextAlignment(.center)
+    }
+
+    private func seatWords(_ organization: CloudOrganizationSummary, held: Bool) -> Text {
+        held ? Text("You’re on hold in \(organization.name). Ask an owner to free a seat.") : Text("New workspaces need Pro.")
     }
 
     @ViewBuilder private var recoveries: some View {
@@ -2184,7 +2186,11 @@ struct WorkspaceCreator: View {
                 Button("Pick another") { retry() }.buttonStyle(.glass).frame(minHeight: 44)
             }
         } else if draft.interrupted == nil, let failure = draft.shownFailure, failure != .refused("repository_branch_not_found") {
-            if draft.returnedFailure != nil {
+            if let code = draft.returnedFailure, WorkspaceStart.seatEnded.contains(code), let organization = scope.organization() {
+                // As `blocked` says it once the organization is read again.
+                seatWords(organization, held: code == "organization_member_on_hold")
+                    .font(.subheadline).foregroundStyle(ZerosColor.secondary).multilineTextAlignment(.center)
+            } else if draft.returnedFailure != nil {
                 Text("The workspace couldn’t be made.").font(.subheadline)
                     .foregroundStyle(ZerosColor.deletionText).multilineTextAlignment(.center)
             } else {
