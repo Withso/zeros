@@ -22,6 +22,14 @@ function visit(node: ts.Node) {
   ts.forEachChild(node, visit);
 }
 visit(source);
+/** What the permission card in the chat calls with an answer. */
+const chatSource = ts.createSourceFile("chat.tsx", readFileSync(new URL("../agent-chat.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+let answerFromCard = "";
+(function find(node: ts.Node) {
+  if (ts.isVariableDeclaration(node) && node.name.getText(chatSource) === "respondToVisiblePermission" && node.initializer && ts.isCallExpression(node.initializer))
+    answerFromCard = node.initializer.arguments[0]!.getText(chatSource);
+  ts.forEachChild(node, find);
+})(chatSource);
 const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
 const chatId = cloudScopedId(target, "chat"), executionId = cloudScopedId(target, "native-execution");
 const noted = { outcome: { outcome: "answered", answers: [{ questionId: "connect", selectedOptionIds: ["pg"], freeText: "only for new tables" }] } };
@@ -54,8 +62,8 @@ function harness(cloud = true, receipts = true) {
   Object.assign(context, remoteGuardGlobals(context, (id: string) => error(wire.REMOTE_UNAVAILABLE_MESSAGE, { id })));
   for (const [name, callback] of Object.entries(callbacks)) vm.runInNewContext(ts.transpileModule(`globalThis.${name} = ${callback}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
   return { store, slot, send, steer, requestAnswer, error, cancel, prompt, trackAgentQuestionAnswered, shellOpenUrl,
-    permission: context.respondToPermission as (id: string, answer: unknown, onAccepted?: () => void) => void,
-    question: context.respondToQuestion as (id: string, answer: unknown) => void };
+    permission: context.respondToPermission as (id: string, answer: unknown, onAccepted?: () => void, permissionId?: string) => void,
+    question: context.respondToQuestion as (id: string, answer: unknown, options?: { questionId?: string }) => void };
 }
 afterEach(() => vi.useRealTimers());
 it.each([true, false])("sends an answer to an optional question into the turn without Send now (cloud %s)", async cloud => {
@@ -65,6 +73,23 @@ it.each([true, false])("sends an answer to an optional question into the turn wi
   await vi.waitFor(() => expect(cloud ? f.requestAnswer : f.steer).toHaveBeenCalled());
   if (cloud) expect(f.steer).not.toHaveBeenCalled();
   else expect(f.steer).toHaveBeenCalledExactlyOnceWith(chatId, "answer", false, undefined, false);
+});
+it.each([true, false])("leaves the request open that stands first when the answer to the one before comes (cloud %s)", cloud => {
+  const f = harness(cloud), yes = { outcome: { outcome: "selected", optionId: "approve-plan" } };
+  const drawn = f.slot.pendingPermission;
+  const card = (shown: typeof drawn) => vm.runInNewContext(ts.transpileModule(`(${answerFromCard})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, {
+    nativePermissionCardActive: false, nativeConfirmation: null,
+    session: { pendingPermission: shown, respondToPermission: (...args: [unknown, undefined, string]) => f.permission(chatId, ...args) },
+  }) as (answer: unknown) => void;
+  const answer = card(drawn);
+  const next = f.slot.pendingPermission = { ...drawn, permissionId: "next" };
+  answer(yes);
+  expect(f.send).not.toHaveBeenCalled();
+  expect(f.requestAnswer).not.toHaveBeenCalled();
+  expect(f.slot.pendingPermission).toBe(next);
+  expect(f.store.settlePendingPermission).not.toHaveBeenCalled();
+  card(next)(yes);
+  expect(cloud ? f.requestAnswer.mock.calls[0]![0] : f.send.mock.calls[0]![0]).toMatchObject({ permissionId: "next" });
 });
 describe("production cloud decision replies", () => {
   it("settles a permission for the owning chat and execution only after a durable receipt", async () => {
@@ -106,6 +131,17 @@ describe("production cloud decision replies", () => {
     f.permission(chatId, answer, accepted);
     expect(accepted).toHaveBeenCalledOnce();
     expect(f.send).toHaveBeenCalledTimes(2);
+  });
+  it.each([true, false])("answers only the request the answer was given to (cloud %s)", cloud => {
+    const f = harness(cloud), accepted = vi.fn(), allow = { outcome: { outcome: "selected", optionId: "approve-plan" } };
+    // The one on the card is gone, and another one stands in its place.
+    f.permission(chatId, allow, accepted, "the one before");
+    f.question(chatId, signIn, { questionId: "the one before" });
+    expect([f.send, f.requestAnswer, f.store.settlePendingPermission, accepted, f.shellOpenUrl, f.prompt].map(call => call.mock.calls.length)).toEqual([0, 0, 0, 0, 0, 0]);
+    expect(f.slot.pendingQuestions.map(item => item.questionId)).toEqual(["question"]);
+    f.permission(chatId, allow, accepted, "permission");
+    f.question(chatId, signIn, { questionId: "question" });
+    expect((cloud ? f.requestAnswer : f.send).mock.calls.map(([reply]) => (reply as { type: string }).type)).toEqual(["AGENT_PERMISSION_RESPONSE", "AGENT_QUESTION_RESPONSE"]);
   });
   it("keeps Local replies unchanged", () => {
     const f = harness(false), response = { outcome: { outcome: "cancelled" } }; f.permission(chatId, response);

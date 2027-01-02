@@ -4906,10 +4906,10 @@ export function AgentSessionsProvider({
   const respondToPermission = useCallback<
     SessionsActions["respondToPermission"]
   >(
-    (chatId, response, onAccepted) => {
+    (chatId, response, onAccepted, permissionId) => {
       const current = getStore().sessions[chatId];
       const pending = current?.pendingPermission;
-      if (!pending) return;
+      if (!pending || (permissionId !== undefined && pending.permissionId !== permissionId)) return;
       if (refuseRemoteSession(chatId, ...slotIdentities(current), ...executionIdentities(pending.request))) return;
       const reply = {
         type: "AGENT_PERMISSION_RESPONSE",
@@ -4949,7 +4949,7 @@ export function AgentSessionsProvider({
     (chatId, response, options) => {
       const current = getStore().sessions[chatId];
       const head = current?.pendingQuestions?.[0];
-      if (!head || !bridge) return;
+      if (!head || !bridge || (options?.questionId !== undefined && head.questionId !== options.questionId)) return;
       if (refuseRemoteSession(chatId, ...slotIdentities(current), ...executionIdentities(head.request))) return;
       const cloud = isCloudWorkspace(current.cwd);
       const queueOptionalAnswer = () => {

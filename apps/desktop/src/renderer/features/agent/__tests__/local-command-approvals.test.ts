@@ -17,6 +17,7 @@ import { acceptLocalCommandApprovalsForTests, resetLocalCommandApprovalsForTests
 import { LocalCommandApprovalHost, LocalCommandChatApprovals, approvalChatId } from "../local-command-approvals";
 import { TooltipProvider } from "../../../shared/ui/primitives";
 import { toast } from "../../../shared/ui/primitives/elements";
+import { clickLater } from "./after-the-wait";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const roots: Array<{ unmount(): void }> = [];
@@ -56,8 +57,62 @@ describe("local command approval surfaces", () => {
     const chat = mount(createElement(LocalCommandChatApprovals, { chatId: scoped("chat-a"), active: false }));
     expect(chat.textContent).toBe(""); expect(host.textContent).toContain("echo r1");
     const deny = [...host.querySelectorAll("button")].find(button => button.textContent === "Deny")!;
-    act(() => deny.click());
+    act(() => clickLater(deny));
     expect(state.decided).toEqual([["r1", "deny"]]);
+  });
+
+  describe("two that stand in the host at once", () => {
+    let clock = 0;
+    const yes = (id: string) => [...document.querySelectorAll("button")].find(button => button.textContent === "Yes" && button.closest("[data-local-command-card]")!.textContent!.includes(`echo ${id}`))!;
+    const click = (target: Element, detail: number, clientY: number) => act(async () => {
+      for (const type of ["pointerdown", "mousedown", "mouseup", "click"]) target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail: type === "pointerdown" ? 0 : detail, clientX: 900, clientY }));
+    });
+    const gone = (...left: string[]) => act(async () => acceptLocalCommandApprovalsForTests(left.map(id => approval(id, `chat-${id}`))));
+    const decided = () => state.decided.map(([id, decision]) => `${id} ${decision}`);
+    beforeEach(async () => {
+      clock += 60_000;
+      vi.spyOn(performance, "now").mockImplementation(() => clock);
+      await gone("r1", "r2");
+      mount(createElement(LocalCommandApprovalHost));
+      clock += 5_000;
+    });
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    it("takes a double click for the one that was clicked", async () => {
+      await click(yes("r2"), 1, 700);
+      await gone("r1");
+      clock += 120;
+      await click(yes("r1"), 2, 700);
+      expect(decided()).toEqual(["r2 yes"]);
+      // The system can take its time between the two.
+      clock += 700;
+      await click(yes("r1"), 3, 700);
+      expect(decided()).toEqual(["r2 yes"]);
+      clock += 700;
+      await click(yes("r1"), 1, 700);
+      expect(decided()).toEqual(["r2 yes", "r1 yes"]);
+    });
+
+    it("takes two clicks at two places for both", async () => {
+      await click(yes("r1"), 1, 400);
+      clock += 200;
+      await click(yes("r2"), 1, 700);
+      expect(decided()).toEqual(["r1 yes", "r2 yes"]);
+    });
+
+    it("takes a held Enter for the one that had the focus first", async () => {
+      const enter = (id: string, repeat: boolean) => act(async () => {
+        if (yes(id).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, repeat }))) yes(id).click();
+      });
+      await enter("r2", false);
+      await gone("r1");
+      for (let i = 0; i < 12; i++) { clock += 40; await enter("r1", true); }
+      expect(decided()).toEqual(["r2 yes"]);
+      await act(async () => { window.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter" })); });
+      clock += 40;
+      await enter("r1", false);
+      expect(decided()).toEqual(["r2 yes", "r1 yes"]);
+    });
   });
 
   it("asks for a paired computer with nothing hidden in what it would run, and says when the answer couldn't be sent", async () => {
@@ -70,7 +125,7 @@ describe("local command approval surfaces", () => {
     for (const shown of ["Run this command on build-box?", "/srv\\u200f", "List\\u0000", "Why\\u2066", "Linux (POSIX shell)", "w-7 · Fix login"]) expect(host.textContent).toContain(shown);
     for (const hidden of ["another name", "another title", "example-repository", "\u0000", "\u001b", "\u200f", "\u202e", "\u2066"]) expect(host.textContent).not.toContain(hidden);
     state.fails = true;
-    await act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === "Yes")!.click());
+    await act(async () => clickLater([...host.querySelectorAll("button")].find(button => button.textContent === "Yes")!));
     expect(error).toHaveBeenCalledExactlyOnceWith("Couldn’t send your decision to build-box.");
   });
 

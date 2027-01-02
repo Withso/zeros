@@ -76,6 +76,7 @@ async function runQuestionCardStopSmoke({ page, check }) {
   await expect(card.getByText(/^Stops in \d/)).toBeVisible();
   await button("Stop agent").hover();
   await expect(page.getByRole("tooltip")).toContainText("Stop agent");
+  await page.waitForTimeout(600); // A card takes no answer that was under way when it came.
   await button("Stop agent").click();
   expect(await ends(page)).toEqual([`stop ${await page.evaluate(() => window.composerSendFailureFixture.cloudChatId)}`]);
 
@@ -101,12 +102,14 @@ async function runQuestionCardStopSmoke({ page, check }) {
   await expect(page.getByRole("menu")).toHaveCount(0);
   expect(await ends(page)).toEqual([]);
 
+  await page.waitForTimeout(600);
   await button("Skip and let the agent decide").press("Enter");
   await expect(card).toHaveCount(0);
   expect(await ends(page)).toEqual(["dismissed"]);
 
   await ask(page, "local", { allowDecline: true });
   await expect(button("Skip and let the agent decide")).toHaveCount(0);
+  await page.waitForTimeout(600);
   await button("Cancel request").click();
   expect(await ends(page)).toEqual(["dismissed"]);
   check("closing an agent's question stops it, Skip lets it decide, and a tool's request is only cancelled", true);

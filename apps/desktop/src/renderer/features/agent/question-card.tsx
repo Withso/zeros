@@ -17,7 +17,7 @@
 // Emits a canonical QuestionResponse; the engine adapter reshapes it per provider.
 // ──────────────────────────────────────────────────────────
 
-import { createCardArming } from "./card-arming";
+import { useCardArming } from "./card-arming";
 import { DOCK_CARD_CLS } from "./composer-shell";
 import { QuestionMarkdown } from "./question-markdown";
 import {
@@ -261,7 +261,7 @@ function McpFormCard({ request, onRespond, expiryStops }: QuestionCardProps) {
   );
   const rootRef = useRef<HTMLDivElement | null>(null);
   const respondedRef = useRef(false);
-  const [arming] = useState(createCardArming);
+  const arming = useCardArming(request.questionId, request);
   const imeRef = useRef<ReturnType<typeof createImeEnterGuard> | null>(null);
   const ime = imeRef.current ??= createImeEnterGuard();
   const answers = questions.map((question) => mcpFieldAnswer(question, values[question.id] ?? { selected: [], text: "" }));
@@ -292,7 +292,6 @@ function McpFormCard({ request, onRespond, expiryStops }: QuestionCardProps) {
     });
   };
 
-  useEffect(() => arming.arm(), [arming]);
   // The send key in a field sends (Shift+Enter is a new line, and the Enter that
   // confirms an IME composition is the IME's); Escape cancels. Keys aimed
   // outside the card (the composer, another pane, an open menu) are theirs.
@@ -410,10 +409,10 @@ function McpFormCard({ request, onRespond, expiryStops }: QuestionCardProps) {
           })}
         </div>
         <div data-question-footer="" className="border-border1 mt-3 flex shrink-0 items-center justify-between border-t px-2.5 py-2">
-          <Button type="button" variant="ghost" onMouseDown={suppressFocusOnClick} onClick={decline}>
+          <Button type="button" variant="ghost" onMouseDown={suppressFocusOnClick} onClick={arming.click(decline)}>
             Decline
           </Button>
-          <Button type="button" variant="primary" onMouseDown={suppressFocusOnClick} onClick={send} disabled={!ready}>
+          <Button type="button" variant="primary" onMouseDown={suppressFocusOnClick} onClick={arming.click(send)} disabled={!ready}>
             Send
           </Button>
         </div>
@@ -595,8 +594,7 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
     if (previous.index !== index || previous.active || !qs.otherActive) return;
     optionsRef.current?.querySelector("[data-question-other]")?.scrollIntoView({ block: "nearest" });
   }, [qs.otherActive, index]);
-  const [arming] = useState(createCardArming);
-  useEffect(() => arming.arm(), [arming]);
+  const arming = useCardArming(request.questionId, request);
   const stateRef = useRef({ q, multi, questionsLen: questions.length });
   stateRef.current = { q, multi, questionsLen: questions.length };
   useEffect(() => {
@@ -721,7 +719,7 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
             <IconButton
               size="compact"
               onMouseDown={suppressFocusOnClick}
-              onClick={close}
+              onClick={arming.click(close)}
               label={closeLabel}
               aria-disabled={!!disabledReason || undefined}
               className="hover:bg-bg1-raised-hover -my-1 -mr-1.5"
@@ -905,7 +903,7 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
                   type="button"
                   variant="ghost"
                   onMouseDown={suppressFocusOnClick}
-                  onClick={dismiss}
+                  onClick={arming.click(dismiss)}
                 >
                   Cancel
                 </Button>
@@ -913,7 +911,7 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
                   type="button"
                   variant="secondary"
                   onMouseDown={suppressFocusOnClick}
-                  onClick={decline}
+                  onClick={arming.click(decline)}
                 >
                   Decline
                 </Button>
@@ -925,7 +923,7 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
                   type="button"
                   variant="ghost"
                   onMouseDown={suppressFocusOnClick}
-                  onClick={dismiss}
+                  onClick={arming.click(dismiss)}
                   aria-disabled={!!disabledReason || undefined}
                   aria-label={questions.length > 1 ? "Skip all questions and let the agent decide" : "Skip and let the agent decide"}
                 >
@@ -942,7 +940,7 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
                 size={showNext ? "standard" : "icon"}
                 variant="primary"
                 onMouseDown={suppressFocusOnClick}
-                onClick={submit}
+                onClick={showNext ? submit : arming.click(submit)}
                 disabled={!answered[current] && !disabledReason}
                 aria-disabled={!!disabledReason || undefined}
                 aria-label={showNext ? "Next" : "Submit answer"}
@@ -976,7 +974,7 @@ function OneClickApprovalCard({
 }: QuestionCardProps & { question: QuestionSpec }) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const respondedRef = useRef(false);
-  const [arming] = useState(createCardArming);
+  const arming = useCardArming(request.questionId, request);
   const [responded, setResponded] = useState(false);
   const skipRemainingMs = useSkipCountdown(request.expiresAt);
   const showCountdown = skipRemainingMs !== null && skipRemainingMs > 0;
@@ -1020,7 +1018,6 @@ function OneClickApprovalCard({
     [settle],
   );
 
-  useEffect(() => arming.arm(), [arming]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const active = document.activeElement;
@@ -1106,7 +1103,7 @@ function OneClickApprovalCard({
               variant="secondary"
               disabled={responded}
               onMouseDown={suppressFocusOnClick}
-              onClick={() => answer(option.id)}
+              onClick={arming.click(() => answer(option.id))}
             >
               {option.id === "accept_always" &&
               question.approvalKind === "browser_origin"
@@ -1121,7 +1118,7 @@ function OneClickApprovalCard({
             variant="secondary"
             disabled={responded}
             onMouseDown={suppressFocusOnClick}
-            onClick={deny}
+            onClick={arming.click(deny)}
           >
             Deny
           </Button>
@@ -1131,7 +1128,7 @@ function OneClickApprovalCard({
               variant="primary"
               disabled={responded}
               onMouseDown={suppressFocusOnClick}
-              onClick={() => answer(allowOnce.id)}
+              onClick={arming.click(() => answer(allowOnce.id))}
             >
               Allow once
             </Button>

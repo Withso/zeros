@@ -1,4 +1,5 @@
 import { cn } from "../../shared/ui/cn";
+import { useCardArming } from "./card-arming";
 import { DOCK_CARD_CLS } from "./composer-shell";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Check, ClipboardList, Copy } from "lucide-react";
@@ -7,6 +8,8 @@ import { Button } from "@/renderer/shared/ui/primitives/button";
 import { isInFocusedPane } from "./pane-focus";
 
 interface PlanReviewCardProps {
+  /** Which plan this is, for a card that stays when another one takes its place. */
+  planId?: string;
   /** The plan markdown, for Copy. Null when ExitPlanMode had no body. */
   planText: string | null;
   codex?: boolean;
@@ -21,6 +24,7 @@ interface PlanReviewCardProps {
 }
 
 export function PlanReviewCard({
+  planId,
   planText,
   onApprove,
   onReject,
@@ -30,6 +34,7 @@ export function PlanReviewCard({
 }: PlanReviewCardProps) {
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<number | null>(null);
+  const arming = useCardArming(planId, planText);
 
   const copy = useCallback(() => {
     if (!planText) return;
@@ -54,7 +59,7 @@ export function PlanReviewCard({
     if (!focused || event.target !== focused || !card.contains(focused) || !isInFocusedPane(card)) return;
     event.preventDefault();
     event.stopPropagation();
-    if (!event.repeat) onApprove();
+    if (!event.repeat && !arming.tooEarly(event)) onApprove();
   }
 
   return (
@@ -79,20 +84,20 @@ export function PlanReviewCard({
       <Button
         type="button"
         variant="ghost"
-        onClick={onReject}
+        onClick={arming.click(onReject)}
         className="shrink-0"
       >
         {codex ? "Keep planning" : "Reject"}
       </Button>
       {onImplementInNewChat && planText && (
-        <Button type="button" variant="ghost" onClick={onImplementInNewChat} className="shrink-0">
+        <Button type="button" variant="ghost" onClick={arming.click(onImplementInNewChat)} className="shrink-0">
           Implement in new chat
         </Button>
       )}
       <Button
         type="button"
         variant="primary"
-        onClick={onApprove}
+        onClick={arming.click(onApprove)}
         aria-keyshortcuts={codex ? undefined : "Meta+Shift+Enter Control+Shift+Enter"}
         className="shrink-0"
       >

@@ -821,10 +821,11 @@ function AgentChatBody({
     (
       response: import("../../platform/bridge/agent-events").RequestPermissionResponse,
       onAccepted?: () => void,
+      permissionId?: string,
     ) => {
       if (transcriptReadOnly) return;
       if (chatThread?.folder) recordWorkspaceActivity(chatThread.folder);
-      session.respondToPermission(response, onAccepted);
+      session.respondToPermission(response, onAccepted, permissionId);
     },
     [chatThread?.folder, session, transcriptReadOnly],
   );
@@ -3745,7 +3746,7 @@ function AgentChatBody({
     if (!opt) return;
     respondToPermission({
       outcome: { outcome: "selected", optionId: opt.optionId },
-    }, exitPlanMode);
+    }, exitPlanMode, p.permissionId);
   }, [agentSessions, chatId, exitPlanMode, interactive, parkedPlanReview, planReview, respondToPermission, transcriptReadOnly]);
 
   // Typing a follow-up during plan review = "don't approve as-is." Deny the
@@ -3761,6 +3762,8 @@ function AgentChatBody({
       opt
         ? { outcome: { outcome: "selected", optionId: opt.optionId } }
         : { outcome: { outcome: "cancelled" } },
+      undefined,
+      p.permissionId,
     );
   }, [planReview, respondToPermission]);
 
@@ -3854,6 +3857,8 @@ function AgentChatBody({
       session.pendingPermission,
     ],
   );
+  const visiblePermissionId = nativePermissionCardActive && nativeConfirmation
+    ? nativeConfirmation.request.id : session.pendingPermission?.permissionId;
   const respondToVisiblePermission = useCallback(
     (
       response: import("../../platform/bridge/agent-events").RequestPermissionResponse,
@@ -3866,7 +3871,7 @@ function AgentChatBody({
         );
         return;
       }
-      if (session.pendingPermission) session.respondToPermission(response);
+      if (session.pendingPermission) session.respondToPermission(response, undefined, session.pendingPermission.permissionId);
     },
     [nativeConfirmation, nativePermissionCardActive, session],
   );
@@ -5285,7 +5290,7 @@ function AgentChatBody({
           </div>
           {permissionCardActive && permissionRequest && !readOnly && (
             <div className="mx-auto w-full max-w-(--chat-column) px-7 pb-4">
-              <PermissionCard request={permissionRequest} onRespond={respondToVisiblePermission}
+              <PermissionCard request={permissionRequest} permissionId={visiblePermissionId} onRespond={respondToVisiblePermission}
                 onRecordPolicy={recordPolicy} chatId={chatId} cwd={session.cwd ?? chatThread?.folder ?? null} />
             </div>
           )}
@@ -5693,6 +5698,7 @@ function AgentChatBody({
                 {!childActive && permissionCardActive && permissionRequest && (
                   <PermissionCard
                     request={permissionRequest}
+                    permissionId={visiblePermissionId}
                     onRespond={respondToVisiblePermission}
                     onRecordPolicy={recordPolicy}
                     chatId={chatId}
@@ -5709,7 +5715,7 @@ function AgentChatBody({
                   <QuestionCard
                     key={pendingQuestion.questionId}
                     request={pendingQuestion.request}
-                    onRespond={(response) => session.respondToQuestion(response)}
+                    onRespond={(response) => session.respondToQuestion(response, pendingQuestion.questionId)}
                     onStop={() => void session.cancel()}
                     expiryStops={isCloudWorkspace(session.cwd)}
                   />
@@ -5720,7 +5726,7 @@ function AgentChatBody({
                   handleSend's plan-review branch). */}
                 {!childActive && interactive && !transcriptReadOnly && !composerStreaming && !nativePermissionCardActive && !asksForComputer && !pendingQuestion &&
                   codexPlan && codexPlanKey && chatThread && agentFamily(chatThread.agentId) === "codex" && (
-                    <PlanReviewCard codex planText={codexPlan.text} withNote={!composerEmpty}
+                    <PlanReviewCard codex planId={codexPlanKey} planText={codexPlan.text} withNote={!composerEmpty}
                       onReject={() => dismissPlan(codexPlanKey)}
                       onApprove={async () => {
                         if (planAction.current === codexPlanKey) return;
@@ -5747,6 +5753,7 @@ function AgentChatBody({
                   )}
                 {!childActive && (planReview || parkedPlanReview) && !nativePermissionCardActive && !asksForComputer && (
                   <PlanReviewCard
+                    planId={reviewId ?? undefined}
                     planText={claudeReviewPlan}
                     withNote={!composerEmpty}
                     onApprove={approvePlanWithNote}

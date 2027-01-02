@@ -93,6 +93,7 @@ describe("while Command-Enter sends messages", () => {
     await act(async () => setSendKey("mod-enter"));
     expect(button("Allow for this chat").textContent).not.toContain("↵");
     expect(button("Allow for this project").textContent).toContain("⇧⌘↵");
+    now.mockReturnValue(1_000);
     await act(async () => button("Allow for this chat").click());
     expect(onRespond).toHaveBeenCalledExactlyOnceWith(picked("chat"));
   });
