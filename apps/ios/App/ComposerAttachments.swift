@@ -256,6 +256,8 @@ struct AttachmentAddMenu<Composer: AttachmentComposer>: View {
     /// The disc's size: 40pt on the pill, 36pt on the chat's writing card.
     var side: CGFloat = 40
     var plain = false
+    /// Grey, in the field of a new session and a new chat.
+    var isQuiet = false
     #if DEBUG
     private var fixture: Bool {
         let arguments = ProcessInfo.processInfo.arguments
@@ -296,7 +298,7 @@ struct AttachmentAddMenu<Composer: AttachmentComposer>: View {
             }
         } label: {
             if plain {
-                ComposerRoundFace(image: "lucide-plus", side: 36, filled: false)
+                ComposerPlus(isQuiet: isQuiet)
             } else {
                 ComposerDisc(image: "lucide-plus", side: side)
             }
@@ -318,6 +320,7 @@ struct AttachmentAddMenu<Composer: AttachmentComposer>: View {
 /// Thumbnails above the composer text. Tap × to remove one.
 struct AttachmentStrip<Composer: AttachmentComposer>: View {
     let store: Composer
+    /// With the chat's own tiles, as on the boards.
     var session = false
     var moving = true
     /// The original messages stay frozen while a start needs a decision.
@@ -330,14 +333,19 @@ struct AttachmentStrip<Composer: AttachmentComposer>: View {
             return DraftAttachment(id: file.id, name: file.name, state: .ready(file), preview: preview)
         }
     }
-    private var side: CGFloat { session ? 64 : 60 }
+    private let side: CGFloat = 60
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ScrollView(.horizontal) {
                 HStack(spacing: 8) {
                     ForEach(tiles) { attachment in
-                        tile(attachment)
+                        if session {
+                            ComposerDraftTile(id: attachment.id, face: ComposerTileFace(attachment, moves: moving, canRemove: held == nil),
+                                              preview: attachment.preview) { store.removeAttachment(attachment.id) }
+                        } else {
+                            tile(attachment)
+                        }
                     }
                 }
                 .padding(.horizontal, session ? 14 : 12).padding(.top, 12)
@@ -355,29 +363,27 @@ struct AttachmentStrip<Composer: AttachmentComposer>: View {
         ZStack(alignment: .topTrailing) {
             thumbnail(attachment)
                 .frame(minWidth: side).frame(height: side)
-                .clipShape(.rect(cornerRadius: session ? 16 : 12))
-                .overlay { RoundedRectangle(cornerRadius: session ? 16 : 12).strokeBorder(.white.opacity(0.15), lineWidth: 0.5) }
+                .clipShape(.rect(cornerRadius: 12))
+                .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.15), lineWidth: 0.5) }
                 .accessibilityElement(children: .ignore)
                 // The accessibility audit flags a raw file name such as "notes.md" as not human-readable.
                 .accessibilityLabel(Text(verbatim: spokenName(attachment)))
                 .accessibilityValue(Text(status(attachment)))
                 .accessibilityAddTraits(.isImage)
                 .accessibilityIdentifier("attachment")
-                .padding(session ? 0 : 6)
-            if held == nil {
-                Button { store.removeAttachment(attachment.id) } label: {
-                    // The board's small grey badge, ringed in the composer's colour so it sits apart from the thumbnail.
-                    Image("lucide-x").font(.system(size: 9, weight: .semibold)).foregroundStyle(.white)
-                        .frame(width: 20, height: 20)
-                        .background(Color(white: 0.333), in: .circle)
-                        .overlay { Circle().strokeBorder(Color(white: 0.15), lineWidth: 2) }
-                        .frame(width: 44, height: 44, alignment: .topTrailing)
-                }
-                .buttonStyle(.plain)
-                .offset(x: session ? 0 : 6, y: session ? 0 : -6)
-                .accessibilityLabel(Text("Remove \(attachment.name)"))
-                .accessibilityIdentifier("remove-attachment")
+                .padding(6)
+            Button { store.removeAttachment(attachment.id) } label: {
+                // The board's small grey badge, ringed in the composer's colour so it sits apart from the thumbnail.
+                Image("lucide-x").font(.system(size: 9, weight: .semibold)).foregroundStyle(.white)
+                    .frame(width: 20, height: 20)
+                    .background(Color(white: 0.333), in: .circle)
+                    .overlay { Circle().strokeBorder(Color(white: 0.15), lineWidth: 2) }
+                    .frame(width: 44, height: 44, alignment: .topTrailing)
             }
+            .buttonStyle(.plain)
+            .offset(x: 6, y: -6)
+            .accessibilityLabel(Text("Remove \(attachment.name)"))
+            .accessibilityIdentifier("remove-attachment")
         }
     }
 
@@ -400,8 +406,7 @@ struct AttachmentStrip<Composer: AttachmentComposer>: View {
             switch attachment.state {
             case .preparing:
                 Color.black.opacity(0.45)
-                if moving { ProgressView().tint(.white) }
-                else { Image(systemName: "photo").foregroundStyle(.white) }
+                ProgressView().tint(.white)
             case .wontFit, .tooLarge, .unsupported, .failed:
                 Color.black.opacity(0.5)
                 Image(systemName: "exclamationmark.circle").imageScale(.large).foregroundStyle(.red)

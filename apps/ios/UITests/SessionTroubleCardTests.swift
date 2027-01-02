@@ -47,7 +47,7 @@ final class SessionTroubleCardTests: SessionAsksCase {
         shoot(app, "chat-expired")
         press(app.buttons["trouble-act"])
         XCTAssertTrue(app.textViews["workspace-draft"].waitForExistence(timeout: 5))
-        XCTAssertEqual(app.buttons.matching(identifier: "new-chat-context-remove").count, 1)
+        XCTAssertEqual(app.buttons.matching(identifier: "composer-tile-remove").count, 1)
         shoot(app, "chat-expired-context")
         press(app.buttons["close-new-chat"])
         XCTAssertTrue(bubble("Check the notebook", app).waitForExistence(timeout: 5))

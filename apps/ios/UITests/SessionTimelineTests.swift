@@ -559,7 +559,7 @@ final class SessionTimelineTests: SessionCase {
         let field = app.textViews["workspace-draft"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         XCTAssertEqual(field.value as? String, "")
-        XCTAssertTrue(app.buttons["new-chat-context-remove"].exists)
+        XCTAssertTrue(app.buttons["composer-tile-remove"].exists)
         app.buttons["close-new-chat"].tap()
         XCTAssertTrue(element(app, "answer").waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["More"].firstMatch.waitForExistence(timeout: 5))

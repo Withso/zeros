@@ -358,11 +358,9 @@ struct QuietScreen<Control: View>: View {
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                     .boardLine(.body)
-                control().buttonStyle(.glass)
-                    // The board's grey on iOS 26. A tint gives it to a button on a screen, but not to one in a sheet.
-                    .overlay {
-                        if #unavailable(iOS 27) { Capsule().fill(.white.opacity(0.06)).allowsHitTesting(false).accessibilityHidden(true) }
-                    }
+                control().quietGlass()
+                    // A full-size target, without moving the button.
+                    .padding(.vertical, 4).contentShape(.rect).padding(.vertical, -4)
             }
             .padding(.horizontal, 32)
             .frame(maxWidth: .infinity)
@@ -429,6 +427,87 @@ struct QuietButtonWords: View {
         Text(title).font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.ink)
             .multilineTextAlignment(.center)
             .frame(minWidth: 112, minHeight: 28)
+    }
+}
+
+extension View {
+    /// Apple's glass button in the board's grey.
+    func quietGlass() -> some View {
+        buttonStyle(.glass)
+            // On iOS 26. A tint gives the grey to a button on a screen, but not to one in a sheet.
+            .overlay {
+                if #unavailable(iOS 27) { Capsule().fill(.white.opacity(0.06)).allowsHitTesting(false).accessibilityHidden(true) }
+            }
+    }
+
+    /// A small button that stands free above the message field, 36 high on the boards, with a full-size target. Its words
+    /// are `QuietCapsuleWords`.
+    func quietCapsule() -> some View {
+        quietGlass().padding(.vertical, 4).contentShape(.rect)
+    }
+}
+
+struct QuietCapsuleWords: View {
+    let title: Text
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        title.font(.subheadline.weight(.medium)).foregroundStyle(enabled ? ZerosColor.ink : ZerosColor.secondary)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 6).frame(minHeight: 22)
+    }
+}
+
+/// A quiet line in the middle, above the message field. Its lines are about equally long, as on the boards: Apple fills
+/// the first one and leaves a word or two for the last.
+struct QuietLine: View {
+    let words: String
+    /// A line in red says that something went wrong.
+    var isBad = false
+
+    var body: some View {
+        BalancedLines {
+            Text(verbatim: words)
+            // Never narrower than the longest word: it would break in the middle.
+            Text(verbatim: words.components(separatedBy: .whitespacesAndNewlines).max { $0.count < $1.count } ?? "")
+                .lineLimit(1).hidden().accessibilityHidden(true)
+        }
+        .font(.subheadline).foregroundStyle(isBad ? ZerosColor.deletionText : ZerosColor.secondary)
+        .multilineTextAlignment(.center)
+        // With the page's own 16 points, the board's 32.
+        .padding(.horizontal, 16)
+    }
+}
+
+/// Gives its first view the smallest width at which it is no higher than at the full one. The second view is the
+/// narrowest it may get.
+nonisolated struct BalancedLines: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let words = subviews.first else { return .zero }
+        let full = words.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        let limit = subviews.dropFirst().first?.sizeThatFits(.unspecified).width ?? 0
+        return CGSize(width: Self.width(full: full, atLeast: limit) {
+            words.sizeThatFits(ProposedViewSize(width: $0, height: nil)).height
+        }, height: full.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for view in subviews {
+            view.place(at: CGPoint(x: bounds.midX, y: bounds.minY), anchor: .top,
+                       proposal: ProposedViewSize(width: bounds.width, height: nil))
+        }
+    }
+
+    /// Half a point near enough. One line stays as it is: any narrower it would be two.
+    static func width(full: CGSize, atLeast limit: CGFloat, height: (CGFloat) -> CGFloat) -> CGFloat {
+        guard full.width.isFinite, full.width > limit else { return full.width }
+        var low = limit, high = full.width
+        if height(low) <= full.height { return low.rounded(.up) }
+        while high - low > 0.5 {
+            let middle = (low + high) / 2
+            if height(middle) <= full.height { high = middle } else { low = middle }
+        }
+        return min(full.width, high.rounded(.up))
     }
 }
 

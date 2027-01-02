@@ -27,7 +27,7 @@ struct NewSessionOptions: View {
                 .foregroundStyle(project == nil ? ZerosColor.ink : ZerosColor.secondary)
                 .accessibilityHidden(true)
                 .overlay {
-                    NewSessionMenu(projects: projects, recent: projects.cold ? nil : projects.recent(in: store),
+                    NewSessionMenu(projects: projects, recent: projects.cold ? nil : projects.offered(in: store),
                                    project: project, branch: branch, models: models,
                                    pickProject: pickProject, pickBranch: pickBranch, choose: choose)
                 }

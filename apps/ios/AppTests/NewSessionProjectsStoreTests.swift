@@ -23,7 +23,7 @@ import ZerosCore
 
     private func menu(in scope: OrganizationStores, pick: @escaping () -> Void = {}) -> NewSessionMenu {
         let projects = scope.newWorkspace.projects
-        return NewSessionMenu(projects: projects, recent: projects.cold ? nil : projects.recent(in: scope.workspaces),
+        return NewSessionMenu(projects: projects, recent: projects.cold ? nil : projects.offered(in: scope.workspaces),
                               project: projects.selected?.name, branch: "main", models: nil,
                               pickProject: pick, pickBranch: {}, choose: { _ in })
     }
@@ -73,6 +73,38 @@ import ZerosCore
         #expect(picture.pngData() == shown.images.image(for: "example/docs", icons: scope.icons, scale: 2)?.pngData())
         update()
         #expect(shown.pending == nil)
+    }
+
+    /// The menu once had the one row "All projects", so the first project took two taps.
+    @Test func theMenuOffersTheListsFirstProjectsUntilOneWasUsed() async throws {
+        let scope = try await launch("history")
+        let projects = scope.newWorkspace.projects
+        let button = StayingMenuButton()
+        let shown = menu(in: scope).makeCoordinator()
+        func names() async throws -> [String] {
+            shown.update(menu(in: scope), on: button)
+            await shown.pending?.value
+            let menu = try #require(button.menu)
+            let choices = menu.identifier == UIMenu.Identifier("projects") ? menu : try #require(menu.children.first as? UIMenu)
+            return choices.children.flatMap { ($0 as? UIMenu)?.children.map(\.title) ?? [$0.title] }
+        }
+        #expect(projects.selected == nil)
+        // Until Home's list is known, one may have been used on another device.
+        #expect(scope.workspaces.page?.value == nil)
+        #expect(try await names() == ["All projects"])
+        await scope.workspaces.load()
+        try #require(scope.workspaces.page?.value != nil && projects.recent(in: scope.workspaces).isEmpty)
+        #expect(try await names() == ["Animations", "Design tokens", "Docs", "Events", "Library", "Mobile", "Paper", "Payments",
+                                      "All projects"])
+        #expect(projects.listed.map(\.name).suffix(2) == ["Website", "Playground"])
+        #expect(projects.selected == nil, "Nothing is chosen for you")
+
+        let group = try #require(button.menu?.children.first as? UIMenu)
+        let paper = try #require(group.children.first { $0.title == "Paper" } as? UIAction)
+        #expect(paper.image != nil && paper.state == .off)
+        button.sendAction(paper)
+        #expect(projects.selected?.name == "Paper")
+        #expect(try await names() == ["Paper", "All projects"])
     }
 
     @Test func recentActionsFollowSelectionAccessAndOrganization() async throws {

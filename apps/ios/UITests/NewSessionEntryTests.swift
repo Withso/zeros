@@ -329,6 +329,8 @@ final class NewSessionEntryTests: SessionAsksCase {
         shoot(app, "outside-missing")
         app.buttons["repository-chip"].tap()
         app.buttons["All projects"].firstMatch.tap()
+        // The menu has the same projects as the list, so it has to be gone.
+        XCTAssertTrue(app.buttons["All projects"].waitForNonExistence(timeout: 5))
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Docs")).firstMatch.tap()
         XCTAssertTrue(app.buttons["session-options"].waitForExistence(timeout: 5))
         XCTAssertFalse(notice.exists)

@@ -225,6 +225,19 @@ final class NewSessionProjects {
         return result
     }
 
+    /// The order of the list with all projects: those of the organization, then those only you have, each by name.
+    var listed: [CloudProject] {
+        let named = (rows ?? []).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        return named.filter { $0.level == "organization" } + named.filter { $0.level == "personal" }
+    }
+
+    /// What the menu offers: the projects used last. Before the first one it would only lead to the list, so it has the
+    /// list's first ones. Home's workspaces say which were used on another device, so they have to be known for that.
+    func offered(in store: WorkspaceStore) -> [CloudProject] {
+        let used = recent(in: store)
+        return used.isEmpty && store.page?.value != nil ? Array(listed.prefix(8)) : used
+    }
+
     func settled() async { await saves.settled() }
 
     func waitForAccess() async { for task in Array(checks.values) { await task.value } }
