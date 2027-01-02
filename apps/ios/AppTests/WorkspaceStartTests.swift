@@ -661,6 +661,7 @@ extension WorkspaceStartTests {
         home.projects.choose(project)
         await home.recheckStarts(in: scope.workspaces)
         home.text = "Original only"
+        scope.startCheckDelay = .seconds(600)
         let source = try #require(project.repositories.last)
         await server.rename(source.repository, to: "example/renamed", number: nil)
         let item = try #require(home.begin(in: scope, sending: true))
