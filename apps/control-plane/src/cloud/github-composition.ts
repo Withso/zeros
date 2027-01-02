@@ -317,6 +317,8 @@ export function createCloudGithubServices(
       const result = await access.api.http.json(
         `/repositories/${repositoryId}/branches/${encodeURIComponent(branch)}`,
         z.object({ commit: z.object({ sha: z.string().regex(/^[a-f0-9]{40}$/) }) }),
+        // A renamed branch's old name redirects for good, and Git doesn't serve it: gone, not an outage.
+        { mayBeGone: true },
       );
       return result.commit.sha;
     } catch (error) {
