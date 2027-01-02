@@ -1,0 +1,1739 @@
+{
+  "about": "What a Linux or Windows computer answers a device, written down by example-frames.test.ts from the real program: only the agents (also which ones are installed) and the Relay are stand-ins. `sends` and `gets` are whole frames, in the order they went through the encrypted channel, so an event can stand before the answer. What the computer says by itself has no `sends`. `call` is the operation, or what kind of frame it is. `right` is false where the device doesn't get what it asked for. Ids that begin with 00000000 were chosen by the recording. This computer has no installed service, so what needs one (its agents' installs and sign-ins, its updates) is unavailable in `session.operations`. An `accessRevision` is a name made up by the recording, a device only compares it. The signature of `access-ended` belongs to a connection that doesn't exist.",
+  "examples": [
+    {
+      "name": "what this device can read, the first eight", "call": "session.capabilities", "right": true,
+      "sends": {
+        "type": "read", "id": "request-1",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "session.capabilities",
+          "params": {"announce":["authority","agent-sessions","transcript-binding","repository-preparation","grant-updates","operation-catalog","relay-recovery","publish-requests"]}
+        }
+      },
+      "gets": [
+        {
+          "type": "result", "id": "request-1",
+          "result": {"ok":true,"result":{"accepted":["agent-sessions","relay-recovery","transcript-binding","grant-updates","operation-catalog","publish-requests","authority"]}}
+        },
+        {
+          "type": "access", "account": {"accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","name":"Sam Example"}, "machine": {"kind":"personal","offlineHistory":"prohibited"}, "expiresInMs": null,
+          "changed": [], "removed": []
+        },
+        {"type":"grant","grant":{"grantEpoch":1,"repositories":{"web":["read","edit","create-workspace","commit-local","push-publish","run-agent","terminal"]}},"prepares":false}
+      ]
+    },
+    {
+      "name": "what this device can read, the rest", "call": "session.capabilities", "right": true,
+      "sends": {
+        "type": "read", "id": "request-2",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "session.capabilities", "params": {"announce":["questions","agent-modes","permission-options","chat-rewinds","chat-focus","question-notes","interruptions"]}
+        }
+      },
+      "gets": [
+        {"type":"result","id":"request-2","result":{"ok":true,"result":{"accepted":["questions","agent-modes","permission-options","chat-rewinds","chat-focus","question-notes","interruptions"]}}},
+        {
+          "type": "access", "account": {"accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","name":"Sam Example"}, "machine": {"kind":"personal","offlineHistory":"prohibited"}, "expiresInMs": null,
+          "changed": [], "removed": []
+        },
+        {"type":"grant","grant":{"grantEpoch":1,"repositories":{"web":["read","edit","create-workspace","commit-local","push-publish","run-agent","terminal"]}},"prepares":false}
+      ]
+    },
+    {
+      "name": "which calls this computer answers", "call": "session.operations", "right": true,
+      "sends": {
+        "type": "read", "id": "request-3",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "session.operations", "params": {}
+        }
+      },
+      "gets": [
+        {
+          "type": "result", "id": "request-3",
+          "result": {
+            "ok": true,
+            "result": {
+              "operations": [
+                {"operation":"workspace.rerunSetup","revision":2,"state":"available"},
+                {"operation":"workspace.startRun","revision":1,"state":"available"},
+                {"operation":"workspace.stopSetup","revision":1,"state":"available"},
+                {"operation":"workspace.stopRun","revision":1,"state":"available"},
+                {"operation":"git.deleteBranch","revision":1,"state":"available"},
+                {"operation":"git.renameBranch","revision":1,"state":"available"},
+                {"operation":"git.tagDelete","revision":1,"state":"available"},
+                {"operation":"git.stashSave","revision":1,"state":"available"},
+                {"operation":"git.stashApply","revision":1,"state":"available"},
+                {"operation":"git.stashPop","revision":1,"state":"available"},
+                {"operation":"git.stashDrop","revision":1,"state":"available"},
+                {"operation":"git.discard","revision":1,"state":"available"},
+                {"operation":"git.restore","revision":1,"state":"available"},
+                {"operation":"git.clean","revision":2,"state":"available"},
+                {"operation":"git.discardHunk","revision":1,"state":"available"},
+                {"operation":"git.stageHunk","revision":1,"state":"available"},
+                {"operation":"git.unstageHunk","revision":1,"state":"available"},
+                {"operation":"git.reset","revision":1,"state":"available"},
+                {"operation":"git.cherryPick","revision":1,"state":"available"},
+                {"operation":"git.revert","revision":1,"state":"available"},
+                {"operation":"git.rebase","revision":1,"state":"available"},
+                {"operation":"git.fetch","revision":2,"state":"available"},
+                {"operation":"git.merge","revision":2,"state":"available"},
+                {"operation":"git.continue","revision":2,"state":"available"},
+                {"operation":"git.abort","revision":2,"state":"available"},
+                {"operation":"git.push","revision":2,"state":"available"},
+                {"operation":"git.checkoutBranch","revision":1,"state":"available"},
+                {"operation":"git.createBranch","revision":1,"state":"available"},
+                {"operation":"git.setTarget","revision":1,"state":"available"},
+                {"operation":"git.tagCreate","revision":1,"state":"available"},
+                {"operation":"checkout.create","revision":1,"state":"available"},
+                {"operation":"checkout.delete","revision":1,"state":"available"},
+                {"operation":"checkout.rename","revision":1,"state":"available"},
+                {"operation":"checkout.write","revision":1,"state":"available"},
+                {"operation":"checkout.upload","revision":1,"state":"available"},
+                {"operation":"git.stage","revision":1,"state":"available"},
+                {"operation":"git.unstage","revision":1,"state":"available"},
+                {"operation":"git.commit","revision":1,"state":"available"},
+                {"operation":"PTY_CREATE","revision":2,"state":"available"},
+                {"operation":"PTY_WRITE","revision":1,"state":"available"},
+                {"operation":"PTY_RESIZE","revision":1,"state":"available"},
+                {"operation":"PTY_KILL","revision":2,"state":"available"},
+                {"operation":"workspace.createFromBranch","revision":1,"state":"available"},
+                {"operation":"chats.createChild","revision":1,"state":"available"},
+                {"operation":"workspace.rename","revision":1,"state":"available"},
+                {"operation":"workspace.setStatus","revision":1,"state":"available"},
+                {"operation":"workspace.archive","revision":2,"state":"available"},
+                {"operation":"workspace.restore","revision":2,"state":"available"},
+                {"operation":"chats.rename","revision":1,"state":"available"},
+                {"operation":"chats.rewind","revision":1,"state":"available"},
+                {"operation":"chats.undoRewind","revision":1,"state":"available"},
+                {"operation":"workspace.share","revision":1,"state":"available"},
+                {"operation":"workspace.reassign","revision":1,"state":"available"},
+                {"operation":"workspace.create","revision":2,"state":"available"},
+                {"operation":"chats.upsert","revision":1,"state":"available"},
+                {"operation":"AGENT_PROMPT","revision":6,"state":"available"},
+                {"operation":"chats.attach","revision":1,"state":"available"},
+                {"operation":"chats.detach","revision":1,"state":"available"},
+                {"operation":"agent.handover","revision":3,"state":"available"},
+                {"operation":"agent.handoverApart","revision":3,"state":"available"},
+                {"operation":"AGENT_UNQUEUE","revision":2,"state":"available"},
+                {"operation":"AGENT_RESUME_QUEUE","revision":1,"state":"available"},
+                {"operation":"AGENT_STEER","revision":3,"state":"available"},
+                {"operation":"AGENT_CANCEL","revision":2,"state":"available"},
+                {"operation":"AGENT_COMPACT","revision":1,"state":"available"},
+                {"operation":"AGENT_STOP_BACKGROUND_TASK","revision":1,"state":"available"},
+                {"operation":"AGENT_SET_MODE","revision":1,"state":"available"},
+                {"operation":"AGENT_SET_MODEL","revision":2,"state":"available"},
+                {"operation":"AGENT_SIGN_IN","revision":1,"state":"unavailable","reason":"not-in-this-version"},
+                {"operation":"AGENT_SIGN_IN_LINK","revision":1,"state":"unavailable","reason":"not-in-this-version"},
+                {"operation":"AGENT_SIGN_IN_CANCEL","revision":1,"state":"unavailable","reason":"not-in-this-version"},
+                {"operation":"repository.prepare","revision":2,"state":"unavailable","reason":"not-set-up","detail":"clone-folder"},
+                {"operation":"repository.cancelPrepare","revision":1,"state":"unavailable","reason":"not-set-up","detail":"clone-folder"},
+                {"operation":"hostAgents.signIn","revision":1,"state":"unavailable","reason":"not-in-this-version"},
+                {"operation":"hostAgents.signInLink","revision":1,"state":"unavailable","reason":"not-in-this-version"},
+                {"operation":"hostAgents.signInCancel","revision":1,"state":"unavailable","reason":"not-in-this-version"},
+                {"operation":"hostAgents.write","revision":1,"state":"unavailable","reason":"not-in-this-version"},
+                {"operation":"hostAgents.resize","revision":1,"state":"unavailable","reason":"not-in-this-version"},
+                {"operation":"hostAgents.allow","revision":1,"state":"unavailable","reason":"not-in-this-version"},
+                {"operation":"hostAgents.install","revision":1,"state":"unavailable","reason":"not-in-this-version"},
+                {"operation":"hostAgents.cancel","revision":1,"state":"unavailable","reason":"not-in-this-version"},
+                {"operation":"hostUpdate.start","revision":2,"state":"unavailable","reason":"not-in-this-version"},
+                {"operation":"hostUpdate.cancel","revision":1,"state":"unavailable","reason":"not-in-this-version"},
+                {"operation":"hostAutomation.set","revision":1,"state":"available"},
+                {"operation":"hostGithub.allow","revision":1,"state":"available"},
+                {"operation":"hostGithub.end","revision":1,"state":"available"},
+                {"operation":"hostApprovals.remove","revision":1,"state":"available"},
+                {"operation":"handout.open","revision":5,"state":"available"},
+                {"operation":"handout.press","revision":1,"state":"available"},
+                {"operation":"handout.answer","revision":1,"state":"available"},
+                {"operation":"agent.handoverState","revision":2,"state":"available"},
+                {"operation":"agent.handoverStop","revision":1,"state":"available"},
+                {"operation":"previews.open","revision":1,"state":"available"},
+                {"operation":"previews.servers","revision":1,"state":"available"},
+                {"operation":"workspace.setupInfo","revision":2,"state":"available"},
+                {"operation":"workspace.runInfo","revision":1,"state":"available"},
+                {"operation":"workspace.runLog","revision":1,"state":"available"},
+                {"operation":"mcp.resolveComposed","revision":1,"state":"available"},
+                {"operation":"mcp.gateway.status","revision":1,"state":"available"},
+                {"operation":"git.changeCounts","revision":1,"state":"available"},
+                {"operation":"git.changeLineCounts","revision":1,"state":"available"},
+                {"operation":"git.show","revision":1,"state":"available"},
+                {"operation":"git.blame","revision":1,"state":"available"},
+                {"operation":"git.remoteBranches","revision":1,"state":"available"},
+                {"operation":"git.target","revision":3,"state":"available"},
+                {"operation":"git.listAllBranches","revision":1,"state":"available"},
+                {"operation":"checkout.list","revision":1,"state":"available"},
+                {"operation":"checkout.read","revision":1,"state":"available"},
+                {"operation":"git.status","revision":3,"state":"available"},
+                {"operation":"git.hasChanges","revision":1,"state":"available"},
+                {"operation":"git.log","revision":1,"state":"available"},
+                {"operation":"git.stashList","revision":1,"state":"available"},
+                {"operation":"git.branches","revision":2,"state":"available"},
+                {"operation":"git.tagList","revision":2,"state":"available"},
+                {"operation":"PTY_LIST","revision":2,"state":"available"},
+                {"operation":"AGENT_BACKGROUND_TASK_OUTPUT","revision":1,"state":"available"},
+                {"operation":"workspace.get","revision":1,"state":"available"},
+                {"operation":"workspace.access","revision":2,"state":"available"},
+                {"operation":"hostUpdate.show","revision":2,"state":"unavailable","reason":"not-in-this-version"},
+                {"operation":"hostSpaces.show","revision":1,"state":"available"},
+                {"operation":"hostAutomation.show","revision":1,"state":"available"},
+                {"operation":"hostGithub.projects","revision":1,"state":"available"},
+                {"operation":"hostGithub.show","revision":1,"state":"available"},
+                {"operation":"hostApprovals.list","revision":1,"state":"available"},
+                {"operation":"hostAgents.list","revision":3,"state":"unavailable","reason":"not-in-this-version"},
+                {"operation":"hostAgents.signInState","revision":1,"state":"unavailable","reason":"not-in-this-version"},
+                {"operation":"hostAgents.terminal","revision":1,"state":"unavailable","reason":"not-in-this-version"},
+                {"operation":"workspace.list","revision":2,"state":"available"},
+                {"operation":"agents.list","revision":3,"state":"available"},
+                {"operation":"agents.signIn","revision":1,"state":"unavailable","reason":"not-in-this-version"},
+                {"operation":"chats.history","revision":1,"state":"unavailable","reason":"not-on-this-placement"},
+                {"operation":"chats.historyChanges","revision":1,"state":"unavailable","reason":"not-on-this-placement"},
+                {"operation":"chats.list","revision":1,"state":"available"},
+                {"operation":"chats.queue","revision":5,"state":"available"},
+                {"operation":"chats.agent","revision":2,"state":"available"},
+                {"operation":"chats.attachments","revision":1,"state":"available"},
+                {"operation":"chats.attachment","revision":1,"state":"available"},
+                {"operation":"chats.titleSeeds","revision":1,"state":"available"},
+                {"operation":"chats.summariesForFolder","revision":1,"state":"available"},
+                {"operation":"messages.search","revision":1,"state":"available"},
+                {"operation":"git.diff","revision":2,"state":"available"},
+                {"operation":"messages.window","revision":1,"state":"available"},
+                {"operation":"AGENT_NEW_SESSION","revision":1,"state":"unavailable","reason":"not-on-this-placement"},
+                {"operation":"AGENT_LOAD_SESSION","revision":1,"state":"unavailable","reason":"not-on-this-placement"},
+                {"operation":"AGENT_CLOSE_SESSION","revision":1,"state":"unavailable","reason":"not-on-this-placement"},
+                {"operation":"workspace.prepareCreate","revision":1,"state":"unavailable","reason":"not-on-this-placement"},
+                {"operation":"messages.windowOlder","revision":1,"state":"unavailable","reason":"not-on-this-placement"}
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "everything as it is now", "call": "snapshot", "right": true, "sends": {"type":"snapshot","id":"request-4"},
+      "gets": [
+        {
+          "type": "result", "id": "request-4",
+          "result": {
+            "ok": true,
+            "result": {
+              "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709",
+              "cursor": {
+                "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+                "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 0
+              },
+              "workspaces": [
+                {
+                  "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "branch": "zeros/w-1-32715b", "title": null, "status": "in-progress", "repository": {"repositoryId":"web","name":"web"},
+                  "access": {"accessRevision":"access-1","owner":{"accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","name":"Sam Example"},"visibility":"private"}, "chats": []
+                },
+                {
+                  "workspaceId": "4183bb63-78c8-4b33-a730-4a8777f2ecf7", "branch": "zeros/w-2-561aed", "title": null, "status": "in-progress", "repository": {"repositoryId":"web","name":"web"},
+                  "access": {"accessRevision":"access-2","owner":{"accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","name":"Sam Example"},"visibility":"private"}, "chats": []
+                }
+              ],
+              "requests": [], "transcripts": [], "transcriptsTruncated": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "the workspaces", "call": "workspace.list", "right": true,
+      "sends": {
+        "type": "read", "id": "request-5",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "workspace.list", "params": {}
+        }
+      },
+      "gets": [
+        {
+          "type": "result", "id": "request-5",
+          "result": {
+            "ok": true,
+            "result": {
+              "workspaces": [
+                {
+                  "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "branch": "zeros/w-1-32715b", "title": null, "status": "in-progress", "repository": {"repositoryId":"web","name":"web"},
+                  "access": {"accessRevision":"access-1","owner":{"accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","name":"Sam Example"},"visibility":"private"}
+                },
+                {
+                  "workspaceId": "4183bb63-78c8-4b33-a730-4a8777f2ecf7", "branch": "zeros/w-2-561aed", "title": null, "status": "in-progress", "repository": {"repositoryId":"web","name":"web"},
+                  "access": {"accessRevision":"access-2","owner":{"accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","name":"Sam Example"},"visibility":"private"}
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "one workspace", "call": "workspace.get", "right": true,
+      "sends": {
+        "type": "read", "id": "request-6",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "workspace.get", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "params": {}
+        }
+      },
+      "gets": [
+        {
+          "type": "result", "id": "request-6",
+          "result": {"ok":true,"result":{"workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6","branch":"zeros/w-1-32715b","title":null,"status":"in-progress","repository":{"repositoryId":"web","name":"web"}}}
+        }
+      ]
+    },
+    {
+      "name": "the agents", "call": "agents.list", "right": true,
+      "sends": {
+        "type": "read", "id": "request-7",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "agents.list", "params": {}
+        }
+      },
+      "gets": [
+        {
+          "type": "result", "id": "request-7",
+          "result": {
+            "ok": true,
+            "result": {
+              "agents": [
+                {
+                  "provider": "claude", "installed": {"version":"2.1.341","supported":true}, "runtime": {"source":"installed","version":"2.1.341","supported":true}, "signIn": "signed-in",
+                  "allowed": true, "unavailable": [], "permissionModes": [{"id":"default","name":"Manual"},{"id":"plan","name":"Plan"}]
+                }
+              ],
+              "checkedAt": 1767603607000
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a new chat", "call": "chats.upsert", "right": true,
+      "sends": {
+        "type": "operate", "id": "request-8",
+        "request": {
+          "operationId": "00000000-0000-4000-8000-000000000101",
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "operation": "chats.upsert",
+          "payloadDigest": "dd644303685e560854830cdf787df82dd10cce004cc7140ea172237f7d823dd8"
+        },
+        "params": {"chat":{"chatId":"00000000-0000-4000-8000-000000000001","title":"Sort the prices","agentId":"claude"}}
+      },
+      "gets": [
+        {
+          "type": "result", "id": "request-8",
+          "result": {"ok":true,"result":{"chat":{"chatId":"00000000-0000-4000-8000-000000000001","title":"Sort the prices","agentId":"claude","updatedAt":1767603608000}}}
+        }
+      ]
+    },
+    {
+      "name": "the list of chats changed in a workspace", "call": "access", "right": true,
+      "gets": [
+        {
+          "type": "access", "account": {"accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","name":"Sam Example"}, "machine": {"kind":"personal","offlineHistory":"prohibited"}, "expiresInMs": null,
+          "changed": [{"workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6","accessRevision":"access-1"}], "removed": []
+        }
+      ]
+    },
+    {
+      "name": "a new chat in another workspace", "call": "chats.upsert", "right": true,
+      "sends": {
+        "type": "operate", "id": "request-9",
+        "request": {
+          "operationId": "00000000-0000-4000-8000-000000000102",
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"4183bb63-78c8-4b33-a730-4a8777f2ecf7"}, "operation": "chats.upsert",
+          "payloadDigest": "f812530b51bb4c49ed81831bfbe23130dc589497a74f12b051db7a2d3b0bb179"
+        },
+        "params": {"chat":{"chatId":"00000000-0000-4000-8000-000000000002","agentId":"claude"}}
+      },
+      "gets": [{"type":"result","id":"request-9","result":{"ok":true,"result":{"chat":{"chatId":"00000000-0000-4000-8000-000000000002","title":null,"agentId":"claude","updatedAt":1767603609000}}}}]
+    },
+    {
+      "name": "the list of chats changed in the other workspace", "call": "access", "right": true,
+      "gets": [
+        {
+          "type": "access", "account": {"accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","name":"Sam Example"}, "machine": {"kind":"personal","offlineHistory":"prohibited"}, "expiresInMs": null,
+          "changed": [{"workspaceId":"4183bb63-78c8-4b33-a730-4a8777f2ecf7","accessRevision":"access-2"}], "removed": []
+        }
+      ]
+    },
+    {
+      "name": "the chats of a workspace", "call": "chats.list", "right": true,
+      "sends": {
+        "type": "read", "id": "request-10",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "chats.list", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "params": {}
+        }
+      },
+      "gets": [
+        {
+          "type": "result", "id": "request-10",
+          "result": {"ok":true,"result":{"chats":[{"chatId":"00000000-0000-4000-8000-000000000001","title":"Sort the prices","agentId":"claude","updatedAt":1767603608000}]}}
+        }
+      ]
+    },
+    {
+      "name": "a message", "call": "AGENT_PROMPT", "right": true,
+      "sends": {
+        "type": "operate", "id": "request-11",
+        "request": {
+          "operationId": "00000000-0000-4000-8000-000000000103",
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "operation": "AGENT_PROMPT",
+          "payloadDigest": "fc4707e1e9f9410d27ee1723da47b65748fe7bbca6a72757c65b11f064e89330"
+        },
+        "params": {"chatId":"00000000-0000-4000-8000-000000000001","prompt":"Sort the price list by name."}
+      },
+      "gets": [{"type":"result","id":"request-11","result":{"ok":true,"result":{"state":"started","turnId":"988ef8d4-df0f-4782-9c36-31157d788d51"}}}]
+    },
+    {
+      "name": "a message, and its turn begins", "call": "event.message", "right": true,
+      "gets": [
+        {
+          "type": "event",
+          "cursor": {
+            "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+            "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 1
+          },
+          "event": {
+            "kind": "message", "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "chatId": "00000000-0000-4000-8000-000000000001", "turnId": "988ef8d4-df0f-4782-9c36-31157d788d51",
+            "operationId": "00000000-0000-4000-8000-000000000103",
+            "sender": {"controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","operationId":"00000000-0000-4000-8000-000000000103","name":"Sam Example"},
+            "text": "Sort the price list by name.", "state": "running"
+          }
+        }
+      ]
+    },
+    {
+      "name": "live text", "call": "event.update", "right": true,
+      "gets": [
+        {
+          "type": "event",
+          "cursor": {
+            "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+            "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 2
+          },
+          "event": {
+            "kind": "update", "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "chatId": "00000000-0000-4000-8000-000000000001", "turnId": "988ef8d4-df0f-4782-9c36-31157d788d51",
+            "update": {"sessionUpdate":"agent_message_chunk","messageId":"answer","text":"I'll look "}
+          }
+        }
+      ]
+    },
+    {
+      "name": "the rest of that text", "call": "event.update", "right": true,
+      "gets": [
+        {
+          "type": "event",
+          "cursor": {
+            "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+            "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 3
+          },
+          "event": {
+            "kind": "update", "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "chatId": "00000000-0000-4000-8000-000000000001", "turnId": "988ef8d4-df0f-4782-9c36-31157d788d51",
+            "update": {"sessionUpdate":"agent_message_chunk","messageId":"answer","text":"at the price list first."}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a tool begins", "call": "event.update", "right": true,
+      "gets": [
+        {
+          "type": "event",
+          "cursor": {
+            "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+            "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 4
+          },
+          "event": {
+            "kind": "update", "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "chatId": "00000000-0000-4000-8000-000000000001", "turnId": "988ef8d4-df0f-4782-9c36-31157d788d51",
+            "update": {"sessionUpdate":"tool_call","toolCallId":"read-1","title":"Read","kind":"read","status":"in_progress","locations":[{"path":"src/prices.ts"}]}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a tool is done", "call": "event.update", "right": true,
+      "gets": [
+        {
+          "type": "event",
+          "cursor": {
+            "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+            "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 5
+          },
+          "event": {
+            "kind": "update", "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "chatId": "00000000-0000-4000-8000-000000000001", "turnId": "988ef8d4-df0f-4782-9c36-31157d788d51",
+            "update": {"sessionUpdate":"tool_call_update","toolCallId":"read-1","status":"completed"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "an approval", "call": "event.permission", "right": true,
+      "gets": [
+        {"type":"prompt-pending"},
+        {
+          "type": "event",
+          "cursor": {
+            "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+            "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 6
+          },
+          "event": {
+            "kind": "permission", "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "chatId": "00000000-0000-4000-8000-000000000001", "turnId": "988ef8d4-df0f-4782-9c36-31157d788d51",
+            "requestId": "95289e5d-e0bf-4263-b831-46f88670f8f4", "resolverEpoch": 1, "expiresAt": 1767605411000, "title": "Bash: npm test"
+          }
+        }
+      ]
+    },
+    {
+      "name": "what waits for an answer", "call": "pending", "right": true, "sends": {"type":"pending","id":"request-12"},
+      "gets": [
+        {
+          "type": "result", "id": "request-12",
+          "result": {
+            "ok": true,
+            "result": {
+              "requests": [
+                {
+                  "kind": "permission", "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "chatId": "00000000-0000-4000-8000-000000000001", "turnId": "988ef8d4-df0f-4782-9c36-31157d788d51",
+                  "requestId": "95289e5d-e0bf-4263-b831-46f88670f8f4", "resolverEpoch": 1, "expiresAt": 1767605411000, "title": "Bash: npm test"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "yes, once", "call": "answer", "right": true,
+      "sends": {
+        "type": "answer", "id": "request-13",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "answer": {
+            "destination": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "requestId": "95289e5d-e0bf-4263-b831-46f88670f8f4",
+            "resolverEpoch": 1, "turnId": "988ef8d4-df0f-4782-9c36-31157d788d51", "kind": "permission"
+          },
+          "response": {"decision":"allow"}
+        }
+      },
+      "gets": [{"type":"result","id":"request-13","result":{"ok":true,"result":{"answered":true}}}]
+    },
+    {
+      "name": "a second answer to an approval that's over", "call": "answer", "right": false,
+      "sends": {
+        "type": "answer", "id": "request-14",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "answer": {
+            "destination": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "requestId": "95289e5d-e0bf-4263-b831-46f88670f8f4",
+            "resolverEpoch": 1, "turnId": "988ef8d4-df0f-4782-9c36-31157d788d51", "kind": "permission"
+          },
+          "response": {"decision":"deny"}
+        }
+      },
+      "gets": [{"type":"result","id":"request-14","result":{"ok":false,"reason":"wrong-request"}}]
+    },
+    {
+      "name": "another approval", "call": "event.permission", "right": true,
+      "gets": [
+        {"type":"prompt-pending"},
+        {
+          "type": "event",
+          "cursor": {
+            "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+            "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 7
+          },
+          "event": {
+            "kind": "permission", "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "chatId": "00000000-0000-4000-8000-000000000001", "turnId": "988ef8d4-df0f-4782-9c36-31157d788d51",
+            "requestId": "c5b94862-667f-476a-9b55-0ed9f9ae63d8", "resolverEpoch": 1, "expiresAt": 1767605414000, "title": "Bash: npm test"
+          }
+        }
+      ]
+    },
+    {
+      "name": "always, in a turn where nobody could choose it", "call": "answer", "right": false,
+      "sends": {
+        "type": "answer", "id": "request-15",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "answer": {
+            "destination": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "requestId": "c5b94862-667f-476a-9b55-0ed9f9ae63d8",
+            "resolverEpoch": 1, "turnId": "988ef8d4-df0f-4782-9c36-31157d788d51", "kind": "permission"
+          },
+          "response": {"optionId":"chat"}
+        }
+      },
+      "gets": [{"type":"result","id":"request-15","result":{"ok":false,"reason":"invalid-request"}}]
+    },
+    {
+      "name": "no", "call": "answer", "right": true,
+      "sends": {
+        "type": "answer", "id": "request-16",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "answer": {
+            "destination": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "requestId": "c5b94862-667f-476a-9b55-0ed9f9ae63d8",
+            "resolverEpoch": 1, "turnId": "988ef8d4-df0f-4782-9c36-31157d788d51", "kind": "permission"
+          },
+          "response": {"decision":"deny"}
+        }
+      },
+      "gets": [{"type":"result","id":"request-16","result":{"ok":true,"result":{"answered":true}}}]
+    },
+    {
+      "name": "two questions at once", "call": "event.question", "right": true,
+      "gets": [
+        {"type":"prompt-pending"},
+        {
+          "type": "event",
+          "cursor": {
+            "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+            "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 8
+          },
+          "event": {
+            "kind": "question", "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "chatId": "00000000-0000-4000-8000-000000000001", "turnId": "988ef8d4-df0f-4782-9c36-31157d788d51",
+            "requestId": "f2d03a52-ffb9-486c-9fb9-ca0736017e43", "resolverEpoch": 1, "expiresAt": 1767605416000,
+            "prompt": "Which order?\nChoices: A to Z, Z to A\n\nWhich lists?\nChoices: Fruit, Bread",
+            "questions": [
+              {"prompt":"Which order?","several":false,"other":true,"choices":[{"label":"A to Z","description":"Apple comes first."},{"label":"Z to A"}]},
+              {"prompt":"Which lists?","several":true,"other":false,"choices":[{"label":"Fruit"},{"label":"Bread"}]}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "the answers to both questions", "call": "answer", "right": true,
+      "sends": {
+        "type": "answer", "id": "request-17",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "answer": {
+            "destination": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "requestId": "f2d03a52-ffb9-486c-9fb9-ca0736017e43",
+            "resolverEpoch": 1, "turnId": "988ef8d4-df0f-4782-9c36-31157d788d51", "kind": "question"
+          },
+          "response": {"answers":[{"choices":[0]},{"choices":[0,1]}]}
+        }
+      },
+      "gets": [{"type":"result","id":"request-17","result":{"ok":true,"result":{"answered":true}}}]
+    },
+    {
+      "name": "a word into the running turn, which comes back as a message of the chat", "call": "AGENT_STEER", "right": true,
+      "sends": {
+        "type": "operate", "id": "request-18",
+        "request": {
+          "operationId": "00000000-0000-4000-8000-000000000104",
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "operation": "AGENT_STEER",
+          "payloadDigest": "92fcf86d8eef468114649956b815edcfc0f8f219679256b6b711343234bb2ba1"
+        },
+        "params": {"chatId":"00000000-0000-4000-8000-000000000001","turnId":"988ef8d4-df0f-4782-9c36-31157d788d51","prompt":"Keep the old order in a comment."}
+      },
+      "gets": [
+        {
+          "type": "event",
+          "cursor": {
+            "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+            "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 9
+          },
+          "event": {
+            "kind": "message", "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "chatId": "00000000-0000-4000-8000-000000000001", "turnId": "988ef8d4-df0f-4782-9c36-31157d788d51",
+            "operationId": "00000000-0000-4000-8000-000000000104",
+            "sender": {"controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","operationId":"00000000-0000-4000-8000-000000000104","name":"Sam Example"},
+            "text": "Keep the old order in a comment.", "state": "running"
+          }
+        },
+        {"type":"result","id":"request-18","result":{"ok":true,"result":{"state":"steered"}}}
+      ]
+    },
+    {
+      "name": "a message while the agent works: it waits", "call": "AGENT_PROMPT", "right": true,
+      "sends": {
+        "type": "operate", "id": "request-19",
+        "request": {
+          "operationId": "00000000-0000-4000-8000-000000000105",
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "operation": "AGENT_PROMPT",
+          "payloadDigest": "c0ddd02a3e83ad4170880d2b1faf5db20709185a8b514b5afd6b61da4f4e9008"
+        },
+        "params": {"chatId":"00000000-0000-4000-8000-000000000001","prompt":"Then add cherries."}
+      },
+      "gets": [
+        {
+          "type": "event",
+          "cursor": {
+            "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+            "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 10
+          },
+          "event": {
+            "kind": "message", "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "chatId": "00000000-0000-4000-8000-000000000001", "turnId": null,
+            "operationId": "00000000-0000-4000-8000-000000000105",
+            "sender": {"controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","operationId":"00000000-0000-4000-8000-000000000105","name":"Sam Example"},
+            "text": "Then add cherries.", "state": "queued"
+          }
+        },
+        {"type":"result","id":"request-19","result":{"ok":true,"result":{"state":"queued","ahead":0}}}
+      ]
+    },
+    {
+      "name": "another one, which waits behind it", "call": "AGENT_PROMPT", "right": true,
+      "sends": {
+        "type": "operate", "id": "request-20",
+        "request": {
+          "operationId": "00000000-0000-4000-8000-000000000106",
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "operation": "AGENT_PROMPT",
+          "payloadDigest": "1a2177269c97bea2a92a2081189ab33dbf174bb61505b7faf797c2b87ca48e68"
+        },
+        "params": {"chatId":"00000000-0000-4000-8000-000000000001","prompt":"And plums."}
+      },
+      "gets": [
+        {
+          "type": "event",
+          "cursor": {
+            "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+            "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 11
+          },
+          "event": {
+            "kind": "message", "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "chatId": "00000000-0000-4000-8000-000000000001", "turnId": null,
+            "operationId": "00000000-0000-4000-8000-000000000106",
+            "sender": {"controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","operationId":"00000000-0000-4000-8000-000000000106","name":"Sam Example"},
+            "text": "And plums.", "state": "queued"
+          }
+        },
+        {"type":"result","id":"request-20","result":{"ok":true,"result":{"state":"queued","ahead":1}}}
+      ]
+    },
+    {
+      "name": "what waits in a chat", "call": "chats.queue", "right": true,
+      "sends": {
+        "type": "read", "id": "request-21",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "chats.queue", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"},
+          "params": {"chatId":"00000000-0000-4000-8000-000000000001"}
+        }
+      },
+      "gets": [
+        {
+          "type": "result", "id": "request-21",
+          "result": {
+            "ok": true,
+            "result": {
+              "chatId": "00000000-0000-4000-8000-000000000001",
+              "waiting": [
+                {
+                  "sender": {"controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","operationId":"00000000-0000-4000-8000-000000000105","name":"Sam Example"},
+                  "text": "Then add cherries.", "cut": false
+                },
+                {
+                  "sender": {"controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","operationId":"00000000-0000-4000-8000-000000000106","name":"Sam Example"},
+                  "text": "And plums.", "cut": false
+                }
+              ],
+              "paused": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "take a waiting message back", "call": "AGENT_UNQUEUE", "right": true,
+      "sends": {
+        "type": "operate", "id": "request-22",
+        "request": {
+          "operationId": "00000000-0000-4000-8000-000000000107",
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "operation": "AGENT_UNQUEUE",
+          "payloadDigest": "49e80579393e63f47fa1b6bb0eb9a73e7941c45a0674d520a04d8e1e67759633"
+        },
+        "params": {"chatId":"00000000-0000-4000-8000-000000000001","operationId":"00000000-0000-4000-8000-000000000106"}
+      },
+      "gets": [
+        {
+          "type": "event",
+          "cursor": {
+            "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+            "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 12
+          },
+          "event": {
+            "kind": "message", "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "chatId": "00000000-0000-4000-8000-000000000001", "turnId": null,
+            "operationId": "00000000-0000-4000-8000-000000000106",
+            "sender": {"controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","operationId":"00000000-0000-4000-8000-000000000106","name":"Sam Example"},
+            "text": "And plums.", "state": "dropped"
+          }
+        },
+        {"type":"result","id":"request-22","result":{"ok":true,"result":{"removed":true}}}
+      ]
+    },
+    {
+      "name": "the agent's state in a chat", "call": "chats.agent", "right": true,
+      "sends": {
+        "type": "read", "id": "request-23",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "chats.agent", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"},
+          "params": {"chatId":"00000000-0000-4000-8000-000000000001"}
+        }
+      },
+      "gets": [{"type":"result","id":"request-23","result":{"ok":true,"result":{"commands":null,"context":null,"compact":null,"compacting":false}}}]
+    },
+    {
+      "name": "stop the agent: what waits doesn't start, and the turn ends", "call": "AGENT_CANCEL", "right": true,
+      "sends": {
+        "type": "operate", "id": "request-24",
+        "request": {
+          "operationId": "00000000-0000-4000-8000-000000000108",
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "operation": "AGENT_CANCEL",
+          "payloadDigest": "992d493b750f5fd1b512eaf96cd7ddcf29a7eb4c01dc537319a45f349c2f85cc"
+        },
+        "params": {"chatId":"00000000-0000-4000-8000-000000000001","turnId":"988ef8d4-df0f-4782-9c36-31157d788d51"}
+      },
+      "gets": [
+        {
+          "type": "event",
+          "cursor": {
+            "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+            "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 13
+          },
+          "event": {
+            "kind": "queue", "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "chatId": "00000000-0000-4000-8000-000000000001",
+            "paused": {"reason":"stopped","by":{"accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","name":"Sam Example"}}
+          }
+        },
+        {
+          "type": "event",
+          "cursor": {
+            "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+            "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 14
+          },
+          "event": {"kind":"done","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6","chatId":"00000000-0000-4000-8000-000000000001","turnId":"988ef8d4-df0f-4782-9c36-31157d788d51","stopReason":"cancelled"}
+        },
+        {"type":"result","id":"request-24","result":{"ok":true,"result":{"cancelled":true}}}
+      ]
+    },
+    {
+      "name": "a chat that someone stopped", "call": "chats.queue", "right": true,
+      "sends": {
+        "type": "read", "id": "request-25",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "chats.queue", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"},
+          "params": {"chatId":"00000000-0000-4000-8000-000000000001"}
+        }
+      },
+      "gets": [
+        {
+          "type": "result", "id": "request-25",
+          "result": {
+            "ok": true,
+            "result": {
+              "chatId": "00000000-0000-4000-8000-000000000001",
+              "waiting": [
+                {
+                  "sender": {"controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","operationId":"00000000-0000-4000-8000-000000000105","name":"Sam Example"},
+                  "text": "Then add cherries.", "cut": false
+                }
+              ],
+              "paused": {"reason":"stopped","by":{"accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","name":"Sam Example"}}
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "let what waits go on", "call": "AGENT_RESUME_QUEUE", "right": true,
+      "sends": {
+        "type": "operate", "id": "request-26",
+        "request": {
+          "operationId": "00000000-0000-4000-8000-000000000109",
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "operation": "AGENT_RESUME_QUEUE",
+          "payloadDigest": "b8352e1a8a5284b2de279d0099f8825da1e59ea968596a1d3e0c269f7d422aa0"
+        },
+        "params": {"chatId":"00000000-0000-4000-8000-000000000001"}
+      },
+      "gets": [
+        {
+          "type": "event",
+          "cursor": {
+            "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+            "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 15
+          },
+          "event": {"kind":"queue","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6","chatId":"00000000-0000-4000-8000-000000000001","paused":null}
+        },
+        {"type":"result","id":"request-26","result":{"ok":true,"result":{"resumed":true}}}
+      ]
+    },
+    {
+      "name": "a waiting message begins its turn", "call": "event.message", "right": true,
+      "gets": [
+        {
+          "type": "event",
+          "cursor": {
+            "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+            "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 16
+          },
+          "event": {
+            "kind": "message", "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "chatId": "00000000-0000-4000-8000-000000000001", "turnId": "bddbcb72-ae21-477e-9ecf-913076d87b45",
+            "operationId": "00000000-0000-4000-8000-000000000105",
+            "sender": {"controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","operationId":"00000000-0000-4000-8000-000000000105","name":"Sam Example"},
+            "text": "Then add cherries.", "state": "running"
+          }
+        }
+      ]
+    },
+    {
+      "name": "the last text of a turn", "call": "event.update", "right": true,
+      "gets": [
+        {
+          "type": "event",
+          "cursor": {
+            "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+            "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 17
+          },
+          "event": {
+            "kind": "update", "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "chatId": "00000000-0000-4000-8000-000000000001", "turnId": "bddbcb72-ae21-477e-9ecf-913076d87b45",
+            "update": {"sessionUpdate":"agent_message_chunk","messageId":"answer","text":"Cherries are in the list."}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a turn ends", "call": "event.done", "right": true,
+      "gets": [
+        {
+          "type": "event",
+          "cursor": {
+            "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+            "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 18
+          },
+          "event": {"kind":"done","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6","chatId":"00000000-0000-4000-8000-000000000001","turnId":"bddbcb72-ae21-477e-9ecf-913076d87b45","stopReason":"end_turn"}
+        }
+      ]
+    },
+    {
+      "name": "the first piece of a file", "call": "chats.attach", "right": true,
+      "sends": {
+        "type": "operate", "id": "request-27",
+        "request": {
+          "operationId": "00000000-0000-4000-8000-000000000110",
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "operation": "chats.attach",
+          "payloadDigest": "c4bbe20e4cf5a3f742a889b64a11008a72cfc993369436879f0d15b42e697571"
+        },
+        "params": {
+          "attachmentId": "00000000-0000-4000-8000-000000000201", "name": "shop.png", "mimeType": "image/png", "size": 70, "digest": "6b7fa434f92a8b80aab02d9bf1a12e49ffcae424e4013a1c4f68b67e3d2bbcd0",
+          "encoding": "base64", "offset": 0, "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQQ=="
+        }
+      },
+      "gets": [{"type":"result","id":"request-27","result":{"ok":true,"result":{"attachmentId":"00000000-0000-4000-8000-000000000201","state":"receiving","received":40}}}]
+    },
+    {
+      "name": "its last piece", "call": "chats.attach", "right": true,
+      "sends": {
+        "type": "operate", "id": "request-28",
+        "request": {
+          "operationId": "00000000-0000-4000-8000-000000000111",
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "operation": "chats.attach",
+          "payloadDigest": "5f30e599c208de7d227fb2825749851ff972cd9cce47fcb3d00af8722f1dc5b3"
+        },
+        "params": {
+          "attachmentId": "00000000-0000-4000-8000-000000000201", "name": "shop.png", "mimeType": "image/png", "size": 70, "digest": "6b7fa434f92a8b80aab02d9bf1a12e49ffcae424e4013a1c4f68b67e3d2bbcd0",
+          "encoding": "base64", "offset": 40, "base64": "VHjaY2T4z1APAAOGAYBaNH1rAAAAAElFTkSuQmCC"
+        }
+      },
+      "gets": [{"type":"result","id":"request-28","result":{"ok":true,"result":{"attachmentId":"00000000-0000-4000-8000-000000000201","state":"attached"}}}]
+    },
+    {
+      "name": "a whole file in one piece", "call": "chats.attach", "right": true,
+      "sends": {
+        "type": "operate", "id": "request-29",
+        "request": {
+          "operationId": "00000000-0000-4000-8000-000000000112",
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "operation": "chats.attach",
+          "payloadDigest": "2422d7c0213868994f456219119c0c13e072581ad1a94f277b40325b2d948092"
+        },
+        "params": {
+          "attachmentId": "00000000-0000-4000-8000-000000000202", "name": "fruit.txt", "mimeType": "text/plain", "size": 11,
+          "digest": "9ff482bbad59dc6d2dda31549c8431f4cfd280a2e6b52f4b0f761b5961593322", "encoding": "base64", "offset": 0, "base64": "YXBwbGUKcGVhcgo="
+        }
+      },
+      "gets": [{"type":"result","id":"request-29","result":{"ok":true,"result":{"attachmentId":"00000000-0000-4000-8000-000000000202","state":"attached"}}}]
+    },
+    {
+      "name": "take a file away that no message names", "call": "chats.detach", "right": true,
+      "sends": {
+        "type": "operate", "id": "request-30",
+        "request": {
+          "operationId": "00000000-0000-4000-8000-000000000113",
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "operation": "chats.detach",
+          "payloadDigest": "ca2f9067f160349d8f123d5e88a61da52e07b21f7ae30cd8c12f682125609708"
+        },
+        "params": {"attachmentId":"00000000-0000-4000-8000-000000000202"}
+      },
+      "gets": [{"type":"result","id":"request-30","result":{"ok":true,"result":{"attachmentId":"00000000-0000-4000-8000-000000000202","detached":true}}}]
+    },
+    {
+      "name": "a message with a file", "call": "AGENT_PROMPT", "right": true,
+      "sends": {
+        "type": "operate", "id": "request-31",
+        "request": {
+          "operationId": "00000000-0000-4000-8000-000000000114",
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "operation": "AGENT_PROMPT",
+          "payloadDigest": "0ce03bbbbda43b2fc17812765c864e2aa65a9f1ad152407883b671a40e0381af"
+        },
+        "params": {"chatId":"00000000-0000-4000-8000-000000000001","prompt":"Put this picture on the front page.","attachments":["00000000-0000-4000-8000-000000000201"]}
+      },
+      "gets": [{"type":"result","id":"request-31","result":{"ok":true,"result":{"state":"started","turnId":"2daf0e6e-b052-4181-8eb1-316630dd0353"}}}]
+    },
+    {
+      "name": "a message with a file begins its turn", "call": "event.message", "right": true,
+      "gets": [
+        {
+          "type": "event",
+          "cursor": {
+            "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+            "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 19
+          },
+          "event": {
+            "kind": "message", "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "chatId": "00000000-0000-4000-8000-000000000001", "turnId": "2daf0e6e-b052-4181-8eb1-316630dd0353",
+            "operationId": "00000000-0000-4000-8000-000000000114",
+            "sender": {"controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","operationId":"00000000-0000-4000-8000-000000000114","name":"Sam Example"},
+            "text": "Put this picture on the front page.", "state": "running"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a turn ends without a word", "call": "event.done", "right": true,
+      "gets": [
+        {
+          "type": "event",
+          "cursor": {
+            "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+            "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 20
+          },
+          "event": {"kind":"done","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6","chatId":"00000000-0000-4000-8000-000000000001","turnId":"2daf0e6e-b052-4181-8eb1-316630dd0353","stopReason":"end_turn"}
+        }
+      ]
+    },
+    {
+      "name": "which files came with which message", "call": "chats.attachments", "right": true,
+      "sends": {
+        "type": "read", "id": "request-32",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "chats.attachments", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"},
+          "params": {"operationIds":["00000000-0000-4000-8000-000000000103","00000000-0000-4000-8000-000000000114"]}
+        }
+      },
+      "gets": [
+        {
+          "type": "result", "id": "request-32",
+          "result": {
+            "ok": true,
+            "result": {"messages":[{"operationId":"00000000-0000-4000-8000-000000000114","files":[{"attachmentId":"00000000-0000-4000-8000-000000000201","name":"shop.png","mimeType":"image/png","size":70}]}]}
+          }
+        }
+      ]
+    },
+    {
+      "name": "the first piece of a message's file", "call": "chats.attachment", "right": true,
+      "sends": {
+        "type": "read", "id": "request-33",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "chats.attachment", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"},
+          "params": {"attachmentId":"00000000-0000-4000-8000-000000000201","offset":0,"maxBytes":40}
+        }
+      },
+      "gets": [
+        {
+          "type": "result", "id": "request-33",
+          "result": {
+            "ok": true,
+            "result": {
+              "attachmentId": "00000000-0000-4000-8000-000000000201", "digest": "6b7fa434f92a8b80aab02d9bf1a12e49ffcae424e4013a1c4f68b67e3d2bbcd0", "size": 70, "offset": 0, "encoding": "base64",
+              "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQQ=="
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "the last piece of a message's file", "call": "chats.attachment", "right": true,
+      "sends": {
+        "type": "read", "id": "request-34",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "chats.attachment", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"},
+          "params": {"attachmentId":"00000000-0000-4000-8000-000000000201","offset":40,"maxBytes":40}
+        }
+      },
+      "gets": [
+        {
+          "type": "result", "id": "request-34",
+          "result": {
+            "ok": true,
+            "result": {
+              "attachmentId": "00000000-0000-4000-8000-000000000201", "digest": "6b7fa434f92a8b80aab02d9bf1a12e49ffcae424e4013a1c4f68b67e3d2bbcd0", "size": 70, "offset": 40, "encoding": "base64",
+              "base64": "VHjaY2T4z1APAAOGAYBaNH1rAAAAAElFTkSuQmCC"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "the newest messages of a chat", "call": "messages.window", "right": true,
+      "sends": {
+        "type": "read", "id": "request-35",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "messages.window", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"},
+          "params": {"chatId":"00000000-0000-4000-8000-000000000001","limit":6}
+        }
+      },
+      "gets": [
+        {
+          "type": "result", "id": "request-35",
+          "result": {
+            "ok": true,
+            "result": {
+              "chatId": "00000000-0000-4000-8000-000000000001",
+              "entries": [
+                {"seq":7,"turnId":"988ef8d4-df0f-4782-9c36-31157d788d51","recordedAt":1767603624000,"kind":"done","stopReason":"cancelled"},
+                {
+                  "seq": 8, "turnId": "bddbcb72-ae21-477e-9ecf-913076d87b45", "recordedAt": 1767603626000, "kind": "user", "text": "Then add cherries.",
+                  "sender": {"accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","operationId":"00000000-0000-4000-8000-000000000105","name":"Sam Example"}
+                },
+                {
+                  "seq": 9, "turnId": "bddbcb72-ae21-477e-9ecf-913076d87b45", "recordedAt": 1767603626000, "kind": "update",
+                  "update": {"sessionUpdate":"agent_message_chunk","messageId":"answer","text":"Cherries are in the list."}
+                },
+                {"seq":10,"turnId":"bddbcb72-ae21-477e-9ecf-913076d87b45","recordedAt":1767603626000,"kind":"done","stopReason":"end_turn"},
+                {
+                  "seq": 11, "turnId": "2daf0e6e-b052-4181-8eb1-316630dd0353", "recordedAt": 1767603631000, "kind": "user", "text": "Put this picture on the front page.",
+                  "sender": {"accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","operationId":"00000000-0000-4000-8000-000000000114","name":"Sam Example"}
+                },
+                {"seq":12,"turnId":"2daf0e6e-b052-4181-8eb1-316630dd0353","recordedAt":1767603631000,"kind":"done","stopReason":"end_turn"}
+              ],
+              "hasOlder": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "older messages of a chat", "call": "messages.window", "right": true,
+      "sends": {
+        "type": "read", "id": "request-36",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "messages.window", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"},
+          "params": {"chatId":"00000000-0000-4000-8000-000000000001","limit":6,"before":7}
+        }
+      },
+      "gets": [
+        {
+          "type": "result", "id": "request-36",
+          "result": {
+            "ok": true,
+            "result": {
+              "chatId": "00000000-0000-4000-8000-000000000001",
+              "entries": [
+                {
+                  "seq": 1, "turnId": "988ef8d4-df0f-4782-9c36-31157d788d51", "recordedAt": 1767603611000, "kind": "user", "text": "Sort the price list by name.",
+                  "sender": {"accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","operationId":"00000000-0000-4000-8000-000000000103","name":"Sam Example"}
+                },
+                {
+                  "seq": 2, "turnId": "988ef8d4-df0f-4782-9c36-31157d788d51", "recordedAt": 1767603611000, "kind": "update",
+                  "update": {"sessionUpdate":"agent_message_chunk","messageId":"answer","text":"I'll look "}
+                },
+                {
+                  "seq": 3, "turnId": "988ef8d4-df0f-4782-9c36-31157d788d51", "recordedAt": 1767603611000, "kind": "update",
+                  "update": {"sessionUpdate":"agent_message_chunk","messageId":"answer","text":"at the price list first."}
+                },
+                {
+                  "seq": 4, "turnId": "988ef8d4-df0f-4782-9c36-31157d788d51", "recordedAt": 1767603611000, "kind": "update",
+                  "update": {"sessionUpdate":"tool_call","toolCallId":"read-1","title":"Read","kind":"read","status":"in_progress","locations":[{"path":"src/prices.ts"}]}
+                },
+                {
+                  "seq": 5, "turnId": "988ef8d4-df0f-4782-9c36-31157d788d51", "recordedAt": 1767603611000, "kind": "update",
+                  "update": {"sessionUpdate":"tool_call_update","toolCallId":"read-1","status":"completed"}
+                },
+                {
+                  "seq": 6, "turnId": "988ef8d4-df0f-4782-9c36-31157d788d51", "recordedAt": 1767603618000, "kind": "user", "text": "Keep the old order in a comment.",
+                  "sender": {"accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","operationId":"00000000-0000-4000-8000-000000000104","name":"Sam Example"}
+                }
+              ],
+              "hasOlder": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "search in the chats of a workspace", "call": "messages.search", "right": true,
+      "sends": {
+        "type": "read", "id": "request-37",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "messages.search", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"},
+          "params": {"query":"cherries"}
+        }
+      },
+      "gets": [
+        {
+          "type": "result", "id": "request-37",
+          "result": {
+            "ok": true,
+            "result": {
+              "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "bindingGeneration": 1,
+              "hits": [
+                {
+                  "chatId": "00000000-0000-4000-8000-000000000001", "seq": 8, "recordedAt": 1767603626000, "text": "Then add cherries.",
+                  "sender": {"accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","operationId":"00000000-0000-4000-8000-000000000105","name":"Sam Example"}
+                },
+                {"chatId":"00000000-0000-4000-8000-000000000001","seq":9,"recordedAt":1767603626000,"text":"Cherries are in the list."}
+              ],
+              "incomplete": false, "truncated": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "the changed files", "call": "git.status", "right": true,
+      "sends": {
+        "type": "read", "id": "request-38",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "git.status", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "params": {}
+        }
+      },
+      "gets": [
+        {
+          "type": "result", "id": "request-38",
+          "result": {
+            "ok": true,
+            "result": {
+              "indexFingerprint": "ab40146c4dcdc0d52f38c2fbbba88f1f753e7c5f8aa1d520794299e9f6b88c77", "truncated": false,
+              "files": [{"path":"README.md","index":" ","worktree":"M"},{"path":"src/prices.ts","index":"M","worktree":" "}]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "how many files changed", "call": "git.changeCounts", "right": true,
+      "sends": {
+        "type": "read", "id": "request-39",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "git.changeCounts", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "params": {}
+        }
+      },
+      "gets": [{"type":"result","id":"request-39","result":{"ok":true,"result":{"all":5,"uncommitted":3,"staged":1,"unstaged":2}}}]
+    },
+    {
+      "name": "how many lines changed", "call": "git.changeLineCounts", "right": true,
+      "sends": {
+        "type": "read", "id": "request-40",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "git.changeLineCounts", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "params": {}
+        }
+      },
+      "gets": [{"type":"result","id":"request-40","result":{"ok":true,"result":{"additions":3,"deletions":0}}}]
+    },
+    {
+      "name": "what changed", "call": "git.diff", "right": true,
+      "sends": {
+        "type": "read", "id": "request-41",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "git.diff", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "params": {}
+        }
+      },
+      "gets": [
+        {
+          "type": "result", "id": "request-41",
+          "result": {
+            "ok": true,
+            "result": {
+              "files": [{"path":"README.md","additions":1,"deletions":0},{"path":"src/prices.ts","additions":1,"deletions":1}],
+              "patch": "diff --git a/README.md b/README.md\nindex 8a205e8..6fbe1ba 100644\n--- a/README.md\n+++ b/README.md\n@@ -1 +1,2 @@\n shared\n+Run npm start to open the shop.\ndiff --git a/src/prices.ts b/src/prices.ts\nindex 3e44ac0..5356f5b 100644\n--- a/src/prices.ts\n+++ b/src/prices.ts\n@@ -1 +1 @@\n-export const prices = { apple: 3, pear: 4 };\n+export const prices = { apple: 3, pear: 5 };\n",
+              "truncated": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "what changed in one file", "call": "git.diff", "right": true,
+      "sends": {
+        "type": "read", "id": "request-42",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "git.diff", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"},
+          "params": {"path":"README.md"}
+        }
+      },
+      "gets": [
+        {
+          "type": "result", "id": "request-42",
+          "result": {
+            "ok": true,
+            "result": {
+              "files": [{"path":"README.md","additions":1,"deletions":0}],
+              "patch": "diff --git a/README.md b/README.md\nindex 8a205e8..6fbe1ba 100644\n--- a/README.md\n+++ b/README.md\n@@ -1 +1,2 @@\n shared\n+Run npm start to open the shop.\n",
+              "truncated": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "the files of the project", "call": "checkout.list", "right": true,
+      "sends": {
+        "type": "read", "id": "request-43",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "checkout.list", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "params": {}
+        }
+      },
+      "gets": [{"type":"result","id":"request-43","result":{"ok":true,"result":{"paths":[".gitignore","README.md","logo.png","src/prices.ts"],"truncated":false}}}]
+    },
+    {
+      "name": "a file as text", "call": "checkout.read", "right": true,
+      "sends": {
+        "type": "read", "id": "request-44",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "checkout.read", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"},
+          "params": {"path":"src/prices.ts"}
+        }
+      },
+      "gets": [
+        {
+          "type": "result", "id": "request-44",
+          "result": {"ok":true,"result":{"path":"src/prices.ts","digest":"ee47b7dee7b71b88b79650aa4ae12fe9eff49364f99a5a4d1961f40fba93b0f8","text":"export const prices = { apple: 3, pear: 5 };\n"}}
+        }
+      ]
+    },
+    {
+      "name": "a new file that isn't in Git yet, in the person's own workspace", "call": "checkout.read", "right": true,
+      "sends": {
+        "type": "read", "id": "request-45",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "checkout.read", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"},
+          "params": {"path":"notes.txt"}
+        }
+      },
+      "gets": [
+        {
+          "type": "result", "id": "request-45",
+          "result": {"ok":true,"result":{"path":"notes.txt","digest":"cdaad98f962a7040b60bb3c56a20365f38269b300f9a556216c3774dbd4f1c57","text":"Ask about the winter prices.\n"}}
+        }
+      ]
+    },
+    {
+      "name": "the first piece of a file of the project", "call": "checkout.read", "right": true,
+      "sends": {
+        "type": "read", "id": "request-46",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "checkout.read", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"},
+          "params": {"path":"logo.png","encoding":"base64","maxBytes":40,"offset":0}
+        }
+      },
+      "gets": [
+        {
+          "type": "result", "id": "request-46",
+          "result": {
+            "ok": true,
+            "result": {
+              "path": "logo.png", "digest": "6b7fa434f92a8b80aab02d9bf1a12e49ffcae424e4013a1c4f68b67e3d2bbcd0", "encoding": "base64",
+              "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQQ==", "offset": 0, "size": 70
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "the last piece of a file of the project", "call": "checkout.read", "right": true,
+      "sends": {
+        "type": "read", "id": "request-47",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "checkout.read", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"},
+          "params": {"path":"logo.png","encoding":"base64","maxBytes":40,"offset":40}
+        }
+      },
+      "gets": [
+        {
+          "type": "result", "id": "request-47",
+          "result": {
+            "ok": true,
+            "result": {
+              "path": "logo.png", "digest": "6b7fa434f92a8b80aab02d9bf1a12e49ffcae424e4013a1c4f68b67e3d2bbcd0", "encoding": "base64", "base64": "VHjaY2T4z1APAAOGAYBaNH1rAAAAAElFTkSuQmCC", "offset": 40,
+              "size": 70
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a call that this kind of computer doesn't answer", "call": "chats.history", "right": false,
+      "sends": {
+        "type": "read", "id": "request-48",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "chats.history", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"},
+          "params": {"chatId":"00000000-0000-4000-8000-000000000001","limit":20}
+        }
+      },
+      "gets": [{"type":"result","id":"request-48","result":{"ok":false,"reason":"not-available"}}]
+    },
+    {
+      "name": "a field that doesn't exist", "call": "chats.list", "right": false,
+      "sends": {
+        "type": "read", "id": "request-49",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "chats.list", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "params": {"newest":true}
+        }
+      },
+      "gets": [{"type":"result","id":"request-49","result":{"ok":false,"reason":"invalid-params"}}]
+    },
+    {
+      "name": "a chat that isn't in this workspace", "call": "messages.window", "right": false,
+      "sends": {
+        "type": "read", "id": "request-50",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "messages.window", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"},
+          "params": {"chatId":"00000000-0000-4000-8000-000000000002"}
+        }
+      },
+      "gets": [{"type":"result","id":"request-50","result":{"ok":false,"reason":"invalid-request"}}]
+    },
+    {
+      "name": "a message to a chat that isn't in this workspace", "call": "AGENT_PROMPT", "right": false,
+      "sends": {
+        "type": "operate", "id": "request-51",
+        "request": {
+          "operationId": "00000000-0000-4000-8000-000000000115",
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "operation": "AGENT_PROMPT",
+          "payloadDigest": "b0e47786824cb660aa68c89f688fc579028e977e978292fffb29785ca5918c63"
+        },
+        "params": {"chatId":"00000000-0000-4000-8000-000000000002","prompt":"Hello?"}
+      },
+      "gets": [{"type":"result","id":"request-51","result":{"ok":false,"reason":"failed","error":{"code":"chat-not-in-workspace","message":"That chat belongs to another workspace."}}}]
+    },
+    {
+      "name": "a file that Git ignores", "call": "checkout.read", "right": false,
+      "sends": {
+        "type": "read", "id": "request-52",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "checkout.read", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"},
+          "params": {"path":".env"}
+        }
+      },
+      "gets": [{"type":"result","id":"request-52","result":{"ok":false,"reason":"failed","error":{"code":"host-operation-failed","message":"The host could not complete this operation."}}}]
+    },
+    {
+      "name": "a file outside the folder", "call": "checkout.read", "right": false,
+      "sends": {
+        "type": "read", "id": "request-53",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "operation": "checkout.read", "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"},
+          "params": {"path":"../other/README.md"}
+        }
+      },
+      "gets": [{"type":"result","id":"request-53","result":{"ok":false,"reason":"invalid-params"}}]
+    },
+    {
+      "name": "a message that names a file which isn't there", "call": "AGENT_PROMPT", "right": false,
+      "sends": {
+        "type": "operate", "id": "request-54",
+        "request": {
+          "operationId": "00000000-0000-4000-8000-000000000116",
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "operation": "AGENT_PROMPT",
+          "payloadDigest": "dd8d3536967d6362b5ed279d59b0fb491a61a9f4659782fb61a7020f71263e43"
+        },
+        "params": {"chatId":"00000000-0000-4000-8000-000000000001","prompt":"And this one.","attachments":["00000000-0000-4000-8000-000000000203"]}
+      },
+      "gets": [{"type":"result","id":"request-54","result":{"ok":false,"reason":"failed","error":{"code":"attachment-missing","message":"A file isn't on that computer any more. Attach it again."}}}]
+    },
+    {
+      "name": "the same message again, because its answer got lost", "call": "AGENT_PROMPT", "right": true,
+      "sends": {
+        "type": "operate", "id": "request-55",
+        "request": {
+          "operationId": "00000000-0000-4000-8000-000000000103",
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "operation": "AGENT_PROMPT",
+          "payloadDigest": "fc4707e1e9f9410d27ee1723da47b65748fe7bbca6a72757c65b11f064e89330"
+        },
+        "params": {"chatId":"00000000-0000-4000-8000-000000000001","prompt":"Sort the price list by name."}
+      },
+      "gets": [{"type":"result","id":"request-55","result":{"ok":true,"result":{"state":"started","turnId":"988ef8d4-df0f-4782-9c36-31157d788d51"},"replayed":true}}]
+    },
+    {
+      "name": "the same operation ID with other content", "call": "AGENT_PROMPT", "right": false,
+      "sends": {
+        "type": "operate", "id": "request-56",
+        "request": {
+          "operationId": "00000000-0000-4000-8000-000000000103",
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "destination": {"kind":"workspace","hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "operation": "AGENT_PROMPT",
+          "payloadDigest": "87c10805a0090a0c5d1b279ca5801388a614dabcb18a6ba2a77a204155c0f28a"
+        },
+        "params": {"chatId":"00000000-0000-4000-8000-000000000001","prompt":"Something else."}
+      },
+      "gets": [{"type":"result","id":"request-56","result":{"ok":false,"reason":"payload-changed"}}]
+    },
+    {
+      "name": "an approval, for a device with the full terminal", "call": "event.permission", "right": true,
+      "gets": [
+        {"type":"prompt-pending"},
+        {
+          "type": "event",
+          "cursor": {
+            "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "541e377c-acfe-47c2-8d5f-6be7f47b13f4", "grantEpoch": 1,
+            "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 22
+          },
+          "event": {
+            "kind": "permission", "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "chatId": "00000000-0000-4000-8000-000000000001", "turnId": "510076fc-ffef-45c8-9569-5444efcc08db",
+            "requestId": "715f521d-829f-4d6b-ac97-6a4fd4f48d06", "resolverEpoch": 1, "expiresAt": 1767605460000, "title": "Bash: npm test",
+            "options": [
+              {"optionId":"once","name":"Yes","kind":"allow_once"},
+              {"optionId":"chat","name":"Allow this command for this chat","kind":"allow_always"},
+              {"optionId":"no","name":"No","kind":"reject_once"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "back with a place from before this computer started again", "call": "resume", "right": false,
+      "sends": {
+        "type": "resume", "id": "request-63", "bootId": "00000000-0000-4000-8000-000000000301",
+        "cursor": {
+          "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+          "bootId": "00000000-0000-4000-8000-000000000301", "sequence": 20
+        }
+      },
+      "gets": [{"type":"result","id":"request-63","result":{"ok":false,"reason":"snapshot-required"}}]
+    },
+    {
+      "name": "back after the line broke, with what was missed", "call": "resume", "right": true,
+      "sends": {
+        "type": "resume", "id": "request-64", "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709",
+        "cursor": {
+          "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+          "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 20
+        }
+      },
+      "gets": [
+        {
+          "type": "event",
+          "cursor": {
+            "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+            "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 21
+          },
+          "event": {
+            "kind": "message", "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "chatId": "00000000-0000-4000-8000-000000000001", "turnId": "510076fc-ffef-45c8-9569-5444efcc08db",
+            "operationId": "00000000-0000-4000-8000-000000000117",
+            "sender": {"controllerId":"541e377c-acfe-47c2-8d5f-6be7f47b13f4","accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","operationId":"00000000-0000-4000-8000-000000000117","name":"Sam Example"},
+            "text": "Run the tests.", "state": "running"
+          }
+        },
+        {"type":"prompt-pending"},
+        {
+          "type": "event",
+          "cursor": {
+            "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+            "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 22
+          },
+          "event": {
+            "kind": "permission", "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "chatId": "00000000-0000-4000-8000-000000000001", "turnId": "510076fc-ffef-45c8-9569-5444efcc08db",
+            "requestId": "715f521d-829f-4d6b-ac97-6a4fd4f48d06", "resolverEpoch": 1, "expiresAt": 1767605460000, "title": "Bash: npm test"
+          }
+        },
+        {
+          "type": "result", "id": "request-64",
+          "result": {
+            "ok": true,
+            "result": {
+              "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709",
+              "cursor": {
+                "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+                "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 22
+              },
+              "replayed": 2
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "always, from a device without the full terminal", "call": "answer", "right": false,
+      "sends": {
+        "type": "answer", "id": "request-65",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"632c950b-609d-42cf-ad64-a61cd16ec055","grantEpoch":1},
+          "answer": {
+            "destination": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "requestId": "715f521d-829f-4d6b-ac97-6a4fd4f48d06",
+            "resolverEpoch": 1, "turnId": "510076fc-ffef-45c8-9569-5444efcc08db", "kind": "permission"
+          },
+          "response": {"optionId":"chat"}
+        }
+      },
+      "gets": [{"type":"result","id":"request-65","result":{"ok":false,"reason":"full-terminal-required"}}]
+    },
+    {
+      "name": "everything as it is now, with a chat that waits for an answer", "call": "snapshot", "right": true, "sends": {"type":"snapshot","id":"request-68"},
+      "gets": [
+        {
+          "type": "result", "id": "request-68",
+          "result": {
+            "ok": true,
+            "result": {
+              "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709",
+              "cursor": {
+                "hostId": "4a99019b-2130-448a-ae67-b7eef18f6470", "profileId": "f5a26021-6314-4c30-adfd-e6f3b1fc4a47", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "grantEpoch": 1,
+                "bootId": "a7351ce1-b1d7-4580-9d3d-b0b61233b709", "sequence": 22
+              },
+              "workspaces": [
+                {
+                  "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "branch": "zeros/w-1-32715b", "title": "Sort the prices", "status": "in-progress",
+                  "repository": {"repositoryId":"web","name":"web"},
+                  "access": {"accessRevision":"access-1","owner":{"accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","name":"Sam Example"},"visibility":"private"},
+                  "chats": [{"chatId":"00000000-0000-4000-8000-000000000001","title":"Sort the prices","agentId":"claude","updatedAt":1767603608000}]
+                },
+                {
+                  "workspaceId": "4183bb63-78c8-4b33-a730-4a8777f2ecf7", "branch": "zeros/w-2-561aed", "title": null, "status": "in-progress", "repository": {"repositoryId":"web","name":"web"},
+                  "access": {"accessRevision":"access-2","owner":{"accountId":"5dcabc3a-6237-4376-9cfb-4d3c92b476fa","name":"Sam Example"},"visibility":"private"},
+                  "chats": [{"chatId":"00000000-0000-4000-8000-000000000002","title":null,"agentId":"claude","updatedAt":1767603609000}]
+                }
+              ],
+              "requests": [
+                {
+                  "kind": "permission", "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "chatId": "00000000-0000-4000-8000-000000000001", "turnId": "510076fc-ffef-45c8-9569-5444efcc08db",
+                  "requestId": "715f521d-829f-4d6b-ac97-6a4fd4f48d06", "resolverEpoch": 1, "expiresAt": 1767605460000, "title": "Bash: npm test"
+                }
+              ],
+              "transcripts": [
+                {
+                  "workspaceId": "30c47f42-0aa8-46d9-97eb-1ed0c255e6b6", "chatId": "00000000-0000-4000-8000-000000000001",
+                  "entries": [
+                    {
+                      "seq": 1, "turnId": "988ef8d4-df0f-4782-9c36-31157d788d51", "recordedAt": 1767603611000, "kind": "user", "text": "Sort the price list by name.",
+                      "sender": {
+                        "accountId": "5dcabc3a-6237-4376-9cfb-4d3c92b476fa", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "operationId": "00000000-0000-4000-8000-000000000103",
+                        "name": "Sam Example"
+                      }
+                    },
+                    {
+                      "seq": 2, "turnId": "988ef8d4-df0f-4782-9c36-31157d788d51", "recordedAt": 1767603611000, "kind": "update",
+                      "update": {"sessionUpdate":"agent_message_chunk","messageId":"answer","text":"I'll look "}
+                    },
+                    {
+                      "seq": 3, "turnId": "988ef8d4-df0f-4782-9c36-31157d788d51", "recordedAt": 1767603611000, "kind": "update",
+                      "update": {"sessionUpdate":"agent_message_chunk","messageId":"answer","text":"at the price list first."}
+                    },
+                    {
+                      "seq": 4, "turnId": "988ef8d4-df0f-4782-9c36-31157d788d51", "recordedAt": 1767603611000, "kind": "update",
+                      "update": {"sessionUpdate":"tool_call","toolCallId":"read-1","title":"Read","kind":"read","status":"in_progress","locations":[{"path":"src/prices.ts"}]}
+                    },
+                    {
+                      "seq": 5, "turnId": "988ef8d4-df0f-4782-9c36-31157d788d51", "recordedAt": 1767603611000, "kind": "update",
+                      "update": {"sessionUpdate":"tool_call_update","toolCallId":"read-1","status":"completed"}
+                    },
+                    {
+                      "seq": 6, "turnId": "988ef8d4-df0f-4782-9c36-31157d788d51", "recordedAt": 1767603618000, "kind": "user", "text": "Keep the old order in a comment.",
+                      "sender": {
+                        "accountId": "5dcabc3a-6237-4376-9cfb-4d3c92b476fa", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "operationId": "00000000-0000-4000-8000-000000000104",
+                        "name": "Sam Example"
+                      }
+                    },
+                    {"seq":7,"turnId":"988ef8d4-df0f-4782-9c36-31157d788d51","recordedAt":1767603624000,"kind":"done","stopReason":"cancelled"},
+                    {
+                      "seq": 8, "turnId": "bddbcb72-ae21-477e-9ecf-913076d87b45", "recordedAt": 1767603626000, "kind": "user", "text": "Then add cherries.",
+                      "sender": {
+                        "accountId": "5dcabc3a-6237-4376-9cfb-4d3c92b476fa", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "operationId": "00000000-0000-4000-8000-000000000105",
+                        "name": "Sam Example"
+                      }
+                    },
+                    {
+                      "seq": 9, "turnId": "bddbcb72-ae21-477e-9ecf-913076d87b45", "recordedAt": 1767603626000, "kind": "update",
+                      "update": {"sessionUpdate":"agent_message_chunk","messageId":"answer","text":"Cherries are in the list."}
+                    },
+                    {"seq":10,"turnId":"bddbcb72-ae21-477e-9ecf-913076d87b45","recordedAt":1767603626000,"kind":"done","stopReason":"end_turn"},
+                    {
+                      "seq": 11, "turnId": "2daf0e6e-b052-4181-8eb1-316630dd0353", "recordedAt": 1767603631000, "kind": "user", "text": "Put this picture on the front page.",
+                      "sender": {
+                        "accountId": "5dcabc3a-6237-4376-9cfb-4d3c92b476fa", "controllerId": "632c950b-609d-42cf-ad64-a61cd16ec055", "operationId": "00000000-0000-4000-8000-000000000114",
+                        "name": "Sam Example"
+                      }
+                    },
+                    {"seq":12,"turnId":"2daf0e6e-b052-4181-8eb1-316630dd0353","recordedAt":1767603631000,"kind":"done","stopReason":"end_turn"},
+                    {
+                      "seq": 13, "turnId": "510076fc-ffef-45c8-9569-5444efcc08db", "recordedAt": 1767603660000, "kind": "user", "text": "Run the tests.",
+                      "sender": {
+                        "accountId": "5dcabc3a-6237-4376-9cfb-4d3c92b476fa", "controllerId": "541e377c-acfe-47c2-8d5f-6be7f47b13f4", "operationId": "00000000-0000-4000-8000-000000000117",
+                        "name": "Sam Example"
+                      }
+                    }
+                  ],
+                  "hasOlder": false
+                }
+              ],
+              "transcriptsTruncated": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "always in this chat, from a device with the full terminal", "call": "answer", "right": true,
+      "sends": {
+        "type": "answer", "id": "request-69",
+        "request": {
+          "principal": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","profileId":"f5a26021-6314-4c30-adfd-e6f3b1fc4a47","controllerId":"541e377c-acfe-47c2-8d5f-6be7f47b13f4","grantEpoch":1},
+          "answer": {
+            "destination": {"hostId":"4a99019b-2130-448a-ae67-b7eef18f6470","workspaceId":"30c47f42-0aa8-46d9-97eb-1ed0c255e6b6"}, "requestId": "715f521d-829f-4d6b-ac97-6a4fd4f48d06",
+            "resolverEpoch": 1, "turnId": "510076fc-ffef-45c8-9569-5444efcc08db", "kind": "permission"
+          },
+          "response": {"optionId":"chat"}
+        }
+      },
+      "gets": [{"type":"result","id":"request-69","result":{"ok":true,"result":{"answered":true}}}]
+    },
+    {
+      "name": "access has ended", "call": "access-ended", "right": true,
+      "gets": [{"body":{"type":"access-ended","reason":"revoked"},"signature":"98j_uXGdNlSkFZ6eemVNmty4OPQ2Bld_fFlCLrTGBHDN8dxUxqgiZfJ2Snf3R8k-ORIeYprMtd2erWkrZMfXCQ"}]
+    }
+  ]
+}
