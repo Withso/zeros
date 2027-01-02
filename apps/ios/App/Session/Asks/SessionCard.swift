@@ -160,17 +160,28 @@ struct SessionCardMenu<Items: View>: View {
 struct SessionCodeBox: View {
     let text: String
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
-        ScrollView {
-            Text(verbatim: text).boardFont(13, design: .monospaced, relativeTo: .footnote).lineSpacing(3)
-                .foregroundStyle(ZerosColor.ink)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 12).padding(.vertical, 10)
+        Group {
+            // The largest words scroll with their card, which has one scroll then, not one in another.
+            if typeSize.isAccessibilitySize {
+                words
+            } else {
+                ScrollView { words }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(maxHeight: 160).fixedSize(horizontal: false, vertical: true)
+            }
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(maxHeight: 160).fixedSize(horizontal: false, vertical: true)
         .background(Color.black.opacity(0.3), in: .rect(cornerRadius: SessionCardMetrics.codeRadius))
+    }
+
+    private var words: some View {
+        Text(verbatim: text).boardFont(13, design: .monospaced, relativeTo: .footnote).lineSpacing(3)
+            .foregroundStyle(ZerosColor.ink)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12).padding(.vertical, 10)
     }
 }
 
@@ -224,17 +235,28 @@ extension View {
 /// scroll and the buttons stay in sight.
 struct SessionCardFit<Words: View, Buttons: View>: View {
     let maxHeight: CGFloat
+    /// The ask whose words say what a button allows. At the largest text sizes the buttons then come behind them in the same
+    /// scroll: in sight they would leave no room for a command, and nobody may allow what they can't read. The next ask
+    /// begins at its own words, not where the last one was scrolled to.
+    var readsFirst: String?
     @ViewBuilder let words: Words
     @ViewBuilder let buttons: Buttons
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        let behind = readsFirst != nil && typeSize.isAccessibilitySize
         VStack(alignment: .leading, spacing: SessionCardMetrics.gap) {
             ScrollView {
-                VStack(alignment: .leading, spacing: SessionCardMetrics.gap) { words }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: SessionCardMetrics.gap) {
+                    words
+                    if behind { buttons }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .scrollBounceBehavior(.basedOnSize)
-            buttons
+            .scrollIndicatorsFlash(onAppear: behind)
+            .id(behind ? readsFirst : nil)
+            if !behind { buttons }
         }
         .frame(maxHeight: maxHeight - 2 * SessionCardMetrics.padding)
         .fixedSize(horizontal: false, vertical: true)
