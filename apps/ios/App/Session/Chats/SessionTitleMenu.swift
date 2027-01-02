@@ -40,14 +40,22 @@ struct SessionTitleMenu: View {
     }
 
     /// A chat without a message is new: its own name leads, and the workspace stands below. It leads too where this
-    /// version of the app can't read the workspace.
+    /// version of the app can't read the workspace. A first message that only waits for the workspace or the connection
+    /// counts: the two lines don't change places when it goes out.
     static func words(_ model: SessionModel) -> (title: String, place: String, detail: String) {
         let repository = model.row?.repository.repositoryName ?? "", chat = model.listedChat.name
         if model.store.startNotice != nil, model.row?.title == nil {
             return (String(localized: "New workspace"), repository, "")
         }
-        if title(model).isEmpty || SessionTimelineState.current(model) == .empty { return (chat, title(model), repository) }
+        let isNew = SessionTimelineState.current(model) == .empty && model.desk.messages.isEmpty
+            && !Self.holdsMessage(model.store.sender.queue)
+        if title(model).isEmpty || isNew { return (chat, title(model), repository) }
         return (title(model), repository, model.isAsleep && !model.isArchived ? String(localized: "Asleep") : chat)
+    }
+
+    /// A message you sent, also while its photos go up, and after a Stop until it is known whether the agent had it.
+    static func holdsMessage(_ queue: ChatSendQueue) -> Bool {
+        !queue.entries.isEmpty || queue.uploadingMessage != nil || !queue.unsettled.isEmpty
     }
 }
 

@@ -509,6 +509,8 @@ final class NewChatTests: SessionUploadCase {
         XCTAssertEqual(card.label, "Check the bottom bar, Waiting for the workspace")
         XCTAssertFalse(paste.exists)
         XCTAssertTrue(app.buttons["composer-field"].isHittable)
+        // The workspace leads, as it still does when the message is out.
+        XCTAssertEqual(title(app).label, "Recently revisited")
         XCTAssertFalse(app.showsKeyboard)
         shoot(app, "chat-waking", settled: card)
         press(card)
