@@ -100,10 +100,17 @@ public class OpenedChat internal constructor(
     /** What is known of the chat. */
     public var state: ChatContentState by mutableStateOf(ChatContentState.Loading)
 
+    /**
+     * The messages that were sent and that [state] doesn't have yet. The page of a new chat goes away at once, and
+     * [state] comes one picture later.
+     */
+    internal var beginning: () -> ChatContentState.Messages? = { null }
+
     /** The same with what only the screen knows. */
     internal val shown: ChatContentState
         get() {
-            val state = state as? ChatContentState.Messages ?: return state
+            val state = state.let { if (it == ChatContentState.Empty) beginning() ?: it else it }
+            if (state !is ChatContentState.Messages) return state
             return state.copy(isMissingOlder = state.hasOlder && isMissingOlder)
         }
 

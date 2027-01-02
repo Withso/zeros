@@ -3,6 +3,7 @@ package build.zeros.session.chat
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -114,6 +115,11 @@ public fun rememberLiveChat(
     val current by rememberUpdatedState(facts)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val pages = remember(chat) { Pages() }
+    SideEffect {
+        opened.beginning = {
+            current.outgoing.takeIf { it.isNotEmpty() }?.let { ChatContentState.Messages(pages.first(it)) }
+        }
+    }
     LaunchedEffect(opened, pages, chat, agent, link, sentIds, lifecycle, facts.isNew) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             val shown = if (current.isNew) chat.state else chat.showing(link, pages.hasSeenLiveRows)
@@ -204,7 +210,7 @@ private class Pages {
             last?.takeIf { it.transcript === transcript && it.live == live && it.isOf(facts) }
                 ?: withContext(Dispatchers.Default) {
                     val read = reader.read(transcript, live).before(facts.replaced).with(facts.outgoing)
-                    Page(transcript, live, facts.outgoing, facts.replaced, ShownChat(read, last?.shown))
+                    Page(transcript, live, facts.outgoing, facts.replaced, ShownChat(read.inPlace(), last?.shown))
                 }.also { last = it }
         return ChatContentState.Messages(
             chat = page.shown,
@@ -219,12 +225,15 @@ private class Pages {
     }
 
     /** The first messages of a chat, before the server has any. */
-    private fun first(outgoing: List<Asked>): ShownChat {
+    fun first(outgoing: List<Asked>): ShownChat {
         val page = ChatPage(outgoing, startedAt = null)
         return started?.takeIf { it.page == page } ?: ShownChat(page).also { started = it }
     }
 
     private var started: ShownChat? = null
+
+    /** When the chat began stands above its first message. A person who just sent that would see it pushed down. */
+    private fun ChatPage.inPlace(): ChatPage = if (started == null) this else copy(startedAt = null)
 
     private fun nothing(
         state: ChatState,

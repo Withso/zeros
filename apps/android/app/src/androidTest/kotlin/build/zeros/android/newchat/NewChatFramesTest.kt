@@ -14,11 +14,13 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
@@ -38,6 +40,7 @@ import build.zeros.core.WireJson
 import build.zeros.core.WorkspaceState
 import build.zeros.core.live.LiveState
 import build.zeros.design.ZerosColors
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -85,6 +88,8 @@ class NewChatFramesTest : AboveFlow() {
         Screenshots.save(compose.pictureWithDialogs(), name)
     }
 
+    private val message = hasText(words) and !hasSetTextAction()
+
     private fun startChat() {
         press("New chat")
         waitFor(hasContentDescription("Close"))
@@ -131,6 +136,44 @@ class NewChatFramesTest : AboveFlow() {
         waitFor(hasText("“Working rows” works in the same files."))
         compose.onNode(hasContentDescription("Send")).assertIsEnabled()
         save("new-059")
+    }
+
+    @Test
+    fun aSentMessageComesAtOnce() {
+        open()
+        press(workspace.name)
+        startChat()
+        write(words)
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithContentDescription("Send").performClick()
+        repeat(20) {
+            compose.onNodeWithText("No messages yet").assertDoesNotExist()
+            compose.mainClock.advanceTimeByFrame()
+        }
+        compose.mainClock.autoAdvance = true
+        waitFor(message)
+    }
+
+    @Test
+    fun aSentMessageKeepsItsPlaceWhenTheServerHasIt() {
+        val isHere = CompletableDeferred<Unit>()
+        val route = "POST /v1/cloud-v2/workspaces/{id}/prompts"
+        val take = app.cloud.routes.getValue(route)
+        app.cloud.routes[route] = {
+            isHere.await()
+            take(it)
+        }
+        open()
+        press(workspace.name)
+        startChat()
+        write(words)
+        press("Send")
+        waitFor(message)
+        assertEquals(0, app.cloud.prompts.sent.size)
+        val place = compose.onNode(message).getUnclippedBoundsInRoot()
+        isHere.complete(Unit)
+        waitFor(hasText("Thinking"))
+        assertEquals(place, compose.onNode(message).getUnclippedBoundsInRoot())
     }
 
     @Test
