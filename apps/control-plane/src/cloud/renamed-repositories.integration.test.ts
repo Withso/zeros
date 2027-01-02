@@ -2,7 +2,7 @@
 // name it is shown, and the machine answers for the same repository, known by its number.
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
@@ -107,11 +107,26 @@ suite("a repository renamed on GitHub in a running workspace of several", () => 
       },
     };
   }
+  /** GitHub's repositories 42 and 43 as folders, reached only by the test's own Git: what a push from a checkout really lands in. */
+  async function github(root: string) {
+    const remotes = join(root, "..", "github", "example");
+    await mkdir(remotes, { recursive: true });
+    for (const folder of ["project", "api"]) execFileSync("git", ["clone", "-q", "--bare", join(root, folder), join(remotes, `${folder}.git`)]);
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return {
+      rename: (from: string, to: string) => rename(join(remotes, `${from}.git`), join(remotes, `${to}.git`)),
+      branches: (name: string) => git(join(remotes, `${name}.git`), "branch", "--format=%(refname:short)").split("\n").sort(),
+      address: (folder: string) => git(join(root, folder), "remote", "get-url", "origin"),
+      push: (folder: string, branch: string) =>
+        git(join(root, folder), "-c", `url.${remotes.replace(/example$/, "")}.insteadOf=https://github.com/`, "push", "-q", "origin", `HEAD:refs/heads/${branch}`),
+    };
+  }
   const answers = (content: string) => ({ type: "WORKSPACE_RESPONSE", result: { content } });
 
-  it("answers the app under the new name as under the old one, over the relay and directly, and moves nothing of a person's", async () => {
+  it("answers the app under the new name as under the old one, over the relay and directly, and changes only the Git address", async () => {
     const f = await start();
-    const kept = async () => Promise.all([readdir(f.root), readFile(join(f.root, "api", ".git", "config"), "utf8"), readFile(join(f.root, "api", ".git", "HEAD"), "utf8")]);
+    // Line by line in any order: Git puts an entry it writes at the end of its section.
+    const kept = async () => Promise.all([readdir(f.root), readFile(join(f.root, "api", ".git", "config"), "utf8").then(text => text.split("\n").sort()), readFile(join(f.root, "api", ".git", "HEAD"), "utf8")]);
     const before = await kept();
     await f.observe("43", "example/api", "example/api-renamed");
     await f.configure();
@@ -120,7 +135,8 @@ suite("a repository renamed on GitHub in a running workspace of several", () => 
       expect(await f.ask(client, "file.read", { repository, path: "readme.txt" }), repository).toMatchObject(answers("api\n"));
       expect(await f.ask(client, "git.status", { repository }), repository).toMatchObject({ type: "WORKSPACE_RESPONSE" });
     }
-    expect(await kept()).toEqual(before);
+    const [folders, config, head] = before;
+    expect(await kept()).toEqual([folders, config.map(line => line.replace("https://github.com/example/api.git", "https://github.com/example/api-renamed.git")), head]);
     const repository = (await f.names())[1]!;
     expect(await f.ask(RELAY, "file.write", { repository, path: "readme.txt", content: "saved\n" })).toMatchObject({ result: { kind: "success" } });
     expect(await readFile(join(f.root, "api", "readme.txt"), "utf8")).toBe("saved\n");
@@ -171,6 +187,20 @@ suite("a repository renamed on GitHub in a running workspace of several", () => 
     expect(await f.token("example/api-renamed")).toEqual({ repositoryId: "43" });
   }, 30_000);
 
+  it.each(["one after the other", "at once"])("sends each folder's push to its own repository after two renames learned %s", async learned => {
+    const f = await start(), hub = await github(f.root);
+    await hub.rename("api", "api-renamed");
+    await f.observe("43", "example/api", "example/api-renamed");
+    if (learned === "one after the other") await f.configure();
+    await hub.rename("project", "api");
+    await f.observe("42", "example/project", "example/api");
+    await f.sees("42", "example/api");
+    await f.configure();
+    expect([hub.address("project"), hub.address("api")]).toEqual(["https://github.com/example/api.git", "https://github.com/example/api-renamed.git"]);
+    hub.push("api", "from-43"); hub.push("project", "from-42");
+    expect([hub.branches("api-renamed"), hub.branches("api")]).toEqual([["from-43", "main"], ["from-42", "main"]]);
+  }, 30_000);
+
   it("tells the machine once per new name, and sends names only for a renamed repository to a machine that knows them", async () => {
     const f = await start(), revision = await f.revision();
     expect((await f.configure()).workspace).not.toHaveProperty("repositoryNames");
@@ -189,5 +219,6 @@ suite("a repository renamed on GitHub in a running workspace of several", () => 
     await f.observe("43", "example/api", "example/api-renamed");
     expect((await f.configure()).workspace).not.toHaveProperty("repositoryNames");
     expect(await f.ask(RELAY, "file.read", { repository: "example/api", path: "readme.txt" })).toMatchObject(answers("api\n"));
+    expect(await readFile(join(f.root, "api", ".git", "config"), "utf8")).toContain("url = https://github.com/example/api.git");
   }, 30_000);
 });

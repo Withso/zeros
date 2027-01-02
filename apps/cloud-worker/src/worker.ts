@@ -59,6 +59,7 @@ import { githubAuthenticationError } from "./credentials/github-failure";
 import { GithubCredentialRecovery } from "./credentials/github-recovery";
 import { configureGitIdentity } from "./credentials/git-identity";
 import { commandRunner } from "./workspace/commands";
+import { reconcileGithubRemote } from "./workspace/github-remote";
 import { Terminals, type TerminalPeople, withoutApi } from "./terminals/service";
 import { TERMINAL_CLIENT_FRAME_TYPES } from "@zeros/protocol/cloud-v2-terminal";
 import { TERMINAL_COMMANDS_CAPABILITY } from "@zeros/protocol/terminal-command";
@@ -1820,12 +1821,15 @@ export class CloudWorker {
     for (const [position, entry] of scope.repositories.entries()) {
       if (!position || this.disposed || this.stopping) continue;
       const repositoryScope = scope.forRepository(entry), directory = join(this.options.directory, "repositories", String(position));
-      const runtime = new RepositoryRuntime(repositoryScope);
+      const runtime = new RepositoryRuntime(repositoryScope), github = repositoryScope.workspace.github;
+      const run = commandRunner(repositoryScope.root, this.gitEnvironment);
       opened.set(entry.repository.toLowerCase(), runtime);
       try {
         // Not on disk yet (no project build was forked): cloned first, as the starter, with its own token.
         if (!this.options.runtimeResume)
-          await asStarter(() => (this.options.cloneCheckout ?? cloneMissingCheckout)(repositoryScope.workspace, entry.repository, this.gitEnvironment));
+          await asStarter(() => (this.options.cloneCheckout ?? cloneMissingCheckout)(repositoryScope.workspace, github?.repository ?? entry.repository, this.gitEnvironment));
+        // Renamed on GitHub: preparing may fetch, and its stored name can be another repository's by now.
+        if (!this.options.runtimeResume && github && github.repository !== entry.repository) await reconcileGithubRemote(repositoryScope.root, github, run);
         const checkout = this.options.runtimeResume ? undefined
           : await asStarter(async () => this.withSubmodules(position, scope.workspace.submodules, entry.checkoutPath,
             await (this.options.prepareCheckout ?? prepareCheckout)(repositoryScope.workspace, this.gitEnvironment, timing,
@@ -1834,7 +1838,6 @@ export class CloudWorker {
         runtime.refresh = checkout?.refresh; runtime.createdBranch = checkout?.createdBranch === true;
         runtime.checkoutRoot = await realpath(repositoryScope.root);
         await this.seedRepositoryEnvironment(repositoryScope, directory, entry);
-        const run = commandRunner(repositoryScope.root, this.gitEnvironment);
         // Its own mirror into its own subfolder (sync-repositories-v1), rooted at its own checkout.
         const sync = runtime.sync = new SyncService(repositoryScope, (program, args, options) => run(program, args, options),
           () => this.syncHint(sync), { bundleDirectory: join(directory, "sync-bundles"), baseBranch: entry.baseBranch, onActive: () => runtime.service?.refreshWatch(),
