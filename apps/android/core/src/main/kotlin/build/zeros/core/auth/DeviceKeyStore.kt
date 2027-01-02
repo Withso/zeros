@@ -12,6 +12,43 @@ public abstract class DeviceKeyStore {
 
     protected abstract fun erase()
 
+    // A failed vault reset can leave an ended sign-in on disk even after its account has gone.
+    @Transient protected open var retired: ByteArray? = null
+
+    private fun SavedSession.identifier(): ByteArray =
+        MessageDigest.getInstance("SHA-256").digest(sessionId.encodeToByteArray())
+
+    internal fun retire(session: SavedSession) {
+        retired = session.identifier()
+    }
+
+    internal fun checkActive(session: SavedSession) {
+        val previous = retired ?: return
+        if (previous.size != 32 ||
+            previous.contentEquals(session.identifier())
+        ) {
+            throw AuthFailure(AuthFailure.Reason.Storage)
+        }
+    }
+
+    internal fun cleanUp() {
+        try {
+            remove()
+        } catch (failure: AuthFailure) {
+            val remaining =
+                try {
+                    load()
+                } catch (_: Exception) {
+                    throw failure
+                }
+            if (remaining != null) {
+                remaining.fill(0)
+                throw failure
+            }
+        }
+        if (retired != null) retired = null
+    }
+
     internal fun remove() {
         try {
             erase()
@@ -34,7 +71,11 @@ public abstract class DeviceKeyStore {
                 seed.fill(0)
             }
         } catch (_: Exception) {
-            remove()
+            try {
+                remove()
+            } catch (_: AuthFailure) {
+                // An unmarked key is never loaded. The next creation erases it first.
+            }
             null
         }
 
