@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useReducer } from "react";
 import { Clock } from "lucide-react";
 
+import { ActivityScope } from "@/renderer/shared/ui/loading/activity-scope";
 import { Tooltip } from "@/renderer/shared/ui/primitives/tooltip";
 import { cn } from "../../shared/ui/cn";
 
@@ -17,32 +18,26 @@ export function formatCountdown(ms: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-/** Remaining ms until `expiresAt`, ticking once per second — but only inside
- *  the countdown window. Until then a single timeout sleeps (no 25 minutes of
- *  1s re-renders); null = no deadline / not yet in the window. */
+/** Remaining ms until `expiresAt`; null without a deadline and before its last
+ *  minutes. It re-renders once a second there, and once when they begin. Read
+ *  from the clock at every render: one card stays mounted for the requests that
+ *  follow each other. A hidden chat's card rests. */
 export function useAnswerCountdown(expiresAt: number | undefined): number | null {
-  const [remaining, setRemaining] = useState<number | null>(() => {
-    if (typeof expiresAt !== "number") return null;
-    const left = expiresAt - Date.now();
-    return left <= ANSWER_CLOCK_WINDOW_MS ? left : null;
-  });
+  const hidden = useContext(ActivityScope) === false;
+  const [, tick] = useReducer((ticks: number) => ticks + 1, 0);
   useEffect(() => {
-    if (typeof expiresAt !== "number") return;
-    let interval: ReturnType<typeof setInterval> | null = null;
-    let starter: ReturnType<typeof setTimeout> | null = null;
-    const start = () => {
-      setRemaining(expiresAt - Date.now());
-      interval = setInterval(() => setRemaining(expiresAt - Date.now()), 1000);
+    if (expiresAt === undefined || hidden) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const next = () => {
+      const left = expiresAt - Date.now();
+      if (left <= 0) return;
+      timer = setTimeout(() => { tick(); next(); }, left > ANSWER_CLOCK_WINDOW_MS ? left - ANSWER_CLOCK_WINDOW_MS : Math.min(left, 1_000));
     };
-    const untilWindow = expiresAt - ANSWER_CLOCK_WINDOW_MS - Date.now();
-    if (untilWindow <= 0) start();
-    else starter = setTimeout(start, untilWindow);
-    return () => {
-      if (starter) clearTimeout(starter);
-      if (interval) clearInterval(interval);
-    };
-  }, [expiresAt]);
-  return remaining;
+    next();
+    return () => clearTimeout(timer);
+  }, [expiresAt, hidden]);
+  const left = expiresAt === undefined ? null : expiresAt - Date.now();
+  return left !== null && left <= ANSWER_CLOCK_WINDOW_MS ? left : null;
 }
 
 /** The time left on a card, with what happens then. Nothing outside the last minutes. */
