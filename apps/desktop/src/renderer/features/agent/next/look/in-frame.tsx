@@ -44,6 +44,16 @@ export function FrameProvider({ children }: { children: ReactNode }) {
       now.current = next;
       setState(next);
     };
+    // What had the keyboard was answered, or something else took its place. It goes on in the box, never in what came, unless somebody took it meanwhile.
+    const keepKeyboard = (what: FrameChange) => {
+      const before = now.current, had = document.activeElement?.closest("[data-in-frame]")?.getAttribute("data-in-frame");
+      change(what);
+      if (!had || now.current === before || arrange(before).open?.id !== had || arrange(now.current).open?.id === had) return;
+      requestAnimationFrame(() => {
+        const at = document.activeElement;
+        if (!at || at === document.body || at.closest("[inert]")) box.current.focus?.();
+      });
+    };
     // The keyboard goes along: to the button of what was folded, and into what was opened.
     const focus = (find: () => HTMLElement | null | undefined) => void requestAnimationFrame(() => find()?.focus({ preventScroll: true }));
     return {
@@ -52,13 +62,8 @@ export function FrameProvider({ children }: { children: ReactNode }) {
         places.current = { ...places.current, [place]: element };
         setSlots(places.current);
       },
-      put: (piece: FramePiece) => change({ put: piece, writes: box.current.isWriting?.() }),
-      take(id: string) {
-        const held = document.activeElement?.closest("[data-in-frame]")?.getAttribute("data-in-frame") === id;
-        change({ take: id });
-        // Answered with the keyboard: it goes on in the box, unless somebody took it meanwhile.
-        if (held) requestAnimationFrame(() => (!document.activeElement || document.activeElement === document.body) && box.current.focus?.());
-      },
+      put: (piece: FramePiece) => keepKeyboard({ put: piece, writes: box.current.isWriting?.() }),
+      take: (id: string) => keepKeyboard({ take: id }),
       fold(id: string) {
         change({ fold: id });
         focus(() => places.current.frame?.closest("[data-frame-host]")?.querySelector<HTMLElement>(`[data-round="${CSS.escape(id)}"]`));

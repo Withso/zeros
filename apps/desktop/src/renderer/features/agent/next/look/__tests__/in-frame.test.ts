@@ -141,6 +141,21 @@ describe("pieces that hang themselves into the frame", () => {
     expect(asked).toBe(1);
   });
 
+  it("gives the keyboard to the box when something that needs somebody took the place of what had it", () => {
+    let asked = 0;
+    const box = { focusBox: () => void asked++ };
+    const waits = createElement(InFrame, { key: "w", id: "w", rank: "waiting", button: { say: "2 messages wait" }, children: () => createElement("button", { className: "row" }) });
+    draw(chat([waits], box));
+    host.querySelector<HTMLElement>(".row")!.focus();
+    draw(chat([waits], box));
+    painted();
+    expect(asked).toBe(0);
+    draw(chat([waits, question()], box));
+    expect(open()).toEqual(["q"]);
+    painted();
+    expect(asked).toBe(1);
+  });
+
   it("draws nothing where there is no box, and tells so", () => {
     const Tells = () => String(useFrame().hasBox);
     draw(chat([question(), createElement(Tells, { key: "t" })], null));
