@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { hash } from "../agent-runtime/contracts.mjs";
-import { LIMITS } from "../agent-runtime/config.mjs";
+import { LIMITS, SCAN_SOURCE_IDS } from "../agent-runtime/config.mjs";
 import {
   acknowledgeEvents,
   compactState,
@@ -188,7 +188,12 @@ describe("notification state and recovery", () => {
     const state = initialState(now);
     state.scannedAt = now;
     state.publishedAt = now;
+    state.sources = Object.fromEntries(
+      SCAN_SOURCE_IDS.map((id) => [id, { firstSeenAt: now }]),
+    );
     expect(healthFindings(state, "2026-10-12T23:59:59.000Z")).toHaveLength(0);
+    for (const source of Object.values<any>(state.sources))
+      source.lastGood = { observedAt: later };
     expect(healthFindings(state, later)).toHaveLength(2);
   });
   it("retains all release fingerprints while bounding excerpts and persisted state", () => {

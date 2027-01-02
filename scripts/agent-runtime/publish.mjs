@@ -253,17 +253,24 @@ export async function publishTracking(github, tracking, input, now) {
     compacted.state.checkpoint = checkpoint.id;
   }
   state = compacted.state;
-  state.publishedAt = now;
-  const body = encodeState(state);
-  // Workflow-wide serialization is mandatory: the issue API has no compare-and-swap PATCH.
-  await github.patch(`/issues/comments/${tracking.stateComment.id}`, { body });
-  const latestIssue = await github.get(`/issues/${number}`);
-  await github.patch(`/issues/${number}`, {
-    body: updateOwnedDashboard(
-      latestIssue.body,
-      renderDashboard(state, tracking.stateComment.id),
-    ),
-  });
+  // Persist digest acknowledgements even when the dashboard read or write fails.
+  try {
+    const latestIssue = await github.get(`/issues/${number}`);
+    await github.patch(`/issues/${number}`, {
+      body: updateOwnedDashboard(
+        latestIssue.body,
+        renderDashboard(
+          { ...state, publishedAt: now },
+          tracking.stateComment.id,
+        ),
+      ),
+    });
+    state.publishedAt = now;
+  } finally {
+    await github.patch(`/issues/comments/${tracking.stateComment.id}`, {
+      body: encodeState(state),
+    });
+  }
   return state;
 }
 

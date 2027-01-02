@@ -1,4 +1,11 @@
-import { DAY, LIMITS, PROVIDERS, PUBLIC_NOTES, SCHEMA } from "./config.mjs";
+import {
+  DAY,
+  LIMITS,
+  PROVIDERS,
+  PUBLIC_NOTES,
+  SCAN_SOURCE_IDS,
+  SCHEMA,
+} from "./config.mjs";
 import {
   compareVersions,
   hash,
@@ -638,11 +645,17 @@ export function healthFindings(state, now, { modelsEnabled = true } = {}) {
   const error = (message) => findings.push({ severity: "error", message });
   const age = (at) => Date.parse(now) - Date.parse(at);
   if (!state.scannedAt || age(state.scannedAt) >= DAY / 2)
-    error("The collector has not completed a scan in 12 hours.");
+    error(
+      "The collector has not completed a scan in 12 hours, so check the Agent runtime radar workflow.",
+    );
   if (!state.publishedAt || age(state.publishedAt) >= DAY / 2)
     error(
       "The last successful publication is missing or at least 12 hours old.",
     );
+  if (state.scannedAt)
+    for (const id of SCAN_SOURCE_IDS)
+      if (!state.sources[id])
+        error(`Source ${id} is missing from the stored scan.`);
   for (const [id, source] of Object.entries(state.sources)) {
     if (source.kind === "notes" && activeNote(id)?.advisory !== false) {
       const warning = noteWarning(id, source);

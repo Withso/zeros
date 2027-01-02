@@ -100,11 +100,11 @@ describe("runtime automation workflow boundaries", () => {
     expect(scanner.jobs.write.strategy["max-parallel"]).toBe(1);
   });
 
-  it("serializes all state publishers with the controller without cancelling in-flight work", () => {
+  it("serializes state writers together and the independent watchdog separately", () => {
     for (const name of ["radar", "models", "health", "report"]) {
       const definition = workflow(`agent-runtime-${name}`);
       expect(definition.concurrency).toEqual({
-        group: "agent-runtime-state",
+        group: name === "health" ? "agent-runtime-health" : "agent-runtime-state",
         "cancel-in-progress": false,
       });
       for (const job of Object.values<any>(definition.jobs))

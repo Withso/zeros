@@ -71,6 +71,17 @@ export const PUBLIC_NOTES = Object.freeze([
   },
 ]);
 
+export const SCAN_SOURCE_IDS = [
+  ...Object.entries(PROVIDERS).flatMap(([id, provider]) => [
+    `${id}-registry`,
+    `${id}-advisories`,
+    `${id}-delivery`,
+    ...(provider.releaseRepo ? [`${id}-releases`] : []),
+  ]),
+  ...PUBLIC_NOTES.map(({ id }) => id),
+  "codex-keeper-advisories",
+];
+
 export const WATCHES = Object.freeze([
   {
     id: "cursor-computer-use",

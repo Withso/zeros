@@ -14,11 +14,11 @@ const QUEUED_JOBS = new Map([
   [".github/workflows/concurrency-canary.yml", new Set(["queue-canary"])],
 ]);
 
-const RUNTIME_PUBLISHERS = new Set([
-  "agent-runtime-radar.yml",
-  "agent-runtime-models.yml",
-  "agent-runtime-health.yml",
-  "agent-runtime-report.yml",
+const RUNTIME_GROUPS = new Map([
+  ["agent-runtime-radar.yml", "agent-runtime-state"],
+  ["agent-runtime-models.yml", "agent-runtime-state"],
+  ["agent-runtime-report.yml", "agent-runtime-state"],
+  ["agent-runtime-health.yml", "agent-runtime-health"],
 ]);
 
 /** Validate queue uses without changing the policy for ordinary concurrency. */
@@ -81,13 +81,14 @@ export function validateConcurrency(root = process.cwd()) {
       continue;
     }
     errors.push(...validateQueuedConcurrency(workflow, file));
+    const group = RUNTIME_GROUPS.get(name);
     if (
-      RUNTIME_PUBLISHERS.has(name) &&
-      (workflow.concurrency?.group !== "agent-runtime-state" ||
+      group &&
+      (workflow.concurrency?.group !== group ||
         workflow.concurrency?.["cancel-in-progress"] !== false)
     ) {
       errors.push(
-        `${file}: runtime state/writer publication must share the non-cancelling agent-runtime-state group`,
+        `${file}: must use the non-cancelling ${group} group`,
       );
     }
   }

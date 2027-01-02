@@ -3,9 +3,10 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { DAY, LIMITS } from "../agent-runtime/config.mjs";
+import { DAY, LIMITS, SCAN_SOURCE_IDS } from "../agent-runtime/config.mjs";
 import {
   bootstrapTracking,
+  loadTracking,
   publishHealth,
   publishPrReport,
   publishTracking,
@@ -27,8 +28,21 @@ import {
   reduceObservations,
   STATE_MARKER,
 } from "../agent-runtime/state.mjs";
+import { collectPublic } from "../agent-runtime/sources.mjs";
+import { collectDelivery } from "../agent-runtime/delivery.mjs";
 
 const now = "2026-10-12T12:00:00.000Z";
+function freshSources(at: string) {
+  const source = {
+    firstSeenAt: at,
+    observedAt: at,
+    status: "complete",
+    failures: 0,
+    incident: false,
+  };
+  return Object.fromEntries(SCAN_SOURCE_IDS.map((id) => [id, { ...source }]));
+}
+
 function fakeGitHub() {
   const state = initialState(now);
   const comments: any[] = [
@@ -107,6 +121,77 @@ function fakeGitHub() {
 }
 
 describe("GitHub publication", () => {
+  it("saves digests but leaves the publication heartbeat stale on dashboard failure", async () => {
+    const fake = fakeGitHub();
+    const { github } = fake;
+    const blocked = {
+      ...github,
+      async patch(path: string, input: any) {
+        if (path === "/issues/42") throw new Error("dashboard unavailable");
+        return github.patch(path, input);
+      },
+    };
+    let state = await publishTracking(github, fake.tracking, fake.state, now);
+    addProposalEvent(state, "cursor", "upstream-notes", "new", "Notes", now);
+    for (const hours of [4, 8, 12, 16]) {
+      const at = new Date(Date.parse(now) + hours * 3600000).toISOString();
+      const tracking = await loadTracking(github, 42, at);
+      state.scannedAt = at;
+      state.sources = freshSources(at);
+      await expect(
+        publishTracking(blocked, tracking, state, at),
+      ).rejects.toThrow("dashboard unavailable");
+      state = decodeState(fake.comments[0].body);
+      expect(state.scannedAt).toBe(at);
+      expect(dueEvents(state)).toHaveLength(0);
+      expect(state.publishedAt).toBe(now);
+      const findings = healthFindings(state, at);
+      expect(findings).toHaveLength(hours < 12 ? 0 : 1);
+      if (hours >= 12) expect(findings[0].message).toContain("publication");
+    }
+    const at = state.scannedAt;
+    await publishTracking(
+      github,
+      await loadTracking(github, 42, at),
+      state,
+      at,
+    );
+    expect(decodeState(fake.comments[0].body).publishedAt).toBe(at);
+    expect((await github.get("/issues/42")).body).toContain(
+      `Last publication: ${at}`,
+    );
+    expect(fake.comments).toHaveLength(2);
+  });
+  it("reports a missing registry after a scan, without requiring a Cursor releases feed", async () => {
+    const state = initialState(now);
+    expect(healthFindings(state, now)).toHaveLength(2);
+    const pins = { claude: "1.0.0", codex: "1.0.0", cursor: "1.0.0" };
+    const options = {
+      now,
+      keeperPin: pins.codex,
+      fetchImpl: async () => new Response(null, { status: 503 }),
+    };
+    const offline = { get: async () => Promise.reject(new Error("offline")) };
+    const observations = [
+      ...(await collectPublic(pins, {}, options)),
+      ...(await collectDelivery(offline, state, now)),
+    ];
+    expect(observations.map((item) => item.id).sort()).toEqual(
+      [...SCAN_SOURCE_IDS].sort(),
+    );
+    const scanned = reduceObservations(state, observations, now);
+    scanned.publishedAt = now;
+    const errors = () =>
+      healthFindings(scanned, now).filter((item) => item.severity === "error");
+    expect(errors()).toEqual([]);
+    delete scanned.sources["cursor-registry"];
+    expect(errors()).toEqual([
+      {
+        severity: "error",
+        message: expect.stringContaining("cursor-registry"),
+      },
+    ]);
+  });
   it("warns immediately and posts once per advisory outage after fourteen days", async () => {
     const fake = fakeGitHub();
     const failure = {
@@ -121,12 +206,18 @@ describe("GitHub publication", () => {
     };
     const day = (n: number) =>
       new Date(Date.parse(now) + n * DAY).toISOString();
+    const otherSources = (at: string) => {
+      const sources = freshSources(at);
+      delete sources[failure.id];
+      return sources;
+    };
     let state = reduceObservations(fake.state, [failure], now);
     for (const n of [0, 13, 15, 16, 50]) {
       const at = day(n);
       state = reduceObservations(state, [{ ...failure, observedAt: at }], at);
       state.publishedAt = at;
       expect(dueEvents(state)).toHaveLength(0);
+      Object.assign(state.sources, otherSources(at));
       const findings = healthFindings(state, at);
       expect(findings).toEqual([
         {
@@ -156,6 +247,7 @@ describe("GitHub publication", () => {
       day(51),
     );
     state.publishedAt = day(51);
+    Object.assign(state.sources, otherSources(day(51)));
     expect(healthFindings(state, day(51))).toHaveLength(0);
     state = reduceObservations(
       state,
@@ -163,6 +255,7 @@ describe("GitHub publication", () => {
       day(52),
     );
     state.scannedAt = state.publishedAt = day(66);
+    Object.assign(state.sources, otherSources(day(66)));
     await publishHealth(
       fake.github,
       42,
@@ -184,7 +277,11 @@ describe("GitHub publication", () => {
       incidentSince: now,
       lastGood: null,
     };
-    state.sources = { "cursor-sdk-notes": legacy, "retired-notes": legacy };
+    state.sources = {
+      ...freshSources(now),
+      "cursor-sdk-notes": legacy,
+      "retired-notes": legacy,
+    };
     const loaded = decodeState(encodeState(state));
     expect(healthFindings(loaded, now)).toEqual([
       expect.objectContaining({ severity: "warning", id: "cursor-sdk-notes" }),
@@ -197,7 +294,7 @@ describe("GitHub publication", () => {
     const state = reduceObservations(
       initialState(now),
       ["registry", "releases", "advisory"].map((kind) => ({
-        id: "codex-" + kind,
+        id: kind === "advisory" ? "codex-advisories" : "codex-" + kind,
         provider: "codex",
         schema: 1,
         kind,
@@ -208,6 +305,10 @@ describe("GitHub publication", () => {
       now,
     );
     state.publishedAt = now;
+    state.sources = {
+      ...freshSources("2026-10-12T13:00:00.000Z"),
+      ...state.sources,
+    };
     expect(healthFindings(state, "2026-10-12T23:59:59.999Z")).toHaveLength(0);
     const findings = healthFindings(state, "2026-10-13T00:00:00.000Z");
     expect(findings).toHaveLength(5);
@@ -217,7 +318,7 @@ describe("GitHub publication", () => {
       "publication",
       "codex-registry",
       "codex-releases",
-      "codex-advisory",
+      "codex-advisories",
     ])
       expect(findings.some((item: any) => item.message.includes(name))).toBe(
         true,
@@ -244,6 +345,7 @@ describe("GitHub publication", () => {
         ],
         at,
       );
+      state.sources = { ...freshSources(at), ...state.sources };
       if (mode === "stopped") state.scannedAt = "2025-01-01T00:00:00.000Z";
       state.publishedAt = at;
       const comment = {
@@ -286,7 +388,9 @@ describe("GitHub publication", () => {
           else {
             expect(output).toMatch(/cursor-sdk-notes.*HTTP 403/);
             if (mode === "stopped")
-              expect(output).toMatch(/collector.*12 hours/);
+              expect(output).toMatch(
+                /collector.*12 hours.*Agent runtime radar/,
+              );
           }
         }
       } finally {
