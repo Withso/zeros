@@ -164,6 +164,10 @@ actor WorkspaceBridge: WorkspaceRequests {
                 // It may be started elsewhere, so a listener keeps looking; a request is told at once.
                 asleep = true
                 fail(.asleep)
+            } catch let refusal as CloudRefusal where refusal.code == LiveAskConnection.notStarted {
+                // Its start failed. It can be started again, here or elsewhere, so a listener keeps looking.
+                asleep = true
+                fail(.refused(code: refusal.code, message: ""))
             } catch is BridgeRefused {
                 refuse(.unavailable)
             } catch is BridgeTicketInvalid {

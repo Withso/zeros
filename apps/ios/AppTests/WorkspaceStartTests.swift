@@ -637,6 +637,51 @@ extension WorkspaceStartTests {
         #expect(await server.sentAttachments.isEmpty)
     }
 
+    /// A project keeps the name its repository had when it joined. GitHub renamed it since, and the workspace says so.
+    @Test func aRenamedRepositoryStillGetsItsFirstMessage() async throws {
+        let scope = try await launch()
+        let home = scope.newWorkspace
+        home.text = "Goes to the renamed one"
+        let request = try #require(home.startRequest(in: scope.workspaces, verify: true))
+        await server.rename(request.repository, to: "example/renamed", number: nil)
+        let item = try #require(home.begin(in: scope, sending: true))
+        await item.flight?.value
+        #expect(item.opened != nil && item.opened == item.destination)
+        #expect(await server.sentAttachments.count == 1)
+    }
+
+    /// Only GitHub's number tells a renamed repository of several from one that took another's place in the project.
+    @Test func aRenamedRepositoryOfSeveralIsKnownByItsNumber() async throws {
+        await server.scenario("many")
+        let scope = try await launch()
+        let home = scope.newWorkspace
+        await home.projects.refresh(in: scope)
+        await home.projects.agents.waitForLoad()
+        let project = try #require(home.projects.rows?.first { $0.repositories.count > 1 })
+        home.projects.choose(project)
+        await home.recheckStarts(in: scope.workspaces)
+        home.text = "Original only"
+        scope.startCheckDelay = .seconds(600)
+        let source = try #require(project.repositories.last)
+        await server.rename(source.repository, to: "example/renamed", number: nil)
+        let item = try #require(home.begin(in: scope, sending: true))
+        await item.flight?.value
+        #expect(item.opened == nil && item.progress.phase == .creating)
+
+        await server.rename(source.repository, to: "example/renamed", number: "404")
+        item.retry(in: scope)
+        await item.flight?.value
+        #expect(item.opened == nil && item.progress.phase == .uncertain)
+        #expect(await server.sentAttachments.isEmpty)
+
+        await server.rename(source.repository, to: "example/renamed", number: source.repositoryId)
+        item.retry(in: scope)
+        await item.flight?.value
+        #expect(item.opened != nil && item.opened == item.destination)
+        #expect(await server.sentAttachments.count == 1)
+        #expect(await server.startAttempts.count == 1)
+    }
+
     @Test func freshRefusalWithOccupiedHomeSurvivesRelaunchWithoutReposting() async throws {
         let scope = try await launch()
         await server.scenario("missingAtSubmit")
@@ -834,6 +879,31 @@ extension WorkspaceStartTests {
         #expect(chat.workspace.workspaceID == "99999999-aaaa-4999-8999-000000000001")
         let posts = try await replies.posts.map { try JSONDecoder().decode(CloudPromptRequest.self, from: $0) }
         #expect(posts.map(\.userMessageId) == [original.id] && posts.first?.chatId == item.progress.chatID)
+    }
+
+    /// The server refuses these before it makes anything: the words go back to the draft with the reason, and nothing
+    /// asks again by itself.
+    @Test(arguments: [(403, "pro_required"), (403, "organization_member_on_hold"), (409, "cloud_unavailable"), (409, "project_unavailable")])
+    func aDefiniteRefusalReturnsTheDraft(_ status: Int, _ code: String) async throws {
+        let replies = CreationReplies(server)
+        await replies.denyOnce(CloudRefusal(status: status, code: code), afterCommit: false)
+        let scope = try await launch(replies)
+        scope.startCheckDelay = .zero
+        var checks = 0
+        scope.recheckMembership = { checks += 1 }
+        let draft = scope.newWorkspace
+        let source = try #require(draft.selections.first?.scope)
+        await scope.workspaces.starts.load(source, pulls: false)
+        draft.text = "Keep these words"
+        let item = try #require(draft.begin(in: scope, sending: true))
+        item.presented = status == 403
+        await item.flight?.value
+        await draft.settled()
+        #expect(item.returned && draft.starts.isEmpty && draft.text == "Keep these words")
+        #expect(draft.failure == .refused(code) && checks == (status == 403 ? 1 : 0))
+        #expect(scope.workspaces.starts[source]?.denied != true)
+        #expect(await replies.intents.count == 1)
+        #expect(await replies.posts.isEmpty)
     }
 
     @Test func offlineCheckCannotHideManualReplay() async throws {

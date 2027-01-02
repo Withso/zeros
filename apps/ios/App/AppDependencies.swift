@@ -602,6 +602,7 @@ final class OrganizationStores {
                     await visibleChat.sender.receiptsChanged()
                 }
             }
+            chats.resynced(besides: visibleChat)
         case let .receipt(target, chatID, _):
             guard target.organizationId == key.organizationID.lowercased(),
                   let workspaceID = workspaces.workspaceID(matching: target.workspaceId),

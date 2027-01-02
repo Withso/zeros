@@ -39,6 +39,7 @@ nonisolated enum CreateFailure: Equatable {
         case "cloud_computer_preparing": return "The Cloud Computer is preparing. Try again in a minute."
         case "cloud_computer_preparation_failed": return "The Cloud Computer couldn’t be prepared. Zeros tries again automatically."
         case "cloud_unavailable": return "Cloud workspaces aren’t available for this organization."
+        case "pro_required": return "New workspaces need Pro."
         case "repository_branch_not_found": return "That branch no longer exists. Pick another."
         case "repository_branch_required": return "Pick a branch for this repository."
         default:

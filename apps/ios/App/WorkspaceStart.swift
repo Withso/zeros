@@ -339,7 +339,7 @@ final class WorkspaceStart: AttachmentComposer {
               scope.chats.online else { return }
         flight = Task {
             guard let row = await scope.workspaces.creationDetail(key), active(scope), scope.mayWrite(in: key),
-                  row.creatorUserId == key.account.accountID, matches(row) else { flight = nil; return }
+                  row.creatorUserId == key.account.accountID, matches(row) != false else { flight = nil; return }
             progress.end = nil
             progress.phase = .creating
             // Record the return to observation before asking once. A capacity
@@ -349,7 +349,7 @@ final class WorkspaceStart: AttachmentComposer {
                 if (try? await checkpoint(scope)) != nil, scope.mayWrite(in: key),
                    let current = scope.workspaces.document(key), current.updatedAt == row.updatedAt,
                    current.state == .known(.failed), current.recoverable == true, current.personStoppedAt == nil,
-                   current.creatorUserId == key.account.accountID, matches(current) {
+                   current.creatorUserId == key.account.accountID, matches(current) != false {
                     do { _ = try await scope.recovery.recoverWorkspace(key) }
                     catch let refusal as CloudRefusal where refusal.status == 409 && refusal.code == "workspace_not_recoverable" {
                         progress.recoveringFrom = nil
@@ -392,8 +392,11 @@ final class WorkspaceStart: AttachmentComposer {
         progress.phase = .uncertain
         if progress.shared != true { progress.end = .failed }
         home?.changed()
-        if !presented || code == "repository_branch_not_found" { returnRefused() }
+        // Without a seat nothing here can be tapped, so the words go back to the draft at once.
+        if !presented || code == "repository_branch_not_found" || Self.seatEnded.contains(code) { returnRefused() }
     }
+
+    private static let seatEnded: Set = ["pro_required", "organization_member_on_hold"]
 
     private func returnRefused() {
         guard progress.shared != true, let refusal = progress.refusal, let home, !dictating,
@@ -575,11 +578,14 @@ final class WorkspaceStart: AttachmentComposer {
                 posted = true
                 guard let refusal = rejection else { throw error }
                 guard home === scope.newWorkspace, scope.authorizes(.starting(scope.key, id)) else { throw CancellationError() }
-                let denied = [401, 403].contains(refusal.status) || (refusal.status == 404 && refusal.code != "repository_branch_not_found")
+                // Pro or the seat ended. The server refuses that before it makes anything, and GitHub has no part in it.
+                let seatEnded = refusal.status == 403 && Self.seatEnded.contains(refusal.code)
+                let denied = !seatEnded && ([401, 403].contains(refusal.status)
+                    || (refusal.status == 404 && refusal.code != "repository_branch_not_found")
                     || ["github_authorization_expired", "github_authorization_changed", "github_authorization_required",
                         "github_connection_required", "github_reconnect_required", "github_refresh_uncertain",
                         "github_installation_required", "github_installation_suspended", "github_app_access_required",
-                        "github_sso_required", "actor_changed", "cloud_source_review_required"].contains(refusal.code)
+                        "github_sso_required", "actor_changed", "cloud_source_review_required"].contains(refusal.code))
                 if denied {
                     let repository = refusal.repository ?? (request.repositories == nil ? request.repository : nil)
                     workspaces.starts.deny(repository)
@@ -591,9 +597,10 @@ final class WorkspaceStart: AttachmentComposer {
                 }
                 // A replay can fail validation while the first POST is still committing.
                 let missing = refusal.code == "repository_branch_not_found" && refusal.status == 404
-                let rejected = ![403, 404].contains(refusal.status) && [
+                let rejected = seatEnded || ![403, 404].contains(refusal.status) && [
                     "repository_branch_required", "invalid_request", "repository_not_in_project", "repository_not_installed",
-                    "cloud_computer_build_required", "cloud_computer_rebuild_required", "cloud_computer_preparation_failed"
+                    "cloud_computer_build_required", "cloud_computer_rebuild_required", "cloud_computer_preparation_failed",
+                    "cloud_unavailable", "project_unavailable"
                 ].contains(refusal.code)
                 if fresh && (missing || rejected) {
                     if progress.end == .stopping {
@@ -602,6 +609,7 @@ final class WorkspaceStart: AttachmentComposer {
                         return
                     }
                     refuse(refusal.code, repository: refusal.repository, branch: refusal.branch)
+                    if seatEnded { await scope.recheckMembership() }
                     return
                 }
                 if denied || missing || rejected {
@@ -694,14 +702,14 @@ final class WorkspaceStart: AttachmentComposer {
         if restoringPicker {
             // Rebuild the choices on a cold launch, even if the original agent
             // is available again. Only the person can resume delivery.
-            guard row.state == .known(.running), row.sourcePending != true, matches(row) else { return }
+            guard row.state == .known(.running), row.sourcePending != true, matches(row) == true else { return }
             await workspaces.loadAgentOptions(chat.workspace)
             return
         }
         if row.state != .known(.running) || row.sourcePending == true { progress.confirmingAgent = nil }
         if row.state == .known(.stopped) {
             update(.stopped)
-            guard waking, scope.chats.online, matches(row),
+            guard waking, scope.chats.online, matches(row) != false,
                   try await workspaces.start(chat.workspace), active(scope) else { return }
             try await advance(scope)
             return
@@ -713,32 +721,31 @@ final class WorkspaceStart: AttachmentComposer {
             update(row.preparing == "computer" ? .preparing : .creating)
             return
         }
-        guard matches(row) else { throw SendError.notSaved }
+        guard let held = matches(row) else {
+            update(.creating)
+            return
+        }
+        guard held else { throw SendError.notSaved }
         try await transfer(chat, in: scope, replay: replay)
     }
 
     /// Overrides may omit repositories whose default is unknown. The frozen project
     /// determines membership and order, including on the first successful POST.
-    private func matches(_ row: CloudWorkspaceDocument) -> Bool {
+    /// Nil while the workspace can't tell yet.
+    private func matches(_ row: CloudWorkspaceDocument) -> Bool? {
         let selections = receipt.starts ?? []
-        let names: [String]
-        if let project = receipt.project { names = project.repositories.map(\.repository) }
-        else if !selections.isEmpty { names = selections.map { $0.scope.repository } }
-        else { names = request.repositories?.map(\.repository) ?? [request.repository] }
-        let actual = row.repositories?.map(\.repository) ?? [row.repository]
-        guard let first = names.first, row.repository.caseInsensitiveCompare(first) == .orderedSame,
-              progress.created?.repository.caseInsensitiveCompare(first) == .orderedSame,
-              names.map({ $0.lowercased() }) == actual.map({ $0.lowercased() }),
-              request.projectId == nil || row.projectId == request.projectId,
+        guard let created = progress.created else { return false }
+        guard let held = receipt.isHeld(by: row, created: created) else { return nil }
+        guard held, request.projectId == nil || row.projectId == request.projectId,
               progress.shared != true || selections.allSatisfy({ $0.scope.projectID == nil || $0.scope.projectID == row.projectId }),
               request.sourceBranch == nil || row.sourceExisting != false else { return false }
-        for (index, name) in names.enumerated() {
+        for (index, name) in receipt.picked.map(\.name).enumerated() {
             let source = row.repositories?[index]
             let specified = request.repositories?.first { $0.repository == name }?.baseBranch
             let selected = selections.first { $0.scope.repository == name }
             let base = specified ?? request.baseBranch ?? selected?.defaultBranch ?? receipt.project?.repositories[index].defaultBranch
-            guard (source?.branch ?? row.branch) == progress.created?.branch,
-                  index != 0 || (source?.baseBranch ?? row.baseBranch) == progress.created?.baseBranch,
+            guard (source?.branch ?? row.branch) == created.branch,
+                  index != 0 || (source?.baseBranch ?? row.baseBranch) == created.baseBranch,
                   base == nil || base == (source?.baseBranch ?? row.baseBranch) else { return false }
         }
         return true
@@ -958,7 +965,7 @@ extension WorkspaceStart {
             try await handoff.prepare()
         }
         guard await confirmsPull(in: scope), allowed(), let latest = workspaces.document(chat.workspace),
-              latest.state == .known(.running), latest.sourcePending != true, matches(latest) else { throw SendError.notSaved }
+              latest.state == .known(.running), latest.sourcePending != true, matches(latest) == true else { throw SendError.notSaved }
         update(.transferring)
         if !messages.isEmpty, progress.stopCount == nil {
             guard let count = await store.sender.readStopCount(), allowed() else { throw SendError.notSaved }
@@ -968,7 +975,7 @@ extension WorkspaceStart {
             // A Stop before the count read is already included in that count.
             // Read its durable timestamp too. Later stops invalidate this count.
             guard let row = await workspaces.creationDetail(chat.workspace), active(scope), progress.end == nil,
-                  row.creatorUserId == chat.workspace.account.accountID, matches(row) else { throw SendError.notSaved }
+                  row.creatorUserId == chat.workspace.account.accountID, matches(row) == true else { throw SendError.notSaved }
             if row.personStoppedAt != nil {
                 terminal(.parked, row: row)
                 return

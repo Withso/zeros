@@ -1534,7 +1534,15 @@ final class ChatSender {
     /// The account stream says the chat's queue changed.
     func receiptsChanged() async {
         receiptChanges += 1
+        if case .unconfirmed = stop { await checkStop() }
+        await settleLost()
         await refreshDelivered()
+    }
+
+    /// Reading settles a lost answer, so it needs no tap once the server can be reached. While the request may still
+    /// land, `drain` asks by itself.
+    private func settleLost() async {
+        if !awaitingCheck { await check() }
     }
 
     func connectivityReturned() async {
@@ -1543,6 +1551,7 @@ final class ChatSender {
         maintenance = false
         tries = 0
         await checkStop()
+        await settleLost()
         await composer?.retryFiles()
         await drain()
     }
