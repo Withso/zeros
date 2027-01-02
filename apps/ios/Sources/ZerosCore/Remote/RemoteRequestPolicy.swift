@@ -149,6 +149,7 @@ actor RemoteRequestPolicy {
     func request(_ request: RemoteRequest) async throws -> CloudJSONValue {
         let call = try RemoteCall(id: nextID(), scope: scope, request: request)
         guard capabilities.offers(call.operation, revision: request.revision),
+              capabilities.authority || !request.hasOwnSettings,
               request.params["attachments"] == nil || capabilities.offers("chats.attach") else { throw RemoteError.unavailable }
         let result = try await exchange(call)
         if request.operation == .window || request.operation == .history,

@@ -407,6 +407,27 @@ extension RemoteRequestPolicyTests {
         #expect(await sink.calls.isEmpty)
     }
 
+    @Test func aMessageWithItsOwnSettingsNeedsAuthority() async throws {
+        let catalog: CloudJSONValue = ["operations": .array(["AGENT_PROMPT", "chats.attach"].map {
+            ["operation": .string($0), "revision": 6, "state": "available"]
+        })]
+        let sink = Outbox()
+        let agreed = try policy(sink, catalog: catalog), restricted = try policy(sink, catalog: catalog, accepted: ["operation-catalog"])
+        func message(_ more: RemoteFields) throws -> RemoteRequest {
+            try RemoteRequest(operation: "AGENT_PROMPT", params: .object(["chatId": .string(F.chat), "prompt": "go"].merging(more) { $1 }))
+        }
+        let own: [RemoteFields] = [["modelId": "opus"], ["modelId": .null], ["effort": "high"], ["effort": .null], ["speed": "fast"],
+                                   ["attachments": [.string(F.turn)]]]
+        for more in own {
+            await #expect(throws: RemoteError.unavailable) { _ = try await restricted.request(message(more)) }
+        }
+        #expect(await sink.calls.isEmpty)
+        _ = try await restricted.request(message([:]))
+        #expect(await sink.calls.count == 1)
+        for more in own { _ = try await agreed.request(message(more)) }
+        #expect(await sink.calls.count == 1 + own.count)
+    }
+
     @Test func partialCatalogAndReceiptLimits() async throws {
         let sink = Outbox()
         let source = try policy(sink, catalog: F.catalog(["chats.history"]))

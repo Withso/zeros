@@ -30,6 +30,11 @@ struct RemoteRequest: Sendable {
     let params: RemoteFields
     let revision: Int
 
+    /// A computer takes a message with its own settings or files only where the connection agreed on `authority`.
+    var hasOwnSettings: Bool {
+        operation == .prompt && ["modeId", "modelId", "effort", "speed", "attachments"].contains { params[$0] != nil }
+    }
+
     init(operation name: String, params value: CloudJSONValue) throws {
         guard let operation = RemoteOperation(rawValue: name) else { throw RemoteError.unavailable }
         self.operation = operation
