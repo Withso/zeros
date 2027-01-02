@@ -30,7 +30,8 @@ final class TourTests: SessionCase {
 
     @MainActor private func picture(_ app: XCUIApplication, _ name: String, after pause: Double = 1) {
         RunLoop.current.run(until: Date().addingTimeInterval(pause))
-        let shot = XCTAttachment(screenshot: app.screenshot())
+        // The app's own picture is cut in half in landscape.
+        let shot = XCTAttachment(screenshot: look["TOUR_LANDSCAPE"] == "1" ? XCUIScreen.main.screenshot() : app.screenshot())
         shot.name = "t-" + (look["TOUR_NAME"] ?? "") + "-" + name
         shot.lifetime = .keepAlways
         add(shot)
