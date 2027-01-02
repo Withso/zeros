@@ -268,14 +268,14 @@ async function walk({ page, step, terminal, spaces, host, commands, main, previe
   });
   await step("trust the other person", async () => {
     await page.getByRole("button", { name: /^Access for Person B/ }).click();
-    const isolated = page.getByRole("menuitemradio", { name: "Isolated", exact: true });
+    const isolated = page.getByRole("menuitemradio", { name: /^Isolated/ });
     if (spaces) expect(await isolated.getAttribute("aria-checked")).toBe("true");
     else {
       await isolated.hover();
       await page.getByRole("tooltip").filter({ hasText: "This computer isn’t ready for Isolated." }).first().waitFor({ state: "attached" });
     }
     await page.screenshot({ path: join(SHOTS, "levels.png") });
-    await page.getByRole("menuitemradio", { name: "Trusted", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: /^Trusted/ }).click();
     await page.getByRole("button", { name: /^Access for Person B.*: Trusted$/ }).waitFor({ timeout: 10_000 });
   });
   await step("turn its automatic updates off and on", async () => {
@@ -520,8 +520,8 @@ async function walk({ page, step, terminal, spaces, host, commands, main, previe
     // On unless the person turned it off. Only its organization has to allow it.
     await page.getByRole("switch", { name: "Save chats for offline reading", checked: true }).waitFor({ timeout: 10_000 });
     await page.getByRole("button", { name: /online/i }).first().click();
-    await page.getByRole("switch", { name: "Offline chats" }).click();
-    await page.getByRole("switch", { name: "Offline chats", checked: true }).waitFor({ timeout: 10_000 });
+    await page.getByRole("switch", { name: "Save chats" }).click();
+    await page.getByRole("switch", { name: "Save chats", checked: true }).waitFor({ timeout: 10_000 });
     await page.getByRole("button", { name: "Back", exact: true }).click();
     await first().click();
     await answered();

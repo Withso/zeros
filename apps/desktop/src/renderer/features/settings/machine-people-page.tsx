@@ -22,10 +22,10 @@ import { getOrganizationStoreGeneration } from "../team/team-store";
 import { useMyUserId } from "../../platform/team-sharing-state";
 import { controlPlane } from "../team/control-plane";
 import {
-  initials, isolatedReason, levelLabel, LEVELS, levelOf, machineFailure, NOBODY, offlineChoices, personName, sameNames, termsOf, withLevel, withProjects, type Level, type MachinePerson,
+  initials, isolatedReason, LEVEL_ADDS, levelLabel, LEVELS, levelOf, machineFailure, NOBODY, offlineChoices, personName, sameNames, termsOf, withLevel, withProjects, type Level, type MachinePerson,
 } from "./machine-people-model";
 import { useMachineDetail, useOrganizationMembers } from "./machine-people-store";
-import { SettingsAddRow, SettingsEmpty, SettingsGroup, SettingsRow } from "./settings-ui";
+import { SettingsAddRow, SettingsEmpty, SettingsGroup, SettingsMenuText, SettingsRow } from "./settings-ui";
 
 type PairedMachine = { hostId: string; pairing: string | null; connected: boolean };
 const spaces = new KeyedAsyncCache<{ says: string | null }>({ maxEntries: 16 });
@@ -43,7 +43,9 @@ function useIsolatedOff(paired: PairedMachine | undefined, surfaceActive: boolea
 
 type Members = ReturnType<typeof useOrganizationMembers>;
 type Organization = NonNullable<RemoteMachineDetail["organization"]>;
-const PEOPLE = "Limited: files and Git. Isolated: a terminal and scripts too, which see only their own workspace. Trusted: agents and terminals too, which can reach everything this computer’s account can. A full terminal also needs a yes on the computer itself: zeros host grants full-terminal.";
+const PEOPLE = "Who can use it";
+/** A level's own line says what its terminal may do. Its agents aren't held by that. */
+const REACH = "Trusted and Full can reach everything this computer’s account can. A full terminal also needs a yes on the computer itself: zeros host grants full-terminal.";
 const NO_ACCESS = "Your account no longer has access to this computer. Ask its administrator.";
 
 /** Who may use one of the organization's computers, for its administrators. */
@@ -84,7 +86,7 @@ export function MachinePeoplePage({ machine, paired, surfaceActive = true }: { m
 
   return (
     <>
-      <SettingsGroup title="People" description={PEOPLE}>
+      <SettingsGroup title={PEOPLE} note={REACH}>
         {people.map(person => {
           const name = personName(person.name), member = members?.get(person.accountId), level = levelOf(person), owner = member?.role === "owner";
           const projects = person.projects.map(project => projectNames.get(project.projectId)).filter(Boolean).join(", ");
@@ -92,7 +94,7 @@ export function MachinePeoplePage({ machine, paired, surfaceActive = true }: { m
           return (
             <SettingsRow key={person.accountId} label={person.accountId === me ? `${name} (you)` : name} hint={line}
               leading={<Avatar size="xs" aria-hidden><AvatarFallback>{initials(name)}</AvatarFallback></Avatar>}>
-              {owner && level === "full" ? <span className="text-fg3 text-xs">Full access</span> : (
+              {owner && level === "full" ? <span className="text-fg3 text-xs">{LEVELS.full}</span> : (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button variant="secondary" className="font-normal" disabled={busy !== null} aria-label={`Access for ${[name, twins.has(person.accountId) && member?.email].filter(Boolean).join(", ")}: ${levelLabel(person)}`}>
@@ -101,8 +103,8 @@ export function MachinePeoplePage({ machine, paired, surfaceActive = true }: { m
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
                     <DropdownMenuRadioGroup value={level} onValueChange={value => setLevel(person, value as Level)}>
-                      {Object.entries(LEVELS).map(([value, label]) => (
-                        <DropdownMenuRadioItem key={value} value={value} disabled={value === "isolated" && isolatedOff === ""} disabledReason={value === "isolated" ? isolatedOff : null}>{label}</DropdownMenuRadioItem>
+                      {(Object.entries(LEVELS) as [Level, string][]).map(([value, label]) => (
+                        <DropdownMenuRadioItem key={value} value={value} disabled={value === "isolated" && isolatedOff === ""} disabledReason={value === "isolated" ? isolatedOff : null}><SettingsMenuText label={label} hint={LEVEL_ADDS[value]} /></DropdownMenuRadioItem>
                       ))}
                     </DropdownMenuRadioGroup>
                     <DropdownMenuSeparator />
@@ -118,7 +120,7 @@ export function MachinePeoplePage({ machine, paired, surfaceActive = true }: { m
           disabledReason={noProjects ?? (others.length ? null : "Everyone in this organization is already here.")} />
       </SettingsGroup>
       <SettingsGroup title="Rules">
-        <SettingsRow label="Works offline for" htmlFor={offline} hint="Then it stops until it can check who has access.">
+        <SettingsRow label="Works offline for" htmlFor={offline} hint="Then it stops and checks access">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button id={offline} variant="secondary" className="font-normal" disabled={busy !== null || settings.maxAgeMs === null}>
@@ -135,18 +137,18 @@ export function MachinePeoplePage({ machine, paired, surfaceActive = true }: { m
             </DropdownMenuContent>
           </DropdownMenu>
         </SettingsRow>
-        <SettingsRow label="Offline chats" htmlFor={chats} hint="Members may save this machine’s chats on their devices.">
+        <SettingsRow label="Save chats" htmlFor={chats} hint="On members’ devices">
           <Switch id={chats} checked={settings.offlineHistory === "allowed"} disabled={busy !== null} onCheckedChange={allowed => void save("chats", () =>
             controlPlane.setMachineRules(machine.machineId, { offlineHistory: allowed ? "allowed" : "prohibited", expected: { offlineHistory: settings.offlineHistory } }))} />
         </SettingsRow>
         {settings.agentsFromElsewhere !== undefined && (
-          <SettingsRow label="Agents from elsewhere" htmlFor={elsewhere} hint="Members’ agents on other machines and in Cloud can hand work to agents here.">
+          <SettingsRow label="Start work here" htmlFor={elsewhere} hint="Members’ other machines and Cloud">
             <Switch id={elsewhere} checked={settings.agentsFromElsewhere} disabled={busy !== null} onCheckedChange={agentsFromElsewhere => void save("elsewhere", () =>
               controlPlane.setMachineRules(machine.machineId, { agentsFromElsewhere, expected: { agentsFromElsewhere: !agentsFromElsewhere } }))} />
           </SettingsRow>
         )}
         {settings.automaticUpdates !== undefined && (
-          <SettingsRow label="Update automatically" htmlFor={updates} hint="At night, when nothing runs.">
+          <SettingsRow label="Update automatically" htmlFor={updates} hint="At night, when nothing runs">
             <Switch id={updates} checked={settings.automaticUpdates} disabled={busy !== null} onCheckedChange={automaticUpdates => void save("updates", () =>
               controlPlane.setMachineRules(machine.machineId, { automaticUpdates, expected: { automaticUpdates: !automaticUpdates } }))} />
           </SettingsRow>
@@ -174,7 +176,7 @@ function Loading() {
   ));
   return (
     <div aria-busy="true" aria-label="People and rules" className="flex flex-col gap-8">
-      <SettingsGroup title="People" description={PEOPLE}>{rows(3, "person")}</SettingsGroup>
+      <SettingsGroup title={PEOPLE}>{rows(3, "person")}</SettingsGroup>
       <SettingsGroup title="Rules">{rows(2, "rule")}</SettingsGroup>
     </div>
   );

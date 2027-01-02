@@ -63,16 +63,25 @@ const press = async (element: HTMLElement | null | undefined, key = "Enter") => 
   await settle();
 };
 const click = async (element: HTMLElement | null | undefined) => { if (!element) throw new Error("Nothing to click"); await act(async () => element.click()); await settle(); };
-const menu = async (label: string, choice: string) => { await press(document.querySelector<HTMLElement>(`[aria-label^="${label}"]`)); await click(byText(choice)); };
+/** What a choice is called, without the line that says what it does. */
+const called = (row: HTMLElement) => row.querySelector("[role=menuitemradio] > span > span")?.textContent ?? row.textContent;
+const menu = async (label: string, choice: string) => { await press(document.querySelector<HTMLElement>(`[aria-label^="${label}"]`)); await click([...document.querySelectorAll<HTMLElement>("[role=menuitem], [role=menuitemradio]")].find(row => called(row) === choice)); };
 
-it("names each person with their projects, and says full access only of an owner who has it", async () => {
+it("names each person with their projects, and gives an owner with everything no choice", async () => {
   const page = await open();
-  expect(page.textContent).toContain("Arun Kumar (you)OwnerFull access");
+  expect(page.textContent).toMatch(/Arun Kumar \(you\)OwnerFull(?! access)/);
   expect(page.textContent).toContain("Priya NairZeros, 0colorsLimited");
   expect(page.textContent).not.toContain("@example.invalid");
   detail.people[0]!.fullTerminal = false;
   generation++;
   expect((await open()).textContent).toContain("Arun Kumar (you)OwnerTrusted");
+});
+
+it("names the sections as the drawer does, and keeps what a level reaches and where a full terminal needs its yes", async () => {
+  detail.settings.agentsFromElsewhere = detail.settings.automaticUpdates = true;
+  const { textContent } = await open();
+  expect(textContent).toMatch(/^Who can use it.*Add personTrusted and Full can reach everything this computer’s account can\. A full terminal also needs a yes on the computer itself: zeros host grants full-terminal\.Rules/);
+  expect(textContent).toMatch(/RulesWorks offline forThen it stops and checks access24 hoursSave chatsOn members’ devicesStart work hereMembers’ other machines and CloudUpdate automaticallyAt night, when nothing runs$/);
 });
 
 it("tells two people with one name apart by email", async () => {
@@ -104,7 +113,7 @@ it("trusts someone in one step, from exactly what the page showed", async () => 
 it("doesn't turn trust back on where the page showed it allowed", async () => {
   detail.settings.trustedPeople = true;
   await open();
-  await menu("Access for Priya Nair", "Trusted with full terminal");
+  await menu("Access for Priya Nair", "Full");
   expect(api.setMachinePerson.mock.calls[0]![2]).not.toHaveProperty("allowTrust");
 });
 
@@ -143,14 +152,14 @@ it("lets an administrator turn updates by themselves off, where Zeros knows that
   detail.settings.automaticUpdates = true;
   api.setMachineRules.mockImplementation(async () => { detail.settings.automaticUpdates = false; });
   const page = await open(), rule = () => document.getElementById(label()!.htmlFor)!;
-  expect(page.textContent).toContain("At night, when nothing runs.");
+  expect(page.textContent).toContain("At night, when nothing runs");
   await click(rule());
   expect(api.setMachineRules).toHaveBeenCalledWith("m", { automaticUpdates: false, expected: { automaticUpdates: true } });
   expect(rule().getAttribute("aria-checked")).toBe("false");
 });
 
 it("lets an administrator turn work from agents elsewhere off, where Zeros knows that rule", async () => {
-  const label = () => byText("Agents from elsewhere", "label") as HTMLLabelElement | undefined;
+  const label = () => byText("Start work here", "label") as HTMLLabelElement | undefined;
   await open();
   expect(label()).toBeUndefined();
   document.body.innerHTML = "";
@@ -158,7 +167,7 @@ it("lets an administrator turn work from agents elsewhere off, where Zeros knows
   detail.settings.agentsFromElsewhere = true;
   api.setMachineRules.mockImplementation(async () => { detail.settings.agentsFromElsewhere = false; });
   const page = await open(), rule = () => document.getElementById(label()!.htmlFor)!;
-  expect(page.textContent).toContain("Members’ agents on other machines and in Cloud can hand work to agents here.");
+  expect(page.textContent).toContain("Members’ other machines and Cloud");
   await click(rule());
   expect(api.setMachineRules).toHaveBeenCalledWith("m", { agentsFromElsewhere: false, expected: { agentsFromElsewhere: true } });
   expect(rule().getAttribute("aria-checked")).toBe("false");
@@ -237,14 +246,14 @@ it("asks before removing someone, and says why it can't", async () => {
 
 const paired = (connected = true) => ({ paired: { hostId: "h", pairing: "p", connected } });
 const levels = () => [...document.querySelectorAll<HTMLElement>("[role=menuitemradio]")];
-const openLevels = async (parent: HTMLElement, name = "Priya Nair") => { await press(parent.querySelector<HTMLElement>(`[aria-label^="Access for ${name}"]`)); return levels().find(row => row.textContent === "Isolated")!; };
+const openLevels = async (parent: HTMLElement, name = "Priya Nair") => { await press(parent.querySelector<HTMLElement>(`[aria-label^="Access for ${name}"]`)); return levels().find(row => called(row) === "Isolated")!; };
 
 it("makes someone isolated where the computer is ready for it, with a terminal and nothing more", async () => {
   hostSpaces.mockResolvedValue("ready");
   const parent = await open(paired());
   await settle();
   const choice = await openLevels(parent);
-  expect(levels().map(row => row.textContent)).toEqual(["Limited", "Isolated", "Trusted", "Trusted with full terminal"]);
+  expect(levels().map(row => row.textContent)).toEqual(["LimitedFiles and Git", "IsolatedPlus a closed-off terminal", "TrustedPlus agents and a limited terminal", "FullAny command there"]);
   expect([choice.getAttribute("aria-disabled"), choice.dataset.reason]).toEqual([null, undefined]);
   await press(choice);
   expect(api.setMachinePerson).toHaveBeenCalledExactlyOnceWith("m", "priya", expect.objectContaining({ trusted: false, fullTerminal: false,

@@ -33,7 +33,7 @@ vi.mock("../machine-agents", () => ({
   MachineAgents: ({ machine, computer, own }: { machine: { pairing: string }; computer: string; own: boolean }) => `Agents of ${computer}, own: ${own}, ${machine.pairing.slice(0, 1)}`,
   MachineAgentStates: ({ machine }: { machine: { name: string } }) => `States of ${machine.name}`,
 }));
-const approvals = vi.hoisted(() => vi.fn((_shown: { machines: { name: string }[]; onPage?: boolean }) => null));
+const approvals = vi.hoisted(() => vi.fn((_shown: { machine: { name: string } }) => null));
 vi.mock("../kept-approvals", () => ({ KeptApprovals: approvals }));
 vi.mock("../machine-people-page", () => ({ MachinePeoplePage: ({ machine }: { machine: { name: string } }) => `People of ${machine.name}` }));
 vi.mock("../quit-confirm", () => ({ useQuitConfirmPreference: () => ({}) }));
@@ -903,8 +903,7 @@ it("opens each computer beside the list with what this person may do there", asy
   expect([opened, row("elsewhere"), drawer()]).toEqual([[], null, null]);
   const sections = async (name: string) => {
     await openRow(name);
-    const { machines, onPage } = approvals.mock.lastCall![0];
-    expect([onPage, machines.map(each => each.name)]).toEqual([true, [name]]);
+    expect(approvals.mock.lastCall![0].machine.name).toBe(name);
     return drawer()!.querySelector("[data-side-drawer-body]")!.textContent!;
   };
   expect(await sections("studio-linux")).toMatch(/Agents of studio-linux, own: true, aMachineNamestudio-linuxForget/);

@@ -25,16 +25,13 @@ import { OfflineChats } from "./offline-chats";
 import { PairedMachines } from "./paired-machines";
 import { askedForMachine, askedToAddMachine, askForMachine, askForMachineAgent, askToAddMachine, subscribeAskedMachine } from "./settings-navigation";
 import { useLastSeenTick } from "./use-last-seen-tick";
-import { SettingsAddRow, SettingsBesideDrawer, SettingsGroup, SettingsLinkRow, SettingsRow } from "./settings-ui";
+import { SettingsAddRow, SettingsBesideDrawer, SettingsGroup, SettingsLinkRow, SettingsMenuText, SettingsRow } from "./settings-ui";
 
 const choices = { ask: "Ask", keep: "Keep in background", stop: "Quit completely" };
 
 const EndingItem = ({ what, onSelect }: { what: keyof typeof ENDINGS; onSelect(): void }) => (
   <DropdownMenuItem variant="destructive" onSelect={onSelect}>
-    <span className="flex min-w-0 flex-1 flex-col">
-      <span className="text-xs leading-4.5">{ENDINGS[what].label}</span>
-      <span className="text-fg3 text-3xxs leading-4">{ENDINGS[what].hint}</span>
-    </span>
+    <SettingsMenuText {...ENDINGS[what]} />
   </DropdownMenuItem>
 );
 
@@ -274,11 +271,11 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
       </SettingsGroup>
       <PairedMachines surfaceActive={surfaceActive} />
       <OfflineChats surfaceActive={surfaceActive} />
-      <AgentsElsewhere machines={machines} cloud={enabled} surfaceActive={surfaceActive} />
+      <AgentsElsewhere cloud={enabled} surfaceActive={surfaceActive} />
     </div></SettingsBesideDrawer>
     {drawer && createPortal(<MachineDrawer mode={drawer.mode} scope={list} surfaceActive={surfaceActive} onClose={() => onOpenMachine?.(null)}
       returnFocusTo={() => rows.current.get(last.current ?? "") ?? list.current?.querySelector<HTMLButtonElement>("button") ?? null}
-      shown={opened ? { machine: opened, administered: administered.get(opened.hostId), own: isOwn(opened), onForget: () => setDialog(opened), onRemove: removal(opened) } : null} />, drawer.area)}
+      shown={opened ? { machine: opened, administered: administered.get(opened.hostId), own: isOwn(opened), others: machines.some(row => row.hostId !== opened.hostId && row.organizationId === null), onForget: () => setDialog(opened), onRemove: removal(opened) } : null} />, drawer.area)}
     {surfaceActive && dialog === "add" && <AddMachine onClose={close} />}
     {surfaceActive && adding && <AddMachine machine={adding} onClose={() => setAdding(null)} />}
     {surfaceActive && dialog && dialog !== "add" && machines.some(item => item.pairing === dialog.pairing) &&

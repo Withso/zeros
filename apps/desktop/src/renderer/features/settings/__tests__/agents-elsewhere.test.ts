@@ -7,7 +7,7 @@ import type { HostAutomation } from "@zeros/protocol/remote-host-automation";
 
 const hostAutomation = vi.hoisted(() => ({ show: vi.fn(), set: vi.fn() }));
 const cloudRequest = vi.hoisted(() => vi.fn());
-const page = vi.hoisted(() => ({ cloud: false, generation: 0, said: vi.fn(), organizationOf: vi.fn((_id: string): string | null | undefined => null) }));
+const page = vi.hoisted(() => ({ cloud: false, generation: 0, said: vi.fn() }));
 vi.mock("../../../platform/bridge/remote-host-bridge", () => ({ activeRemoteHostBridge: () => ({ hostAutomation }) }));
 vi.mock("../../../platform/cloud-workspaces", () => ({ cloudAccountRequest: cloudRequest }));
 vi.mock("../../team/team-store", () => ({ getOrganizationStoreGeneration: () => page.generation }));
@@ -16,7 +16,7 @@ vi.mock("../../../shared/ui/primitives/tooltip", async original => ({ ...await o
 vi.mock("../../../shared/ui/primitives/elements", () => ({ toast: { error: (text: string) => page.said(text) } }));
 
 import { RemoteRefusedError } from "../../../platform/bridge/remote-unavailable";
-import { AgentsElsewhere, automationLabel } from "../agents-elsewhere";
+import { AgentsElsewhere, automationLabel, WhoMayStart } from "../agents-elsewhere";
 
 const WEB = { projectId: "web", revision: 2 }, DOCS = { projectId: "docs", revision: 1 };
 const there: Record<string, HostAutomation | "none"> = {};
@@ -27,7 +27,6 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = vi.fn();
   Element.prototype.hasPointerCapture = vi.fn(() => false);
   vi.resetAllMocks();
-  page.organizationOf.mockReturnValue(null);
   page.generation++; page.cloud = false;
   for (const id of Object.keys(there)) delete there[id];
   hostAutomation.show.mockImplementation(async (id: string) => structuredClone(there[id] ?? "none"));
@@ -35,20 +34,30 @@ beforeEach(() => {
 });
 
 const settle = () => act(async () => { for (let n = 0; n < 5; n++) await new Promise(resolve => setTimeout(resolve)); });
-async function show(...offline: string[]) {
+/** One computer's drawer. `others`: the person has another computer of their own. */
+async function show({ id = "studio", connected = true, others = true } = {}) {
   const parent = document.createElement("div");
   document.body.appendChild(parent);
   const root = createRoot(parent);
   onTestFinished(() => { act(() => root.unmount()); parent.remove(); });
-  const draw = async (...offline: string[]) => {
-    const machines = ["studio", "tower"].map(id => ({ hostId: id, pairing: id, name: id, connected: !offline.includes(id), organizationId: page.organizationOf(id) }));
-    await act(async () => { root.render(createElement(AgentsElsewhere, { machines: machines as never, cloud: page.cloud, surfaceActive: true })); });
+  const draw = async (connected: boolean) => {
+    await act(async () => { root.render(createElement(WhoMayStart, { machine: { hostId: id, pairing: id, name: id, connected } as never, others, surfaceActive: true })); });
     await settle();
   };
-  await draw(...offline);
+  await draw(connected);
   return { parent, draw };
 }
-const button = (name: string) => document.querySelector<HTMLElement>(`[aria-label^="Agents from elsewhere on ${name}:"]`);
+/** What stands below the list: only Cloud's own row. */
+async function below() {
+  const parent = document.createElement("div");
+  document.body.appendChild(parent);
+  const root = createRoot(parent);
+  onTestFinished(() => { act(() => root.unmount()); parent.remove(); });
+  await act(async () => { root.render(createElement(AgentsElsewhere, { cloud: page.cloud, surfaceActive: true })); });
+  await settle();
+  return parent;
+}
+const button = (name: string) => document.querySelector<HTMLElement>(`[aria-label^="Who may start work on ${name}:"]`);
 const pressed = async (element: HTMLElement) => { await act(async () => element.click()); await settle(); };
 const choose = async (name: string, item: string) => {
   await act(async () => { button(name)!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
@@ -60,7 +69,7 @@ const box = (label: string) => [...dialog()!.querySelectorAll("label")].find(row
 const inDialog = (label: string) => pressed([...dialog()!.querySelectorAll("button")].find(row => row.textContent === label)!);
 
 it.each<[RemoteAutomation | null, Partial<HostAutomation>, string]>([
-  [null, {}, "Ask each time"], [{ agents: "ask" }, {}, "Ask each time"], [{ agents: "disabled" }, {}, "Off"],
+  [null, {}, "Always ask"], [{ agents: "ask" }, {}, "Always ask"], [{ agents: "disabled" }, {}, "Off"],
   [{ agents: "always", cloud: false, computers: false, projects: [WEB] }, {}, "Always in Web"],
   [{ agents: "always", cloud: true, computers: false, projects: [WEB, DOCS] }, {}, "Always in 2 projects"],
   [{ agents: "always", cloud: false, computers: false, projects: [{ projectId: "elsewhere", revision: 1 }] }, {}, "Always in 1 project"],
@@ -68,13 +77,29 @@ it.each<[RemoteAutomation | null, Partial<HostAutomation>, string]>([
   [{ agents: "always", cloud: false, computers: false, projects: [WEB, DOCS] }, { kind: "repositories" }, "Always in 2 repositories"],
 ])("names the choice %j", (setting, change, words) => { expect(automationLabel(setting, computer(change))).toBe(words); });
 
-it("shows nothing while no machine takes such work, and then only the ones that do", async () => {
-  expect(((await show()).parent.firstElementChild as HTMLElement).hidden).toBe(true);
-  there.studio = computer(); page.generation++;
+it("shows nothing for a machine that doesn't take such work, and keeps its place while that is asked", async () => {
+  let answer = (_: HostAutomation | "none") => {};
+  hostAutomation.show.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
   const { parent } = await show();
-  expect((parent.firstElementChild as HTMLElement).hidden).toBe(false);
-  expect([!!button("studio"), !!button("tower")]).toEqual([true, false]);
-  expect(parent.textContent).toContain("You choose what each one accepts.");
+  expect([parent.querySelector("[aria-busy=true]")?.getAttribute("aria-label"), parent.textContent]).toEqual(["Who may start work here", "Who may start work here"]);
+  await act(async () => answer("none")); await settle();
+  expect(parent.textContent).toBe("");
+});
+
+it.each<[RemoteAutomation | null, Partial<HostAutomation>, string]>([
+  [null, {}, "Their agents ask you firstAlways ask"],
+  [{ agents: "disabled" }, {}, "Their agents can’t start work hereOff"],
+  [{ agents: "always", cloud: false, computers: false, projects: [WEB] }, {}, "In other projects they ask you firstAlways in Web"],
+  [{ agents: "always", cloud: false, computers: false, projects: [WEB, DOCS] }, { kind: "repositories" }, "In other repositories they ask you firstAlways in 2 repositories"],
+])("says what the choice %j means", async (setting, change, words) => {
+  there.studio = computer({ setting, ...change });
+  expect((await show()).parent.textContent).toBe(`Who may start work hereYour other machines and Cloud${words}`);
+  expect(button("studio")).not.toBeNull();
+});
+
+it("doesn't name Cloud where no work arrives from there", async () => {
+  there.studio = computer({ fromServer: false });
+  expect((await show()).parent.textContent).toBe("Who may start work hereYour other machinesTheir agents ask you firstAlways ask");
 });
 
 it("turns a machine off and back to asking, at once and on that machine", async () => {
@@ -86,7 +111,7 @@ it("turns a machine off and back to asking, at once and on that machine", async 
   expect([button("studio")!.textContent, (button("studio") as HTMLButtonElement).disabled]).toEqual(["Off", true]);
   await act(async () => done()); await settle();
   expect([button("studio")!.textContent, (button("studio") as HTMLButtonElement).disabled]).toEqual(["Off", false]);
-  await choose("studio", "Ask each time");
+  await choose("studio", "Always ask");
   expect(hostAutomation.set.mock.calls).toEqual([["studio", { agents: "disabled" }], ["studio", { agents: "ask" }]]);
 });
 
@@ -131,16 +156,15 @@ it("lets the person's other computers in only by their own switch", async () => 
   expect([...dialog()!.querySelectorAll("[role=switch]")].map(item => item.getAttribute("aria-checked"))).toEqual(["false", "true"]);
 });
 
-it.each([["belongs to an organization", "org"], ["isn't known to be the person's own", undefined]] as const)("offers nothing about other computers while the only other one %s", async (_, organization) => {
-  page.organizationOf.mockImplementation(id => id === "tower" ? organization : null);
+it("offers nothing about other computers while the person has no other one of their own", async () => {
   there.studio = computer({ fromServer: false, fromComputers: true });
-  await show();
+  await show({ others: false });
   await choose("studio", "Always allow in…");
   expect(dialog()!.querySelector("[role=switch]")).toBeNull();
   await inDialog("Cancel");
   // Chosen before, so it can be taken back.
   there.studio = computer({ fromServer: false, fromComputers: true, setting: { agents: "always", cloud: false, computers: true, projects: [WEB] } }); page.generation++;
-  await show();
+  await show({ others: false });
   await choose("studio", "Always allow in…");
   expect(dialog()!.querySelector("[role=switch]")!.getAttribute("aria-checked")).toBe("true");
 });
@@ -173,31 +197,37 @@ it("says when it couldn't be saved, and takes a change whose answer was lost", a
   hostAutomation.set.mockRejectedValueOnce(new RemoteRefusedError("capability-not-granted"));
   await choose("studio", "Always allow in…");
   await pressed(box("Web")); await inDialog("Save");
-  expect([page.said.mock.calls, !!dialog(), button("studio")!.textContent]).toEqual([[["Your access there changed. Choose again."]], true, "Ask each time"]);
+  expect([page.said.mock.calls, !!dialog(), button("studio")!.textContent]).toEqual([[["Your access there changed. Choose again."]], true, "Always ask"]);
   await inDialog("Cancel");
   hostAutomation.set.mockImplementationOnce(async (id: string, setting: RemoteAutomation) => { there[id] = computer({ setting }); throw new RemoteRefusedError("outcome-unknown"); });
   await choose("studio", "Off");
   expect([page.said.mock.calls.length, button("studio")!.textContent]).toEqual([1, "Off"]);
 });
 
-it("keeps the last known choice of a machine that is offline, without changing it, and gives an administrator's no no button", async () => {
+it("keeps the last known choice of a machine that is offline, without changing it", async () => {
   there.studio = computer({ setting: { agents: "always", cloud: false, computers: false, projects: [WEB] } });
-  there.tower = computer({ administrator: "disabled", setting: { agents: "ask" } });
-  const { parent, draw } = await show();
-  expect([button("tower"), parent.textContent]).toEqual([null, expect.stringContaining("Turned off by its administrator")]);
-  await draw("studio");
+  const { draw } = await show();
+  await draw(false);
   expect([button("studio")!.textContent, button("studio")!.getAttribute("aria-disabled"), button("studio")!.dataset.reason]).toEqual(["Always in Web", "true", "Connect to that computer first."]);
   await pressed(button("studio")!);
-  expect([document.querySelector("[role=menu]"), parent.textContent]).toEqual([null, expect.stringContaining("Offline")]);
+  expect(document.querySelector("[role=menu]")).toBeNull();
+  // Never asked, and nothing is guessed.
+  expect((await show({ id: "tower", connected: false })).parent.textContent).toBe("");
+});
+
+it("gives an administrator's no no button", async () => {
+  there.studio = computer({ administrator: "disabled", setting: { agents: "ask" } });
+  const { parent } = await show();
+  expect([button("studio"), parent.textContent]).toEqual([null, "Who may start work hereOffAn administrator turned this off."]);
 });
 
 it("offers the same for Cloud, by the projects that the person can use there now, and saves it at Zeros", async () => {
-  await show(); expect(cloudRequest).not.toHaveBeenCalled();
+  expect((await below()).textContent).toBe(""); expect(cloudRequest).not.toHaveBeenCalled();
   page.cloud = true; page.generation++;
   let chosen = ["o/web"]; const organizations = (owner = "Acme") => [{ name: owner, projects: [["o/web", "Web"], ["o/docs", "Docs"]].map(([projectId, name]) => ({ projectId, name, always: chosen.includes(projectId!) })) }];
   cloudRequest.mockImplementation(async (path: string, _schema: unknown, input?: { body: { projects: string[] } }) => { if (input) { chosen = input.body.projects; return { saved: true }; } return { organizations: organizations() }; });
-  const { parent } = await show(), here = () => document.querySelector<HTMLElement>('[aria-label^="Agents from elsewhere in Cloud:"]');
-  expect((parent.firstElementChild as HTMLElement).hidden).toBe(false);
+  const parent = await below(), here = () => document.querySelector<HTMLElement>('[aria-label^="Agents from elsewhere in Cloud:"]');
+  expect(parent.textContent).toBe("Agents from elsewhereAgents on one machine can hand work to agents on another. You choose what each one accepts.CloudAlways in Web");
   const open = async (item: string) => { await act(async () => { here()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); }); await settle(); await pressed([...document.querySelectorAll<HTMLElement>("[role=menuitemradio]")].find(row => row.textContent === item)!); };
   expect(here()!.textContent).toBe("Always in Web");
   await open("Always allow in…");
@@ -207,7 +237,7 @@ it("offers the same for Cloud, by the projects that the person can use there now
   await pressed(box("Docs")); await inDialog("Save");
   expect(cloudRequest).toHaveBeenCalledWith("/v1/cloud-v2/agent-handovers/always", expect.anything(), expect.objectContaining({ method: "PUT", body: { projects: ["o/web", "o/docs"] } }));
   expect([dialog(), here()!.textContent]).toEqual([null, "Always in 2 projects"]);
-  await open("Ask each time"); expect([chosen, here()!.textContent]).toEqual([[], "Ask each time"]);
+  await open("Always ask"); expect([chosen, here()!.textContent]).toEqual([[], "Always ask"]);
   // It couldn't be saved: the choice stays open, and says why.
   await open("Always allow in…"); cloudRequest.mockImplementation(async (_path: string, _schema: unknown, input?: object) => { if (input) throw Object.assign(new Error("no"), { code: "project_unavailable" }); return { organizations: organizations() }; });
   await pressed(box("Web")); await inDialog("Save");
@@ -218,6 +248,6 @@ it("offers nothing for Cloud without a project there, and on a server that doesn
   page.cloud = true;
   for (const projects of [[], [{ projectId: "o/web", name: "Web" }]]) {
     page.generation++; cloudRequest.mockResolvedValue({ organizations: [{ name: "Acme", projects }] });
-    expect(((await show()).parent.firstElementChild as HTMLElement).hidden).toBe(true);
+    expect((await below()).textContent).toBe("");
   }
 });

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { HostAgentRow } from "@zeros/protocol/remote-host-agents";
 
 const there = vi.hoisted(() => ({
-  hostAgents: { list: vi.fn(), cancel: vi.fn(), startLink: vi.fn(), linkState: vi.fn() }, hostUpdate: { show: vi.fn() }, hostApprovals: { list: vi.fn() },
+  hostAgents: { list: vi.fn(), cancel: vi.fn(), startLink: vi.fn(), linkState: vi.fn() }, hostUpdate: { show: vi.fn() }, hostApprovals: { list: vi.fn() }, hostAutomation: { show: vi.fn() },
   agentLists: { refresh: vi.fn(), subscribe: () => () => {}, view: vi.fn() }, terminals: { signIn: vi.fn() },
   offlineChats: async () => null, elsewhere: async () => null,
 }));
@@ -31,6 +31,7 @@ const agent = (provider: HostAgentRow["provider"], change: Partial<HostAgentRow>
   signIn: "signed-out", allowed: true, unavailable: ["signed-out"], offered: true, ways: [provider === "claude" ? "terminal" : "link"], ...change,
 });
 const link = { state: "waiting", expiresAt: 1, link: { provider: "cursor", url: "https://cursor.com/loginDeepControl?uuid=1" } };
+const START = "Who may start work hereYour other machines and CloudTheir agents ask you firstAlways ask";
 let root: ReturnType<typeof createRoot>;
 function Page() {
   const [openMachine, onOpenMachine] = useState<string | null>(null), [area, setArea] = useState<HTMLElement | null>(null);
@@ -49,7 +50,8 @@ beforeEach(() => {
   there.hostAgents.startLink.mockResolvedValue("sign-in-1");
   there.hostAgents.linkState.mockResolvedValue(link);
   there.hostUpdate.show.mockResolvedValue({ version: "0.1.36", available: "0.1.37", state: "idle" });
-  there.hostApprovals.list.mockResolvedValue({ approvals: [] });
+  there.hostApprovals.list.mockResolvedValue([]);
+  there.hostAutomation.show.mockResolvedValue({ setting: null, kind: "projects", projects: [{ projectId: "web", revision: 1, name: "Web" }], administrator: null, fromServer: true, fromComputers: true });
   there.terminals.signIn.mockReturnValue({ sessionId: "s", cwd: "c" });
   root = createRoot(document.body.appendChild(document.createElement("div")));
 });
@@ -73,7 +75,8 @@ it("shows the agents and the computer itself, and says in its row what is new th
   expect(row("studio").textContent).toBe("studioOnline · 0.1.37 available");
   await click(row("studio"));
   expect(title()).toBe("studio");
-  expect(sees()).toMatch(/^AgentsClaudeNot signed inSign inCodexSigned inCursorNot signed inSign inMachineNamestudioZerosVersion 0\.1\.36 · 0\.1\.37 availableUpdateForget/);
+  expect(sees().startsWith(START)).toBe(true);
+  expect(sees().slice(START.length)).toMatch(/^AgentsClaudeNot signed inSign inCodexSigned inCursorNot signed inSign inMachineNamestudioZerosVersion 0\.1\.36 · 0\.1\.37 availableUpdateForget/);
 });
 
 it("signs in as a step of the drawer, and waits while the person is in the browser", async () => {
@@ -102,7 +105,7 @@ it.each<[string, () => Promise<void>, string | undefined]>([
   expect([title(), there.hostAgents.cancel.mock.calls]).toEqual([next, [["host-studio", { signInId: "sign-in-1" }]]]);
   // And nothing goes on by itself with the computer it was for.
   await click(row("studio"));
-  expect([title(), sees().startsWith("Agents"), there.hostAgents.startLink.mock.calls.length]).toEqual(["studio", true, 1]);
+  expect([title(), sees().startsWith(`${START}Agents`), there.hostAgents.startLink.mock.calls.length]).toEqual(["studio", true, 1]);
 });
 
 it("leaves Escape to the sign-in's own terminal and to its find bar", async () => {
@@ -118,11 +121,12 @@ it("leaves Escape to the sign-in's own terminal and to its find bar", async () =
 it("only tells someone who doesn't manage an organization's computer how its agents stand", async () => {
   state.machines = [computer("build-server", { organizationId: "acme" })];
   there.agentLists.view.mockReturnValue({ agents: [agent("claude", { signIn: "signed-in", unavailable: [] }), agent("cursor")] });
+  there.hostAutomation.show.mockResolvedValue({ setting: null, kind: "projects", projects: [], administrator: "disabled", fromServer: true, fromComputers: true });
   await draw();
   expect(row("build-server").textContent).toBe("build-serverOnline · Acme");
   await click(row("build-server"));
   expect(drawer()!.querySelector("h2")!.parentElement!.textContent).toContain("Acme");
-  expect(sees()).toMatch(/^AgentsClaudeSigned inCursorNot signed inAn administrator signs them in\.MachineNamebuild-serverForgetRemoves it from this Mac onlyForget$/);
+  expect(sees()).toMatch(/^Who may start work hereOffAn administrator turned this off\.AgentsClaudeSigned inCursorNot signed inAn administrator signs them in\.MachineNamebuild-serverForgetRemoves it from this Mac onlyForget$/);
   // What only a manager may ask that computer.
   expect([there.hostAgents.list.mock.calls, there.hostUpdate.show.mock.calls]).toEqual([[], []]);
 });
@@ -132,7 +136,24 @@ it("shows an administrator of the computer its people, and everything it says of
   state.listed = [{ machineId: "m", kind: "organization", organizationId: "acme", name: "build-server", hostId: "host-build-server", lastAnsweredAt: null, administer: true, devices: [] }];
   await draw();
   await click(row("build-server"));
-  expect(sees()).toMatch(/^PeopleAgentsClaude.*MachineNamebuild-serverZerosVersion 0\.1\.36/);
+  expect(sees()).toMatch(/^Who may start work here.*Always askPeopleAgentsClaude.*MachineNamebuild-serverZerosVersion 0\.1\.36/);
+});
+
+it("keeps what is allowed without asking between the agents and the computer itself", async () => {
+  there.hostApprovals.list.mockResolvedValue([{ approvalId: "a", provider: "claude", text: "pnpm test", repository: "web" }]);
+  await draw();
+  await click(row("studio"));
+  expect(sees()).toMatch(/Not signed inSign inAllowed without askingpnpm testClaude · webRemoveMachineName/);
+});
+
+it.each([["of their own", null, 2], ["of an organization", "acme", 1]])("offers work from other computers only beside another one %s", async (_, organizationId, switches) => {
+  Element.prototype.scrollIntoView = vi.fn();
+  state.machines = [computer("studio"), computer("tower", { organizationId })];
+  await draw();
+  await click(row("studio"));
+  await act(async () => { named("Who may start work on studio: Always ask")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  await click([...document.querySelectorAll<HTMLElement>("[role=menuitemradio]")].find(choice => choice.textContent === "Always allow in…"));
+  expect(document.querySelectorAll("[role=dialog]:not([data-side-drawer]) [role=switch]")).toHaveLength(switches);
 });
 
 it("offers to connect on top while it is offline, with when it was last there", async () => {

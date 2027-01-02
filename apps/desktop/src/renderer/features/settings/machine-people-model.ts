@@ -7,7 +7,9 @@ export type MachinePerson = RemoteMachineDetail["people"][number];
 type Terms = Pick<MachinePerson, "trusted" | "fullTerminal" | "projects">;
 type Project = Terms["projects"][number];
 
-export const LEVELS: Record<RemotePersonLevel, string> = { limited: "Limited", isolated: "Isolated", trusted: "Trusted", full: "Trusted with full terminal" };
+export const LEVELS: Record<RemotePersonLevel, string> = { limited: "Limited", isolated: "Isolated", trusted: "Trusted", full: "Full" };
+/** What each level adds to the one before. */
+export const LEVEL_ADDS: Record<RemotePersonLevel, string> = { limited: "Files and Git", isolated: "Plus a closed-off terminal", trusted: "Plus agents and a limited terminal", full: "Any command there" };
 export type Level = RemotePersonLevel;
 export const levelOf = (person: Terms): Level => remotePersonLevel(person).level;
 export const levelLabel = (person: Terms): string => LEVELS[levelOf(person)] + (remotePersonLevel(person).partly ? " in some projects" : "");

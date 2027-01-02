@@ -108,6 +108,7 @@ export function SettingsGroup({
   groupRef,
   title,
   description,
+  note,
   action,
   children,
   className,
@@ -115,6 +116,8 @@ export function SettingsGroup({
 }: {
   title?: React.ReactNode;
   description?: React.ReactNode;
+  /** Below the rows. */
+  note?: React.ReactNode;
   groupRef?: React.Ref<HTMLElement>;
   /** Beside the title, as in SettingsSection. */
   action?: React.ReactNode;
@@ -139,6 +142,7 @@ export function SettingsGroup({
         </div>
       ) : text}
       <SettingsList>{children}</SettingsList>
+      {note && <p className={cn(HINT_CLS, "m-0 px-0.5")}>{note}</p>}
     </section>
   );
 }
@@ -256,6 +260,14 @@ export function SettingsLinkRow({
     </div>
   );
 }
+
+/** A menu row with what it does below its name. */
+export const SettingsMenuText = ({ label, hint }: { label: string; hint: string }) => (
+  <span className="flex min-w-0 flex-1 flex-col">
+    <span className="text-xs leading-4.5">{label}</span>
+    <span className="text-fg3 text-3xxs leading-4">{hint}</span>
+  </span>
+);
 
 export function SettingsField({
   label,

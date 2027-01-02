@@ -12,6 +12,7 @@ import { SideDrawer, SideDrawerBody, SideDrawerHeader, type SideDrawerMode } fro
 import { accessNotice } from "../remote-hosts/access-notice";
 import { connectRefusal, useMachineState } from "../remote-hosts/connection-line";
 import { connectMachine, disconnectMachine, remoteMachines, type RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
+import { WhoMayStart } from "./agents-elsewhere";
 import { KeptApprovals } from "./kept-approvals";
 import { MachineAgents, MachineAgentStates } from "./machine-agents";
 import { MachinePeoplePage } from "./machine-people-page";
@@ -57,6 +58,8 @@ interface Shown {
   administered?: ListedMachine;
   /** It belongs to this person alone. */
   own: boolean;
+  /** They have another one of their own. */
+  others: boolean;
   onForget(): void;
   onRemove?: (() => void) | undefined;
   surfaceActive: boolean;
@@ -76,7 +79,7 @@ export function MachineDrawer({ shown, mode, scope, returnFocusTo, surfaceActive
   );
 }
 
-function MachineDetails({ machine, administered, own, onForget, onRemove, surfaceActive }: Shown) {
+function MachineDetails({ machine, administered, own, others, onForget, onRemove, surfaceActive }: Shown) {
   const name = machineName(machine.name), { online, line, seen } = useMachineState(machine, surfaceActive), organization = useOrganizationName(machine.organizationId);
   const [busy, setBusy] = useState(false);
   const during = (work: Promise<void>) => { setBusy(true); void work.finally(() => setBusy(false)); };
@@ -116,10 +119,11 @@ function MachineDetails({ machine, administered, own, onForget, onRemove, surfac
               </SettingsRow>
             </SettingsGroup>
           )}
+          <WhoMayStart machine={machine} others={others} surfaceActive={surfaceActive} />
           {administered && <MachinePeoplePage key={administered.machineId} machine={administered} paired={machine} surfaceActive={surfaceActive} />}
           {own || administered ? <MachineAgents machine={machine} computer={name} own={own} signIn={{ place, row: signingIn, set: setSigningIn }} surfaceActive={surfaceActive} />
             : <MachineAgentStates machine={machine} surfaceActive={surfaceActive} />}
-          <KeptApprovals machines={[machine]} onPage surfaceActive={surfaceActive} />
+          <KeptApprovals machine={machine} surfaceActive={surfaceActive} />
           <SettingsGroup title="Machine">
             <SettingsRow label="Name" hint={<bdi>{name}</bdi>} />
             {(own || administered) && <MachineUpdate machine={machine} computer={name} surfaceActive={surfaceActive} />}

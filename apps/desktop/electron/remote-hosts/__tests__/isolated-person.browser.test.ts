@@ -65,7 +65,7 @@ function people(page: Page) {
     },
     async set(level: string) {
       await access().first().click();
-      await page.getByRole("menuitemradio", { name: level, exact: true }).click();
+      await page.getByRole("menuitemradio", { name: new RegExp(`^${level}`) }).click();
       await page.getByRole("button", { name: new RegExp(`^Access for .*: ${level}$`) }).waitFor({ timeout: 20_000 });
     },
     async remove() {
@@ -189,7 +189,7 @@ it.runIf(!!FOLDER && process.platform !== "win32" && (!!LIVE || !!DATABASE))("ke
     await step("adds the other person and trusts them", administrator, async () => {
       await people(administrator.page).open(machine);
       await people(administrator.page).add(known.b.email);
-      await people(administrator.page).set("Trusted with full terminal");
+      await people(administrator.page).set("Full");
     });
     await step("the person adds the computer", person, () => pair("b", person, true));
     await step("the administrator limits them", administrator, () => people(administrator.page).set("Limited"));
@@ -213,7 +213,7 @@ it.runIf(!!FOLDER && process.platform !== "win32" && (!!LIVE || !!DATABASE))("ke
       await row.click();
       await person.page.locator('[data-item-path="README.md"]').filter({ visible: true }).first().waitFor({ timeout: 60_000 });
     });
-    await step("the administrator trusts them again", administrator, () => people(administrator.page).set("Trusted with full terminal"));
+    await step("the administrator trusts them again", administrator, () => people(administrator.page).set("Full"));
     // The control: this is what isolation has to take away.
     await step("trusted, reads the owner's file", person, async () => {
       // The same open chat follows the administrator's word at once.

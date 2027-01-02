@@ -27,53 +27,52 @@ beforeEach(() => {
   hostApprovals.remove.mockImplementation(async (id: string, approvalId: string) => { there[id] = there[id]!.filter(row => row.approvalId !== approvalId); });
 });
 const settle = () => act(async () => { for (let n = 0; n < 5; n++) await new Promise(resolve => setTimeout(resolve)); });
-async function show({ onPage = true, connected = true } = {}) {
+async function show({ connected = true } = {}) {
   const parent = document.createElement("div");
   document.body.appendChild(parent);
   const root = createRoot(parent);
   onTestFinished(() => { act(() => root.unmount()); parent.remove(); });
-  await act(async () => { root.render(createElement(KeptApprovals, { machines: [{ hostId: "studio", pairing: "studio", name: "studio", connected }] as never, onPage, surfaceActive: true })); });
+  const draw = (now: boolean) => act(async () => { root.render(createElement(KeptApprovals, { machine: { hostId: "studio", pairing: "studio", name: "studio", connected: now } as never, surfaceActive: true })); });
+  await draw(connected);
   await settle();
-  return parent;
+  return { parent, draw };
 }
 const button = (label: string) => document.querySelector<HTMLElement>(`button[aria-label="${label}"]`);
-const pressed = async (element: HTMLElement) => { await act(async () => element.click()); await settle(); };
-const dialog = () => document.querySelector<HTMLElement>("[role=dialog]");
+const pressed = async (element: HTMLElement) => { element.focus(); await act(async () => element.click()); await settle(); };
+const texts = () => [...document.querySelectorAll("code")].map(row => row.textContent);
 
 it("shows nothing while nothing is allowed there", async () => {
-  expect(((await show()).firstElementChild as HTMLElement).hidden).toBe(true);
+  expect((await show()).parent.textContent).toBe("");
 });
 
 it("lists what is allowed with its agent and where, and takes one back at a time until none is left", async () => {
   there.studio = [TEST, BASH];
-  const parent = await show();
-  expect([(parent.firstElementChild as HTMLElement).hidden, parent.textContent]).toEqual([false, expect.stringContaining("2 approvals")]);
-  await pressed(button("Allowed without asking on studio: 2")!);
-  expect([...dialog()!.querySelectorAll("li")].map(row => row.textContent)).toEqual(["npm test:*Claude · webRemove", "Every Bash commandClaude · web · Only in “Fix the build”Remove"]);
+  const { parent } = await show();
+  expect(parent.textContent).toBe("Allowed without askingnpm test:*Claude · webRemoveEvery Bash commandClaude · web · Only in “Fix the build”Remove");
   await pressed(button("Remove: npm test:*")!);
   expect(hostApprovals.remove).toHaveBeenCalledExactlyOnceWith("studio", "a");
-  expect([dialog()!.querySelectorAll("li").length, parent.textContent]).toEqual([1, expect.stringContaining("1 approval")]);
+  // The next one can be taken back right away with the keyboard.
+  expect([texts(), document.activeElement]).toEqual([["Every Bash command"], button("Remove: Every Bash command")]);
   await pressed(button("Remove: Every Bash command")!);
-  expect([dialog(), (parent.firstElementChild as HTMLElement).hidden]).toEqual([null, true]);
+  expect(parent.textContent).toBe("");
 });
 
 it("says when one couldn't be taken back, and nothing when only the answer was lost", async () => {
   there.studio = [TEST, BASH];
   await show();
-  await pressed(button("Allowed without asking on studio: 2")!);
   hostApprovals.remove.mockRejectedValueOnce(new Error("lost"));
   await pressed(button("Remove: npm test:*")!);
-  expect([page.said.mock.calls.length, dialog()!.querySelectorAll("li").length]).toEqual([1, 2]);
+  expect([page.said.mock.calls.length, texts()]).toEqual([1, ["npm test:*", "Every Bash command"]]);
   hostApprovals.remove.mockImplementationOnce(async () => { there.studio = [BASH]; throw new Error("lost"); });
   await pressed(button("Remove: npm test:*")!);
-  expect([page.said.mock.calls.length, dialog()!.querySelectorAll("li").length]).toEqual([1, 1]);
+  expect([page.said.mock.calls.length, texts()]).toEqual([1, ["Every Bash command"]]);
 });
 
-it("names the computer where it isn't its own page, and waits for the connection", async () => {
+it("keeps the last known ones when it goes offline, and waits for the connection to take one back", async () => {
   there.studio = [TEST];
-  expect((await show({ onPage: false })).textContent).toContain("studio");
-  await pressed(button("Allowed without asking on studio: 1")!);
-  expect(dialog()).not.toBeNull();
-  await pressed([...dialog()!.querySelectorAll("button")].find(row => row.textContent === "Done")!);
-  expect(dialog()).toBeNull();
+  const { draw } = await show();
+  await draw(false);
+  expect([texts(), button("Remove: npm test:*")!.getAttribute("aria-disabled"), button("Remove: npm test:*")!.dataset.reason]).toEqual([["npm test:*"], "true", "Connect to that computer first."]);
+  await pressed(button("Remove: npm test:*")!);
+  expect(hostApprovals.remove).not.toHaveBeenCalled();
 });

@@ -1,5 +1,5 @@
-import { ChevronDown, Cloud, Server } from "lucide-react";
-import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
+import { ChevronDown, Cloud } from "lucide-react";
+import { useId, useState, type ReactNode } from "react";
 import { z } from "zod";
 import type { RemoteAutomation } from "@zeros/protocol/agent-handover";
 import type { HostAutomation } from "@zeros/protocol/remote-host-automation";
@@ -12,6 +12,7 @@ import { Checkbox } from "../../shared/ui/primitives/checkbox";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../shared/ui/primitives/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "../../shared/ui/primitives/dropdown-menu";
 import { toast } from "../../shared/ui/primitives/elements";
+import { SkeletonLine } from "../../shared/ui/primitives/skeleton";
 import { Switch } from "../../shared/ui/primitives/switch";
 import { Tooltip } from "../../shared/ui/primitives/tooltip";
 import { useRecoveringRead } from "../../state/use-recovering-read";
@@ -28,9 +29,10 @@ const same = (a: { projectId: string; revision: number | null }, b: typeof a) =>
 const sameSetting = (a: RemoteAutomation, b: RemoteAutomation | null) => a.agents === "always" && b?.agents === "always"
   ? a.cloud === b.cloud && a.computers === b.computers && a.projects.length === b.projects.length && a.projects.every(row => b.projects.some(other => same(row, other))) : a.agents === (b?.agents ?? "ask");
 
+const ASK = "Always ask";
 export function automationLabel(setting: RemoteAutomation | null, { kind, projects }: Pick<HostAutomation, "kind" | "projects">): string {
   if (setting?.agents === "disabled") return "Off";
-  if (setting?.agents !== "always") return "Ask each time";
+  if (setting?.agents !== "always") return ASK;
   const only = setting.projects.length === 1 ? projects.find(row => same(row, setting.projects[0]!)) : undefined;
   if (only) return `Always in ${only.name}`;
   return `Always in ${setting.projects.length} ${setting.projects.length === 1 ? kind === "projects" ? "project" : "repository" : kind}`;
@@ -100,8 +102,10 @@ function AlwaysAllow({ computer, shown, others: otherComputers, busy, onSave, on
   );
 }
 
-/** `others`: the person has another computer of their own whose agents could hand work on. */
-function ElsewhereRow({ machine, others, surfaceActive, onShown }: { machine: RemoteMachine; others: boolean; surfaceActive: boolean; onShown(pairing: string, shown: boolean): void }) {
+const WHO = "Who may start work here";
+/** Whose agents may start work on a computer, in its drawer. Nothing at all on one that takes no such work. `others`: the person has another
+ * computer of their own whose agents could hand work on. */
+export function WhoMayStart({ machine, others, surfaceActive }: { machine: RemoteMachine; others: boolean; surfaceActive: boolean }) {
   const { hostId, pairing, connected } = machine, key = JSON.stringify([getOrganizationStoreGeneration(), hostId, pairing]);
   const ask = async () => {
     const bridge = activeRemoteHostBridge();
@@ -109,48 +113,48 @@ function ElsewhereRow({ machine, others, surfaceActive, onShown }: { machine: Re
     return bridge.hostAutomation.show(hostId);
   };
   const read = useRecoveringRead(settings, key, ask, { enabled: surfaceActive, connected, maxAgeMs: 1_000 });
-  const shown = typeof read.data === "object" ? read.data : undefined, visible = !!shown;
+  const shown = typeof read.data === "object" ? read.data : undefined;
   /** Chosen here and on its way. */
   const [asked, setAsked] = useState<RemoteAutomation | null>(null);
   const [choosing, setChoosing] = useState(false);
-  useEffect(() => {
-    onShown(pairing, visible);
-    return () => onShown(pairing, false);
-  }, [onShown, pairing, visible]);
-  if (!shown) return null;
+  if (!shown) return !read.loading || !connected ? null
+    : <SettingsGroup title={WHO}><div aria-busy="true" aria-label={WHO} className="flex min-h-13 items-center"><SkeletonLine className="w-40" /></div></SettingsGroup>;
+  if (shown.administrator === "disabled") return <SettingsGroup title={WHO}><SettingsRow label="Off" hint="An administrator turned this off." /></SettingsGroup>;
 
-  const name = machineName(machine.name), forbidden = shown.administrator === "disabled";
+  const name = machineName(machine.name), now = asked ?? shown.setting, label = automationLabel(now, shown);
   const save = async (setting: RemoteAutomation) => {
     setAsked(setting);
     const failed = await activeRemoteHostBridge()!.hostAutomation.set(hostId, setting).then(() => undefined, (error: unknown) => ({ error }));
-    const now = await settings.load(key, ask, { force: true }).catch(() => undefined);
+    const after = await settings.load(key, ask, { force: true }).catch(() => undefined);
     setAsked(null);
     // An answer that was lost on its way changed it all the same.
-    if (!failed || (typeof now === "object" && sameSetting(setting, now.setting))) setChoosing(false);
-    else toast.error((failed.error as { reason?: string }).reason === "capability-not-granted" && typeof now === "object" ? "Your access there changed. Choose again." : agentsRefusalText(failed.error));
+    if (!failed || (typeof after === "object" && sameSetting(setting, after.setting))) setChoosing(false);
+    else toast.error((failed.error as { reason?: string }).reason === "capability-not-granted" && typeof after === "object" ? "Your access there changed. Choose again." : agentsRefusalText(failed.error));
   };
   const button = (
-    <Button variant="secondary" className="font-normal" aria-label={`Agents from elsewhere on ${name}: ${automationLabel(asked ?? shown.setting, shown)}`} disabled={!!asked} aria-disabled={!connected || undefined}>
-      {automationLabel(asked ?? shown.setting, shown)}<ChevronDown className="text-fg2 size-3" aria-hidden />
+    <Button variant="secondary" className="font-normal" aria-label={`Who may start work on ${name}: ${label}`} disabled={!!asked} aria-disabled={!connected || undefined}>
+      {label}<ChevronDown className="text-fg2 size-3" aria-hidden />
     </Button>
   );
   return (
-    <SettingsRow leading={<Server className="text-fg2 size-4 shrink-0" strokeWidth={1.5} aria-hidden />} label={<bdi>{name}</bdi>}
-      hint={forbidden ? "Turned off by its administrator" : connected ? undefined : "Offline"}>
-      {forbidden ? <span className="text-fg3 text-xs">Off</span> : !connected ? <Tooltip label={NOT_CONNECTED}>{button}</Tooltip> : (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>{button}</DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuRadioGroup value={shown.setting?.agents ?? "ask"}>
-              <DropdownMenuRadioItem value="disabled" onSelect={() => void save({ agents: "disabled" })}>Off</DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="ask" onSelect={() => void save({ agents: "ask" })}>Ask each time</DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="always" onSelect={() => setChoosing(true)}>Always allow in…</DropdownMenuRadioItem>
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      )}
-      {surfaceActive && choosing && <AlwaysAllow computer={name} shown={shown} others={others} busy={!!asked} onSave={setting => void save(setting)} onClose={() => setChoosing(false)} />}
-    </SettingsRow>
+    <SettingsGroup title={WHO}>
+      <SettingsRow label={shown.fromServer ? "Your other machines and Cloud" : "Your other machines"}
+        hint={now?.agents === "always" ? `In other ${shown.kind} they ask you first` : now?.agents === "disabled" ? "Their agents can’t start work here" : "Their agents ask you first"}>
+        {!connected ? <Tooltip label={NOT_CONNECTED}>{button}</Tooltip> : (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>{button}</DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuRadioGroup value={shown.setting?.agents ?? "ask"}>
+                <DropdownMenuRadioItem value="disabled" onSelect={() => void save({ agents: "disabled" })}>Off</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="ask" onSelect={() => void save({ agents: "ask" })}>{ASK}</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="always" onSelect={() => setChoosing(true)}>Always allow in…</DropdownMenuRadioItem>
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+        {surfaceActive && choosing && <AlwaysAllow computer={name} shown={shown} others={others} busy={!!asked} onSave={setting => void save(setting)} onClose={() => setChoosing(false)} />}
+      </SettingsRow>
+    </SettingsGroup>
   );
 }
 
@@ -165,16 +169,13 @@ async function cloudProjects(): Promise<readonly CloudProject[]> {
   return found.flatMap(({ name: owner, projects }) => projects.flatMap(({ projectId, name, always }) => always === undefined ? [] : [{ projectId, name: found.length > 1 ? `${name} (${owner})` : name, always }]));
 }
 
-/** The same for Cloud, which the person's own chats on their Macs hand work to. Zeros keeps the choice, so it holds on each of them. */
-function CloudRow({ surfaceActive, onShown }: { surfaceActive: boolean; onShown(pairing: string, shown: boolean): void }) {
-  const key = String(getOrganizationStoreGeneration()), read = useRecoveringRead(inCloud, key, cloudProjects, { enabled: surfaceActive, connected: true, maxAgeMs: 1_000 });
-  const projects = read.data ?? [], chosen = projects.filter(row => row.always), visible = projects.length > 0;
+/** The same for Cloud, which the person's own chats on their Macs hand work to. Zeros keeps the choice, so it holds on each of them.
+ * `cloud`: whether this person may hand work on at all. Nobody else's app asks Zeros. */
+export function AgentsElsewhere({ cloud, surfaceActive }: { cloud: boolean; surfaceActive: boolean }) {
+  const key = String(getOrganizationStoreGeneration()), read = useRecoveringRead(inCloud, key, cloudProjects, { enabled: cloud && surfaceActive, connected: true, maxAgeMs: 1_000 });
+  const projects = cloud && read.data || [], chosen = projects.filter(row => row.always);
   const [busy, setBusy] = useState(false), [choosing, setChoosing] = useState(false);
-  useEffect(() => {
-    onShown("cloud", visible);
-    return () => onShown("cloud", false);
-  }, [onShown, visible]);
-  if (!visible) return null;
+  if (!projects.length) return null;
   const save = async (wanted: ReadonlySet<string>) => {
     setBusy(true);
     const failed = await cloudAccountRequest(`${CLOUD}/always`, z.object({ saved: z.literal(true) }), { method: "PUT", idempotencyKey: crypto.randomUUID(), body: { projects: [...wanted] } }).then(() => undefined, (error: unknown) => ({ error }));
@@ -184,42 +185,24 @@ function CloudRow({ surfaceActive, onShown }: { surfaceActive: boolean; onShown(
     if (!failed || now?.every(row => row.always === wanted.has(row.projectId))) setChoosing(false);
     else toast.error((failed.error as { code?: string }).code === "project_unavailable" ? "Your projects in Cloud changed. Choose again." : "Couldn’t save the change. Try again.");
   };
-  const label = !chosen.length ? "Ask each time" : chosen.length === 1 ? `Always in ${chosen[0]!.name}` : `Always in ${chosen.length} projects`;
+  const label = !chosen.length ? ASK : chosen.length === 1 ? `Always in ${chosen[0]!.name}` : `Always in ${chosen.length} projects`;
   return (
-    <SettingsRow leading={<Cloud className="text-fg2 size-4 shrink-0" strokeWidth={1.5} aria-hidden />} label="Cloud">
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button variant="secondary" className="font-normal" aria-label={`Agents from elsewhere in Cloud: ${label}`} disabled={busy}>{label}<ChevronDown className="text-fg2 size-3" aria-hidden /></Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
-          <DropdownMenuRadioGroup value={chosen.length ? "always" : "ask"}>
-            <DropdownMenuRadioItem value="ask" onSelect={() => void save(new Set())}>Ask each time</DropdownMenuRadioItem>
-            <DropdownMenuRadioItem value="always" onSelect={() => setChoosing(true)}>Always allow in…</DropdownMenuRadioItem>
-          </DropdownMenuRadioGroup>
-        </DropdownMenuContent>
-      </DropdownMenu>
-      {surfaceActive && choosing && <ProjectChoice title="Always allow in Cloud" legend="Projects" projects={projects} before={chosen.map(row => row.projectId)} busy={busy} onSave={wanted => void save(wanted)} onClose={() => setChoosing(false)}
-        description="Agents on your Macs start work in these projects without asking. In Cloud they have full access to their own machine. After ten new workspaces in an hour they ask again. The chat that asked goes on by itself when the work is done." />}
-    </SettingsRow>
-  );
-}
-
-/** What agents on other machines may start on each of them, and in Cloud. Nothing at all while none takes such work. `cloud`: whether
- * this person may hand work on at all. Nobody else's app asks Zeros. */
-export function AgentsElsewhere({ machines, cloud, surfaceActive }: { machines: readonly RemoteMachine[]; cloud: boolean; surfaceActive: boolean }) {
-  const [rows, setRows] = useState<ReadonlySet<string>>(new Set());
-  const onShown = useCallback((pairing: string, shown: boolean) => setRows(previous => {
-    if (previous.has(pairing) === shown) return previous;
-    const next = new Set(previous);
-    if (shown) next.add(pairing); else next.delete(pairing);
-    return next;
-  }), []);
-  return (
-    <div hidden={!rows.size}>
-      <SettingsGroup title="Agents from elsewhere" description="Agents on one machine can hand work to agents on another. You choose what each one accepts.">
-        {cloud && <CloudRow surfaceActive={surfaceActive} onShown={onShown} />}
-        {machines.map(machine => <ElsewhereRow key={machine.pairing} machine={machine} others={machines.some(other => other.hostId !== machine.hostId && other.organizationId === null)} surfaceActive={surfaceActive} onShown={onShown} />)}
-      </SettingsGroup>
-    </div>
+    <SettingsGroup title="Agents from elsewhere" description="Agents on one machine can hand work to agents on another. You choose what each one accepts.">
+      <SettingsRow leading={<Cloud className="text-fg2 size-4 shrink-0" strokeWidth={1.5} aria-hidden />} label="Cloud">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="secondary" className="font-normal" aria-label={`Agents from elsewhere in Cloud: ${label}`} disabled={busy}>{label}<ChevronDown className="text-fg2 size-3" aria-hidden /></Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuRadioGroup value={chosen.length ? "always" : "ask"}>
+              <DropdownMenuRadioItem value="ask" onSelect={() => void save(new Set())}>{ASK}</DropdownMenuRadioItem>
+              <DropdownMenuRadioItem value="always" onSelect={() => setChoosing(true)}>Always allow in…</DropdownMenuRadioItem>
+            </DropdownMenuRadioGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        {surfaceActive && choosing && <ProjectChoice title="Always allow in Cloud" legend="Projects" projects={projects} before={chosen.map(row => row.projectId)} busy={busy} onSave={wanted => void save(wanted)} onClose={() => setChoosing(false)}
+          description="Agents on your Macs start work in these projects without asking. In Cloud they have full access to their own machine. After ten new workspaces in an hour they ask again. The chat that asked goes on by itself when the work is done." />}
+      </SettingsRow>
+    </SettingsGroup>
   );
 }

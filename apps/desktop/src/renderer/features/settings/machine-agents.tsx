@@ -195,7 +195,7 @@ export function MachineAgents({ machine, computer, own, signIn: { place, row: si
   );
 }
 
-const Agents = ({ children }: { children: ReactNode }) => <SettingsGroup title="Agents">{children}</SettingsGroup>;
+const Agents = ({ note, children }: { note?: string | undefined; children: ReactNode }) => <SettingsGroup title="Agents" note={note}>{children}</SettingsGroup>;
 
 /** The same agents for someone who uses an organization's computer without managing it: only how they stand, as their chats know it. */
 export function MachineAgentStates({ machine: { hostId, organizationId }, surfaceActive }: { machine: RemoteMachine; surfaceActive: boolean }) {
@@ -203,15 +203,12 @@ export function MachineAgentStates({ machine: { hostId, organizationId }, surfac
   useAgentsAskedAgain(hostId, surfaceActive);
   if (!agents?.length) return null;
   return (
-    <div className="flex flex-col gap-2">
-      <Agents>
-        {agents.map(row => (
-          <SettingsRow key={row.provider} label={AGENT_PROVIDERS[row.provider].name} leading={<span className="flex shrink-0" aria-hidden><AgentIcon agentId={row.provider} iconUrl={null} size={16} /></span>}
-            hint={machineAgentView({ ...row, offered: true, ways: ["link"] }, true).line} />
-        ))}
-      </Agents>
-      {organizationId && <p className="text-fg3 m-0 px-0.5 text-3xxs leading-4">An administrator signs them in.</p>}
-    </div>
+    <Agents note={organizationId ? "An administrator signs them in." : undefined}>
+      {agents.map(row => (
+        <SettingsRow key={row.provider} label={AGENT_PROVIDERS[row.provider].name} leading={<span className="flex shrink-0" aria-hidden><AgentIcon agentId={row.provider} iconUrl={null} size={16} /></span>}
+          hint={machineAgentView({ ...row, offered: true, ways: ["link"] }, true).line} />
+      ))}
+    </Agents>
   );
 }
 
