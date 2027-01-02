@@ -164,3 +164,32 @@ extension RemoteHistoryPageTests {
         #expect(SessionDiff(steps[1].row)?.added == 1)
     }
 }
+
+extension RemoteHistoryPageTests {
+    @Test func aFailedStepWithoutItsOutputDoesNotClaimThereWasNoReason() async throws {
+        let page = try await page(stored: true) { chat in
+            ["chatId": .string(chat), "cursor": .string(String(repeating: "a", count: 32)), "hasOlder": false, "rows": [
+                ["msgId": "start", "ord": 1, "createdAt": 1, "message": ["kind": "text", "role": "user", "text": "go"]],
+                ["msgId": "missing", "ord": 2, "createdAt": 2, "message": ["kind": "tool", "toolCallId": "a",
+                    "title": "Build", "toolKind": "other", "updatedAt": 2, "status": "failed"]],
+                ["msgId": "empty", "ord": 3, "createdAt": 3, "message": ["kind": "tool", "toolCallId": "b",
+                    "title": "Build", "toolKind": "other", "updatedAt": 3, "status": "failed", "content": []]],
+                ["msgId": "helper", "ord": 4, "createdAt": 4, "message": ["kind": "tool", "toolCallId": "c",
+                    "title": "Look", "toolKind": "subagent", "updatedAt": 4, "status": "failed"]],
+                ["msgId": "quiet", "ord": 5, "createdAt": 5, "message": ["kind": "tool", "toolCallId": "d",
+                    "title": "Look", "toolKind": "subagent", "updatedAt": 5, "status": "failed", "content": []]]
+            ]]
+        }
+        let steps = page.items.flatMap { item -> [SessionStep] in
+            if case .work(let work) = item { return work.steps }
+            return []
+        }
+        let missing = try #require(steps.first { $0.id == "missing" }), empty = try #require(steps.first { $0.id == "empty" })
+        #expect(missing.state == .failed && empty.state == .failed)
+        #expect(SessionStepBoxes.make(missing).isEmpty)
+        #expect(SessionStepBoxes.make(empty).map(\.copyText) == ["It failed and gave no reason"])
+        let helper = try #require(page.helpers["helper"]), quiet = try #require(page.helpers["quiet"])
+        #expect(helper.state == .failed && helper.line == nil)
+        #expect(quiet.state == .failed && quiet.line == "It failed and gave no reason")
+    }
+}

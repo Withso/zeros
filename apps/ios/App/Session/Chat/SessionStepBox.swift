@@ -167,7 +167,10 @@ nonisolated enum SessionStepBoxes {
                 let told = text.range(of: #"(?i)\bexit(?:ed)?(?: with)?(?: (?:code|status))?:? \#(code)\b"#, options: .regularExpression)
                 if told == nil { text = text.isEmpty ? line : text + "\n" + line }
             }
-            if text.isEmpty { text = String(localized: "It failed and gave no reason") }
+            if text.isEmpty {
+                guard row.availability != .missingContent else { return }
+                text = String(localized: "It failed and gave no reason")
+            }
             let bounded = SessionStepOutput.bounded(text, keepsEnd: step.kind == .command)
             add(String(localized: "Error"), .error(bounded.text, leftOut: bounded.leftOut), copy: text)
         }

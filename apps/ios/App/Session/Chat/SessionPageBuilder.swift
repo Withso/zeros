@@ -298,7 +298,8 @@ nonisolated struct SessionPageBuilder {
         case .done:
             SessionStepWords.firstLine(report) ?? own.last { $0.isAgentText && !$0.words.isEmpty }.flatMap { SessionStepWords.firstLine($0.words) }
         case .failed:
-            SessionStepWords.firstLine(standing.trouble ?? report) ?? String(localized: "It failed and gave no reason")
+            SessionStepWords.firstLine(standing.trouble ?? report)
+                ?? (row.availability == .missingContent ? nil : String(localized: "It failed and gave no reason"))
         }
         let helper = SessionHelper(id: row.id, name: SessionHelperReader.name(row), task: task, state: standing.state, line: line,
                                    startedAt: startedAt, endedAt: standing.endedAt ?? (isRunning ? nil : own.last?.createdAt),
