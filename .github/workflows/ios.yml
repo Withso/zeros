@@ -9,6 +9,9 @@ on:
         type: string
       share:
         type: boolean
+      looks:
+        type: string
+        default: '["ax5 xxxl", "ax2 long", "landscape se", "mini max", "contrast script", "none many"]'
 
 permissions:
   contents: read
@@ -19,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        looks: ["ax5 xxxl", "ax2 long", "landscape se", "mini max", "contrast script", "none many"]
+        looks: ${{ fromJSON(inputs.looks) }}
     timeout-minutes: 120
     defaults:
       run:
@@ -76,9 +79,16 @@ jobs:
                 xcrun simctl bootstatus "$device" -b > /dev/null
                 ;;
             esac
-            TEST_RUNNER_TOUR_NAME=$look TEST_RUNNER_TOUR_ARGS=$args TEST_RUNNER_TOUR_WORDS=$words TEST_RUNNER_TOUR_LANDSCAPE=$landscape \
-              xcodebuild test-without-building -xctestrun "$run" -destination "platform=iOS Simulator,id=$device" \
-              -parallel-testing-enabled NO -resultBundlePath "$look.xcresult" "${only[@]}" | grep -E "Test Case|error:|Executed" || true
+            # Right after the build xcodebuild sometimes doesn't know the simulator yet.
+            for try in 1 2 3; do
+              rm -rf "$look.xcresult"
+              TEST_RUNNER_TOUR_NAME=$look TEST_RUNNER_TOUR_ARGS=$args TEST_RUNNER_TOUR_WORDS=$words TEST_RUNNER_TOUR_LANDSCAPE=$landscape \
+                xcodebuild test-without-building -xctestrun "$run" -destination "platform=iOS Simulator,id=$device" \
+                -parallel-testing-enabled NO -resultBundlePath "$look.xcresult" "${only[@]}" 2>&1 \
+                | grep -E "Test Case|error:|Executed" | tee "$look.txt" || true
+              grep -q "Unable to find a device" "$look.txt" || break
+              sleep 20
+            done
             xcrun xcresulttool export attachments --path "$look.xcresult" --output-path "Screenshots/$look" || true
             xcrun simctl shutdown "$device"
           done
