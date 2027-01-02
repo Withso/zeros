@@ -25,7 +25,7 @@ struct SessionApprovalCard: View {
         let face = SessionApprovalFace(approval, workspace: workspace, row: row)
         if choose == nil || face.answerable {
             SessionCard {
-                SessionCardFit(maxHeight: maxHeight) {
+                SessionCardFit(maxHeight: maxHeight, readsFirst: true) {
                     SessionCardTitle(title: Text(verbatim: face.title)) { place }
                     SessionApprovalSubject(subject: face.subject, reading: choose == nil)
                     SessionApprovalNotes(face: face, state: state)
@@ -259,7 +259,7 @@ struct SessionOpenPageCard: View {
 
     var body: some View {
         SessionCard {
-            SessionCardFit(maxHeight: maxHeight) {
+            SessionCardFit(maxHeight: maxHeight, readsFirst: true) {
                 SessionCardTitle(title: Text(verbatim: Self.title(server))) { place }
                 SessionCodeBox(text: page.host() ?? page.absoluteString)
                 if let problem = SessionAnswerProblem.text(state) {

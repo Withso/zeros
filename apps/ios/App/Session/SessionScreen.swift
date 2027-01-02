@@ -20,6 +20,8 @@ struct SessionScreen: View {
     @State private var safeBottom = BottomGap.ofWindow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var cardRoom: CGFloat = 0
 
     init(store: ChatStore, scope: OrganizationStores, showStatus: @escaping () -> Void,
          select: @escaping (ChatCacheKey) -> Void, focused: Bool = false) {
@@ -52,6 +54,7 @@ struct SessionScreen: View {
 
     var body: some View {
         @Bindable var model = model
+        let isLarge = typeSize.isAccessibilitySize
         // One view around whatever the chat shows. Without it all that follows belongs to each of its states, and the message
         // field is made again, without its keyboard, when the chat was read.
         ZStack { SessionTimeline(model: model) }
@@ -71,6 +74,8 @@ struct SessionScreen: View {
             }
             .readsBottomInset(into: $safeBottom)
             .ignoresSafeArea(model.field.isAbovePanel ? .keyboard : [], edges: .bottom)
+            .environment(\.sessionCardRoom, cardRoom)
+            .onGeometryChange(for: CGFloat.self) { isLarge ? $0.size.height : 0 } action: { cardRoom = $0 }
             .background(ZerosColor.canvas)
             .sessionDrop(model: model)
             // The bar shows the title menu; the name is for VoiceOver and the back button's menu.
