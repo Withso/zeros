@@ -129,7 +129,7 @@ final class SessionFrameTests: SessionCase {
     @MainActor func testTheChatEndsUnderItsTitle() throws {
         let app = launch("text-15")
         XCTAssertTrue(app.buttons["session-title"].firstMatch.waitForExistence(timeout: 5))
-        try checkEndsUnderTitle(app, in: app.collectionViews.firstMatch, after: app.navigationBars.buttons.firstMatch, pulling: 50,
-                                picture: "session-15-under-the-title")
+        try checkEndsUnderTitle(app, in: app.descendants(matching: .any)["session-timeline"].firstMatch,
+                                after: app.navigationBars.buttons.firstMatch, pulling: 50, picture: "session-15-under-the-title")
     }
 }
