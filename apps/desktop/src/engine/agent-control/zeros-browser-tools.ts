@@ -15,7 +15,7 @@ import type { DesignMcpToolHandler } from "../design/design-agent-mcp";
 
 export type ZerosBrowserToolPolicy =
   | { ok: true }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; listed?: true };
 
 /** Engine-side owner of one conversation's browser. Every port is bound to the
  * admitted workspace and conversation; tool arguments never choose either. */
@@ -135,7 +135,8 @@ export class ZerosBrowserTools implements DesignMcpToolHandler {
   }
 
   listTools(): Tool[] {
-    if (this.retired.signal.aborted || !this.policy().ok) return [];
+    const policy = this.policy();
+    if (this.retired.signal.aborted || (!policy.ok && !policy.listed)) return [];
     return TOOLS.map((tool) => ({ ...tool }));
   }
 

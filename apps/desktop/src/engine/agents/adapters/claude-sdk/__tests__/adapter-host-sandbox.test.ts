@@ -256,9 +256,10 @@ describe("Claude on a remote host", () => {
     expect(built.env).not.toHaveProperty("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD");
     expect((built.settings as { permissions: { deny: string[] } }).permissions.deny).toEqual([]);
     expect((built.systemPrompt as { append?: string }).append ?? "").not.toContain("AGENTS-TEXT");
-    // Only the one for a person who chooses Bypass during a turn, and it says nothing before that.
-    const [{ hooks: [bypass] }] = built.hooks!.PreToolUse as [{ hooks: [HookCallback] }];
-    expect([built.hooks!.PreToolUse!.length, await bypass({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "touch a" } } as never, "t1", { signal: new AbortController().signal })]).toEqual([1, {}]);
+    // One for a person who chooses Bypass during a turn, one for a message from another device. Before that they say nothing.
+    const hooks = (built.hooks!.PreToolUse as { hooks: [HookCallback] }[]).map(({ hooks: [hook] }) =>
+      hook({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "touch a" } } as never, "t1", { signal: new AbortController().signal }));
+    expect(await Promise.all(hooks)).toEqual([{}, {}]);
     expect(built).not.toHaveProperty("disallowedTools");
     expect(checks.count).toBe(0);
   });

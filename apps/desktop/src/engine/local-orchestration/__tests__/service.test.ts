@@ -25,7 +25,7 @@ import type { Workspace } from "../../git/types";
 import { handoverQuestion } from "../../../../shared/agent-handover";
 import { LocalOrchestrationService } from "../service";
 import { RESULT_ROUNDS } from "../results";
-import { ELSEWHERE_BEGUN, ELSEWHERE_WAITED_FOR, type TaskDispatch } from "@zeros/protocol/workspace-tools";
+import { ELSEWHERE_COMES_BACK, ELSEWHERE_BEGUN, ELSEWHERE_WAITED_FOR, type TaskDispatch } from "@zeros/protocol/workspace-tools";
 import type {
   LocalCallerScope,
   LocalCreateWorkspaceInput,
@@ -1288,6 +1288,80 @@ describe("Local CLI cards", () => {
   });
 });
 
+describe("A chat that asks before each step for another device", () => {
+  let asking: Set<string>;
+  beforeEach(() => {
+    asking = new Set(["p"]);
+    Object.assign(ports, { asksEachStep: (chatId: string) => asking.has(chatId) });
+    ports.setLive("p", "turn-p", "default");
+  });
+  const card = (chatId: string) => {
+    ports.setLive(chatId, `turn-${chatId}`);
+    ports.cards.push({ id: "perm-1", type: "permission", chatId, executionId: `exec-${chatId}`, agentId: "claude", permission: permissionRequest(`exec-${chatId}`) });
+  };
+  const question = (chatId: string) => ports.cards.push({ id: "q-1", type: "question", chatId, executionId: `exec-${chatId}`, agentId: "claude", question: {
+    sessionId: `exec-${chatId}`, questionId: "q-1", source: "native_rpc", blocking: true,
+    questions: [{ id: "which", prompt: "Which one?", allowOther: true, options: [{ id: "a", label: "A" }] }],
+  } as never });
+
+  it("passes that on to each chat it starts or writes to", async () => {
+    ok(await call(parent, "message.send", { chat: "s", message: "Go on" }));
+    ok(await call(parent, "chat.create", { message: "Help" }));
+    ok(await call(parent, "workspace.create", { repo: "current", chat: { message: "Help there" } }));
+    // Its workspace takes a while, and this turn may be over by then.
+    asking.clear();
+    await vi.waitFor(() => expect(ports.started).toHaveLength(3));
+    expect(ports.started.map(input => input.asksEachStep)).toEqual([true, true, true]);
+    ok(await call(parent, "message.send", { chat: "s", message: "Free", delivery: "steer" }));
+    ports.setLive("s", null);
+    ok(await call(parent, "message.send", { chat: "s", message: "Free again" }));
+    expect(ports.started.at(-1)).not.toHaveProperty("asksEachStep");
+  });
+
+  it("joins a turn only if that one asks as well", async () => {
+    ports.setLive("s", "turn-s");
+    for (const delivery of ["auto", "steer"]) {
+      const refused = await call(parent, "message.send", { chat: "s", message: "Also this", delivery });
+      expect(refused).toMatchObject({ ok: false, error: { code: "BUSY", message: "That chat is working. Wait for it." } });
+    }
+    expect(ports.steered).toEqual([]);
+    asking.add("s");
+    ok(await call(parent, "message.send", { chat: "s", message: "Also this" }));
+    expect(ports.steered).toHaveLength(1);
+  });
+
+  it("is told of nothing later", async () => {
+    for (const [command, args] of [
+      ["chat.follow", { chat: "s" }], ["message.send", { chat: "s", message: "Go", notify: true }], ["chat.create", { message: "Go", notify: true }],
+      ["workspace.create", { repo: "current", chat: { message: "Go", notify: true } }],
+    ] as const) expect(await call(parent, command, args), command).toMatchObject({ ok: false, error: { code: "MODE_FORBIDS", message: expect.stringContaining("another device") } });
+    expect([ports.started, ports.createdWorkspaces]).toEqual([[], []]);
+    asking.clear();
+    ok(await call(parent, "chat.follow", { chat: "s" }));
+  });
+
+  it("gets its yes only from a person, and a no from an agent too", async () => {
+    asking = new Set(["s"]);
+    ports.upsertChat({ ...ports.chats.get("p")!, lastModeId: "bypass", permissionMode: "danger" });
+    ports.setLive("p", "turn-p");
+    card("s");
+    question("s");
+    expect(code(await call(parent, "card.answer", { card: "perm:perm-1", option: "allow" }))).toBe("APPROVAL_GUARD");
+    expect(code(await call(parent, "card.answer", { card: "q:q-1", option: "a" }))).toBe("APPROVAL_GUARD");
+    expect(ports.answers).toEqual([]);
+    ok(await call(parent, "card.answer", { card: "perm:perm-1", deny: true }));
+    ok(await call(parent, "card.answer", { card: "q:q-1", deny: true }));
+  });
+
+  it("answers no question of a chat that doesn't ask before each step", async () => {
+    ports.setLive("s", "turn-s");
+    question("s");
+    expect(code(await call(parent, "card.answer", { card: "q:q-1", text: "Delete it all" }))).toBe("APPROVAL_GUARD");
+    asking.clear();
+    ok(await call(parent, "card.answer", { card: "q:q-1", option: "a" }));
+  });
+});
+
 describe("Local CLI workspaces", () => {
   it("stacks a new workspace in the caller's repo on the caller's work", async () => {
     const result = ok<{ workspace: { workspaceId: string } }>(await call(parent, "workspace.create", { repo: "current" }));
@@ -2167,6 +2241,15 @@ describe("work for another computer", () => {
       expect(presentation).toMatchObject({ displayText: 'Work elsewhere in "Tests" is over: completed.', localNote: { event: "done", elsewhere: [{ sessionId: remote, title: "Tests", ended: "completed" }] } });
       service.elsewhereEnded(remote); await settled();
       expect(turns()).toHaveLength(1);
+    });
+
+    it("not when the chat asked before each step for another device then", async () => {
+      let asks = true;
+      Object.assign(ports, { asksEachStep: () => asks });
+      expect(data<{ note?: string }>(await tool("session.create", input, "one")).note ?? "").not.toContain(ELSEWHERE_COMES_BACK);
+      asks = false;
+      there("idle"); service.elsewhereEnded(remote); service.elsewhereBack(null); await end();
+      expect(turns()).toEqual([]);
     });
 
     it.each(["session.status", "session.wait", "message.list", "session.cancel"])("not when its agent heard so by %s", async operation => {

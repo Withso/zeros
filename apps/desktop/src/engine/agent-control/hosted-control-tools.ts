@@ -8,7 +8,8 @@ import { agentControlHostSignal } from "./control-service-client";
 
 export type HostedControlToolPolicy =
   | { ok: true }
-  | { ok: false; reason: string };
+  /** `listed`: refused for now. An agent reads the list of its tools once, so they stay on it. */
+  | { ok: false; reason: string; listed?: true };
 
 /** What Electron main returns for one call. */
 export interface HostedControlToolResult {
@@ -138,7 +139,8 @@ export class HostedControlTools<TName extends string>
   }
 
   listTools(): Tool[] {
-    if (this.retired.signal.aborted || !this.policy().ok) return [];
+    const policy = this.policy();
+    if (this.retired.signal.aborted || (!policy.ok && !policy.listed)) return [];
     return this.tools.map((tool) => ({ ...tool }));
   }
 

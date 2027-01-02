@@ -98,6 +98,8 @@ const DEVICE_TOOL_TIMEOUT_SEC = 660;
 // Process-wide ceiling on admitted executions, matching Design admissions.
 const MAX_ADMITTED_EXECUTIONS = 16;
 
+const NOT_FROM_A_DEVICE = "This can't be used while the chat asks before each step for another device. Tell the user that it works again once they write here on this computer.";
+
 /** The rollout decides before Settings do, so a feature that closes while an
  * agent runs refuses that agent's next call. */
 function rolloutPolicy(
@@ -198,6 +200,8 @@ export class AgentControlToolAdmissions {
       browser: AgentControlBrowserHost;
       computer?: AgentControlComputerHost;
       device?: AgentControlDeviceHost;
+      /** This chat asks before each step for now. Only Claude can ask for these tools, so the others are refused. */
+      asksEachStep?: (conversationId: string) => boolean;
       /** The directory holding the shared `zeros` launcher, once it exists. */
       binDir?: () => string | null;
     },
@@ -261,6 +265,11 @@ export class AgentControlToolAdmissions {
         );
       }
     };
+    const policyFor = (feature: AgentControlFeature, settings: () => HostedControlToolPolicy): HostedControlToolPolicy => {
+      const policy = rolloutPolicy(feature, settings);
+      return policy.ok && family !== "claude" && this.options.asksEachStep?.(conversationId)
+        ? { ok: false, reason: NOT_FROM_A_DEVICE, listed: true } : policy;
+    };
     const owner: ComputerUseOwner = {
       workspaceId: workspace.id as ComputerUseOwner["workspaceId"],
       conversationId: conversationId as ComputerUseOwner["conversationId"],
@@ -277,7 +286,7 @@ export class AgentControlToolAdmissions {
       candidates.push({
         tools: new ZerosBrowserTools({
           policy: () =>
-            rolloutPolicy("zerosBrowser", () =>
+            policyFor("zerosBrowser", () =>
               zerosBrowserToolPolicy(
                 browser.route(family, workspace.path, workspace.repoRoot),
               ),
@@ -302,7 +311,7 @@ export class AgentControlToolAdmissions {
       candidates.push({
         tools: new ZerosComputerTools({
           policy: () =>
-            rolloutPolicy("computerUse", () =>
+            policyFor("computerUse", () =>
               zerosComputerToolPolicy(
                 computer.route(family, workspace.path, workspace.repoRoot),
               ),
@@ -322,7 +331,7 @@ export class AgentControlToolAdmissions {
       candidates.push({
         tools: new ZerosDeviceTools({
           policy: () =>
-            rolloutPolicy("simulators", () =>
+            policyFor("simulators", () =>
               zerosDeviceToolPolicy(
                 device.route(family, workspace.path, workspace.repoRoot),
               ),

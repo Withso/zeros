@@ -32,6 +32,7 @@ import { runGitRead } from "../git/git-exec";
 import { getWorkspaceById } from "../git/state";
 import { listWorkspaces, whenSeedingSettled } from "../git/worktree";
 import { opSettingsResolve } from "../settings/ops";
+import type { DeviceAsks } from "../device-asks";
 import type { TransportClient } from "../transport/types";
 import { createMessage, type CardAnsweredBy, type EngineMessage } from "../types";
 import { chatModeOf } from "./spawn-settings";
@@ -49,6 +50,7 @@ export interface LocalEngineHost {
   activePrompt(executionId: string): { turnId: string; startedAt: number; cancelled: boolean; ended: boolean } | null;
   session(executionId: string): LoadSessionResponse | undefined;
   chatForExecution(executionId: string): string | null;
+  readonly deviceAsks: DeviceAsks;
   activeChatIds?(): string[];
   ownerStopped?(chatId: string): void;
   elsewhere?: LocalElsewherePort;
@@ -171,9 +173,9 @@ export interface LocalEnginePorts extends LocalOrchestrationPorts {
   readonly awaitingSetup: ReadonlyMap<string, boolean>;
 }
 
-const POSTURE_OPTION = "zeros.permissionPosture";
+export const POSTURE_OPTION = "zeros.permissionPosture";
 
-function sessionPermissions(session: LoadSessionResponse | undefined) {
+export function sessionPermissions(session: LoadSessionResponse | undefined) {
   const options = session?.configOptions;
   const mode = options?.find(o => o.category === "mode" || o.id === "mode")?.currentValue;
   const posture = options?.find(o => o.id === POSTURE_OPTION)?.currentValue;
@@ -399,7 +401,11 @@ export function createLocalEnginePorts(host: LocalEngineHost): LocalEnginePorts 
       }
     },
 
+    asksEachStep: (chatId) => host.deviceAsks.chatAsks(chatId),
     startTurn: async (input, claim) => {
+      const { deviceAsks } = host, { chatId, agentId, turnId } = input;
+      // What nobody wrote goes on with what was written last.
+      const asks = input.asksEachStep === true || !claim && deviceAsks.lastWrote(chatId);
       // The user's Stop or a closed tab wins over anything an agent started
       // before it: checked before every bind and again before the prompt.
       const fenced = (): LocalStartTurnOutcome | null => {
@@ -430,6 +436,22 @@ export function createLocalEnginePorts(host: LocalEngineHost): LocalEnginePorts 
         }
         const bound = fenced();
         if (bound) return bound;
+        const { executionId } = execution;
+        const waits = { kind: "busy" as const, executionId, activeTurnId: null, backgroundRestart: true as const };
+        if (asks) {
+          const began = await deviceAsks.begin({ agentId, chatId, executionId, turnId });
+          if (began === "waits") return waits;
+          if (began === "busy") return { kind: "busy", executionId, activeTurnId: host.activePrompt(executionId)?.turnId ?? null };
+          const refused = fenced();
+          if (refused || !deviceAsks.holds(executionId, turnId)) {
+            deviceAsks.turnOver(executionId, turnId);
+            return refused ?? { kind: "failed", message: "This chat could not be set to ask before each step.", code: "UNAVAILABLE" };
+          }
+        } else if (deviceAsks.has(executionId)) {
+          if (await deviceAsks.release(executionId) === "waits") return waits;
+          const refused = fenced();
+          if (refused) return refused;
+        }
         const outcome = await promptOnce({
           executionId: execution.executionId,
           agentId: input.agentId,
@@ -437,6 +459,9 @@ export function createLocalEnginePorts(host: LocalEngineHost): LocalEnginePorts 
           turnId: input.turnId,
           ...(input.presentation ? { presentation: input.presentation } : {}),
         }, claim && { chatId: input.chatId, turnId: input.turnId, claim });
+        if (outcome !== "expired" && outcome.kind === "accepted") {
+          if (claim || asks) deviceAsks.written(chatId, asks);
+        } else if (asks) deviceAsks.turnOver(executionId, turnId);
         // A route retired between bind and prompt: bind once more.
         if (outcome !== "expired") return outcome;
       }

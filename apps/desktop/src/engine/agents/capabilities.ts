@@ -173,6 +173,7 @@ export function resolveAgentCapabilityPorts(
     ...(conversation ? { conversation } : {}),
     ...(browser ? { browser } : {}),
     ...(backgroundWork ? { backgroundWork } : {}),
+    ...(declared?.eachStep ? { eachStep: declared.eachStep } : {}),
     ...(turnControl ? { turnControl } : {}),
     ...(runtimeConfiguration ? { runtimeConfiguration } : {}),
     ...(interaction ? { interaction } : {}),

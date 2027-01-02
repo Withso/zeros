@@ -172,7 +172,7 @@ describe("Full access native questions", () => {
       const callback = (live.captured[0] as Options).hooks!.PreToolUse![0].hooks[0];
       await adapter.setMode({ sessionId: session.sessionId, modeId: "plan" });
       await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("second")] });
-      expect((live.captured[1] as Options).hooks?.PreToolUse?.filter(({ matcher }) => matcher)).toEqual([]);
+      expect((live.captured[1] as Options).hooks?.PreToolUse?.filter(({ matcher }) => matcher?.includes("AskUserQuestion"))).toEqual([]);
       await expect(callback(event(), "late", { signal: new AbortController().signal }))
         .resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
       expect(questions).toEqual([]);
@@ -8975,3 +8975,132 @@ describe("Claude SDK 0.3.325+ option shapes", () => {
   });
 });
 
+describe("A chat that asks before each step for a while", () => {
+  async function asking(mode: string) {
+    const perms: PermCapture[] = [], live = makePushableQuery(), ctx = makeCtx([], perms);
+    ctx.mcpServers = [
+      { name: "zeros_browser", transport: "http", url: "http://127.0.0.1:9/mcp" },
+      { name: "zeros_local", transport: "http", url: "http://127.0.0.1:9/mcp" },
+      { name: "zeros-gateway", transport: "http", url: "http://127.0.0.1:9/mcp", defaultToolsApproval: "approve" },
+    ];
+    const adapter = new ClaudeSdkAdapter(ctx, { queryFn: live.queryFn });
+    onTestFinished(() => adapter.dispose());
+    const { session: { sessionId } } = await adapter.newSession({ cwd: "/tmp", env: { ZEROS_PERMISSION_MODE: mode } });
+    const port = adapter.capabilityPorts.eachStep, signal = new AbortController().signal;
+    const prompt = (text: string) => adapter.prompt({ sessionId, prompt: [textBlock(text)] });
+    const options = () => live.captured.at(-1) as Options;
+    /** What the hooks say before a tool runs. */
+    const refused = async (tool: string, input: object = {}) => {
+      const said = await Promise.all(options().hooks!.PreToolUse!.filter(({ matcher }) => !matcher || new RegExp(matcher).test(tool)).flatMap(({ hooks }) => hooks)
+        .map(hook => hook({ hook_event_name: "PreToolUse", tool_name: tool, tool_input: input, tool_use_id: tool } as never, tool, { signal })));
+      return said.some(answer => (answer as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput?.permissionDecision === "deny");
+    };
+    const cards = async (tool: string, input: object = {}, server?: string) => {
+      const before = perms.length;
+      void options().canUseTool!(tool, input as never, { signal, toolUseID: tool, ...(server && { mcpServer: { name: server, source: "dynamic" } }) } as never);
+      await tick();
+      return perms.length - before;
+    };
+    return { adapter, live, sessionId, port, prompt, refused, cards, since: () => port.since({ sessionId }),
+      setMode: (modeId: string) => adapter.setMode({ sessionId, modeId }) };
+  }
+  const task = (task_id: string, task_type: string, more: object = {}) => ({ type: "system", subtype: "task_started", task_id, task_type, is_backgrounded: true, ...more });
+  const running = (...ids: string[]) => ({ type: "system", subtype: "background_tasks_changed", tasks: ids.map(task_id => ({ task_id })) });
+
+  it("sets nothing for later meanwhile, in a session that was there before", async () => {
+    const { live, sessionId, port, prompt, refused, setMode } = await asking("accept-edits");
+    const first = prompt("first");
+    await flushMicrotasks();
+    live.push(initMsg("same"), resultOk("same"));
+    await first;
+    const all = async () => [await refused("CronCreate", { recurring: false }), await refused("CronCreate", { durable: true }), await refused("ScheduleWakeup", { prompt: "later" }),
+      await refused("ScheduleWakeup", { stop: true }), await refused("CronDelete"), await refused("SendMessage")];
+    expect(await all()).toEqual([false, false, false, false, false, false]);
+    await port.begin({ sessionId });
+    await setMode("default");
+    expect(await all()).toEqual([true, true, true, false, false, false]);
+    port.end({ sessionId });
+    await setMode("accept-edits");
+    expect(await all()).toEqual([false, false, false, false, false, false]);
+    expect(live.captured).toHaveLength(1);
+  });
+
+  it("gets a card for each of Zeros' own tools too, but not a second one for a connected service", async () => {
+    const { live, sessionId, port, prompt, cards } = await asking("default");
+    void prompt("go").catch(() => {});
+    await tick();
+    const all = async () => [await cards("mcp__zeros_browser__click", {}, "zeros_browser"), await cards("mcp__zeros_local__run", {}, "zeros_local"),
+      await cards("Bash", { command: "zeros browser read" }), await cards("mcp__zeros-gateway__Linear__create_issue", {}, "zeros-gateway")];
+    expect(await all()).toEqual([0, 0, 0, 0]);
+    await port.begin({ sessionId });
+    expect(await all()).toEqual([1, 1, 1, 0]);
+    port.end({ sessionId });
+    expect(await all()).toEqual([0, 0, 0, 0]);
+    expect(live.captured).toHaveLength(1);
+  });
+
+  it("comes out of a plan into asking, whatever it planned from", async () => {
+    const { live, sessionId, port, prompt, setMode } = await asking("accept-edits");
+    const first = prompt("first");
+    await flushMicrotasks();
+    live.push(initMsg("same"), resultOk("same"));
+    await first;
+    await setMode("plan");
+    live.control.modes.length = 0;
+    await port.begin({ sessionId });
+    expect(live.control.modes).toEqual(["default", "plan"]);
+  });
+
+  it("counts what began meanwhile, and nothing that ran before", async () => {
+    const { live, sessionId, port, prompt, since, refused } = await asking("default");
+    const first = prompt("first");
+    await flushMicrotasks();
+    live.push(initMsg("same"), task("before", "local_agent"), running("before"), resultOk("same"));
+    await first;
+    await port.begin({ sessionId });
+    expect(since()).toEqual({ running: false, work: "none" });
+    const second = prompt("second");
+    await flushMicrotasks();
+    expect(since()).toMatchObject({ running: true });
+    live.push(task("server", "local_bash"), running("before", "server"), { ...resultOk("same"), uuid: "second" });
+    await second;
+    expect(since()).toEqual({ running: false, work: "command" });
+    live.push(task("helper", "local_agent"), running("before", "server", "helper"));
+    await flushMicrotasks();
+    expect(since()).toEqual({ running: false, work: "agent" });
+    live.push(running("before"));
+    await flushMicrotasks();
+    expect(since()).toEqual({ running: false, work: "none" });
+    // What it tells a subagent from before is its own work again.
+    await refused("SendMessage");
+    expect(since()).toEqual({ running: false, work: "agent" });
+  });
+
+  it("counts a Monitor as more than a command", async () => {
+    const { live, sessionId, port, prompt, since } = await asking("default");
+    await port.begin({ sessionId });
+    const turn = prompt("watch");
+    await flushMicrotasks();
+    live.push(initMsg("same"), {
+      type: "assistant", message: { content: [{ type: "tool_use", id: "monitor-call", name: "Monitor", input: { command: "watch", description: "Wait", timeout_ms: 300_000 } }] },
+    }, task("watch", "local_bash", { tool_use_id: "monitor-call" }), running("watch"), {
+      type: "user", tool_use_result: { taskId: "watch", timeoutMs: 300_000 },
+      message: { content: [{ type: "tool_result", tool_use_id: "monitor-call", content: "Monitor started" }] },
+    }, resultOk("same"));
+    await turn;
+    expect(since()).toEqual({ running: false, work: "agent" });
+  });
+
+  it("says before the switch whether it would end what runs", async () => {
+    const { live, adapter, sessionId, prompt } = await asking("bypass");
+    const would = (modeId: string) => adapter.capabilityPorts.backgroundWork.promptAdmission({ sessionId, browserEnabled: false, modeId });
+    const first = prompt("first");
+    await flushMicrotasks();
+    live.push(initMsg("same"), resultOk("same"));
+    await first;
+    expect(would("default")).toBeUndefined();
+    live.push(task("server", "local_bash"), running("server"));
+    await flushMicrotasks();
+    expect([would("default"), would("bypass")]).toEqual(["restart", "reuse"]);
+  });
+});

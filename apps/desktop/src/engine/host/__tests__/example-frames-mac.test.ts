@@ -78,7 +78,7 @@ posixOnly("records what a paired Mac answers", async () => {
   vi.spyOn(engine, "agentSpawnOpts").mockResolvedValue({ cwd: repo, env: {} });
   vi.spyOn(ports, "agentConnection").mockReturnValue({ connected: true } as never);
   vi.spyOn(engine.agents, "ensureAgent").mockResolvedValue({});
-  vi.spyOn(engine.agents, "newSession").mockResolvedValue({ executionId: session, sessionId: session });
+  vi.spyOn(engine.agents, "newSession").mockResolvedValue({ executionId: session, sessionId: session, modes: { currentModeId: "default", availableModes: [] } });
   vi.spyOn(engine.agents, "prompt").mockImplementation(() => new Promise(resolve => ends.push(stopReason => resolve({ stopReason }))));
   vi.spyOn(engine.agents, "cancel").mockImplementation(async () => ends.at(-1)!("cancelled"));
   vi.spyOn(engine.agents, "answerPermission").mockReturnValue(true);

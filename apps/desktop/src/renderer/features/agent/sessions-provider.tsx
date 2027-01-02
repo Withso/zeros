@@ -388,8 +388,10 @@ async function reconcilePermissionModeAtBind(
       },
       10_000,
     );
-    if (resp.type === "AGENT_ERROR" && bindStillOwnsSlot() && getStore().sessions[chatId]?.currentModeId === desired.id) {
-      getStore().patchSession(chatId, { currentModeId });
+    // The chat may have to stay in the mode it is in, which the answer says.
+    const applied = resp.type === "AGENT_ERROR" ? currentModeId : resp.modeId;
+    if (applied !== desired.id && bindStillOwnsSlot() && getStore().sessions[chatId]?.currentModeId === desired.id) {
+      getStore().patchSession(chatId, { currentModeId: applied });
     }
   } catch {
     if (bindStillOwnsSlot() && getStore().sessions[chatId]?.currentModeId === desired.id) {
@@ -5179,10 +5181,12 @@ export function AgentSessionsProvider({
             executionId: current.executionId ?? current.sessionId,
             sessionId: current.sessionId,
             modeId,
+            picked: true,
           },
           10_000,
         );
         if (resp.type === "AGENT_ERROR") refused(resp);
+        else if (resp.modeId !== modeId && stillOwnsMode()) getStore().patchSession(chatId, { currentModeId: resp.modeId });
       } catch {
         refused();
       } finally {

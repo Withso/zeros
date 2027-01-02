@@ -163,8 +163,11 @@ import {
   LocalOrchestrationAdmissions,
   stripInheritedLocalCliEnv,
 } from "./local-orchestration/admission";
+import { DeviceAsks } from "./device-asks";
 import {
   createLocalEnginePorts,
+  POSTURE_OPTION,
+  sessionPermissions,
   isLocalOrchestrationReceiver,
   localOwnerClaim,
   type OwnerClaim,
@@ -1070,6 +1073,25 @@ export class ZerosEngine {
    * handed to adapter.loadSession again (Codex would dispose its live thread),
    * so re-adoption replies from this engine-owned cache. */
   private readonly backgroundWork = new BackgroundWork();
+  private readonly deviceAsks = new DeviceAsks({
+    permissions: (id) => sessionPermissions(this.sessionLoadResponses.get(id)),
+    working: (id) => {
+      const prompt = this.activePromptContexts.get(id);
+      return !!prompt && !this.terminalPromptContexts.has(prompt) && this.activePromptIsLive(prompt);
+    },
+    setMode: (agentId, id, modeId) => this.setSessionMode(agentId, id, modeId),
+    setPosture: (agentId, id, posture) => {
+      const set = async () => this.agents.setConfigOption(agentId, id, POSTURE_OPTION, posture, this.sessionLoadResponses.get(id)!.configRevision!);
+      // A window may have changed another option in the same moment.
+      return set().catch(set);
+    },
+    eachStep: (agentId, id) => this.agents.eachStep(agentId, id),
+    wouldEndBackground: (agentId, id, modeId) => this.agents.modeWouldEndBackground(agentId, id, modeId),
+    show: (agentId, id, currentModeId) => this.sessionUpdateBatcher.push(agentId, {
+      executionId: id, sessionId: id, update: { sessionUpdate: "current_mode_update", currentModeId },
+    }, true),
+    chatsChanged: () => this.router.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["chats"] })),
+  });
   private readonly sessionLoadResponses = new Map<
     string,
     LoadSessionResponse
@@ -1941,6 +1963,7 @@ export class ZerosEngine {
           ),
       }).admit, new AgentControlToolAdmissions({
         resolveWorkspace: (id) => this.workspace.designAgentWorkspace(id),
+        asksEachStep: (chatId) => this.deviceAsks.chatAsks(chatId),
         browser: {
           configured: () => resolveBrowserServiceConfig() !== null,
           route: (family, workspacePath, repoRoot) =>
@@ -2108,6 +2131,7 @@ export class ZerosEngine {
           }
           if (notification.update.sessionUpdate === "background_tasks_update" && executionAgentId) {
             const previous = this.sessionLoadResponses.get(executionId)?.backgroundTasks;
+            const worked = this.hasBackgroundWork(executionId);
             this.sessionLoadResponses.set(executionId, {
               ...this.sessionLoadResponses.get(executionId),
               backgroundTasks: notification.update,
@@ -2133,9 +2157,17 @@ export class ZerosEngine {
               }
             }
             this.activityHeartbeat.refresh();
+            this.deviceAsks.reported(executionId, notification.update);
+            // A message may wait for just this.
+            const chatId = this.sessionChat.get(executionId);
+            if (worked && chatId && !this.hasBackgroundWork(executionId) && !this.activePromptContexts.has(executionId)) {
+              this.localOrchestration?.ports.ownerQueue?.(chatId, "end");
+            }
           }
           if (notification.update.sessionUpdate === "current_mode_update") {
             const cached = this.sessionLoadResponses.get(executionId);
+            const shown = this.deviceAsks.shown(executionId);
+            if (shown) normalizedNotification.update = { ...notification.update, currentModeId: shown };
             if (cached?.modes) {
               this.sessionLoadResponses.set(executionId, {
                 ...cached,
@@ -2295,6 +2327,7 @@ export class ZerosEngine {
           // be re-sent to the next renderer as a card nothing can answer — the
           // exact failure replayPendingAgentInteractions exists to prevent.
           this.pendingPermissionRequests.delete(permissionId);
+          this.deviceAsks.look(sessionId);
           this.localRuntimeClocks?.changed(sessionId);
           this.routeSessionScoped(
             sessionId,
@@ -2809,9 +2842,23 @@ export class ZerosEngine {
     return false;
   }
 
+  private async setSessionMode(agentId: string, executionId: string, modeId: string): Promise<string> {
+    const before = this.sessionLoadResponses.get(executionId);
+    await this.agents.setMode(agentId, executionId, modeId);
+    const cached = this.sessionLoadResponses.get(executionId);
+    // A provider may accept a different native mode (Claude Auto on an
+    // unsupported model becomes Accept Edits). Its emitted snapshot is
+    // authoritative; do not overwrite it with the requested value.
+    const applied = cached?.modes && cached.modes !== before?.modes ? cached.modes.currentModeId : modeId;
+    if (cached?.modes) {
+      this.sessionLoadResponses.set(executionId, { ...cached, modes: { ...cached.modes, currentModeId: applied } });
+    }
+    return applied;
+  }
+
   /** No turn, request, terminal, setup or build would be lost by stopping now. */
   private isProfileIdle(): boolean {
-    return this.running && this.activeAgentExecutionCount() === 0 && this.activityHeartbeat.idle &&
+    return this.running && this.activeAgentExecutionCount() === 0 && !this.deviceAsks.size && this.activityHeartbeat.idle &&
       this.pty.list().every(({ sessionId }) => this.commands.idle(sessionId)) && ![...this.workspaceProcessStarts.values(), ...this.workspaceAgentAdmissions.values()].some(work => work.size) &&
       !designBuildsInUse(() => true);
   }
@@ -4537,6 +4584,7 @@ export class ZerosEngine {
     this.sessionWorkspace.delete(executionId);
     this.sessionMessages.delete(executionId);
     this.sessionLoadResponses.delete(executionId);
+    this.deviceAsks.forget(executionId);
     this.backgroundWork.ended(executionId);
     this.latestTurnCheckpoints.delete(executionId);
     this.detachedProviderBindings.delete(executionId);
@@ -5599,6 +5647,12 @@ export class ZerosEngine {
             this.refuseSessionAccess(msg.id, msg.agentId, client);
             return;
           }
+          // What an agent of this computer sends comes through its ports, which did this already.
+          if (this.deviceAsks.has(msg.sessionId) && !isLocalOrchestrationReceiver(client) &&
+              await this.deviceAsks.release(msg.sessionId, msg.localBackgroundOverride === true) === "waits") {
+            client.send(this.promptWaitsForBackground(msg));
+            return;
+          }
           // Qualified cloud Code depends on immutable owner authority. Native
           // desktop sessions continue; scoped tools are independently revoked.
           // Retain the legacy actor check for compatibility with old state.
@@ -5765,16 +5819,7 @@ export class ZerosEngine {
             ? this.agents.admitLocalPrompt(msg.agentId, msg.sessionId)
             : undefined;
           if (admission?.kind === "deferred") {
-            client.send(createMessage({
-              type: "AGENT_PROMPT_FAILED",
-              source: "engine",
-              requestId: msg.id,
-              agentId: msg.agentId,
-              sessionId: msg.sessionId,
-              executionId: msg.sessionId,
-              error: "Changing provider settings must wait for background work to finish.",
-              localPromptDeferred: "background-restart",
-            }));
+            client.send(this.promptWaitsForBackground(msg));
             return;
           }
           const reservation = admission?.kind === "reserved" ? admission : undefined;
@@ -6616,20 +6661,9 @@ export class ZerosEngine {
             this.refuseSessionAccess(msg.id, msg.agentId, client);
             return;
           }
-          const beforeModeChange = this.sessionLoadResponses.get(msg.sessionId);
-          await this.agents.setMode(msg.agentId, msg.sessionId, msg.modeId);
-          const cached = this.sessionLoadResponses.get(msg.sessionId);
-          // A provider may accept a different native mode (Claude Auto on an
-          // unsupported model becomes Accept Edits). Its emitted snapshot is
-          // authoritative; do not overwrite it with the requested value.
-          const appliedModeId = cached?.modes && cached.modes !== beforeModeChange?.modes
-            ? cached.modes.currentModeId : msg.modeId;
-          if (cached?.modes) {
-            this.sessionLoadResponses.set(msg.sessionId, {
-              ...cached,
-              modes: { ...cached.modes, currentModeId: appliedModeId },
-            });
-          }
+          const picked = msg.picked === true && client.kind === "local" && !isLocalOrchestrationReceiver(client);
+          const appliedModeId = await this.deviceAsks.change(msg.sessionId, msg.modeId, picked,
+            () => this.setSessionMode(msg.agentId, msg.sessionId, msg.modeId));
           client.send(
             createMessage({
               type: "AGENT_MODE_CHANGED",
@@ -7253,7 +7287,7 @@ export class ZerosEngine {
                 agentId: msg.agentId,
                 executionId: liveExecution,
                 sessionId: liveExecution,
-                response: this.sessionLoadResponses.get(liveExecution) ?? {},
+                response: this.sessionLoadResponse(liveExecution),
                 promptActive: !!activePrompt,
                 ...(activePrompt
                   ? {
@@ -9592,6 +9626,7 @@ export class ZerosEngine {
         };
       },
       session: (executionId) => this.sessionLoadResponses.get(executionId),
+      deviceAsks: this.deviceAsks,
       chatForExecution: (executionId) => this.sessionChat.get(executionId) ?? null,
       activeChatIds: () => Array.from(this.activePromptContexts.values()).flatMap(prompt => prompt.chatId ? [prompt.chatId] : []),
       ownerStopped: chatId => { this.localOrchestration?.service.onHumanStop(chatId); this.pullRequests?.autoFix.stopped(chatId); },
@@ -9730,7 +9765,10 @@ export class ZerosEngine {
     const chatId = this.sessionChat.get(executionId);
     if (!local || !chatId) return;
     const owner = localOwnerClaim(client);
-    if (!isLocalOrchestrationReceiver(client)) local.ports.ownerQueue?.(chatId, "send");
+    if (!isLocalOrchestrationReceiver(client)) {
+      this.deviceAsks.written(chatId, false);
+      local.ports.ownerQueue?.(chatId, "send");
+    }
     local.service.onUserMessagePersisted({
       chatId,
       messageId,
@@ -10018,6 +10056,25 @@ export class ZerosEngine {
       const ownedMessage = chatId ? { ...msg, chatId } : msg;
       this.router.routeToSession(sessionId, ownedMessage);
     }
+  }
+
+  /** What a window shows of a session: its chat's own mode once only the rest of a device's turn still asks. */
+  private sessionLoadResponse(executionId: string): LoadSessionResponse {
+    const response = this.sessionLoadResponses.get(executionId) ?? {}, shown = this.deviceAsks.shown(executionId);
+    return shown && response.modes ? { ...response, modes: { ...response.modes, currentModeId: shown } } : response;
+  }
+
+  private promptWaitsForBackground(msg: Extract<EngineMessage, { type: "AGENT_PROMPT" }>): EngineMessage {
+    return createMessage({
+      type: "AGENT_PROMPT_FAILED",
+      source: "engine",
+      requestId: msg.id,
+      agentId: msg.agentId,
+      sessionId: msg.sessionId,
+      executionId: msg.sessionId,
+      error: "Changing provider settings must wait for background work to finish.",
+      localPromptDeferred: "background-restart",
+    });
   }
 
   private refuseSessionAccess(
@@ -10924,7 +10981,9 @@ export class ZerosEngine {
     this.activePromptContexts.delete(sessionId);
     // A retired adapter's promise may never settle. Release its own lease now;
     // its eventual finally is idempotent and cannot release a later turn.
-    if (prompt) this.exitPrompt(prompt);
+    if (!prompt) return;
+    this.exitPrompt(prompt);
+    this.deviceAsks.turnOver(sessionId, prompt.turnId);
   }
   /** Beats stop while the computer sleeps. A late one means the agents slept
    * too, or the clock was set forward: neither is a turn's silence. */

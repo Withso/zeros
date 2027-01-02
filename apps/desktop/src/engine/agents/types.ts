@@ -423,7 +423,22 @@ export interface AgentBackgroundWorkCapabilityPort {
   /** Read-only tail of one background task's output. */
   readTaskOutput?(opts: { sessionId: string; taskId: string }): Promise<import("@zeros/protocol/messages").BackgroundTaskOutput>;
   /** Work owned by the current native process and whether this send reuses it. */
-  promptAdmission?(opts: { sessionId: string; browserEnabled: boolean }): "reuse" | "restart" | undefined;
+  promptAdmission?(opts: { sessionId: string; browserEnabled: boolean; /** As if the session already ran in this mode. */ modeId?: string }): "reuse" | "restart" | undefined;
+}
+
+/** What is still at work in a session of all that began since `begin`. */
+export interface StartedSince {
+  /** The agent itself, on a turn or on a run of its own. */
+  running: boolean;
+  /** `agent`: something that takes steps of its own or wakes the agent, such as a subagent or a monitor. `command` does neither. */
+  work: "none" | "command" | "agent";
+}
+
+/** A session that asks before each step for a while, whatever its chat's own mode is. */
+export interface AgentEachStepCapabilityPort {
+  begin(opts: { sessionId: string }): Promise<void> | void;
+  end(opts: { sessionId: string }): void;
+  since?(opts: { sessionId: string }): StartedSince;
 }
 
 export interface AgentTurnControlCapabilityPort {
@@ -583,6 +598,7 @@ export interface AgentCapabilityPorts {
   readonly conversation?: AgentConversationCapabilityPort;
   readonly browser?: AgentBrowserCapabilityPort;
   readonly backgroundWork?: AgentBackgroundWorkCapabilityPort;
+  readonly eachStep?: AgentEachStepCapabilityPort;
   readonly turnControl?: AgentTurnControlCapabilityPort;
   readonly runtimeConfiguration?: AgentRuntimeConfigurationCapabilityPort;
   readonly interaction?: AgentInteractionCapabilityPort;

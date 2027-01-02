@@ -240,6 +240,26 @@ function claudeBypassHook(state: { bypassHolds?: boolean; permissionMode: Claude
   };
 }
 
+const NOTHING_FOR_LATER = "Nothing can be set for later while this chat asks before each step for another device. Tell the user that they can set it on this computer.";
+
+/** Nothing is set for later while the chat asks before each step. What only ends something stays possible. */
+function claudeLaterHook(state: { eachStep?: { before: Set<string> } }): NonNullable<NonNullable<Options["hooks"]>["PreToolUse"]>[number] {
+  return {
+    matcher: "^(CronCreate|ScheduleWakeup|SendMessage)$",
+    timeout: LISTENING_HOOK_LIMIT,
+    hooks: [async (input) => {
+      if (input.hook_event_name !== "PreToolUse" || !state.eachStep) return {};
+      // A subagent that ran before may now do what this message wants, so nothing counts as older any more.
+      if (input.tool_name === "SendMessage") {
+        state.eachStep.before.clear();
+        return {};
+      }
+      if (input.tool_name === "ScheduleWakeup" && (input.tool_input as { stop?: unknown } | undefined)?.stop === true) return {};
+      return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: NOTHING_FOR_LATER } };
+    }],
+  };
+}
+
 /**
  * Asks before any command Claude would run outside a host's sandbox, even one
  * an allow rule covers: Claude Code 2.1.341 applies a rule, such as one in the
@@ -855,6 +875,8 @@ interface SdkSession {
   readonly turnlessMessageUuids: Set<string>;
   /** Provider-originated work running without a local prompt() deferred. */
   providerRunActive: boolean;
+  /** It asks before each step for now. `before`: what ran on its own when that began. */
+  eachStep?: { before: Set<string> };
   /** Permission resolvers from canUseTool, keyed by permissionId. */
   readonly pendingPermissions: Map<
     string,
@@ -982,13 +1004,33 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     },
     browser: { nativeSession: true },
     backgroundWork: {
-      promptAdmission: ({ sessionId, browserEnabled }) => {
+      promptAdmission: ({ sessionId, browserEnabled, modeId }) => {
         const state = this.sessions.get(sessionId);
         // Admission may only wait on work the user can see and stop.
-        if (!state?.translator.hasActiveWork) return;
-        return state.pendingRestart || this.queryModeRequiresRestart(state) || state.pendingHistoryCarry ||
+        if (!state?.translator.hasActiveWork && !(modeId && state?.query && this.agentRuns(state))) return;
+        return state.pendingRestart || this.queryModeRequiresRestart(state, modeId ? normalizeModeId(modeId) ?? undefined : undefined) || state.pendingHistoryCarry ||
           state.browserUse !== browserEnabled || !state.query || state.input.closed
           ? "restart" : "reuse";
+      },
+    },
+    eachStep: {
+      begin: async ({ sessionId }) => {
+        const state = this.mustState(sessionId);
+        state.eachStep = { before: new Set(state.translator.runningWork().keys()) };
+        // After a plan's yes Claude goes back to the mode it planned from, and that has to ask too.
+        if (state.permissionMode !== "plan" || !state.query) return;
+        await this.setMode({ sessionId, modeId: "default" });
+        await this.setMode({ sessionId, modeId: "plan" });
+      },
+      end: ({ sessionId }) => {
+        const state = this.sessions.get(sessionId);
+        if (state) state.eachStep = undefined;
+      },
+      since: ({ sessionId }) => {
+        const state = this.sessions.get(sessionId);
+        if (!state) return { running: false, work: "none" };
+        const began = state.query ? [...state.translator.runningWork()].filter(([id]) => !state.eachStep?.before.has(id)) : [];
+        return { running: this.agentRuns(state), work: began.some(([, kind]) => kind === "agent") ? "agent" : began.length ? "command" : "none" };
       },
     },
     runtimeConfiguration: {
@@ -1616,17 +1658,19 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       state.query &&
       !state.input.closed &&
       (state.claudeSessionId || !state.sawFirstTurnOutput) &&
-      state.turn === null &&
-      state.turnIdle === null &&
-      state.pendingPromptCalls === reservedPrompts &&
-      state.turnlessRunsPending === 0 &&
-      !state.providerRunActive &&
+      !this.agentRuns(state, reservedPrompts) &&
       state.scheduledWakeupStop === null &&
       state.pendingPermissions.size === 0 &&
       state.pendingQuestions.size === 0 &&
-      state.input.pendingCount === 0 &&
-      !state.translator.hasProcessWork && state.pendingSteers.size === 0 && !state.cancelOperation,
+      !state.translator.hasProcessWork,
     );
+  }
+
+  /** A turn, a run that Claude began by itself, or a message on its way to either. */
+  private agentRuns(state: SdkSession, reservedPrompts = 0): boolean {
+    return state.turn !== null || state.turnIdle !== null || state.pendingPromptCalls !== reservedPrompts ||
+      state.turnlessRunsPending !== 0 || state.providerRunActive || state.input.pendingCount !== 0 ||
+      state.pendingSteers.size !== 0 || !!state.cancelOperation;
   }
 
   private refreshIdleTeardown(state: SdkSession): void {
@@ -3394,8 +3438,8 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     });
   }
 
-  private queryModeRequiresRestart(state: SdkSession): boolean {
-    return (state.permissionMode === "bypass") !== state.queryAllowsBypass;
+  private queryModeRequiresRestart(state: SdkSession, mode = state.permissionMode): boolean {
+    return (mode === "bypass") !== state.queryAllowsBypass;
   }
 
   /** Change the model of a live session without rebuilding it. Applies to
@@ -3641,8 +3685,9 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       }
       if (
         state.permissionMode !== "plan" &&
-        (isZerosControlTool(toolName, zerosControlServers, options.mcpServer) ||
-          isZerosControlShellCommand(toolName, input, zerosControlServers)) &&
+        // The gateway asks by itself, for each of its tools that a person set to Ask.
+        (isZerosControlTool(toolName, zerosControlServers, options.mcpServer) && (!state.eachStep || options.mcpServer?.name === MCP_GATEWAY_SERVER_NAME) ||
+          !state.eachStep && isZerosControlShellCommand(toolName, input, zerosControlServers)) &&
         // Explicit user and SDK approval requirements win for every control
         // namespace, including browser and computer actions.
         !claudeRequiresExplicitApproval(options)
@@ -4974,7 +5019,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // new turn starts.
       hooks: {
         // A host answers for its own chats, by the rights of the person whose turn it is.
-        ...(host ? { PreToolUse: host.hooks } : state.permissionMode !== "bypass" ? { PreToolUse: [claudeBypassHook(state)] } : {}),
+        ...(host ? { PreToolUse: host.hooks } : state.permissionMode !== "bypass" ? { PreToolUse: [claudeBypassHook(state), claudeLaterHook(state)] } : {}),
         ...(fullAccessQuestions ? { PreToolUse: [...(host?.hooks ?? []), { matcher: "^AskUserQuestion$", timeout: PERMISSION_RESPONSE_TIMEOUT_MS / 1_000 + 5,
           hooks: [sendNow.whileAsking(async (input, toolUseID, options) => {
             if (input.hook_event_name !== "PreToolUse" || input.tool_name !== "AskUserQuestion") return {};

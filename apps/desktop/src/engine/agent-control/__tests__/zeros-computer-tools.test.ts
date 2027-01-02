@@ -462,6 +462,35 @@ describe("agent-control admissions with computer use", () => {
     }
   });
 
+  it.each(["codex", "cursor", "claude"])("refuses %s, unless it can ask, while its chat asks before each step", async agentId => {
+    const host = computer();
+    let asks = true;
+    const tools = await new AgentControlToolAdmissions({
+      resolveWorkspace: () => workspace,
+      browser: browser(false),
+      computer: host,
+      asksEachStep: () => asks,
+    }).admit(input({ agentId }));
+    const [server] = tools!.mcpServers;
+    const client = new Client({ name: "agent-control-test", version: "1.0.0" });
+    try {
+      await client.connect(new StreamableHTTPClientTransport(new URL((server as { url: string }).url),
+        { requestInit: { headers: { Authorization: tools!.env[ZEROS_COMPUTER_TOOLS_ENV]! } } }));
+      expect((await client.listTools()).tools).toHaveLength(COMPUTER_TOOL_NAMES.length);
+      tools!.beginPrompt?.();
+      const click = () => client.callTool({ name: "list_apps", arguments: {} });
+      const refused = await click();
+      expect(host.invoke).toHaveBeenCalledTimes(agentId === "claude" ? 1 : 0);
+      if (agentId !== "claude") expect(refused).toMatchObject({ isError: true, content: [{ type: "text", text: expect.stringContaining("another device") }] });
+      asks = false;
+      expect((await click()).isError).toBeFalsy();
+    } finally {
+      await client.close().catch(() => undefined);
+      tools!.revoke();
+      await tools!.dispose();
+    }
+  });
+
   it("serves zeros_computer over loopback MCP bound to the chat and agent", async () => {
     const host = computer();
     const tools = await new AgentControlToolAdmissions({

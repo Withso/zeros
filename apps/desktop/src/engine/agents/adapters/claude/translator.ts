@@ -806,6 +806,19 @@ export class ClaudeStreamTranslator {
     return this.detachedToolKeys.size > 0 || this.liveBackgroundTasks.size > 0 || this.backgroundTaskOverflow || this.hasActiveWork;
   }
 
+  /** Whatever runs on its own now, visible or not, by its run. `agent`: it takes steps of its own or wakes Claude. */
+  runningWork(): Map<string, "command" | "agent"> {
+    const running = new Map<string, "command" | "agent">();
+    for (const id of [...this.liveBackgroundTasks.keys(), ...this.backgroundTasks.keys()]) {
+      const task = this.backgroundTasks.get(id) ?? this.backgroundTaskMetadata.get(id);
+      running.set(`${id}:${this.taskRuns.get(id)?.ordinal ?? 1}`, task && isBackgroundCommand(task) && !this.monitorTaskIds.has(id) ? "command" : "agent");
+    }
+    for (const [id, workflow] of this.workflows) if (workflow.status === "running" || workflow.status === "paused") running.set(id, "agent");
+    for (const key of this.detachedToolKeys) running.set(key, "agent");
+    if (this.backgroundTaskOverflow) running.set("more", "agent");
+    return running;
+  }
+
   publishProcessWorkReleased(): void {
     // Detached work can finish without changing the visible task list.
     this.emitBackgroundTasks(true);

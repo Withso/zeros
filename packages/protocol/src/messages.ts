@@ -664,6 +664,8 @@ export interface AgentSetModeMessage extends BaseMessage {
   sessionId: string;
   executionId?: ExecutionId;
   modeId: string;
+  /** A person chose it just now. A chat that asks for a device changes for nothing else. */
+  picked?: true;
 }
 
 export interface AgentModeChangedMessage extends BaseMessage {

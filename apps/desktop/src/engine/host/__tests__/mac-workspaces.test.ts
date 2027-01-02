@@ -152,25 +152,61 @@ it("respects Local's remote restriction and Design exclusions even after discove
   expect(mac.resolve(b.id, second!.chatId)).toBeNull();
 });
 
-it("uses this Mac's plan and remembered defaults for new chats, without changing an existing chat on upsert", async () => {
+it("begins a device's new chat asking before each step, or in this Mac's plan, and changes no existing chat on upsert", async () => {
   const { MacEnginePort } = await import("../mac-engine-port");
   const a = local("a"), owner = randomUUID();
   let plan = true;
-  const localPorts = { agentDisplayName: (id: string) => id, chatsChanged: vi.fn(),
-    userSettings: () => ({ models: { default_plan_mode: plan, permission_preferences: [{ agent: "claude", mode: "default" }] } }) };
+  const localPorts = { agentDisplayName: (id: string) => id, chatsChanged: vi.fn(), userSettings: () => ({ models: { default_plan_mode: plan,
+    permission_preferences: [{ agent: "claude", mode: "bypass" }, { agent: "codex", mode: "full-access" }, { agent: "opencode", mode: "build" }] } }) };
   const mac = new MacEnginePort({ accountId: owner, currentAccount: () => owner, projects: () => "all",
     ports: localPorts as never, tripwire: new CredentialTripwire(), emit: vi.fn() });
   const chatId = randomUUID();
   const request = { chatId, agentId: "claude", title: "First", modeId: "bypass", permissionMode: "danger" };
+  const begins = async (agentId: string) => {
+    const id = randomUUID();
+    await mac.upsertChatIfOwnedOrAbsent(a.id, { ...request, agentId, chatId: id });
+    const { lastModeId, permissionMode } = mac.resolve(a.id, id)!;
+    return [lastModeId, permissionMode];
+  };
   expect(await mac.upsertChatIfOwnedOrAbsent(a.id, request)).toMatchObject({ status: "saved", chat: { chatId, agentId: "claude" } });
   expect(mac.resolve(a.id, chatId)).toMatchObject({ permissionMode: "plan", lastModeId: "plan" });
+  expect(await begins("opencode")).toEqual(["plan", "plan"]);
+  expect(await begins("codex")).toEqual(["ask", "tool-approval"]);
   plan = false;
   await mac.upsertChatIfOwnedOrAbsent(a.id, { ...request, title: "Replacement" });
   expect(mac.resolve(a.id, chatId)).toMatchObject({ title: "First", lastModeId: "plan" });
-  const another = randomUUID();
-  await mac.upsertChatIfOwnedOrAbsent(a.id, { ...request, chatId: another });
-  expect(mac.resolve(a.id, another)).toMatchObject({ permissionMode: "tool-approval", lastModeId: "default" });
-  expect(localPorts.chatsChanged).toHaveBeenCalledTimes(2);
+  expect(await begins("claude")).toEqual(["default", "tool-approval"]);
+  expect(await begins("codex")).toEqual(["ask", "tool-approval"]);
+  expect(await begins("opencode")).toEqual(["build", "auto"]);
+  expect(localPorts.chatsChanged).toHaveBeenCalledTimes(6);
+});
+
+it("has a device's message ask before each step, unless that device may act freely until the message goes out", async () => {
+  const { MacEnginePort } = await import("../mac-engine-port");
+  const a = local("a"), owner = randomUUID(), { controllerId, ...rest } = { controllerId: randomUUID(), hostId: randomUUID(), profileId: randomUUID(), grantEpoch: 1 };
+  upsertChat({ ...a.chat, agentId: "claude", permissionMode: "danger", lastModeId: "bypass" });
+  let free = false, withdrawn = false;
+  const start = vi.fn(async (_input: { asksEachStep?: boolean }, claim: { current(): boolean; dispatch(): boolean }) => {
+    if (withdrawn) free = false;
+    return claim.current() && claim.dispatch() ? { kind: "accepted" } : { kind: "failed" };
+  });
+  const mac = new MacEnginePort({ accountId: owner, currentAccount: () => owner, projects: () => "all", tripwire: new CredentialTripwire(), emit: vi.fn(),
+    ports: { startTurn: start, liveChat: () => ({ activeTurn: null, modeId: null }), agentConnection: () => ({ connected: true }), userSettings: () => ({}), initializeSnapshot: () => null } as never });
+  const [chat] = await mac.listChats(a.id);
+  const send = (mayActFreely?: () => boolean) => mac.startTurn({ nativeWorkspaceId: a.id, chatId: chat!.chatId, turnId: randomUUID(), prompt: "hello",
+    scope: { ...rest, controllerId, repositoryId: a.repositoryId }, sender: { controllerId, accountId: owner, operationId: randomUUID() },
+    authorize: () => true, mayRunCommand: () => true, dispatch: () => true, ...(mayActFreely && { mayActFreely }) });
+  const asked = () => start.mock.calls.at(-1)![0].asksEachStep;
+  expect(await send()).toBe(true);
+  expect(asked()).toBe(true);
+  expect(await send(() => free)).toBe(true);
+  expect(asked()).toBe(true);
+  free = true;
+  expect(await send(() => free)).toBe(true);
+  expect(asked()).toBe(false);
+  withdrawn = true;
+  expect(await send(() => free)).toBe(false);
+  expect(mac.resolve(a.id, chat!.chatId)).toMatchObject({ lastModeId: "bypass", permissionMode: "danger" });
 });
 
 it("takes no Antigravity chat of this Mac from a paired device", async () => {
@@ -209,7 +245,7 @@ it("admits only the same account and current personal placement, retaining the c
   expect(await mac.startTurn(input)).toBe(true);
   expect(start).toHaveBeenCalledTimes(1);
   expect(start.mock.calls[0]![0]).toMatchObject({ chatId: a.chat.id, turnId: input.sender.operationId,
-    text: "hello", env: { ZEROS_PERMISSION_MODE: "plan" } });
+    text: "hello", asksEachStep: true, env: { ZEROS_PERMISSION_MODE: "plan" } });
   const lease = start.mock.calls[0]![1];
   expect(lease.current()).toBe(true);
   const other = local("ungranted");

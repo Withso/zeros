@@ -751,6 +751,24 @@ it("asks and bypasses independently of the native build mode", async () => {
   expect(emit.onPermissionRequest.mock.calls.filter(([, , req]) => !req.autoResolution)).toHaveLength(1);
 });
 
+it("asks in a turn that has to, and for what its subagent still does after the session went back", async () => {
+  const { adapter, opts, prompt, control, emit } = setup();
+  await adapter.newSession(opts);
+  const sessionId = opts.executionId, { eachStep, runtimeConfiguration, interaction } = adapter.capabilityPorts;
+  const posture = (value: string) => runtimeConfiguration.setConfigOption({ sessionId, configId: permissionPosture, value });
+  eachStep.begin({ sessionId });
+  expect((await prompt("child", { turnId: "asks" })).stopReason).toBe("end_turn");
+  eachStep.end({ sessionId });
+  await posture("bypass");
+  await control("late-gate");
+  await vi.waitFor(() => expect(emit.onPermissionRequest).toHaveBeenCalledTimes(1));
+  const [, permissionId, request] = emit.onPermissionRequest.mock.calls[0]!;
+  expect(request.autoResolution).toBeUndefined();
+  interaction.respondToPermission({ permissionId, response: { outcome: { outcome: "cancelled" } } });
+  expect((await prompt("gate", { turnId: "free" })).stopReason).toBe("end_turn");
+  expect(emit.onPermissionRequest.mock.calls.filter(([, , req]) => !req.autoResolution)).toHaveLength(1);
+});
+
 it("asks in bypass posture when the provider offers only a persistent allow", async () => {
   const { adapter, opts, prompt, emit } = setup();
   await adapter.newSession(opts);

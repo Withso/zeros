@@ -166,6 +166,8 @@ export class AcpSession {
   private readonly finishedChildren = new Set<string>();
   private readonly childTurns = new Map<string, string>();
   private readonly toolTurns = new Map<string, string>();
+  /** Turns that ask before each step for good: what a subagent of theirs still does comes after the session has gone back. */
+  private readonly askingTurns = new Set<string>();
   private readonly toolParents = new Map<string, string | null>();
   private readonly rpcGates = new Set<string>();
   private readonly askedTools = new Set<string>();
@@ -208,7 +210,7 @@ export class AcpSession {
     readonly process: StdioAgentProcess,
     private readonly onActivity: () => void,
     private readonly onExit: () => void,
-    private readonly settings: { revision: number; posture: string },
+    private readonly settings: { revision: number; posture: string; asksEachStep?: boolean },
     private readonly guard?: AcpSessionGuard,
   ) {
     this.rpc = new JsonRpcStdioClient(process.child, { logTag: descriptor.id });
@@ -719,10 +721,8 @@ export class AcpSession {
     const toolCallId = parentToolId
       ? JSON.stringify(["child", parentToolId, tool.toolCallId])
       : tool.toolCallId;
-    if (this.emptyPromptNotice) {
-      const ownerTurn = this.childTurns.get(hint ?? String(params.sessionId)) ?? this.toolTurns.get(toolCallId);
-      if (!ownerTurn || ownerTurn === this.lastTurn) this.emptyPromptNotice = undefined;
-    }
+    const ownerTurn = this.childTurns.get(hint ?? String(params.sessionId)) ?? this.toolTurns.get(toolCallId);
+    if (!ownerTurn || ownerTurn === this.lastTurn) this.emptyPromptNotice = undefined;
     const request = {
       sessionId: this.executionId,
       executionId: this.executionId,
@@ -737,7 +737,7 @@ export class AcpSession {
       allowLocalPolicies: false,
       nativeRequestId,
     };
-    if (this.settings.posture === "bypass" && (!hint || parentToolId)) {
+    if (this.settings.posture === "bypass" && !this.askingTurns.has(ownerTurn ?? this.lastTurn ?? "") && (!hint || parentToolId)) {
       const allow = options.data.find((o) => o.kind === "allow_once");
       if (allow) {
         this.ctx.emit.onPermissionRequest(this.descriptor.id, id, {
@@ -887,6 +887,7 @@ export class AcpSession {
     this.settleGates();
     this.active = opts;
     this.lastTurn = opts.turnId ?? randomUUID();
+    if (this.settings.asksEachStep) this.askingTurns.add(this.lastTurn);
     this.awake = false;
     this.touch();
     try {

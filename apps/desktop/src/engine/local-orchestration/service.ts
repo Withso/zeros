@@ -275,6 +275,9 @@ export class LocalOrchestrationService {
     }
   }
 
+  /** A device that may not act freely is behind what this chat does now. */
+  private asks(chatId: string): boolean { return this.ports.asksEachStep?.(chatId) === true; }
+
   private context(scope: LocalCallerScope): CallContext {
     if (!this.ports.featureOpen()) {
       throw new LocalOrchestrationError("UNAVAILABLE", agentControlUnavailableReason("localOrchestration"));
@@ -301,6 +304,10 @@ export class LocalOrchestrationService {
     if (command !== "tools" && LOCAL_MUTATING_COMMANDS.has(command)) {
       if (command === "card.answer" && ctx.callerLevel !== null) this.assertActiveTurn(ctx);
       else this.assertCanMutate(ctx);
+    }
+    // A later turn would go on with what it hears, and this one is over by then.
+    if (this.asks(scope.chatId) && (command === "chat.follow" || args.notify === true || (args.chat as { notify?: unknown } | undefined)?.notify === true)) {
+      throw new LocalOrchestrationError("MODE_FORBIDS", "This chat can't be told later while it asks before each step for another device. Wait for the other chat in this turn, or tell the user to look there.");
     }
     switch (command) {
       case "drive.list":
@@ -411,7 +418,7 @@ export class LocalOrchestrationService {
   }
 
   private async workspaceTool(ctx: CallContext, raw: unknown, signal?: AbortSignal) {
-    const scope = ctx.scope, port = this.ports.elsewhere, elsewhere = port?.available() ? new LocalElsewhere(port, this.handOns, this.ports.linkScheme(), port.resultsCome() ? this.results : undefined) : undefined;
+    const scope = ctx.scope, port = this.ports.elsewhere, elsewhere = port?.available() ? new LocalElsewhere(port, this.handOns, this.ports.linkScheme(), port.resultsCome() && !this.asks(scope.chatId) ? this.results : undefined) : undefined;
     const result = await localTools({ chatId: scope.chatId, workspaceId: ctx.owner.id, writable: canMutate(ctx) && this.hasActiveTurn(ctx) },
       raw, async action => {
         const current = this.context({ ...scope, explicitSharesOnly: true });
@@ -1373,7 +1380,7 @@ export class LocalOrchestrationService {
       readiness: Promise<"ready" | "setup_failed" | "missing"> | null;
     },
   ) {
-    const resolved = this.settingsFor(ctx, ctx.caller, input.settings, input.folder === ctx.caller.folder);
+    const resolved = this.settingsFor(ctx, ctx.caller, input.settings, input.folder === ctx.caller.folder), asksEachStep = this.asks(ctx.scope.chatId);
     // An agent that cannot connect never gets a tab.
     this.assertAgentConnected(resolved.agentId);
     this.handOns.assertDepth(ctx.scope.chatId);
@@ -1484,6 +1491,7 @@ export class LocalOrchestrationService {
         ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
         env: resolved.env,
         permissionPosture: resolved.permissionPosture,
+        ...(asksEachStep && { asksEachStep }),
         text: this.fromAgent(ctx.scope.chatId, input.message!),
         turnId,
         presentation: {
@@ -1650,7 +1658,7 @@ export class LocalOrchestrationService {
     }
     this.handOns.assert(ctx.scope.chatId, chat.id);
     const delivery = args.delivery ?? "auto";
-    const live = this.ports.liveChat(chat.id);
+    const live = this.ports.liveChat(chat.id), asksEachStep = this.asks(ctx.scope.chatId);
     const recipientOwner = ctx.index.ownerOfFolder(chat.folder);
     const messageId = newTurnId();
     const result = <T extends { delivery: string }>(extra: T) => ({
@@ -1661,6 +1669,10 @@ export class LocalOrchestrationService {
       ...extra,
     });
     if (live.activeTurn && !live.activeTurn.cancelled && live.executionId) {
+      // That turn doesn't ask before each step.
+      if (asksEachStep && !this.asks(chat.id)) {
+        throw new LocalOrchestrationError("BUSY", "That chat is working. Wait for it.", { retryable: true, details: { turnId: live.activeTurn.turnId } });
+      }
       if (delivery === "new-turn") {
         throw new LocalOrchestrationError("BUSY", "That chat is working. Wait for it or send with --steer.", {
           retryable: true,
@@ -1761,6 +1773,7 @@ export class LocalOrchestrationService {
         ...(workspaceId ? { workspaceId } : {}),
         env: settings.env,
         permissionPosture: settings.permissionPosture,
+        ...(asksEachStep && { asksEachStep }),
         text: this.fromAgent(ctx.scope.chatId, args.message),
         turnId: messageId,
         presentation: this.fromAgentPresentation(ctx.scope.chatId, args.message),
@@ -1871,6 +1884,8 @@ export class LocalOrchestrationService {
     const live = this.ports.liveChat(chat.id);
     const targetLevel = chatModeOf(chat, live.modeId, live.permissionPosture).level;
     if (!targetLevel) throw unknownMode(chat.agentId);
+    // For a device's turn only a person says yes, and that turn says yes nowhere else.
+    const personOnly = this.asks(chat.id) || this.asks(ctx.scope.chatId);
 
     if (record.type === "permission" && record.permission) {
       const optionId = args.deny
@@ -1889,7 +1904,7 @@ export class LocalOrchestrationService {
         callerLevel: ctx.callerLevel,
         targetLevel,
         restoredLevel,
-        requiresExplicitApproval: record.permission.requiresExplicitApproval === true,
+        requiresExplicitApproval: personOnly || record.permission.requiresExplicitApproval === true,
         ownAnswers: record.permission.ownAnswers === true,
       });
       const handled = this.ports.answerPermission(
@@ -1945,7 +1960,7 @@ export class LocalOrchestrationService {
       kind === "approval" &&
       !declined &&
       (answers ?? []).some((a) => a.selectedOptionIds.some((id) => card.options.find((o) => o.id === id)?.effect !== "deny"));
-    assertAnswerAllowed({ kind, approving, callerLevel: ctx.callerLevel, targetLevel });
+    assertAnswerAllowed({ kind, approving: approving || (kind === "question" && !declined), callerLevel: ctx.callerLevel, targetLevel, requiresExplicitApproval: personOnly });
     const handled = this.ports.answerQuestion(
       record,
       declined ? { outcome: question.allowDecline ? { outcome: "declined" } : { outcome: "dismissed" } } : { outcome: { outcome: "answered", answers: answers! } },
@@ -2572,7 +2587,7 @@ function withArticle(word: string): string {
   return `${/^[aeiou]/i.test(word) ? "an" : "a"} ${word}`;
 }
 
-function localModeForAuto(agentId: string | null): string | null {
+export function localModeForAuto(agentId: string | null): string | null {
   const family = (agentId ?? "").toLowerCase();
   if (family.startsWith("claude")) return "auto";
   if (family.startsWith("codex")) return "auto-edit";
@@ -2580,7 +2595,7 @@ function localModeForAuto(agentId: string | null): string | null {
   return null;
 }
 
-function postureOf(agentId: string | null, modeId: string): string {
+export function postureOf(agentId: string | null, modeId: string): string {
   const level = localModeLevel(agentId, modeId);
   return level === "plan" ? "plan" : level === "ask" ? "tool-approval" : level === "full" ? "danger" : "auto";
 }

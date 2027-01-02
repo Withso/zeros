@@ -1,7 +1,8 @@
 import type Database from "better-sqlite3";
 import type { RemoteWorkspaceBinding } from "@zeros/protocol/remote-host";
 import { z } from "zod";
-import { NATIVE_MODE_BY_POSTURE, PERMISSION_MODE_ORDER, POSTURE_BY_NATIVE } from "../../../shared/chat-permission-modes";
+import { localModeForLevel } from "@zeros/protocol/local-orchestration";
+import { NATIVE_MODE_BY_POSTURE, POSTURE_BY_NATIVE } from "../../../shared/chat-permission-modes";
 import { openZerosDb } from "../db";
 import { chatFiles, type ChatFiles } from "../db/chat-files";
 import { getChat, renameChat, resolveWorkspaceIdForFolder, upsertChatIfOwnedOrAbsent, type ChatRow } from "../db/chats";
@@ -37,13 +38,12 @@ const models = z.object({
 const PROVIDERS: readonly HostSessionProvider[] = ["claude", "codex", "opencode"];
 const supported = (agent: string | null | undefined): agent is HostSessionProvider => PROVIDERS.some(id => id === agent);
 
-/** A new chat uses the same user settings that feed the Mac's new-chat menu.
- * The incoming chat supplies no permission or provider launch settings. */
+/** A new chat uses the same user settings that feed the Mac's new-chat menu, but asks before each step:
+ * only a person at this Mac picks more. The incoming chat supplies no permission or provider launch settings. */
 function defaults(agent: string, settings: z.infer<typeof models>) {
   const saved = settings.permission_preferences?.slice().reverse().find(row => row.agent.trim().toLowerCase() === agent)?.mode.trim();
-  const modes = NATIVE_MODE_BY_POSTURE[agent]!;
-  const lastModeId = settings.default_plan_mode && agent !== "codex" ? modes.plan!
-    : saved && PERMISSION_MODE_ORDER[agent]?.includes(saved) ? saved : modes.auto!;
+  const plan = NATIVE_MODE_BY_POSTURE[agent]!.plan!;
+  const lastModeId = agent !== "codex" && (settings.default_plan_mode || saved === plan) ? plan : localModeForLevel(agent, "ask")!;
   return {
     lastModeId, permissionMode: POSTURE_BY_NATIVE[agent]![lastModeId]!,
     model: settings.default_agent === agent ? settings.default ?? null : null,
@@ -221,9 +221,11 @@ export class MacEnginePort extends MacWorkspaces implements HostEnginePort {
     const chat = this.resolve(native, chatId);
     if (!chat || !supported(chat.agentId) || !ports.agentConnection(chat.agentId).connected) return false;
     const operation = sender.operationId;
+    const asksEachStep = !input.mayActFreely?.();
     const current = () => {
       const item = this.selectedWorkspace(native);
       if (item?.repositoryId !== scope.repositoryId || !input.authorize() || !input.mayRunCommand?.()) return false;
+      if (!asksEachStep && !input.mayActFreely?.()) return false;
       const live = this.resolve(native, chatId);
       return live?.id === chat.id && live.agentId === chat.agentId && live.folder === chat.folder &&
         live.lastModeId === chat.lastModeId && live.permissionMode === chat.permissionMode;
@@ -231,7 +233,7 @@ export class MacEnginePort extends MacWorkspaces implements HostEnginePort {
     if (!current() || ports.liveChat(chat.id).activeTurn) return false;
     const result = await ports.startTurn({
       chatId: chat.id, workspaceId: native, folder: chat.folder, agentId: chat.agentId,
-      text: input.prompt, turnId: operation, env: this.environment(chat, input.choice ? input.choice.modelId : chat.model),
+      text: input.prompt, turnId: operation, asksEachStep, env: this.environment(chat, input.choice ? input.choice.modelId : chat.model),
       ...(input.sent && { presentation: { displayText: input.sent.text, files: input.sent.files } }),
     }, {
       current,

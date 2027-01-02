@@ -12,6 +12,7 @@ import { upsertChat, type ChatRow } from "../../db/chats";
 import { insertLocalLink, recordHumanStop } from "../../db/local-orchestration";
 import { startTurn } from "../../db/turns";
 import { upsertRepoByRoot } from "../../db/projects";
+import { DeviceAsks } from "../../device-asks";
 import type { TransportClient } from "../../transport/types";
 import { createMessage, type EngineMessage } from "../../types";
 import { createLocalEnginePorts, isLocalOrchestrationReceiver, type LocalEngineHost } from "../engine-ports";
@@ -72,6 +73,8 @@ class FakeEngine {
       activePrompt: (executionId) => this.prompts.get(executionId) ?? null,
       session: () => undefined,
       chatForExecution: () => null,
+      // No message here comes from another device, so nothing of it may be asked.
+      deviceAsks: new DeviceAsks({} as never),
       pendingPermissions: () => [],
       pendingQuestions: () => [],
       answerPermission: () => false,

@@ -7090,14 +7090,25 @@ export class AgentGateway {
     }
   }
 
-  private localBackgroundPromptAdmission(agentId: string, sessionId: string): "reuse" | "restart" | undefined {
+  private localBackgroundPromptAdmission(agentId: string, sessionId: string, modeId?: string): "reuse" | "restart" | undefined {
     if (this.executionToAgent.get(sessionId) !== agentId) return;
     const adapter = this.adapterForSession(sessionId, agentId, { requireLiveRoute: true });
     const ports = resolveAgentCapabilityPorts(adapter);
     return ports.backgroundWork?.promptAdmission?.({
       sessionId,
       browserEnabled: !!ports.browser?.updateUse && this.browserEnabled(agentId, sessionId),
+      ...(modeId ? { modeId } : {}),
     });
+  }
+
+  /** Whether the next message would end what runs in the background if the session were in this mode. Nothing changes. */
+  modeWouldEndBackground(agentId: string, sessionId: string, modeId: string): boolean {
+    return this.localBackgroundPromptAdmission(agentId, sessionId, modeId) === "restart";
+  }
+
+  eachStep(agentId: string, sessionId: string) {
+    if (this.executionToAgent.get(sessionId) !== agentId) return;
+    return resolveAgentCapabilityPorts(this.adapterForSession(sessionId, agentId)).eachStep;
   }
 
   admitLocalPrompt(agentId: string, sessionId: string): LocalPromptReservation | { kind: "deferred" | "unrestricted" } {

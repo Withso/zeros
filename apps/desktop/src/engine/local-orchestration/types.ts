@@ -112,6 +112,8 @@ export interface LocalStartTurnInput {
   presentation?: LocalMessagePresentation;
   /** Auto-fix's note: the person's switch decides instead of an earlier Stop. Asked before every step. */
   wanted?(): boolean;
+  /** It asks before each step, whatever the chat's own mode is. */
+  asksEachStep?: boolean;
 }
 
 export interface LocalCreateWorkspaceInput {
@@ -181,6 +183,8 @@ export interface LocalOrchestrationPorts {
   /** Start a turn in a chat (resuming its provider conversation when no
    * execution is live). Resolves on acceptance, never on completion. */
   startTurn(input: LocalStartTurnInput): Promise<LocalStartTurnOutcome>;
+  /** This chat asks before each step for now, because of a device that may not act freely. */
+  asksEachStep?(chatId: string): boolean;
   steer(input: { chatId: string; executionId: string; agentId: string; text: string; messageId: string; presentation?: LocalMessagePresentation }): Promise<LocalSteerOutcome>;
   cancelTurn(chatId: string): Promise<"stopped" | "not_running">;
   /** Settle a card for an agent; `answeredBy` rides the settle broadcast. */

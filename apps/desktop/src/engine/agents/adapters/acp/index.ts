@@ -52,7 +52,7 @@ interface Slot {
   fork?: boolean;
   resumedFresh: boolean;
   hasLocalTranscript: boolean;
-  settings: { revision: number; posture: string };
+  settings: { revision: number; posture: string; asksEachStep?: boolean };
 }
 
 function metadata(
@@ -338,6 +338,13 @@ export function createAcpAdapter(
           return undefined;
         },
       } : undefined,
+      eachStep: {
+        begin: ({ sessionId }) => { requireSlot(sessionId).settings.asksEachStep = true; },
+        end: ({ sessionId }) => {
+          const slot = slots.get(sessionId);
+          if (slot) slot.settings.asksEachStep = false;
+        },
+      },
       conversation: {
         forkProviderBinding: async (opts) => {
           if (opts.providerBinding.providerId !== agentId)
