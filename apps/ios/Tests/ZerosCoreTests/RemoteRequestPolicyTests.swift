@@ -418,6 +418,18 @@ extension RemoteRequestPolicyTests {
     }
 }
 
+private actor Replies {
+    private var results: [CloudJSONValue?]
+    private(set) var count = 0
+    init(_ results: [CloudJSONValue?]) { self.results = results }
+
+    func send(_ call: RemoteCall) throws -> RemoteReply {
+        count += 1
+        guard !results.isEmpty, let result = results.removeFirst() else { throw RemoteError.invalid }
+        return RemoteReply(scope: call.scope, lane: call.lane, frame: ["type": "result", "id": .string(call.id), "result": result])
+    }
+}
+
 extension RemoteRequestPolicyTests {
     @Test func anAnswerThatOneMessageCannotHoldIsNotSent() async throws {
         let sink = Outbox(), source = try policy(.linux, sink)
@@ -441,6 +453,46 @@ extension RemoteRequestPolicyTests {
         await #expect(throws: RemoteError.tooLong) { _ = try await source.answer(pending, answer(space + 1)) }
         #expect(await sink.calls.isEmpty)
         let answered = try await source.answer(pending, answer(space))
+        #expect(answered)
+        #expect(await sink.calls.count == 1)
+    }
+
+    @Test func aRefusedAnswerCanBeGivenAgain() async throws {
+        let refusals: [CloudJSONValue] = [["ok": false, "reason": "directory-expired"], ["ok": false, "reason": "remote-access-paused"],
+                                          ["ok": false, "reason": "failed", "error": "Try again"]]
+        let sink = Replies(refusals + [["ok": true, "result": ["answered": true]]])
+        let identity = try RemoteIdentity(profileID: F.workspace, controllerID: F.turn, grantEpoch: 1, bootID: F.chat)
+        let source = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(kind: .linux, catalog: F.catalog(all),
+            accepted: ["operation-catalog", "permission-options"]), current: { true }, identity: identity, now: { 100 }) { try await sink.send($0) }
+        let pending = try await shown(source, prompt())
+        await #expect(throws: RemoteError.directoryExpired) { _ = try await source.answer(pending, .option("yes")) }
+        for _ in 0..<2 { await #expect(throws: RemoteError.refused) { _ = try await source.answer(pending, .option("yes")) } }
+        #expect(await sink.count == 3)
+        let answered = try await source.answer(pending, .option("no"))
+        #expect(answered)
+        await #expect(throws: RemoteError.stale) { _ = try await source.answer(pending, .option("no")) }
+        #expect(await sink.count == 4)
+    }
+
+    @Test func anAnswerWithoutAReplyOrStillTravelingIsNotRepeated() async throws {
+        let silent = Replies([nil, ["ok": "maybe"], ["ok": false, "reason": "failed", "extra": true]])
+        let identity = try RemoteIdentity(profileID: F.workspace, controllerID: F.turn, grantEpoch: 1, bootID: F.chat)
+        let source = try RemoteRequestPolicy(scope: F.scope(), capabilities: .init(kind: .linux, catalog: F.catalog(all),
+            accepted: ["operation-catalog", "permission-options"]), current: { true }, identity: identity, now: { 100 }) { try await silent.send($0) }
+        for epoch in 1...3 {
+            let pending = try await shown(source, prompt(epoch), sequence: epoch)
+            await #expect(throws: RemoteError.self) { _ = try await source.answer(pending, .option("yes")) }
+            await #expect(throws: RemoteError.stale) { _ = try await source.answer(pending, .option("yes")) }
+            #expect(await silent.count == epoch)
+        }
+        let sink = Outbox(), other = try policy(.linux, sink)
+        let pending = try await shown(other, prompt())
+        await sink.hold()
+        let first = Task { try await other.answer(pending, .option("yes")) }
+        while await sink.calls.isEmpty { await Task.yield() }
+        await #expect(throws: RemoteError.stale) { _ = try await other.answer(pending, .option("yes")) }
+        await sink.release()
+        let answered = try await first.value
         #expect(answered)
         #expect(await sink.calls.count == 1)
     }

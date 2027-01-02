@@ -1,6 +1,6 @@
 import Foundation
 
-enum RemoteError: Error { case invalid, stale, unavailable, tooLong, directoryExpired }
+enum RemoteError: Error { case invalid, stale, unavailable, refused, tooLong, directoryExpired }
 enum RemoteHostKind: Sendable { case linux, windows, mac }
 
 struct RemoteScope: Equatable, Sendable {
@@ -129,6 +129,7 @@ actor RemoteRequestPolicy {
     private var urgent = Set<String>()
     private var prompts = [String: RemotePrompt]()
     private var epochs = [String: Int]()
+    private var answered = [String: Int]()
     private var sequence = -1
 
     init(scope: RemoteScope, capabilities: RemoteCapabilities, current: @escaping @Sendable () -> Bool,
@@ -174,9 +175,12 @@ actor RemoteRequestPolicy {
         let frame = try reply.frame.fields("type id result")
         guard reply.scope == scope, reply.lane == call.lane, frame["type"] == "result", frame["id"] == .string(call.id),
               let body = frame["result"] else { throw RemoteError.invalid }
-        if body == ["ok": false, "reason": "directory-expired"] { throw RemoteError.directoryExpired }
+        if body["ok"] == false {
+            let reason = try body.fields("ok reason error started").text("reason", max: 128)
+            throw reason == "directory-expired" ? RemoteError.directoryExpired : .refused
+        }
         let answer = try body.fields("ok result replayed")
-        guard answer["ok"] == true, answer["replayed"] == nil || answer["replayed"] == true else { throw RemoteError.unavailable }
+        guard answer["ok"] == true, answer["replayed"] == nil || answer["replayed"] == true else { throw RemoteError.invalid }
         if answer["replayed"] == true, capabilities.withoutReceipts.contains(call.operation) { throw RemoteError.invalid }
         return answer["result"] ?? .null
     }
@@ -226,14 +230,20 @@ actor RemoteRequestPolicy {
     func answer(_ shown: RemotePrompt, _ response: RemoteAnswer) async throws -> Bool {
         try check()
         guard capabilities.offers("AGENT_PROMPT"), let pending = prompts[shown.id], pending == shown,
-              pending.expiresAt > now() else { throw RemoteError.stale }
+              answered[pending.id] != pending.resolverEpoch, pending.expiresAt > now() else { throw RemoteError.stale }
         let id = nextID(), response = try pending.validate(response, capabilities: capabilities)
         guard try pending.message(id, response).encodedSize() <= Self.urgentBytes else { throw RemoteError.tooLong }
         guard urgent.count < 256 else { throw RemoteError.unavailable }
         // A second tap or an uncertain completion cannot issue a second answer.
-        prompts.removeValue(forKey: pending.id)
-        let fields = try await exchange(RemoteCall(id: id, prompt: pending, response: response)).fields("answered")
-        guard let answered = fields["answered"]?.bool else { throw RemoteError.invalid }
-        return answered
+        answered[pending.id] = pending.resolverEpoch
+        do {
+            let fields = try await exchange(RemoteCall(id: id, prompt: pending, response: response)).fields("answered")
+            guard let done = fields["answered"]?.bool else { throw RemoteError.invalid }
+            return done
+        } catch let error as RemoteError where error == .refused || error == .directoryExpired {
+            // The computer said no, so the question still waits there.
+            if answered[pending.id] == pending.resolverEpoch { answered[pending.id] = nil }
+            throw error
+        }
     }
 }
