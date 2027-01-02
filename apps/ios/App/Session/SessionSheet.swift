@@ -8,13 +8,14 @@ struct SessionSheet<Content: View>: View {
     /// At every height the solid ground Apple gives a full sheet, #1c1c1e. Half high its glass lets the chat shine
     /// through the grey words.
     var ground = Color.sessionSheet
+    /// The content has a ground of its own and ends under the title by itself.
+    var endsItself = false
     @ViewBuilder let content: () -> Content
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            content()
-                .endsUnderTitle(ground)
+            Group { if endsItself { content() } else { content().endsUnderTitle(ground) } }
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {

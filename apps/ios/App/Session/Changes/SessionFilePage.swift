@@ -22,7 +22,7 @@ struct SessionFileSheet: View {
     @State var path: String
 
     var body: some View {
-        SessionSheet(title: SessionFilePath(path, in: model.row).name, detents: [.large]) {
+        SessionSheet(title: SessionFilePath(path, in: model.row).name, detents: [.large], endsItself: true) {
             SessionFileContent(model: model, path: $path)
         }
         .sessionQuestions(model, inSheet: true)
@@ -140,6 +140,7 @@ private struct SessionFileLoaded: View {
             SessionFileChangeView(change: change, name: file.name)
                 // As dark as the chat, for the colours of the lines.
                 .background(ZerosColor.canvas.ignoresSafeArea())
+                .endsUnderTitle(ZerosColor.canvas)
                 .overlay(alignment: .top) { SessionHairline() }
         } else if model.isAsleep || changes.asleep && page?.loading != true {
             SessionAsleep(model: model) { await changes.load(file, again: true, comparison: comparison) }
