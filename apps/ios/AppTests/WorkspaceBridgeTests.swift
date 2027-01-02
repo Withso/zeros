@@ -77,6 +77,28 @@ struct WorkspaceBridgeTests {
         await bridge.close()
     }
 
+    /// The machine's program started again, or its own connection was made anew: this one stays open and says hello once more.
+    @Test func aSecondHelloAsksAgainWhatOnlyLooks() async throws {
+        let line = TestLine(), bridge = WorkspaceBridge { try await line.open() }
+        var news = await bridge.news().makeAsyncIterator()
+        #expect(await news.next() == .connected)
+        let look = Task { try await bridge.request("git.status", [:], timeout: .seconds(20)) }
+        let first = try await line.asked()
+        let change = Task { try await bridge.request("git.push", [:], timeout: .seconds(20)) }
+        let push = try await line.asked()
+        line.say(["type": "ENGINE_READY", "capabilities": []])
+        #expect(try await line.asked() == first)
+        line.answer(first, "clean")
+        #expect(try await look.value == "clean")
+        // Whoever listens reads again what it shows.
+        #expect(await news.next() == .connected)
+        // The change may have waited for the machine, so it isn't called lost, and it is never sent twice.
+        line.answer(push, "pushed")
+        #expect(try await change.value == "pushed")
+        #expect(line.sent.filter { $0["op"] == "git.push" }.count == 1 && line.opened == 1)
+        await bridge.close()
+    }
+
     @Test func timeRunsOutWithAWordOnWhetherItMayHaveRun() async throws {
         let line = TestLine(), clock = TestPause(), bridge = WorkspaceBridge(pause: clock.wait) { try await line.open() }
         let slow = Task { try await bridge.request("git.push", [:], timeout: .seconds(9)) }
