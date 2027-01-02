@@ -72,10 +72,7 @@ struct SessionModelPick: View {
         } label: {
             SessionCardButtonLabel(title: title, small: true)
         }
-        .menuOrder(.fixed)
-        .buttonStyle(.bordered).buttonBorderShape(.capsule).tint(ZerosColor.quietButton)
-        .fixedSize()
-        .sessionCardTarget(small: true)
+        .sessionCardSmallMenu()
         .accessibilityIdentifier(id)
     }
 

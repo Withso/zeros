@@ -428,6 +428,23 @@ struct SessionComposer: View {
     }
 }
 
+/// What Send shows: white when there is something to send, quiet when there is not.
+struct ComposerSendFace: View {
+    var image = "lucide-arrow-up"
+    let isOn: Bool
+    let side: CGFloat
+
+    var body: some View {
+        Image(image)
+            .font(.system(size: side < 40 ? 17 : 18, weight: .semibold))
+            .foregroundStyle(isOn ? ZerosColor.canvas : ZerosColor.quiet)
+            .frame(width: side, height: side)
+            .background(isOn ? ZerosColor.ink : ZerosColor.ink.opacity(0.10), in: .circle)
+            .frame(width: ComposerSize.touch, height: ComposerSize.touch)
+            .contentShape(.circle)
+    }
+}
+
 /// Send. White when there is something to send, the loader while it waits for its files, a tick for a changed waiting message.
 struct ComposerSendButton: View {
     enum Face { case send, change, leaving }
@@ -445,13 +462,11 @@ struct ComposerSendButton: View {
                 case .leaving:
                     ZerosColor.ink.frame(width: 16, height: 16).mask { RunStream(phase: 0, since: since, side: 16) }
                 case .send, .change:
-                    Image(face == .send ? "lucide-arrow-up" : "lucide-check")
-                        .font(.system(size: side < 40 ? 17 : 18, weight: .semibold))
-                        .foregroundStyle(isOn ? ZerosColor.canvas : ZerosColor.quiet)
+                    ComposerSendFace(image: face == .send ? "lucide-arrow-up" : "lucide-check", isOn: isOn, side: side)
                 }
             }
             .frame(width: side, height: side)
-            .background(isOn && face != .leaving ? ZerosColor.ink : ZerosColor.ink.opacity(0.10), in: .circle)
+            .background(ZerosColor.ink.opacity(face == .leaving ? 0.10 : 0), in: .circle)
             .frame(width: ComposerSize.touch, height: ComposerSize.touch)
             .contentShape([.interaction, .accessibility], .circle)
         }

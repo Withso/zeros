@@ -36,18 +36,21 @@ struct StartRecoveryAction: View {
         let end = item.progress.end
         Group {
             if end == .parked {
-                Button("Keep as draft") { item.keepAsDraft(in: scope) }
+                button("Keep as draft") { item.keepAsDraft(in: scope) }
             } else if end == .recoverable {
-                Button("Try again") { item.recover(in: scope) }.disabled(!scope.chats.online)
+                button("Try again") { item.recover(in: scope) }.disabled(!scope.chats.online)
             } else if end == .cancelled {
-                Button("Create again", action: restart)
+                button("Create again", action: restart)
             } else {
-                Button("Try again", action: restart)
+                button("Try again", action: restart)
             }
         }
-        .buttonStyle(.glass).frame(minHeight: 44)
         .disabled(!scope.canStartWorkspace || item.flight != nil || scope.newWorkspace.storageProblem ||
                   item.dictating || item.attachments.contains { $0.state == .preparing })
+    }
+
+    private func button(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        SessionCardButton(title: Text(title), small: true, action: action)
     }
 
     private func restart() {

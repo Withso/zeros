@@ -233,9 +233,9 @@ final class NewSessionStartTests: SessionCase {
 
     @MainActor private func checkPhoto(_ app: XCUIApplication) {
         let photo = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier == 'attachment' AND value == 'Photo'")).firstMatch
+            .matching(NSPredicate(format: "identifier == 'composer-tile' AND NOT value CONTAINS 'made ready'")).firstMatch
         XCTAssertTrue(photo.waitForExistence(timeout: 5))
-        XCTAssertEqual(photo.value as? String, "Photo")
+        XCTAssertEqual(photo.value as? String ?? "", "", "The picture has something to say")
     }
 
     @MainActor private func recovery(_ app: XCUIApplication, _ line: String, _ action: String, shot: String) -> XCUIElement {
@@ -256,6 +256,7 @@ final class NewSessionStartTests: SessionCase {
             XCTAssertFalse(create.isEnabled)
         }
         shoot(app, shot, settled: button)
+        XCTAssertEqual(button.frame.height, 44, accuracy: 1, "36 high, with a full-size target")
         return button
     }
 
@@ -394,6 +395,7 @@ final class NewSessionStartTests: SessionCase {
         XCTAssertTrue(app.staticTexts["Couldn’t load branches."].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["No branch found."].exists)
         shoot(app, "start-unavailable")
+        XCTAssertLessThan(app.staticTexts["Couldn’t load branches."].frame.midY, app.frame.midY)
         XCTAssertGreaterThanOrEqual(app.buttons["Try again"].frame.height, 44)
         checkSheetGround(app, at: app.buttons["Try again"], below: false)
         closePicker(app)

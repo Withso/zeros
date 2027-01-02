@@ -131,6 +131,14 @@ struct SessionCardButtonLabel: View {
 }
 
 extension View {
+    /// A menu that looks like a card's small button. Its label is `SessionCardButtonLabel`.
+    func sessionCardSmallMenu() -> some View {
+        menuOrder(.fixed)
+            .buttonStyle(.bordered).buttonBorderShape(.capsule).tint(ZerosColor.quietButton)
+            .fixedSize()
+            .sessionCardTarget(small: true)
+    }
+
     /// A small button keeps a full-size target without making its card higher.
     func sessionCardTarget(small: Bool) -> some View {
         padding(.vertical, small ? 4 : 0).contentShape(.rect).padding(.vertical, small ? -4 : 0)

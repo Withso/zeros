@@ -31,8 +31,7 @@ struct StartingSession: View {
     var body: some View {
         VStack(spacing: ComposerSize.cardGap) {
             if progress.phase == .offline {
-                Text("Offline").font(.subheadline).foregroundStyle(ZerosColor.secondary)
-                    .padding(.horizontal, 14).padding(.vertical, 8).composerCard()
+                SessionNoticePill(notice: SessionNotice(id: "offline", words: String(localized: "Offline")))
             }
             if typeSize.isAccessibilitySize {
                 ScrollView { status }
@@ -145,7 +144,9 @@ struct StartingSession: View {
             branchRepair
         } else if progress.sharedIssue == .model {
             if item.preview.isEmpty { check } else { waiting }
-            if let options = scope.shareModels { replacement(options) }
+            if let options = scope.shareModels {
+                replacement(options) { QuietCapsuleWords(title: Text("Pick another")) }.quietCapsule()
+            }
             else { Text("Waiting for a model").font(.subheadline) }
         } else if progress.phase == .stopped {
             if item.preview.isEmpty { pill } else { waiting }
@@ -159,10 +160,8 @@ struct StartingSession: View {
                         if allowed && item.canStop { Button("Stop") { item.stop(in: scope) } }
                     }
             }
-            Text(verbatim: notice.message)
-                .font(.subheadline).foregroundStyle(ZerosColor.secondary)
-                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-            Button(notice.button) {
+            QuietLine(words: notice.message)
+            Button {
                 guard allowed, item.startNotice == notice else { return }
                 switch notice {
                 case .closed:
@@ -176,8 +175,10 @@ struct StartingSession: View {
                 case .kept: item.keepAsDraft(in: scope)
                 case .unchecked: item.retry(in: scope)
                 }
+            } label: {
+                QuietCapsuleWords(title: Text(verbatim: notice.button))
             }
-            .buttonStyle(.glass).controlSize(.large)
+            .quietCapsule()
             .disabled(!allowed || item.flight != nil || item.dictating)
             .accessibilityIdentifier(notice.buttonID)
         } else if item.preview.isEmpty {
@@ -188,15 +189,17 @@ struct StartingSession: View {
     }
 
     private var branchRepair: some View {
-        Menu("Start from") {
+        Menu {
             ForEach(item.receipt.starts ?? [], id: \.scope) { row in
                 Button(row.scope.repository) {
                     proposedSource = nil
                     editingSource = .init(row, kind: .shared, in: scope, pending: item)
                 }
             }
+        } label: {
+            QuietCapsuleWords(title: Text("Start from"))
         }
-        .buttonStyle(.glass).frame(minHeight: 44)
+        .quietCapsule()
         .disabled(!allowed || item.flight != nil || !scope.chats.online)
     }
 
@@ -275,18 +278,16 @@ struct StartingSession: View {
         if item.awaitingDecision {
             StartRecoveryAction(item: item, scope: scope)
         } else if progress.phase == .stopped && progress.end == nil {
-            Button("Wake workspace") { item.wake(in: scope) }
-                .buttonStyle(.glass).frame(minHeight: 44).disabled(!allowed || item.flight != nil || !scope.chats.online)
+            SessionCardButton(title: Text("Wake workspace"), small: true) { item.wake(in: scope) }
+                .disabled(!allowed || item.flight != nil || !scope.chats.online)
         } else if let options = correction, !options.offeredAgents.isEmpty {
-            replacement(options)
+            replacement(options) { SessionCardButtonLabel(title: Text("Pick another"), small: true) }.sessionCardSmallMenu()
         } else if progress.phase == .uncertain || progress.manualRetry == true || (progress.end == nil && item.receipt.correctionWorkspaceID != nil) {
             if progress.end == nil, item.receipt.workspace != nil, item.receipt.correctionWorkspaceID == nil, let name = item.receipt.agentName {
                 Text(verbatim: name).font(.footnote)
             }
-            Button("Check again") { item.retry(in: scope) }
-                .buttonStyle(.glass).frame(minHeight: 44)
+            SessionCardButton(title: Text("Check again"), small: true, id: "retry-create") { item.retry(in: scope) }
                 .disabled(!allowed || item.flight != nil || (!scope.chats.online && progress.refusal == nil))
-                .accessibilityIdentifier("retry-create")
         }
     }
 
@@ -312,8 +313,8 @@ struct StartingSession: View {
         }
     }
 
-    private func replacement(_ options: CloudAgentOptions) -> some View {
-        Menu("Pick another") {
+    private func replacement(_ options: CloudAgentOptions, @ViewBuilder label: () -> some View) -> some View {
+        Menu {
             ForEach(options.offeredAgents, id: \.id) { agent in
                 if item.receipt.choice?.agent == agent.id {
                     ForEach(agent.models, id: \.id) { model in
@@ -327,8 +328,10 @@ struct StartingSession: View {
                     }
                 }
             }
+        } label: {
+            label()
         }
-        .buttonStyle(.glass).frame(minHeight: 44).disabled(!allowed || item.flight != nil)
+        .disabled(!allowed || item.flight != nil)
     }
 
     private var field: some View {
@@ -345,6 +348,7 @@ struct StartingSession: View {
             }
             HStack(spacing: 0) {
                 AttachmentAddMenu(composer: item, plain: true)
+                    .composerTouch(ComposerSize.fieldButton).padding(.trailing, ComposerSize.buttonGap)
                 if open {
                     if let choice = item.receipt.choice {
                         Text(verbatim: AgentNames.model(id: choice.model)).font(.subheadline).lineLimit(1)
@@ -382,8 +386,8 @@ struct StartingSession: View {
                 SessionStopDisc(state: .idle, side: side) { item.stop(in: scope) }
             }
             if hasDraft || (open && !working) {
-                Button(action: queue) { ComposerAction(kind: .send, side: side) }
-                    .disabled(!item.canQueue).opacity(item.canQueue ? 1 : 0.4)
+                Button(action: queue) { ComposerSendFace(isOn: item.canQueue, side: side) }
+                    .disabled(!item.canQueue)
                     .accessibilityLabel("Add to queue").accessibilityIdentifier("send")
             }
         }

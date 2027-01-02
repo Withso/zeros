@@ -2033,12 +2033,12 @@ struct WorkspaceCreator: View {
                 .padding(.horizontal, 16).frame(minHeight: 48)
                 .background(ZerosColor.surface, in: Capsule()).accessibilityAddTraits(.isStaticText)
             } else if organization.seat == "hold" {
-                Text("You’re on hold in \(organization.name). Ask an owner to free a seat.")
+                QuietLine(words: String(localized: "You’re on hold in \(organization.name). Ask an owner to free a seat."))
             } else {
-                Text("New workspaces need Pro.")
+                QuietLine(words: String(localized: "New workspaces need Pro."))
             }
         }
-        .font(.subheadline).foregroundStyle(ZerosColor.secondary).multilineTextAlignment(.center)
+        .foregroundStyle(ZerosColor.secondary)
     }
 
     @ViewBuilder private var recoveries: some View {
@@ -2061,11 +2061,9 @@ struct WorkspaceCreator: View {
 
     @ViewBuilder private var notices: some View {
         if draft.pending == nil, let notice = draft.startNotice(in: store) {
-            Text(verbatim: notice.message)
-                .font(.subheadline).foregroundStyle(ZerosColor.secondary)
-                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-            Button(notice.button) { handle(notice) }
-                .buttonStyle(.glass).controlSize(.large)
+            QuietLine(words: notice.message)
+            Button { handle(notice) } label: { QuietCapsuleWords(title: Text(verbatim: notice.button)) }
+                .quietCapsule()
                 .accessibilityIdentifier(notice.buttonID)
         } else {
             otherNotices
@@ -2098,33 +2096,34 @@ struct WorkspaceCreator: View {
             if draft.correctionSource == nil || draft.targetIssue != nil || draft.pullUnconfirmed {
                 if draft.failure == .notSaved {
                     Text(CreateFailure.notSaved.message).font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                        .multilineTextAlignment(.center)
                 } else if draft.confirmedWorkspace {
-                    Text("Couldn’t confirm the workspace branch.").font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                    QuietLine(words: String(localized: "Couldn’t confirm the workspace branch."))
                 } else {
-                    Text("Not sure if it was made").font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                    QuietLine(words: String(localized: "Not sure if it was made"))
                 }
             }
             Text(verbatim: draft.interruptedName).font(.subheadline)
             if draft.correctionSource == nil || missingChoice == nil || draft.canCheckPullDraft {
-                Button("Check again") {
+                Button {
                     guard draft.presenting == screen else { return }
                     _ = draft.send(in: scope, checking: true)
+                } label: {
+                    QuietCapsuleWords(title: Text("Check again"))
                 }
-                .buttonStyle(.glass).frame(minHeight: 44).disabled(draft.storageProblem)
+                .quietCapsule().disabled(draft.storageProblem)
             }
         }
         let missing = projects.awaitingChoice ? projects.entryNotice?.line : nil
         let notice = missing ?? scope.organization().flatMap { projects.notice(in: $0) }
         if let notice {
-            Text(verbatim: notice).font(.subheadline).foregroundStyle(ZerosColor.secondary)
-                .multilineTextAlignment(.center).padding(.horizontal, 16)
+            QuietLine(words: notice)
         }
         if let missingChoice, let (options, choice) = choiceToReplace, let organization = scope.organization(),
            draft.correctionSource != nil || notice == nil {
             let correction = draft.correctionSource
-            Text("\(missingChoice) isn’t set up for \(organization.name).")
-                .font(.subheadline).foregroundStyle(ZerosColor.secondary).multilineTextAlignment(.center)
-            Menu("Pick another") {
+            QuietLine(words: String(localized: "\(missingChoice) isn’t set up for \(organization.name)."))
+            Menu {
                 ForEach(options.offeredAgents, id: \.id) { agent in
                     let name = AgentNames.product(agentID: agent.id, name: agent.name)
                     if agent.id == choice.agent {
@@ -2145,16 +2144,20 @@ struct WorkspaceCreator: View {
                 ForEach(options.unofferedAgents, id: \.id) { agent in
                     Button(AgentNames.product(agentID: agent.id, name: agent.name)) {}.disabled(true)
                 }
+            } label: {
+                QuietCapsuleWords(title: Text("Pick another"))
             }
-            .buttonStyle(.glass).frame(minHeight: 44)
+            .quietCapsule()
         } else if notice == nil {
             draftNotice
         }
         if draft.unsentWaits {
-            Button("Open session") {
+            Button {
                 if let chat = draft.openUnsent(in: scope) { _ = opened(.chat(chat)) }
+            } label: {
+                QuietCapsuleWords(title: Text("Open session"))
             }
-            .buttonStyle(.glass).frame(minHeight: 44)
+            .quietCapsule()
             .accessibilityIdentifier("open-unsent")
         }
         if let problem = voice.problem {
@@ -2173,34 +2176,34 @@ struct WorkspaceCreator: View {
         } else if let item = problem, draft.interrupted == nil {
             let retry = { sheet = .repair(.init(item, kind: .source, in: scope)) }
             if let missing = item.start.missingBranch {
-                Text("Branch \(missing) is gone.").font(.subheadline).foregroundStyle(ZerosColor.secondary)
-                Button("Pick another") { retry() }.buttonStyle(.glass).frame(minHeight: 44)
+                QuietLine(words: String(localized: "Branch \(missing) is gone."))
+                pickAnother(retry)
             } else if item.start.pullNumber != nil, store.starts[item.scope]?.pulls.failed == true || store.starts[item.scope]?.denied == true {
                 Button("Couldn’t load pull requests.") { retry() }.frame(minHeight: 44)
             } else if store.starts[item.scope]?.branches.failed == true || store.starts[item.scope]?.denied == true {
                 Button("Couldn’t load branches. Try again") { retry() }.frame(minHeight: 44)
             } else if store.starts[item.scope]?.branches.value != nil || store.starts[item.scope]?.pulls.value != nil {
-                Button("Pick another") { retry() }.buttonStyle(.glass).frame(minHeight: 44)
+                pickAnother(retry)
             }
         } else if draft.interrupted == nil, let failure = draft.shownFailure, failure != .refused("repository_branch_not_found") {
             if draft.returnedFailure != nil {
-                Text("The workspace couldn’t be made.").font(.subheadline)
-                    .foregroundStyle(ZerosColor.deletionText).multilineTextAlignment(.center)
+                QuietLine(words: String(localized: "The workspace couldn’t be made."), isBad: true)
             } else {
                 Text(failure.message).font(.subheadline).multilineTextAlignment(.center)
             }
         } else if let notice = projects.entryNotice {
-            Text(verbatim: notice.line).font(.subheadline).foregroundStyle(ZerosColor.secondary)
-                .multilineTextAlignment(.center)
+            QuietLine(words: notice.line)
         } else if let project, project.readyCopy == "building" {
-            Text("\(project.name) is still being built. This takes a little longer.")
-                .font(.subheadline).foregroundStyle(ZerosColor.secondary).multilineTextAlignment(.center)
-                .padding(.horizontal, 16)
+            QuietLine(words: String(localized: "\(project.name) is still being built. This takes a little longer."))
         } else if let source, projects.agents.value == nil, store.agentOptions(source)?.failed == true {
             Button("Couldn’t load models. Try again") {
                 Task { await store.loadAgentOptions(source, again: true) }
             }.frame(minHeight: 44)
         }
+    }
+
+    private func pickAnother(_ action: @escaping () -> Void) -> some View {
+        Button(action: action) { QuietCapsuleWords(title: Text("Pick another")) }.quietCapsule()
     }
 
     private var field: some View {
@@ -2218,7 +2221,7 @@ struct WorkspaceCreator: View {
                 draft.picked = agentChoice.options.requested(next, keeping: nil)
             }
         } add: {
-            AttachmentAddMenu(composer: draft, plain: true)
+            AttachmentAddMenu(composer: draft, plain: true, isQuiet: true)
         } tiles: {
             if !draft.attachments.isEmpty {
                 AttachmentStrip(store: draft, session: true)

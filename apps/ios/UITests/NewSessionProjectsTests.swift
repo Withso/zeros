@@ -162,7 +162,7 @@ final class NewSessionProjectsTests: SessionCase {
         let field = write(app)
         app.buttons["add-attachment"].tap()
         app.buttons["Files"].tap()
-        let file = app.buttons["remove-attachment"]
+        let file = app.buttons["composer-tile-remove"]
         XCTAssertTrue(file.waitForExistence(timeout: 5))
         app.buttons["repository-chip"].tap()
         row(app, "All projects").tap()
@@ -315,6 +315,9 @@ final class NewSessionProjectsTests: SessionCase {
         XCTAssertTrue(empty.staticTexts["No project yet. Add one in Zeros on your Mac."].waitForExistence(timeout: 5))
         XCTAssertFalse(empty.buttons["create-workspace"].isEnabled)
         shoot(empty, "projects-empty")
+        // Nothing to send yet: a grey arrow, but one that can be seen. In a chat it is 42 lighter than its disc.
+        let send = empty.buttons["create-workspace"].middleGreys()
+        XCTAssertGreaterThan(send.ink - send.ground, 35, "The arrow is lost in its disc: \(send)")
         empty.terminate()
         let loading = home("loading")
         write(loading)
@@ -327,6 +330,7 @@ final class NewSessionProjectsTests: SessionCase {
         retry.buttons["repository-chip"].tap()
         XCTAssertTrue(retry.staticTexts["Couldn’t load projects."].waitForExistence(timeout: 5))
         shoot(retry, "projects-retry")
+        XCTAssertLessThan(retry.staticTexts["Couldn’t load projects."].frame.midY, retry.frame.midY)
         checkSheetGround(retry, at: row(retry, "Try again"))
         row(retry, "Try again").tap()
         row(retry, "Docs").tap()
@@ -402,6 +406,8 @@ final class NewSessionProjectsTests: SessionCase {
             XCTAssertTrue(app.staticTexts[line].waitForExistence(timeout: 5), example)
             XCTAssertEqual(app.buttons["create-workspace"].isEnabled, example == "building")
             shoot(app, "projects-" + example)
+            // Two lines of about the same length, not one full and one with a single word.
+            if example == "agents" { XCTAssertLessThan(app.staticTexts[line].frame.width, app.frame.width * 0.55) }
             app.terminate()
         }
     }

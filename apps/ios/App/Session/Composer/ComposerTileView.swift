@@ -67,14 +67,16 @@ struct ComposerTileView: View {
             if tile.face.isPicture {
                 ComposerPictureTile(face: tile.face, picture: tile.picture)
                     .modifier(ComposerTileVoice(face: tile.face, press: press, usePictures: usePictures))
-                    .overlay(alignment: .topTrailing) { ComposerTileRemove(face: tile.face, action: remove) }
+                    .overlay(alignment: .topTrailing) {
+                        if tile.face.canRemove { ComposerTileRemove(face: tile.face, action: remove) }
+                    }
             } else {
                 ComposerWideTile(face: tile.face, picture: tile.picture)
                     .modifier(ComposerTileVoice(face: tile.face, press: press, usePictures: usePictures))
                     .overlay(alignment: .trailing) {
                         HStack(spacing: 0) {
                             if tile.face.canRetry { ComposerTileRetry(action: retry) }
-                            ComposerTileRemove(face: tile.face, action: remove)
+                            if tile.face.canRemove { ComposerTileRemove(face: tile.face, action: remove) }
                         }
                     }
             }
@@ -82,6 +84,21 @@ struct ComposerTileView: View {
         .frame(width: tile.size.width, height: tile.size.height)
         .opacity(tile.isFlying ? 0 : 1)
         .accessibilityHidden(tile.isFlying)
+    }
+}
+
+/// A tile of a session or a chat that isn't made yet. Nothing opens there.
+struct ComposerDraftTile: View {
+    let id: String
+    let face: ComposerTileFace
+    var preview: Data?
+    var remove: () -> Void = {}
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    var body: some View {
+        ComposerTileView(tile: ComposerTile(id: id, face: face, picture: preview.flatMap { UIImage(data: $0) }, isFlying: false,
+                                            size: ComposerTileSize(UIContentSizeCategory(textSize))(face)),
+                         press: {}, remove: remove, retry: {}, usePictures: {})
     }
 }
 
@@ -175,7 +192,7 @@ private struct ComposerWideTile: View {
     static func side(_ lead: ComposerTileFace.Lead) -> CGFloat { lead == .picture ? 44 : 40 }
 
     /// Room for the ×, and for the arrow before it.
-    static func trailing(_ face: ComposerTileFace) -> CGFloat { face.canRetry ? 74 : 42 }
+    static func trailing(_ face: ComposerTileFace) -> CGFloat { face.canRetry ? 74 : face.canRemove ? 42 : leading }
 
     var body: some View {
         HStack(spacing: Self.gap) {
@@ -253,7 +270,7 @@ private struct ComposerTileRemove: View {
     let action: () -> Void
 
     /// 44 would reach past the middle of a picture, and a tap there has to open it.
-    static func side(_ face: ComposerTileFace) -> CGFloat { face.isPicture ? 30 : ComposerSize.touch }
+    static func side(_ face: ComposerTileFace) -> CGFloat { face.isPicture && face.canOpen ? 30 : ComposerSize.touch }
 
     var body: some View {
         Button(action: action) {
