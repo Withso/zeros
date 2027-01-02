@@ -27,8 +27,8 @@ session itself.
    Tests, Rollout, Local workspace impact and Cloud workspace impact sections
    (Screenshots only when required). Add lane labels the
    paths need, for example `ci:ui-smoke`. The `pr rules` check verifies the
-   format and safe text; fix its findings before merging. Mark a draft ready
-   before waiting on CI: a draft runs only the merge gate.
+   format and safe text; fix its findings before merging. Drafts run the full suite.
+   Marking one ready keeps the existing CI run.
    When you rewrite the body of a runtime-radar PR
    (`automation/agent-runtime/<provider>/…`), keep its first line, the
    `zeros-agent-runtime-proposal:v1` marker: the radar uses it to recognise

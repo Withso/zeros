@@ -51,6 +51,74 @@ function expression(value: string, github: Record<string, any>, inputs = {}) {
 }
 
 describe("independent full CI assurance", () => {
+  it("reports all ten main checks on open, push and reopen, including fork drafts", () => {
+    const ci = read("ci.yml");
+    for (const [id, name] of Object.entries({
+      quality: "quality",
+      test: "test",
+      build: "build",
+      "source-sync": "source-sync (macOS)",
+      "control-plane": "control plane",
+      "ui-smoke": "ui-smoke (composer)",
+      "secret-scan": "secret scan (PR commit range)",
+    })) {
+      const job = ci.jobs[id];
+      expect(job.name).toBe(name);
+      if (id === "build" || id === "secret-scan") {
+        expect(job.needs).toBe("scope");
+        expect(job.if).toContain(`needs.scope.outputs.job-${id} == 'true'`);
+      } else {
+        expect(job.if).toBe("always()");
+      }
+    }
+    for (const [file, id, name] of [
+      ["lint-ci.yml", "actionlint", "actionlint"],
+      ["codeql.yml", "analyze", "codeql"],
+    ]) {
+      const workflow = read(file);
+      expect(workflow.on.pull_request).toBeNull();
+      expect(workflow.jobs[id].name).toBe(name);
+      expect(workflow.jobs[id].if).toBeUndefined();
+    }
+    const rules = read("pr-rules.yml");
+    expect(rules.on.pull_request.types).toEqual(
+      expect.arrayContaining([
+        "opened",
+        "synchronize",
+        "reopened",
+        "ready_for_review",
+        "labeled",
+        "unlabeled",
+      ]),
+    );
+    expect(rules.jobs["pr-rules"]).toMatchObject({
+      name: "pr rules",
+      if: "github.event_name == 'pull_request'",
+    });
+    for (const workflow of [ci, read("preflight.yml"), read("scheduled.yml")]) {
+      for (const job of Object.values(workflow.jobs)) {
+        expect(job.if ?? "").not.toMatch(
+          /\.draft|\.fork|github\.event\.action|github\.run_attempt/,
+        );
+      }
+    }
+  });
+
+  it("always passes all three dependency results to Full assurance, including on reruns", () => {
+    const job = read("ci.yml").jobs["full-assurance"];
+    expect(job).toMatchObject({
+      name: "Full assurance",
+      if: "always()",
+      needs: ["ci-gate", "assurance", "extended"],
+    });
+    const [step] = job.steps!;
+    expect(step.env).toEqual({
+      SELECTED_RESULT: "${{ needs.ci-gate.result }}",
+      REMAINING_RESULT: "${{ needs.assurance.result }}",
+      EXTENDED_RESULT: "${{ needs.extended.result }}",
+    });
+  });
+
   it("runs full PR coverage through one selected/complementary graph", () => {
     const ci = read("ci.yml");
     expect(ci.on).toHaveProperty("pull_request");

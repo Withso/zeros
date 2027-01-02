@@ -56,7 +56,7 @@ function workflowTestJobs(): TestJob[] {
     const jobsStart = source.indexOf("\njobs:\n");
     if (jobsStart < 0) continue;
     const jobsSource = source.slice(jobsStart + "\njobs:\n".length);
-    const headings = [...jobsSource.matchAll(/^  ([A-Za-z0-9_-]+):\s*$/gm)];
+    const headings = [...jobsSource.matchAll(/^ {2}([A-Za-z0-9_-]+):\s*$/gm)];
     for (let index = 0; index < headings.length; index += 1) {
       const heading = headings[index]!;
       const body = jobsSource.slice(
@@ -127,7 +127,7 @@ describe("Vitest CI provisioning", () => {
     "installs the control-plane package graph before $file:$job runs Vitest",
     ({ body }) => {
       const install = body.search(
-        /working-directory: apps\/control-plane\n\s+run: pnpm install --frozen-lockfile/,
+        /working-directory: apps\/control-plane\n\s+run: (?:bash \.\.\/\.\.\/scripts\/ci\/retry\.sh )?pnpm install --frozen-lockfile/,
       );
       const test = body.search(VITEST_COMMAND);
 

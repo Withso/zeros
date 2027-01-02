@@ -33,7 +33,7 @@ jobs:
           node-version: 22
           cache: pnpm
       - name: Install JS dependencies
-        run: pnpm install --frozen-lockfile
+        run: bash scripts/ci/retry.sh pnpm install --frozen-lockfile
       - name: How far behind latest are the bundled agent runtimes?
         # Renovate opens the "agent CLIs" PR before 6am Monday, but a PR that is
         # never merged is invisible — nothing otherwise reports that a pin has
@@ -76,7 +76,7 @@ jobs:
           node-version: 22
           cache: pnpm
       - name: Install JS dependencies
-        run: pnpm install --frozen-lockfile
+        run: bash scripts/ci/retry.sh pnpm install --frozen-lockfile
       - name: Build SQLite from source with a cold Electron header cache
         run: |
           if [[ -d ~/.electron-gyp ]]; then mv ~/.electron-gyp "$RUNNER_TEMP/electron-gyp-before-test"; fi
@@ -113,7 +113,7 @@ jobs:
           # reviewed change; the monthly github actions PR bumps it.
           bun-version: 1.4.5
       - name: Install JS dependencies
-        run: pnpm install --frozen-lockfile
+        run: bash scripts/ci/retry.sh pnpm install --frozen-lockfile
       - name: Build sidecar + main + renderer
         run: |
           pnpm build:sidecar

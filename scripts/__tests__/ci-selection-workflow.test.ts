@@ -208,13 +208,13 @@ for (const [id, selected] of Object.entries(ledger.jobs)) console.log("job-" + i
 }
 
 describe("selective pull-request CI", () => {
-  it("starts no run for a label event, so creation labels never cancel the first run", () => {
+  it("keeps draft CI on ready and label events, replacing it on push or reopen", () => {
     // `gh pr create --label` fires `opened` and `labeled` in the same second.
     // A labeled run cancelled the opened run, whose always() aggregates then
     // reported failure until the new run's aggregates existed (minutes).
     expect(ci.on).toEqual({
       pull_request: {
-        types: ["opened", "synchronize", "reopened", "ready_for_review"],
+        types: ["opened", "synchronize", "reopened"],
       },
     });
     expect(ci.permissions).toEqual({ contents: "read" });

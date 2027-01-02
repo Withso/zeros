@@ -143,18 +143,18 @@ jobs:
           node-version: 22
           cache: pnpm
       - name: Install JS dependencies
-        run: pnpm install --frozen-lockfile
+        run: bash scripts/ci/retry.sh pnpm install --frozen-lockfile
       - name: Verify hosted release contracts
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
         run: |
-          pnpm --dir apps/control-plane install --frozen-lockfile
+          bash scripts/ci/retry.sh pnpm --dir apps/control-plane install --frozen-lockfile
           pnpm exec tsc -p scripts/release/tsconfig.json
           pnpm exec vitest run --config scripts/release/vitest.config.ts --maxWorkers=2
 
       - name: Install web hub dependencies
         # apps/web is an independent npm deployment root, outside pnpm.
-        run: npm --prefix apps/web ci
+        run: bash scripts/ci/retry.sh npm --prefix apps/web ci
 
       # Separate typecheck steps (not the &&-chained `pnpm typecheck`) so a red
       # run tells you exactly which surface broke. Vite + tsup esbuild-strip types
@@ -206,7 +206,7 @@ jobs:
           node-version: 22
           cache: pnpm
       - name: Install JS dependencies
-        run: pnpm install --frozen-lockfile
+        run: bash scripts/ci/retry.sh pnpm install --frozen-lockfile
 
       - name: Rebuild and verify native PTY binding
         # A restored pnpm store can skip node-pty's build without a usable
@@ -219,7 +219,7 @@ jobs:
         # The engine checkpoint contract exercises the real HTTP validators
         # across both independent package graphs.
         working-directory: apps/control-plane
-        run: pnpm install --frozen-lockfile
+        run: bash ../../scripts/ci/retry.sh pnpm install --frozen-lockfile
 
       - name: Install offline runtime closure tools
         uses: ./.github/actions/runtime-closure-tools
@@ -360,7 +360,7 @@ jobs:
 
       - name: Install web hub dependencies
         if: matrix.part == 1
-        run: npm --prefix apps/web ci
+        run: bash scripts/ci/retry.sh npm --prefix apps/web ci
 
       - name: Web hub unit tests (schemes + host routing)
         # Standalone npm package outside the pnpm workspace — its own runner.
@@ -443,7 +443,7 @@ jobs:
           # reviewed change; the monthly github actions PR bumps it.
           bun-version: 1.4.5
       - name: Install JS dependencies
-        run: pnpm install --frozen-lockfile
+        run: bash scripts/ci/retry.sh pnpm install --frozen-lockfile
 
       - name: Build renderer (vite)
         # A renderer that doesn't build = a blank window for every user. No VITE_*
@@ -481,7 +481,7 @@ jobs:
         run: pnpm --filter @zeros/marketing build
 
       - name: Install web hub dependencies
-        run: npm --prefix apps/web ci
+        run: bash scripts/ci/retry.sh npm --prefix apps/web ci
 
       - name: Assemble web hub production build
         # Forces apps/marketing's independent lockfile install even though the
@@ -538,7 +538,7 @@ jobs:
           # reviewed change; the monthly github actions PR bumps it.
           bun-version: 1.4.5
       - name: Install JS dependencies
-        run: pnpm install --frozen-lockfile
+        run: bash scripts/ci/retry.sh pnpm install --frozen-lockfile
 
       - name: Check system and default certificates in Electron
         if: runner.os == 'macOS'
@@ -762,7 +762,7 @@ jobs:
         # and it deploys continuously from main, so this job is where a type or
         # contract break has to be caught.
         working-directory: apps/control-plane
-        run: pnpm install --frozen-lockfile
+        run: bash ../../scripts/ci/retry.sh pnpm install --frozen-lockfile
       - name: Typecheck control plane
         working-directory: apps/control-plane
         run: pnpm typecheck
@@ -819,12 +819,12 @@ jobs:
           cache-dependency-path: apps/control-plane/pnpm-lock.yaml
       - name: Install control-plane dependencies
         working-directory: apps/control-plane
-        run: pnpm install --frozen-lockfile
+        run: bash ../../scripts/ci/retry.sh pnpm install --frozen-lockfile
       - name: Install runtime contract dependencies
         # Admission tests import the actual desktop registration/client and
         # protocol schemas. Keep the service's standalone type/audit checks
         # independent of this separate workspace graph.
-        run: pnpm install --frozen-lockfile
+        run: bash scripts/ci/retry.sh pnpm install --frozen-lockfile
       - name: Control-plane tests (migrations + auth/invite contracts)
         working-directory: apps/control-plane
         env:
@@ -930,9 +930,9 @@ jobs:
           node-version: 22
           cache: pnpm
       - name: Install JavaScript dependencies
-        run: pnpm install --frozen-lockfile
+        run: bash scripts/ci/retry.sh pnpm install --frozen-lockfile
       - name: Install control-plane dependencies for title smoke
-        run: pnpm --dir apps/control-plane install --frozen-lockfile
+        run: bash scripts/ci/retry.sh pnpm --dir apps/control-plane install --frozen-lockfile
       - name: Install Playwright Chromium
         run: bash scripts/ci/retry.sh pnpm exec playwright install --with-deps chromium
       - name: Run composer UI smoke shard

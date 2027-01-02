@@ -35,15 +35,7 @@ jobs:
             scripts/ci/pr-rules.mjs
             scripts/secret-rules.mjs
           sparse-checkout-cone-mode: false
-      - name: Read the commit messages
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          NUMBER: ${{ github.event.pull_request.number }}
-        run: gh api --paginate --slurp "repos/$REPOSITORY/pulls/$NUMBER/commits" > "$RUNNER_TEMP/commits.json"
-      - name: Check the title, description and commits
-        run: node scripts/ci/pr-rules.mjs --event "$GITHUB_EVENT_PATH" --commits "$RUNNER_TEMP/commits.json"
-      - name: Checkout main's quiet days
+      - name: Checkout main's quiet days and retry helper
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -51,9 +43,19 @@ jobs:
           ref: main
           path: main
           sparse-checkout: |
+            scripts/ci/retry.sh
             scripts/ci/quiet-days.mjs
             scripts/ci/quiet-days.json
           sparse-checkout-cone-mode: false
+      - name: Read the commit messages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          bash main/scripts/ci/retry.sh bash -c 'gh api --paginate --slurp "repos/$REPOSITORY/pulls/$NUMBER/commits" > "$RUNNER_TEMP/commits.json"'
+      - name: Check the title, description and commits
+        run: node scripts/ci/pr-rules.mjs --event "$GITHUB_EVENT_PATH" --commits "$RUNNER_TEMP/commits.json"
       - name: The quiet days before a release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -61,5 +63,6 @@ jobs:
           NUMBER: ${{ github.event.pull_request.number }}
         run: |
           [ -f main/scripts/ci/quiet-days.mjs ] || exit 0 # Until the change that brings it is on main.
-          LABELS=$(gh api "repos/$REPOSITORY/pulls/$NUMBER" --jq '[.labels[].name]')
+          bash main/scripts/ci/retry.sh bash -c 'gh api "repos/$REPOSITORY/pulls/$NUMBER" --jq "[.labels[].name]" > "$RUNNER_TEMP/labels.json"'
+          LABELS=$(cat "$RUNNER_TEMP/labels.json")
           node main/scripts/ci/quiet-days.mjs --labels "$LABELS"
