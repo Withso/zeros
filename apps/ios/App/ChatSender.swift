@@ -1691,16 +1691,17 @@ extension ChatSender {
     }
 
     /// The reason when the server will answer the same each time, as for a workspace that is gone or no longer yours.
-    /// A message that waits for such an answer would wait for ever without a word.
+    /// A message that waits for such an answer would wait for ever without a word. The server always names its reason. An
+    /// answer without one comes from something in between, for example while the server is being replaced.
     private static func refusedForGood(_ error: any Error) -> String? {
-        let status: Int, code: String?
         switch error {
-        case let refusal as CloudRefusal: (status, code) = (refusal.status, refusal.code)
-        case let refusal as AuthHTTPError: (status, code) = (refusal.status, refusal.code)
-        default: return nil
+        case let refusal as CloudRefusal where isFinal(refusal.status): refusal.code
+        case let refusal as AuthHTTPError where isFinal(refusal.status): refusal.code
+        default: nil
         }
-        return [400, 403, 404].contains(status) ? code ?? "http_\(status)" : nil
     }
+
+    private static func isFinal(_ status: Int) -> Bool { [400, 403, 404].contains(status) }
 
     func enqueue(_ upload: WaitingUpload) async throws {
         if !loaded { await load() }

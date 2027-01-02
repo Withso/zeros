@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import ZerosCore
+@testable import ZerosCore
 @testable import Zeros
 
 @MainActor
@@ -87,6 +87,28 @@ struct SendTests {
         await sender.retry(sender.queue.entries[0].id)
         #expect(await server.posts.isEmpty)
         #expect(sender.queue.pausedAfterStop)
+    }
+
+    /// While the server is being replaced, something before it can answer 404, and that names no reason. The message waits,
+    /// and goes once the server itself answers.
+    @Test func aMessageWhoseCountIsRefusedWithoutAReasonWaits() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let server = SendScript(journal: journal, key: Self.key)
+        let sender = sender(server, journal: journal)
+        sender.pathOnline = false
+        try await sender.send("one", options: SendOptions())
+        await sender.posting?.value
+        let url = try #require(URL(string: "https://example.test/prompts"))
+        let answer = try #require(HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil))
+        await server.refuseReads(AuthHTTPError(answer, data: Data("<html>Not found</html>".utf8)))
+        sender.pathOnline = true
+        await sender.drain()
+        #expect(sender.queue.entries.map(\.state) == [.waiting])
+        #expect(await server.posts.isEmpty)
+        await server.refuseReads(nil)
+        await sender.connectivityReturned()
+        #expect(sender.queue.delivered?.text == "one")
+        #expect(await server.posts.count == 1)
     }
 
     @Test(arguments: [true, false])
@@ -1135,9 +1157,9 @@ private actor SendScript: ShellTransport {
     func stopsAt(_ count: String) { stopCount = count }
     private var otherStops = 0
     private var readsFail = false
-    private var readsRefused: CloudRefusal?
+    private var readsRefused: (any Error)?
     /// The server answers each chat read with this.
-    func refuseReads(_ refusal: CloudRefusal?) { readsRefused = refusal }
+    func refuseReads(_ refusal: (any Error)?) { readsRefused = refusal }
     private var stopResult: String?
     private(set) var attempts: [CloudPromptStopRequest] = []
     func stopReply(_ result: String) { stopResult = result }
