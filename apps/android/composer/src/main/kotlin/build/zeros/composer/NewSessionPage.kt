@@ -22,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -34,6 +35,8 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import build.zeros.composer.above.ComposerAbove
 import build.zeros.composer.above.ComposerPill
 import build.zeros.composer.field.ComposerField
@@ -62,6 +65,13 @@ public fun NewSessionPage(
     val state = field.state
     val microphone = rememberMicrophone(field.dictation)
     var started by rememberSaveable { mutableStateOf(false) }
+    var wasWriting by rememberSaveable { mutableStateOf(false) }
+    val goesOn = remember { started && wasWriting }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        state.pause()
+        wasWriting = state.wasWriting
+    }
+    LaunchedEffect(Unit) { if (goesOn) state.write() }
     LaunchedEffect(field) {
         if (!started) {
             started = true

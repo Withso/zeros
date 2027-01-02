@@ -403,6 +403,30 @@ class HomeTest {
         gone(COORDINATOR)
     }
 
+    /** What stays can come from far below, and would lie over them. */
+    @Test
+    fun rowsThatAFilterTakesOutAreGoneBeforeOthersMove() {
+        home.state = HomeSamples.state(HomeSamples.active + more(10..29))
+        home.view = HomeView(grouping = HomeGrouping.None, needsYouOnTop = false)
+        compose.waitForIdle()
+        val row = compose.onNodeWithText(REMOTE).getUnclippedBoundsInRoot()
+
+        fun drawn(): Boolean {
+            val picture = compose.onRoot().captureToImage().toPixelMap()
+            val lines = with(compose.density) { row.top.roundToPx()..<row.bottom.roundToPx() }
+            return lines.any { y -> (0..<picture.width).any { x -> picture[x, y] != picture[1, 1] } }
+        }
+        assertTrue(drawn())
+        compose.mainClock.autoAdvance = false
+        home.view = home.view.copy(statuses = setOf(AgentStatus.Working))
+        repeat(3) {
+            compose.waitForIdle()
+            compose.mainClock.advanceTimeByFrame()
+        }
+        gone(REMOTE)
+        assertFalse(drawn())
+    }
+
     @Test
     fun anEmptyListLeadsBackToTheWorkspaces() {
         home.view = HomeView(unreadOnly = true, draftOnly = true)

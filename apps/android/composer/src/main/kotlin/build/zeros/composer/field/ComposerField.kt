@@ -409,10 +409,10 @@ private fun hint(look: ComposerLook): String =
     stringResource(
         when {
             look.hint == ComposerHint.Plan -> R.string.composer_hint_changes
+            look.hint == ComposerHint.Answer -> R.string.composer_hint_answer
             look.agent.choice?.isPlan == true -> R.string.composer_hint_plan
             look.hint == ComposerHint.Shared -> R.string.composer_hint_shared
             look.hint == ComposerHint.NewChat -> R.string.composer_hint_new
-            look.hint == ComposerHint.Answer -> R.string.composer_hint_answer
             else -> R.string.composer_hint_follow_up
         },
     )

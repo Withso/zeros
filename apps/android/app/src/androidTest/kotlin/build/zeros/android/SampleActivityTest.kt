@@ -181,6 +181,24 @@ class SampleActivityTest {
     }
 
     @Test
+    fun aNewSessionOnlyResumesWritingIfTheFieldWasOpen() {
+        waitFor(hasText(WORKSPACE))
+        compose.onNodeWithText("Plan, ask, build…").performClick()
+        val writing = hasSetTextAction() and isFocused()
+        waitFor(writing)
+        compose.onNode(writing).performTextInput("Match this")
+        compose.activityRule.scenario.recreate()
+        waitFor(writing and hasText("Match this"))
+        compose.onNode(writing).performTextInput(" layout")
+        waitFor(writing and hasText("Match this layout"))
+        compose.pressBack()
+        compose.onNode(hasSetTextAction()).assertIsNotFocused()
+        compose.activityRule.scenario.recreate()
+        waitFor(hasSetTextAction() and hasText("Match this layout"))
+        compose.onNode(hasSetTextAction()).assertIsNotFocused()
+    }
+
+    @Test
     fun aTurnedPhoneStaysInTheSession() {
         waitFor(hasText(WORKSPACE))
         compose.onNodeWithText(WORKSPACE).performClick()

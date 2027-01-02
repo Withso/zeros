@@ -14,11 +14,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -30,26 +33,27 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.zeros.design.ZerosColors
 import build.zeros.session.R
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** The shapes of a chat that has never been on this phone. They stand still, and only come if it takes a moment. */
 @Composable
 internal fun ChatSkeleton(modifier: Modifier = Modifier) {
-    var isLate by remember { mutableStateOf(false) }
-    val alpha = remember { Animatable(0f) }
-    LaunchedEffect(alpha) {
-        delay(MOMENT)
-        isLate = true
-        alpha.animateTo(1f, tween(APPEAR))
+    val wait = LocalChatWait.current ?: rememberChatWait()
+    DisposableEffect(wait) {
+        wait.begin()
+        onDispose { wait.end() }
     }
-    if (!isLate) return
+    if (!wait.isLate) return
     val label = stringResource(R.string.chat_loading)
     Column(
         modifier
             .fillMaxWidth()
             .clipToBounds()
             .wrapContentHeight(Alignment.Top, unbounded = true)
-            .graphicsLayer { this.alpha = alpha.value }
+            .graphicsLayer { alpha = wait.alpha }
             .clearAndSetSemantics { contentDescription = label }
             .padding(start = 16.dp, top = 4.dp, end = 16.dp),
     ) {
@@ -61,6 +65,54 @@ internal fun ChatSkeleton(modifier: Modifier = Modifier) {
         LineShapes(listOf(112.dp, 352.dp, 330.dp, 238.dp), above = 22.dp)
     }
 }
+
+/**
+ * The list of chats and the messages are read one after the other, each with shapes in its place. For the person it is
+ * one wait, so the later shapes stand as the earlier ones did.
+ */
+internal class ChatWait(
+    private val scope: CoroutineScope,
+) {
+    private val shown = Animatable(0f)
+    private var coming: Job? = null
+    private var places = 0
+
+    val alpha: Float get() = shown.value
+    var isLate by mutableStateOf(false)
+        private set
+
+    fun begin() {
+        places++
+        if (coming != null) return
+        coming =
+            scope.launch {
+                delay(MOMENT)
+                isLate = true
+                shown.animateTo(1f, tween(APPEAR))
+            }
+    }
+
+    fun end() {
+        places--
+        scope.launch {
+            // The next shapes begin only after these have ended.
+            withFrameNanos {}
+            if (places > 0) return@launch
+            coming?.cancel()
+            coming = null
+            isLate = false
+            shown.snapTo(0f)
+        }
+    }
+}
+
+@Composable
+internal fun rememberChatWait(): ChatWait {
+    val scope = rememberCoroutineScope()
+    return remember(scope) { ChatWait(scope) }
+}
+
+internal val LocalChatWait = staticCompositionLocalOf<ChatWait?> { null }
 
 @Composable
 private fun ColumnScope.BubbleShape(
