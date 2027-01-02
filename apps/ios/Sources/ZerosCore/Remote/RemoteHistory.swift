@@ -26,43 +26,43 @@ actor RemoteHistory {
 
     private var mac: Bool { source.capabilities.kind == .mac }
 
-    func newest() async throws -> TranscriptSnapshot {
+    func newest(limit: Int = 200) async throws -> TranscriptSnapshot {
         if mac {
-            try await refreshStored()
+            try await refreshStored(limit: limit)
             try await changed()
         } else {
             epoch += 1
-            let value = try await read(.window, ["limit": 200])
+            let value = try await read(.window, ["limit": .integer(Int64(limit))])
             try window.read(value, before: nil, scope: source.scope)
             revision += 1
         }
         return try snapshot()
     }
 
-    private func refreshStored() async throws {
+    private func refreshStored(limit: Int = 200) async throws {
         epoch += 1
         let started = epoch
         refreshing = true
         stored.endPaging()
         defer { if epoch == started { refreshing = false } }
-        let value = try await read(.history, ["limit": 200])
+        let value = try await read(.history, ["limit": .integer(Int64(limit))])
         try stored.read(value, older: false)
         revision += 1
     }
 
-    func older() async throws -> TranscriptSnapshot {
+    func older(limit: Int = 200) async throws -> TranscriptSnapshot {
         if mac {
             guard !refreshing, let before = stored.before else { throw RemoteError.unavailable }
             try stored.beginPaging()
             let started = epoch
             defer { if started == epoch { stored.endPaging() } }
-            let value = try await read(.history, ["limit": 200, "beforeMsgId": .string(before)])
+            let value = try await read(.history, ["limit": .integer(Int64(limit)), "beforeMsgId": .string(before)])
             guard before == stored.before else { throw RemoteError.stale }
             if try reset(value) { return try await newest() }
             try stored.read(value, older: true)
         } else {
             guard let before = window.before else { throw RemoteError.unavailable }
-            let value = try await read(.window, ["limit": 200, "before": .integer(Int64(before))])
+            let value = try await read(.window, ["limit": .integer(Int64(limit)), "before": .integer(Int64(before))])
             try window.read(value, before: before, scope: source.scope)
         }
         revision += 1

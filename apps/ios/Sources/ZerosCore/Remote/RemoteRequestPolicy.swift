@@ -63,7 +63,7 @@ enum RemoteLane: String, Sendable { case control, bulk }
 struct RemoteCall: Sendable {
     enum Kind: String, Sendable { case read, operate, answer }
 
-    let id = UUID().uuidString.lowercased()
+    let id: String
     let scope: RemoteScope
     let type: Kind
     let operation: String
@@ -71,7 +71,8 @@ struct RemoteCall: Sendable {
 
     var lane: RemoteLane { type == .answer || (type == .operate && operation == "AGENT_CANCEL") ? .control : .bulk }
 
-    fileprivate init(scope: RemoteScope, request: RemoteRequest) throws {
+    fileprivate init(id: String, scope: RemoteScope, request: RemoteRequest) throws {
+        self.id = id
         let chat = request.params["chatId"] ?? request.params["chat"]?["chatId"]
         guard chat == nil || chat == .string(scope.chatID) else { throw RemoteError.stale }
         self.scope = scope
@@ -80,7 +81,8 @@ struct RemoteCall: Sendable {
         params = request.params
     }
 
-    fileprivate init(prompt: RemotePrompt, response: CloudJSONValue) {
+    fileprivate init(id: String, prompt: RemotePrompt, response: CloudJSONValue) {
+        self.id = id
         scope = prompt.scope
         type = .answer
         operation = "answer"
@@ -112,6 +114,7 @@ actor RemoteRequestPolicy {
     private let current: @Sendable () -> Bool
     private let send: @Sendable (RemoteCall) async throws -> RemoteReply
     private let identity: RemoteIdentity?
+    private let nextID: @Sendable () -> String
     private let now: @Sendable () -> Int
     private var urgent = Set<String>()
     private var prompts = [String: RemotePrompt]()
@@ -120,12 +123,14 @@ actor RemoteRequestPolicy {
 
     init(scope: RemoteScope, capabilities: RemoteCapabilities, current: @escaping @Sendable () -> Bool,
          identity: RemoteIdentity? = nil, now: @escaping @Sendable () -> Int = { Int(Date().timeIntervalSince1970 * 1000) },
+         nextID: @escaping @Sendable () -> String = { UUID().uuidString.lowercased() },
          send: @escaping @Sendable (RemoteCall) async throws -> RemoteReply) {
         self.scope = scope
         self.capabilities = capabilities
         self.current = current
         self.identity = identity
         self.now = now
+        self.nextID = nextID
         self.send = send
     }
 
@@ -134,10 +139,16 @@ actor RemoteRequestPolicy {
     }
 
     func request(_ request: RemoteRequest) async throws -> CloudJSONValue {
-        let call = try RemoteCall(scope: scope, request: request)
+        let call = try RemoteCall(id: nextID(), scope: scope, request: request)
         guard capabilities.offers(call.operation, revision: request.revision),
               request.params["attachments"] == nil || capabilities.offers("chats.attach") else { throw RemoteError.unavailable }
-        return try await exchange(call)
+        let result = try await exchange(call)
+        if request.operation == .window || request.operation == .history,
+           case .integer(let limit) = request.params["limit"],
+           let rows = result[request.operation == .window ? "entries" : "rows"]?.array, rows.count > limit {
+            throw RemoteError.invalid
+        }
+        return result
     }
 
     // Each awaiting call owns one result. Control has a separate bound across answers and cancellations.
@@ -201,7 +212,7 @@ actor RemoteRequestPolicy {
         try check()
         guard capabilities.offers("AGENT_PROMPT"), let pending = prompts[shown.id], pending == shown,
               pending.expiresAt > now() else { throw RemoteError.stale }
-        let call = try RemoteCall(prompt: pending, response: pending.validate(response, capabilities: capabilities))
+        let call = try RemoteCall(id: nextID(), prompt: pending, response: pending.validate(response, capabilities: capabilities))
         guard urgent.count < 256 else { throw RemoteError.unavailable }
         // A second tap or an uncertain completion cannot issue a second answer.
         prompts.removeValue(forKey: pending.id)
