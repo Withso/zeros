@@ -131,6 +131,8 @@ final class WorkspaceStart: AttachmentComposer {
     private(set) var flight: Task<Void, Never>?
     @ObservationIgnored private(set) var scheduledCheck: Task<Void, Never>?
     @ObservationIgnored private var failures = 0
+    /// Reads in a row without the number that tells a renamed repository.
+    @ObservationIgnored private var unnumbered = 0
     private(set) var handing: String?
     private(set) var returned = false
     var presented = false
@@ -396,7 +398,7 @@ final class WorkspaceStart: AttachmentComposer {
         if !presented || code == "repository_branch_not_found" || Self.seatEnded.contains(code) { returnRefused() }
     }
 
-    private static let seatEnded: Set = ["pro_required", "organization_member_on_hold"]
+    static let seatEnded: Set = ["pro_required", "organization_member_on_hold"]
 
     private func returnRefused() {
         guard progress.shared != true, let refusal = progress.refusal, let home, !dictating,
@@ -724,9 +726,14 @@ final class WorkspaceStart: AttachmentComposer {
             return
         }
         guard let held = matches(row) else {
+            // The first report of the checkout brings the number, seconds after the start. A repository that couldn't be
+            // prepared never reports.
+            unnumbered += 1
+            guard unnumbered <= 20 else { throw SendError.notSaved }
             update(.creating)
             return
         }
+        unnumbered = 0
         guard held else { throw SendError.notSaved }
         try await transfer(chat, in: scope, replay: replay)
     }

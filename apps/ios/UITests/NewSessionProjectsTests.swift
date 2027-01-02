@@ -365,6 +365,28 @@ final class NewSessionProjectsTests: SessionCase {
         }
     }
 
+    /// The organization is read again only after the refusal, so the reason has to come from the refusal itself.
+    @MainActor func testASeatThatEndsAtTheTapSaysWhy() {
+        for (scenario, line) in [
+            ("freeAtSubmit", "New workspaces need Pro."),
+            ("holdAtSubmit", "You’re on hold in Example organization. Ask an owner to free a seat.")
+        ] {
+            let app = home(scenario)
+            let field = write(app)
+            let send = app.buttons["create-workspace"]
+            XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+            send.tap()
+            let reason = app.staticTexts[line]
+            XCTAssertTrue(reason.waitForExistence(timeout: 10))
+            XCTAssertFalse(app.staticTexts["The workspace couldn’t be made."].exists)
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            XCTAssertEqual(field.value as? String, "Keep these words")
+            XCTAssertLessThan(reason.frame.maxY, field.frame.minY)
+            shoot(app, "projects-" + scenario)
+            app.terminate()
+        }
+    }
+
     @MainActor func testDisconnectedAgentCanBeReplacedExplicitly() {
         let app = home("first")
         write(app)

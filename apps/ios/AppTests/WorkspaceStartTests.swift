@@ -682,6 +682,33 @@ extension WorkspaceStartTests {
         #expect(await server.startAttempts.count == 1)
     }
 
+    /// The number comes with the checkout's first report. One that couldn't be prepared never reports, so the wait ends,
+    /// and the start still goes on by itself if the number comes late.
+    @Test(.timeLimit(.minutes(1))) func aNumberThatDoesNotComeEndsTheWait() async throws {
+        await server.scenario("many")
+        let scope = try await launch()
+        let home = scope.newWorkspace
+        await home.projects.refresh(in: scope)
+        await home.projects.agents.waitForLoad()
+        let project = try #require(home.projects.rows?.first { $0.repositories.count > 1 })
+        home.projects.choose(project)
+        await home.recheckStarts(in: scope.workspaces)
+        home.text = "Original only"
+        scope.startCheckDelay = .zero
+        let source = try #require(project.repositories.last)
+        await server.rename(source.repository, to: "example/renamed", number: nil)
+        let item = try #require(home.begin(in: scope, sending: true))
+        try await sessionWait { item.progress.phase == .uncertain }
+        #expect(item.opened == nil)
+        #expect(await server.sentAttachments.isEmpty)
+
+        await server.rename(source.repository, to: "example/renamed", number: source.repositoryId)
+        try await sessionWait { item.opened != nil }
+        #expect(item.opened == item.destination)
+        #expect(await server.sentAttachments.count == 1)
+        #expect(await server.startAttempts.count == 1)
+    }
+
     @Test func freshRefusalWithOccupiedHomeSurvivesRelaunchWithoutReposting() async throws {
         let scope = try await launch()
         await server.scenario("missingAtSubmit")
