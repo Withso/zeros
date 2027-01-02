@@ -193,3 +193,38 @@ extension RemoteHistoryPageTests {
         #expect(quiet.state == .failed && quiet.line == "It failed and gave no reason")
     }
 }
+
+extension RemoteHistoryPageTests {
+    @Test func cloudRowsWithoutADetailStayAsTheyWere() async throws {
+        let payloads = [#"{"kind":"text","role":"user","text":"go"}"#, "broken",
+            #"{"kind":"tool","toolCallId":"a","title":"Edit","toolKind":"edit","status":"completed","content":[{"type":"diff","path":"a","newText":"new"}]}"#,
+            #"{"kind":"tool","toolCallId":"b","title":"Look","toolKind":"subagent","status":"failed"}"#]
+        let rows = payloads.enumerated().map { index, payload in
+            (index, CloudIndexedMessage(index: index, msgId: "m\(index)", kind: index == 0 ? "text" : "tool", payload: payload, createdAt: index + 1))
+        }
+        let snapshot = TranscriptSnapshot(revision: 1, messageCount: rows.count, rows: Dictionary(uniqueKeysWithValues: rows), historyState: nil)
+        let page = await SessionPageMaker().make(snapshot, .init())
+        #expect(page.items.contains { if case .unknown(let id) = $0 { id == "m1" } else { false } })
+        let steps = page.items.flatMap { item -> [SessionStep] in
+            if case .work(let work) = item { return work.steps }
+            return []
+        }
+        let edit = try #require(steps.first { $0.id == "m2" })
+        #expect(SessionDiff(edit.row)?.added == 1)
+        #expect(page.helpers.values.map(\.line) == ["It failed and gave no reason"])
+    }
+
+    @Test func aRowIsReadAgainWhenOnlyItsAvailabilityChanges() async throws {
+        let row = CloudIndexedMessage(index: 0, msgId: "user", kind: "text", payload: #"{"kind":"text","role":"user","text":"go"}"#, createdAt: 1)
+        var snapshot = TranscriptSnapshot(revision: 1, messageCount: 1, rows: [0: row], historyState: nil)
+        let maker = SessionPageMaker()
+        let before = await maker.make(snapshot, .init())
+        snapshot.availability = ["user": .unavailable]
+        let after = await maker.make(snapshot, .init())
+        guard case .message = before.items.first, case .unknown = after.items.first else { Issue.record("The row kept its old reading"); return }
+        func read(_ availability: TranscriptSnapshot.Availability) -> SessionRow {
+            SessionRow(id: row.msgId, kind: row.kind, payload: row.payload, createdAt: 1, availability: availability)
+        }
+        #expect(read(.unavailable) != read(.available) && read(.available) == read(.available))
+    }
+}
