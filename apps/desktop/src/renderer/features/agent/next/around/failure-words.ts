@@ -10,7 +10,7 @@ import { isBackgroundFailure, WORKSPACE_START_FAILED, type TurnFailure } from ".
 /** What a button does. Who shows the words connects it, and leaves out what it has no way for. */
 export type FailureDo =
   | "again" | "continue" | "new-chat" | "compact" | "resume" | "stop-waiting"
-  | "model" | "sign-in" | "settings" | "account" | "reassign" | "terms";
+  | "model" | "sign-in" | "settings" | "account" | "reassign" | "terms" | "connections";
 export interface FailureAct {
   do: FailureDo;
   label: string;
@@ -75,7 +75,8 @@ export interface FailureContext {
 }
 
 const AGAIN: FailureAct = { do: "again", label: "Try again" }, FRESH: FailureAct = { do: "new-chat", label: "In a new chat" },
-  GO_ON: FailureAct = { do: "continue", label: "Continue" }, SETTINGS: FailureAct = { do: "settings", label: "Open Settings" };
+  GO_ON: FailureAct = { do: "continue", label: "Continue" }, SETTINGS: FailureAct = { do: "settings", label: "Open Settings" },
+  CONNECTIONS: FailureAct = { do: "connections", label: "Open Settings" };
 
 const sameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString();
 /** When something goes on: "at 11:50 PM" today, the day before the time otherwise. */
@@ -97,24 +98,32 @@ export function limitName(words: string): string {
 const isPlanLimit = (words: string) => /\b(?:usage|session|week(?:ly)?|daily|month(?:ly)?|spend(?:ing)?|plan|(?:5|five)[- ]?h(?:ou)?r)\b[^.\n]{0,40}\blimit|\bquota\b|\bcredits?\b|\bbilling\b/i.test(words);
 
 /** Programs say these when they have no reason. That there is none is never said, they stand behind Details. */
-const NO_REASON = /^(?:the provider could not complete the request|(?:codex|claude|cursor) (?:turn|request|run) failed\b[^.]*|claude code process exited\b[^.]*|agent response failure|unknown error|internal error|[a-z]+ stopped before replying[^.]*|(?:codex |claude |cursor )?(?:agent )?run failed)[.!]?$/i;
+const NO_REASON = /^(?:the provider could not complete the request|(?:codex|claude|cursor) (?:turn|request|run) failed\b[^.]*|agent response failure|unknown error|internal error|[a-z]+ stopped before replying[^.]*|(?:codex |claude |cursor )?(?:agent )?run failed|the (?:agent|turn) (?:could not complete|failed|stopped before confirming)\b[^.]*|cursor (?:could not complete the requested turn|stopped without reporting an error)|(?:claude|codex|cursor) (?:reported an error\b[^.]*|ended without confirming\b[^.]*|turn ended with an error))[.!]?$/i;
 /** A program's raw message, not a sentence for people. */
-const isRaw = (words: string) => /[{[]"?\w|\bat \S+:\d+|\b(?:api error|http|status)\W{0,2}\s*\d{3}\b|\bexit(?:ed)?\b.{0,12}\bcode\b|\bE[A-Z]{4,}\b/i.test(words);
+export const isRaw = (words: string) => /[{[]"?\w|\bat \S+:\d+|\b(?:api error|http|status)\W{0,2}\s*\d{3}\b|\bexit(?:ed)?\b.{0,12}\bcode\b/i.test(words) || /\bE[A-Z]{4,}\b/.test(words);
 
-const START: Record<string, string> = {
-  proxy_invalid: "Proxy isn’t valid",
-  temp_dir_unusable: "Can’t use its temporary folder",
-  cwd_unavailable: "Folder can’t be opened",
-  shell_tool_missing: "No shell found",
-  session_held_by_background: "Still at work in the background",
-  cli_version_too_old: "Its version is too old",
-  bypass_root: "Doesn’t run as root",
-  sandbox_required_unavailable: "Sandbox not available",
-  config_file_invalid: "Its settings file is broken",
-};
-/** Settings of an organization that keep Claude from starting. */
-const ORGANIZATION = new Set(["gateway_access_denied", "org_pin_api_key_conflict", "provider_not_allowed", "org_verify_failed", "org_pin_mismatch",
-  "managed_settings_invalid", "remote_settings_required_unavailable", "org_config_required_unavailable", "org_config_refused", "sideload_flags_disabled"]);
+/** Why an agent couldn't start. Only its words are kept, no code. */
+const START: [RegExp, string][] = [
+  [/invalid proxy configuration/i, "Proxy isn’t valid"],
+  [/Claude's temporary directory/, "Can’t use its temporary folder"],
+  [/folder no longer exists|restore the workspace directory/i, "Its folder isn’t there"],
+  [/shell supported by Claude/, "No shell found"],
+  [/existing background session to finish/, "Still at work in the background"],
+  [/to a supported version|is too old for/, "Its version is too old"],
+  [/regular user instead of root/, "Doesn’t run as root"],
+  [/Claude's sandbox available/, "Sandbox not available"],
+  [/configuration file named above/, "Its settings file is broken"],
+  [/your organization's required settings/, "Organization settings not loaded"],
+  [/runtime is missing from this build|isn['’]t available on this computer/, "Its program isn’t there"],
+  [/^Not enough space on this Mac|no space left on this computer/i, "No space left"],
+  [/^Couldn['’]t download /, "Not downloaded"],
+  [/load your shell PATH/, "Shell startup files have an error"],
+];
+const DIDNT_START = /\bcould(?: not|n['’]t) start\b|\bfailed to spawn\b|\bcannot spawn\b|\bboot failed\b/i;
+const EXITED = /\bprocess (?:exited|terminated)\b|\bexited (?:unexpectedly|before)\b|\] (?:stdout|child) closed|\bapp-server (?:exited|is closed)|\bstopped before it (?:finished|answered)\b/i;
+/** An organization decides who signs in with what. */
+const ORGANIZATION = /organization sign-in|organization allowed by your administrator|enable Claude access|API provider allowed by your administrator|Claude settings were refused/;
+const MODEL_GONE = /^(?:claude|codex|cursor) model unavailable:|\bPick another model\b|\bexact requested Cursor model\b/im;
 const BUDGETS = /reached its spending limit/;
 const ACCOUNT_PAGES: Record<string, string> = { claude: "claude.ai", codex: "chatgpt.com", cursor: "cursor.com" };
 /** Where somebody confirms their account with the agent's company. */
@@ -124,7 +133,7 @@ export const accountPage = (agent: string): string | undefined => ACCOUNT_PAGES[
 export function failureWords(failure: TurnFailure, notice: AgentErrorNoticeMessage | undefined, context: FailureContext): FailureWords {
   const { agent, name, now = Date.now() } = context;
   // Only what the card shows today is shown. What a program said besides only tells which case it is.
-  const own = failure.message, said = sanitizeProviderDisplayText([notice?.rawMessage, notice?.message, own].filter(Boolean).join("\n")), code = notice?.code ?? context.code ?? "";
+  const own = failure.message.replace(/^(?:claude|codex|cursor) (?:rate limit|is temporarily unavailable): /i, ""), said = sanitizeProviderDisplayText([notice?.rawMessage, notice?.message, own].filter(Boolean).join("\n")), code = notice?.code ?? context.code ?? "";
   const reason = failure.cloud?.source === "provider" ? failure.cloud.reason : undefined, kind = failure.kind;
   const box = (words: Omit<FailureWords, "place" | "past"> & { past?: PastWords }): FailureWords =>
     ({ place: "box", past: { title: words.title, ...(words.sign ? { sign: words.sign } : { agent }), ...(words.past ?? {}) }, ...without(words) });
@@ -135,9 +144,11 @@ export function failureWords(failure: TurnFailure, notice: AgentErrorNoticeMessa
     : box({ agent, title: `Sign in to ${name}`, main: { do: "sign-in", label: "Sign in" }, past: { title: past } });
 
   if (failure.contextFull) return tooLong(context);
-  if (failure.terms) {
-    const look: FailureAct = { do: "terms", label: failure.terms === "terminal" && !context.cloud ? "Open terminal" : "Read them" };
-    return card({ title: "New terms from Anthropic", more: failure.terms === "terminal" && !context.cloud ? "Accept them in the terminal" : "Accept them first",
+  // After a new start only the words of it are left.
+  const terms = failure.terms ?? (agent === "claude" && /updated Consumer Terms/.test(said) ? /\bin Terminal\b/.test(said) ? "terminal" : "web" : undefined);
+  if (terms) {
+    const look: FailureAct = { do: "terms", label: terms === "terminal" && !context.cloud ? "Open terminal" : "Read them" };
+    return card({ title: "New terms from Anthropic", more: terms === "terminal" && !context.cloud ? "Accept them in the terminal" : "Accept them first",
       ...(context.readTerms ? { also: look, main: AGAIN } : { main: look }), past: { title: "New terms not accepted" } });
   }
   if (notice?.id.startsWith(LOCAL_INTERRUPTION_PREFIX))
@@ -176,7 +187,8 @@ export function failureWords(failure: TurnFailure, notice: AgentErrorNoticeMessa
       : /refused/i.test(failure.title ?? "") ? { title: "Google Cloud refused", more: "Check your project’s rights" } : { title: "Google Cloud sign-in expired" };
     return card({ ...words, details: own, behind: [AGAIN], main: SETTINGS });
   }
-  if (ORGANIZATION.has(code)) return card({ title: "Sign-in not allowed", more: "Set by your organization", ...(code === "org_config_refused" ? {} : { details: own, behind: [AGAIN] }), main: SETTINGS });
+  if (ORGANIZATION.test(said)) return card({ title: "Sign-in not allowed", more: "Set by your organization", ...(code === "org_config_refused" ? {} : { details: own, behind: [AGAIN] }), main: SETTINGS });
+  if (/organization's Codex policy/.test(said)) return card({ title: "Not allowed in Codex", more: "Set by your organization", details: own, main: AGAIN });
   if (failure.remedy === "sign-in") return signIn();
 
   // What is used up, and what isn't there.
@@ -186,7 +198,7 @@ export function failureWords(failure: TurnFailure, notice: AgentErrorNoticeMessa
       ...(failure.outage.statusPage ? { page: failure.outage.statusPage.url } : {}), behind: failure.newChatAllowed ? [FRESH] : undefined, main: AGAIN,
       past: { title: down ? `${name} was overloaded` : `${name} couldn’t be reached` } });
   }
-  if (failure.remedy === "model") return box({ sign: Sparkles, title: `${context.model ?? "Model"} not available`, main: { do: "model", label: "Choose another model" } });
+  if (failure.remedy === "model" || MODEL_GONE.test(said)) return box({ sign: Sparkles, title: `${context.model ?? "Model"} not available`, details: failure.remedy === "model" ? undefined : own, main: { do: "model", label: "Choose another model" } });
   if (failure.remedy === "usage" || kind === "rate-limited" || reason === "rate-limited") {
     const until = failure.limitResetsAt && failure.limitResetsAt > now ? failure.limitResetsAt : undefined, later = failure.retryAt && failure.retryAt > now ? failure.retryAt : undefined;
     const title = failure.limitResetsAt || isPlanLimit(said) || !failure.retryAt && !/too many requests|rate[ _-]?limit|\b429\b/i.test(said) ? limitName(said) : "Too many requests";
@@ -200,20 +212,24 @@ export function failureWords(failure: TurnFailure, notice: AgentErrorNoticeMessa
   }
 
   // What broke.
-  if (kind === "session-expired" || reason === "session-expired" || code === "resume_target_not_found") return conversationLost(agent);
+  if (kind === "session-expired" || reason === "session-expired" || /couldn't find this conversation to resume/.test(said)) return conversationLost(agent);
   const binary = context.cloud || failure.cloud ? undefined : failure.customBinary;
   const older = binary && (!binary.version || !binary.bundledVersion ? "Your own copy was used" : isOlderCliVersion(binary.version, binary.bundledVersion) ? `Your copy is older: ${binary.version}` : undefined);
   if (kind === "transport-closed" && !older) return box({ red: true, title: "Connection lost", details: own, main: AGAIN, past: { sign: Unplug, title: "Connection lost" } });
-  if (kind === "timeout") return box({ sign: Timer, title: "Took too long", details: own, main: AGAIN });
+  if (kind === "timeout" || /\btimed out\b/i.test(own)) return box({ sign: Timer, title: "Took too long", details: own, main: AGAIN });
   if (kind === "design-protection-failed") return box({ red: true, title: "Design files not protected", details: own, main: AGAIN, past: { sign: FolderX, title: "Design files not protected" } });
   if (/^Antigravity acted without asking\b/m.test(said))
     return card({ title: "Stopped by Zeros", more: "Antigravity didn’t ask first", also: FRESH, main: AGAIN });
   const twins = /^Antigravity found two MCP tools named "([^"]+)"/m.exec(said)?.[1];
-  if (twins) return card({ title: `Two tools named “${twins}”`, more: "Turn one off", main: SETTINGS, behind: [AGAIN], details: own });
-  if (START[code] || kind === "spawn-failed")
-    return card({ title: `${name} couldn’t start`, more: START[code], details: own, ...(binary ? { also: SETTINGS } : {}), main: AGAIN });
+  if (twins) return card({ title: `Two tools named “${twins}”`, more: "Turn one off", main: CONNECTIONS, behind: [AGAIN], details: own });
+  const broken = /^Antigravity couldn't load the MCP tool "([^"]+)"/m.exec(said)?.[1];
+  if (broken || /^Gemini rejected an MCP tool's description/m.test(said))
+    return card({ title: broken ? `Tool “${broken}” didn’t load` : "A tool wasn’t accepted", more: broken ? "Turn it off" : "Turn new tools off", main: CONNECTIONS, behind: [AGAIN], details: own });
+  const why = START.find(([words]) => words.test(said))?.[1];
+  if (why || DIDNT_START.test(said))
+    return card({ title: `${name} couldn’t start`, more: why, details: own, ...(binary ? { also: SETTINGS } : {}), main: AGAIN });
   const fresh = failure.newChatAllowed ? { also: FRESH } : {};
-  if (kind === "subprocess-exited" || older)
+  if (kind === "subprocess-exited" || older || EXITED.test(said))
     return card({ title: `${name} stopped`, more: older, details: own, ...(older ? { also: SETTINGS } : fresh), main: AGAIN });
   const title = `${name} couldn’t finish`, unreadable = /agent response failure/i.test(said);
   if (context.goesOn) return card({ title, details: NO_REASON.test(own) ? undefined : own, ...fresh, main: GO_ON });

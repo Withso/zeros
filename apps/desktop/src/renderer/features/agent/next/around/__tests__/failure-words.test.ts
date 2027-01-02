@@ -24,6 +24,7 @@ describe("what a failed answer says", () => {
     ["box | Key not accepted | Change key", "claude", { kind: "auth-required", message: "Invalid API key · Fix external API key" }],
     ["card | Claude subscriptions are off / Turned off by your organization | Use API key", "claude", { message: "Your organization has disabled Claude subscription access for Claude Code. Use an Anthropic API key instead." }],
     ["card | Sign-in not allowed / Set by your organization | Open Settings", "claude", { kind: "auth-required", code: "org_config_refused", message: "Refused." }],
+    ["card | Sign-in not allowed / Set by your organization | Details, Open Settings", "claude", { message: "Claude could not start. Sign in using an organization allowed by your administrator, then retry." }],
     ["card | New terms from Anthropic / Accept them first | Read them", "claude", { code: "consumer_terms_accept_on_web", message: "Accept the new terms." }],
     ["card | New terms from Anthropic / Accept them first | Read them, Try again", "claude", { code: "consumer_terms_accept_on_web", message: "Accept the new terms." }, { readTerms: true }],
     ["card | New terms from Anthropic / Accept them in the terminal | Open terminal", "claude", { code: "consumer_terms_review_in_terminal", message: "Run claude." }],
@@ -52,7 +53,15 @@ describe("what a failed answer says", () => {
     ["box | Answer not finished / Zeros was closed | Continue", "codex", { id: `${LOCAL_INTERRUPTION_PREFIX}u1`, kind: "transport-closed", message: "Stopped." }, { worked: true }],
     ["box | Issues not allowed / By your Cursor team | Go on without it", "cursor", { code: "mcp_servers_blocked", message: "Your Cursor team blocks this MCP server: Issues (not on your team's allowlist). Retry sends without it; manage servers in Settings → Integrations." }],
     ["box | Issues and Docs not allowed / By your Cursor team | Go on without them", "cursor", { code: "mcp_servers_blocked", message: "Your Cursor team blocks these MCP servers: Issues and Docs. Retry sends without them; manage servers in Settings → Integrations." }],
-    ["card | Claude couldn’t start / Proxy isn’t valid | Details, Try again", "claude", { code: "proxy_invalid", message: "Claude could not start. Correct or remove the invalid proxy configuration, then retry." }],
+    ["card | Claude couldn’t start / Proxy isn’t valid | Details, Try again", "claude", { message: "Claude could not start. Correct or remove the invalid proxy configuration, then retry." }],
+    ["card | Codex couldn’t start | Details, Try again", "codex", { message: "codex app-server boot failed at initialize: no answer" }],
+    ["card | Antigravity couldn’t start / Its program isn’t there | Details, Try again", "antigravity", { message: "Antigravity isn't available on this computer." }],
+    ["card | OpenCode stopped | Details, In a new chat, Try again", "opencode", { message: "[opencode] stdout closed" }],
+    ["box | Took too long | Details, Try again", "opencode", { message: "[opencode] ACP turn timed out waiting for activity" }],
+    ["card | Tool “search” didn’t load / Turn it off | Details, Open Settings", "antigravity", { message: "Antigravity couldn't load the MCP tool \"search\", so it stopped before replying. Turn that tool or its server off in Settings → MCP." }],
+    ["box | GPT-6.2 Sol not available | Details, Choose another model", "codex", { message: "Your Codex connection can't use gpt-6.2-sol. Pick another model." }, { model: "GPT-6.2 Sol" }],
+    ["card | New terms from Anthropic / Accept them first | Read them", "claude", { message: "Claude could not start. Accept Anthropic's updated Consumer Terms on claude.ai, then retry." }],
+    ["card | Codex couldn’t finish | Details, Try again", "codex", { message: "Codex reported an error without an explanation." }],
     ["card | Claude stopped / Your copy is older: 2.1.190 | Details, Open Settings, Try again", "claude", { kind: "transport-closed", message: "Claude Code process exited with code 1", providerBinary: { source: "override", cause: "process-exited", version: "2.1.190", bundledVersion: "2.1.337" } }],
     ["card | Cursor couldn’t finish | In a new chat, Continue", "cursor", { message: "Cursor run failed." }, { goesOn: true }],
     ["card | Background work failed | In a new chat, Try again", "claude", { code: "claude-background-failed", message: "Background work failed." }],
@@ -85,6 +94,10 @@ describe("what a failed answer says", () => {
     expect(words("claude", { kind: "transport-closed", message: "fetch failed" }).red).toBe(true);
     expect(words("claude", { kind: "auth-required", message: "Not signed in." }).red).toBeUndefined();
     expect(words("claude", { kind: "rate-limited", message: "You've hit your session limit" }).red).toBeUndefined();
+  });
+
+  it("says the program's words without the name that stands there already", () => {
+    expect(words("claude", { code: PROVIDER_OUTAGE_CODE, message: "Claude is temporarily unavailable: API Error: 529 Overloaded." }).details).toBe("API Error: 529 Overloaded.");
   });
 
   it("keeps a program's raw account words out, as today", () => {
