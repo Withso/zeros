@@ -18,7 +18,7 @@ import { createHash, randomUUID, type Hash } from "node:crypto";
 import { claudeLibrary, ClaudeLibraryError } from "./claude-library";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { HOST_TOOL_NAMES, PUBLISH_SERVER, type PublishAsk, type PublishOutcome } from "./publish-tool";
-import { catalogModelName, catalogModels, listedModel } from "./catalog-models";
+import { catalogModelName, catalogModels, listedModel, needsNewerProgram } from "./catalog-models";
 import { askedSettings, fittingSettings, type HostModelAsk, type HostModelSettings, sameSettings, settingsEnv } from "./model-settings";
 import { BODY, wireSize } from "@zeros/protocol/relay/records";
 import { homedir } from "node:os";
@@ -644,13 +644,14 @@ export class HostAgentSessions {
 
   /**
    * The models a chat may choose from now: those the provider lists, and the
-   * catalog's its program here knows (`PROVIDER_SESSIONS`), or the one of
-   * `version` that is still to come. Nothing is started to read them.
+   * catalog's its program here knows (`PROVIDER_SESSIONS`). While it can't
+   * start, those of `version` instead, null being one that has no number.
+   * Nothing is started to read them.
    */
-  async models(provider: HostSessionProvider, version?: string): Promise<RemoteAgentModel[] | null> {
+  async models(provider: HostSessionProvider, version?: string | null): Promise<RemoteAgentModel[] | null> {
     const listed = await this.listed(provider), { catalog } = PROVIDER_SESSIONS[provider];
     if (!catalog || (listed && catalog === "until-listed")) return listed;
-    const runtime = this.runtime(provider), known = runtime ? catalogModels(provider, runtime.version) : version ? catalogModels(provider, version) : [];
+    const runtime = this.runtime(provider), known = runtime ? catalogModels(provider, runtime.version) : version !== undefined ? catalogModels(provider, version) : [];
     // In the catalog's order, with what the provider says about each, then what only the provider has.
     const models = [...known.map(model => listed?.find(({ id }) => id === model.id) ?? model), ...(listed ?? []).filter(({ id }) => !known.some(model => model.id === id))];
     return models.length ? models.slice(0, HOST_MODELS_MAX) : null;
@@ -772,10 +773,11 @@ export class HostAgentSessions {
    * Saves the chat's model for its next turn: one of `models`, or null for
    * the provider's default. `not-available` while it offers none. An effort
    * or a speed has to be one of that model's. One nobody names here stays
-   * the chat's own if that model has it too.
+   * the chat's own if that model has it too. `version`: as for `models`,
+   * from which it was chosen. Its turn checks it again.
    */
   async chooseModel(chatId: string, provider: HostSessionProvider, modelId: string | null,
-    { effort, speed, authorize }: HostModelAsk & { authorize?: () => boolean } = {}): Promise<"saved" | "invalid" | "not-available"> {
+    { effort, speed, authorize, version }: HostModelAsk & { authorize?: () => boolean; version?: string | null } = {}): Promise<"saved" | "invalid" | "not-available"> {
     if (!this.choices || (authorize && !authorized(authorize))) return "not-available";
     const open = this.sessions.get(chatId);
     let model: RemoteAgentModel | undefined;
@@ -783,7 +785,7 @@ export class HostAgentSessions {
       if (!open.models) return "not-available";
       if (!open.models.includes(modelId)) return "invalid";
     } else if (modelId !== null) {
-      const listed = await this.models(provider);
+      const listed = await this.models(provider, version);
       if (!listed || (authorize && !authorized(authorize))) return "not-available";
       model = listed.find(entry => entry.id === modelId);
       if (!model) return "invalid";
@@ -1715,9 +1717,10 @@ export class HostAgentSessions {
     if (saved.modelId !== null) {
       const offered = await this.listed(turn.provider) && await this.models(turn.provider);
       this.requireAccess(turn);
-      // Offered when it was chosen. Until the provider lists its models again after a start of this host, that still counts.
+      // Offered when it was chosen. Until the provider lists its models again after a start of this host, that still counts, unless
+      // the program that is there by now is too old for it.
       const { modelId, modeId: _, ...settings } = saved, model = offered?.find(entry => entry.id === modelId);
-      if (offered && !model) {
+      if (offered ? !model : needsNewerProgram(turn.provider, modelId!, this.runtime(turn.provider)?.version ?? null)) {
         if (turn.exactModel) throw new ModelMissingError(saved.modelId);
         this.resetChoice(turn, choice, "model");
       } else {

@@ -2818,6 +2818,24 @@ describe("host session modes and models", () => {
     expect(await none.sessions.models("claude")).toBeNull();
     expect(await none.sessions.chooseModel("chat-1", "claude", "claude-haiku-5-5")).toBe("not-available");
   });
+
+  it("offers and takes the models of a program that can't start yet by its version, also by one that has no number", async () => {
+    const h = harness({ runtime: false, choices: choiceStore() }), choose = (provider: HostSessionProvider, modelId: string, version?: string | null) => h.sessions.chooseModel("chat-1", provider, modelId, { version });
+    expect((await h.sessions.models("claude", "2.1.341"))!.map(({ id }) => id)).not.toContain("claude-opus-5-6");
+    expect([await choose("claude", "claude-opus-5-6", "2.1.341"), await choose("claude", "claude-opus-5-6", "2.1.354")]).toEqual(["invalid", "saved"]);
+    expect((await h.sessions.models("cursor", null))!.map(({ id }) => id)).toContain("grok-4.7");
+    expect([await choose("cursor", "grok-4.7", null), await choose("cursor", "grok-4.7"), await choose("opencode", "zen/any", "1.0.0")]).toEqual(["saved", "not-available", "not-available"]);
+  });
+
+  it("says once that a chosen model needs a newer program than the one that is there, before that has listed its own", async () => {
+    const choices = choiceStore({ "chat-1": { modelId: "claude-opus-5-6" }, "chat-2": { modelId: "claude-next" } }), h = harness({ choices });
+    const first = await turn(h), second = await turn(h);
+    expect([h.texts(first.turnId), h.texts(second.turnId), choices.rows.get("chat-1")?.modelId]).toEqual([[HOST_MODEL_RESET_TEXT], [], null]);
+    expect(h.gateway.sessions[0]!.opts.env).toEqual({ ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "default" });
+    // Only its own list had that one, so only that list can take it away.
+    const other = await turn(h, { chatId: "chat-2" });
+    expect([h.texts(other.turnId), h.gateway.sessions.at(-1)!.opts.env.ANTHROPIC_MODEL]).toEqual([[], "claude-next"]);
+  });
 });
 
 describe("what a person allowed for longer than once", () => {

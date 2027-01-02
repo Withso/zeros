@@ -17,6 +17,12 @@ export function catalogModelName(provider: string, id: string): string | undefin
   return inCatalog(provider, id)?.label;
 }
 
+/** Whether the catalog has this model only for a newer program than `version`. */
+export function needsNewerProgram(provider: string, id: string, version: string | null): boolean {
+  const known = inCatalog(provider, id);
+  return !!known && modelNeedsNewerProgram(known, version);
+}
+
 /** Starts many agents by itself, whose work a chat on a host can't show yet. */
 const NOT_ON_A_HOST = "ultracode";
 

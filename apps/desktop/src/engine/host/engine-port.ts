@@ -68,7 +68,7 @@ import type { HostSessionsOptions } from "./agent-gateway";
 import { type HostPromptChoice, HostAgentSessions, type HostChatChoices, type HostSessionBindings, type HostSessionProvider } from "./agent-sessions";
 import { askedSettings, type HostModelAsk, type HostModelSettings } from "./model-settings";
 import { chatSpeed } from "@zeros/protocol/codex-service-tiers";
-import type { RemoteAgentSignInState, RemoteAgentsList } from "@zeros/protocol/remote-agents";
+import type { RemoteAgentRow, RemoteAgentSignInState, RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import { coerceProviderBinding } from "@zeros/protocol/identities";
 import type { HostRepositories } from "./repositories";
 import type { PrepareRepositoryRequest } from "./repository-preparation";
@@ -165,6 +165,10 @@ export const hostChatChoices: HostChatChoices = {
     },
   },
 };
+
+/** The version whose models an agent has that can't start now: its program's there, or that of the one Zeros brings. */
+const versionFor = ({ provider, allowed, runtime }: RemoteAgentRow, coming: boolean): string | null | undefined =>
+  coming && isInstallableAgent(provider) ? agentReleases(provider)[0]?.version : allowed && runtime?.supported ? runtime.version : undefined;
 
 /** The host-private key of the model a chat's provider session started on. Persisted: keep it stable. */
 const sessionDefaultKey = (chatId: string) => `host-session-default:${chatId}`;
@@ -283,7 +287,7 @@ export class RealHostEnginePort implements HostEnginePort {
       };
       this.setChatModel = async (native, chatId, modelId, ask) => {
         const provider = await this.sessionChatProvider(native, chatId);
-        return provider ? chooser.chooseModel(chatId, provider, modelId, ask) : "not-available";
+        return provider ? chooser.chooseModel(chatId, provider, modelId, { ...ask, version: modelId === null ? undefined : await this.modelVersion(provider) }) : "not-available";
       };
     }
     // The profile is private to the host account: a login file the tripwire copies to read stays inside it,
@@ -863,7 +867,7 @@ export class RealHostEnginePort implements HostEnginePort {
       }
       const modes = hostModes(row.provider, free), startModeId = firstMode(row.provider, free, last(row.provider));
       const coming = params.coming && await this.installs?.coming(row);
-      const listed = params.models ? await this.modelsOf(row.provider, !!coming) : null;
+      const listed = params.models ? await sessions.models(row.provider, versionFor(row, !!coming)) : null;
       const models = params.speeds ? listed : listed?.map(({ speeds: _, ...model }) => model);
       return { ...row, ...(modes.length ? { permissionModes: modes.map(({ id, name }) => ({ id, name })) } : {}), ...(startModeId !== null && { startModeId }), ...(models ? { models } : {}), ...(coming && { coming }) };
     }));
@@ -899,8 +903,20 @@ export class RealHostEnginePort implements HostEnginePort {
 
   /** Whether Zeros brings its program once a message waits for it. */
   private async comes(provider: HostSessionProvider): Promise<boolean> {
-    const row = (await this.agents?.list())?.agents.find(agent => agent.provider === provider), coming = row && await this.installs?.coming(row);
+    const { coming } = await this.agentState(provider);
     return !!coming && coming.failed !== "not-started";
+  }
+
+  private async agentState(provider: HostSessionProvider) {
+    const row = (await this.agents?.list())?.agents.find(agent => agent.provider === provider);
+    return { row, coming: row && await this.installs?.coming(row) };
+  }
+
+  /** For an agent that can't start now, so a choice from the list of its models is taken as that list was made. */
+  private async modelVersion(provider: HostSessionProvider) {
+    if (this.agents?.runtime(provider)) return undefined;
+    const { row, coming } = await this.agentState(provider);
+    return row && versionFor(row, !!coming);
   }
 
   watchAgents(changed: () => void): void { if (this.agents) this.agents.changed = changed; }
@@ -913,12 +929,8 @@ export class RealHostEnginePort implements HostEnginePort {
     return !!row;
   }
 
-  private modelsOf(provider: HostSessionProvider, coming: boolean) {
-    return this.sessions!.models(provider, coming && isInstallableAgent(provider) ? agentReleases(provider)[0]?.version : undefined);
-  }
-
   async modelThere(provider: string, modelId: string, effort?: string): Promise<string | null> {
-    const models = this.sessions && isHostSessionProvider(provider) ? await this.modelsOf(provider, await this.comes(provider)) : null;
+    const models = this.sessions && isHostSessionProvider(provider) ? await this.sessions.models(provider, await this.modelVersion(provider)) : null;
     if (!models) return effort ? null : modelId;
     const own = agentModelThere(modelId, models.map(({ id }) => id));
     return !effort || models.find(({ id }) => id === own)?.efforts?.includes(effort) ? own : null;
