@@ -13,9 +13,12 @@ actor RemoteHistory {
     private var nextChange: Duration?
     private var newestLimit = 200
     private var refreshing = false
-    private var changing: Int?
     private var waiting: [(RemoteFields, Int)]?
+    /// The latest place the computer told of that no read has reached.
     private var told: String?
+    /// One reader at a time follows what is told. A new page replaces it.
+    private var reader = 0
+    private var following = false
     private(set) var queued = [String]()
     private(set) var paused = false
     private(set) var runningTurn: String?
@@ -32,6 +35,8 @@ actor RemoteHistory {
 
     func newest(limit: Int = 200) async throws -> TranscriptSnapshot {
         if usesStoredHistory {
+            reader += 1
+            following = false
             try await refreshStored(limit: limit)
             try await changed()
         } else {
@@ -105,6 +110,8 @@ actor RemoteHistory {
         }
         if try activity(value) {
             lastSequence = sequence
+            // A change whose read failed is tried again with the next event.
+            if usesStoredHistory { try await changed() }
             return
         }
         if usesStoredHistory {
@@ -207,24 +214,23 @@ actor RemoteHistory {
     }
 
     private func changed() async throws {
-        guard !refreshing, changing != epoch else { return }
-        let owner = epoch
-        changing = owner
-        defer { if changing == owner { changing = nil } }
-        while !refreshing, let cursor = stored.cursor, let notice = told {
-            guard notice != cursor else {
-                told = nil
-                return
-            }
+        guard !refreshing, !following else { return }
+        following = true
+        let own = reader
+        defer { if reader == own { following = false } }
+        while let cursor = stored.cursor, let notice = told, notice != cursor {
             if let deadline = nextChange, deadline > now() {
-                let started = epoch
                 try await sleep(deadline - now())
-                guard epoch == started else { throw RemoteError.stale }
+                guard reader == own else { throw RemoteError.stale }
                 continue
             }
-            told = nil
             nextChange = now() + .seconds(1)
-            try await changes()
+            do { try await changes() } catch {
+                // Only what was told meanwhile gets a read of its own.
+                guard reader == own, told != notice else { throw error }
+                continue
+            }
+            if told == notice { told = nil }
         }
     }
 

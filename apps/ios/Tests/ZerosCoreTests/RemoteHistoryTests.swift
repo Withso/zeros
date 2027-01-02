@@ -41,7 +41,12 @@ private actor Pages {
     func take(_ call: RemoteCall) throws -> RemoteReply {
         calls.append(call)
         guard !answers.isEmpty else { throw RemoteError.invalid }
-        return RemoteReply(call, result: answers.removeFirst())
+        let answer = answers.removeFirst()
+        guard answer != "refused" else {
+            return RemoteReply(scope: call.scope, lane: call.lane, frame: ["type": "result", "id": .string(call.id),
+                "result": ["ok": false, "reason": "directory-expired"]])
+        }
+        return RemoteReply(call, result: answer)
     }
 }
 
@@ -541,5 +546,98 @@ extension RemoteHistoryTests {
                 #expect(await pages.calls.count == 1)
             }
         }
+    }
+}
+
+private actor Sleeper {
+    private(set) var count = 0
+    private var waiting: CheckedContinuation<Void, Never>?
+    func sleep() async throws {
+        count += 1
+        guard count == 1 else { throw CancellationError() }
+        await withCheckedContinuation { waiting = $0 }
+    }
+    func entered() async { while waiting == nil { await Task.yield() } }
+    func release() { waiting?.resume(); waiting = nil }
+}
+
+extension RemoteHistoryTests {
+    @Test func aChangeToldDuringAFailingReadIsStillRead() async throws {
+        let gate = Gate(), clock = TestTime()
+        let pages = Pages([page([row(1, "old")], cursor: "a"), "refused", changes([row(1, "updated")], cursor: "c")])
+        let history = try suspended(.mac, pages, call: 2, gate: gate, clock: clock)
+        _ = try await history.newest()
+        let first = Task { try await history.receive(F.notice("b"), from: F.scope(), sequence: 1, at: 1) }
+        await gate.entered()
+        try await history.receive(F.notice("c"), from: F.scope(), sequence: 2, at: 2)
+        await gate.release()
+        try? await first.value
+        let latest = try await history.snapshot()
+        #expect(fields(latest, 0)["text"] == "updated")
+        #expect(await pages.calls.count == 3)
+        #expect(clock.now == .seconds(1))
+    }
+
+    @Test func aFailedReadWaitsForTheNextEventInsteadOfRepeating() async throws {
+        let clock = TestTime()
+        let pages = Pages([page([row(1, "old")], cursor: "a"), "refused", changes([row(1, "updated")])])
+        let history = RemoteHistory(try source(.mac, pages), now: { clock.now }, sleep: { clock.advance($0) })
+        let before = try await history.newest()
+        await #expect(throws: RemoteError.directoryExpired) {
+            try await history.receive(F.notice("b"), from: F.scope(), sequence: 1, at: 1)
+        }
+        #expect(await pages.calls.count == 2)
+        let kept = try await history.snapshot()
+        #expect(kept == before)
+        try await history.receive(F.text(""), from: F.scope(), sequence: 2, at: 2)
+        let latest = try await history.snapshot()
+        #expect(fields(latest, 0)["text"] == "updated")
+        #expect(clock.now == .seconds(1))
+        try await history.receive(F.text(""), from: F.scope(), sequence: 3, at: 3)
+        #expect(await pages.calls.count == 3)
+    }
+
+    @Test func theNewestPageAlsoSettlesAFailedChange() async throws {
+        let clock = TestTime()
+        let pages = Pages([page([row(1, "old")], cursor: "a"), "refused", "refused", page([row(1, "updated")], cursor: "b")])
+        let history = RemoteHistory(try source(.mac, pages), now: { clock.now }, sleep: { clock.advance($0) })
+        _ = try await history.newest()
+        await #expect(throws: RemoteError.directoryExpired) {
+            try await history.receive(F.notice("b"), from: F.scope(), sequence: 1, at: 1)
+        }
+        await #expect(throws: RemoteError.directoryExpired) { _ = try await history.newest() }
+        let latest = try await history.newest()
+        #expect(fields(latest, 0)["text"] == "updated")
+        #expect(await pages.calls.count == 4)
+        #expect(clock.now == .zero)
+    }
+
+    @Test func aChangeAfterAResetSharesTheTimerAlreadyWaiting() async throws {
+        let gate = Gate(), clock = TestTime(), sleeper = Sleeper()
+        let first = page([row(1, "old")], cursor: "a")
+        let pages = try Pages([first, F.read("reset"), first, changes([row(1, "updated")], cursor: "d")])
+        let policy = try source(.mac, pages)
+        let held = try RemoteRequestPolicy(scope: F.scope(), capabilities: policy.capabilities, current: { true }) { call in
+            let reply = try await pages.take(call)
+            if await pages.calls.count == 3 { await gate.wait() }
+            return reply
+        }
+        let history = RemoteHistory(held, now: { clock.now }, sleep: { duration in
+            try await sleeper.sleep()
+            clock.advance(duration)
+        })
+        _ = try await history.newest()
+        let reading = Task { try await history.receive(F.notice("b"), from: F.scope(), sequence: 1, at: 1) }
+        await gate.entered()
+        try await history.receive(F.notice("c"), from: F.scope(), sequence: 2, at: 2)
+        await gate.release()
+        await sleeper.entered()
+        try? await history.receive(F.notice("d"), from: F.scope(), sequence: 3, at: 3)
+        #expect(await sleeper.count == 1)
+        await sleeper.release()
+        try await reading.value
+        let latest = try await history.snapshot()
+        #expect(fields(latest, 0)["text"] == "updated")
+        #expect(await pages.calls.count == 4)
     }
 }
