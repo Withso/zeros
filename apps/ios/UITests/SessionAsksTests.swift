@@ -162,6 +162,26 @@ final class SessionAsksTests: SessionAsksCase {
         XCTAssertTrue(app.buttons["More"].firstMatch.waitForExistence(timeout: 5), "The new chat opens")
     }
 
+    /// At the largest text sizes the buttons once stood right under the title, and the command out of sight between them.
+    @MainActor func testACommandIsReadBeforeItsButtonsAtTheLargestText() {
+        for sample in ["52", "53"] {
+            let app = launch("asks-" + sample, ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+            let card = element(app, "ask-approval"), command = element(app, "ask-detail")
+            let deny = app.buttons["ask-deny"], allow = app.buttons["ask-allow"]
+            XCTAssertTrue(card.waitForExistence(timeout: 10) && command.waitForExistence(timeout: 5))
+            shoot(app, "session-\(sample)-approval-largest", settled: card)
+            let end = min(card.frame.maxY - 14, deny.isHittable ? deny.frame.minY : .infinity)
+            XCTAssertGreaterThan(end - command.frame.minY, 50, "\(sample): no line of the command is in sight")
+            for _ in 0..<6 where !allow.isHittable { card.swipeUp(velocity: .slow) }
+            XCTAssertTrue(allow.isHittable, "\(sample): the buttons can't be reached")
+            XCTAssertGreaterThanOrEqual(deny.frame.minY, command.frame.maxY, "\(sample): a button stands over the command")
+            XCTAssertGreaterThanOrEqual(card.frame.minY, app.navigationBars.firstMatch.frame.maxY, "\(sample): the card runs under the title")
+            shoot(app, "session-\(sample)-approval-largest-buttons", settled: allow)
+            press(allow)
+            goes(app, "ask-approval")
+        }
+    }
+
     // MARK: Messages that wait
 
     @MainActor func testWaitingReasons() {
