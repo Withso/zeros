@@ -280,9 +280,6 @@ struct StartingSession: View {
         } else if let options = correction, !options.offeredAgents.isEmpty {
             replacement(options) { SessionCardButtonLabel(title: Text("Pick another"), small: true) }.sessionCardSmallMenu()
         } else if progress.phase == .uncertain || progress.manualRetry == true || (progress.end == nil && item.receipt.correctionWorkspaceID != nil) {
-            if progress.end == nil, item.receipt.workspace != nil, item.receipt.correctionWorkspaceID == nil, let name = item.receipt.agentName {
-                Text(verbatim: name).font(.footnote)
-            }
             SessionCardButton(title: Text("Check again"), small: true, id: "retry-create") { item.retry(in: scope) }
                 .disabled(!allowed || item.flight != nil || (!scope.chats.online && progress.refusal == nil))
         }

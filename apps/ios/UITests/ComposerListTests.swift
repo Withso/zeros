@@ -130,7 +130,7 @@ final class ComposerListTests: XCTestCase {
         let line = app.staticTexts["composer-list-line"]
         type("x", app)
         XCTAssertTrue(line.waitForExistence(timeout: 5))
-        XCTAssertEqual(line.label, "No matches")
+        XCTAssertEqual(line.label, "No commands match")
         shoot("composer-54-no-commands")
 
         type(XCUIKeyboardKey.delete.rawValue, app)
