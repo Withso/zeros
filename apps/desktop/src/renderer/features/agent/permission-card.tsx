@@ -200,7 +200,8 @@ export function namedArgumentLines(entries: Array<[name: string, value: unknown]
   let group: string[] = [];
   let shown = 0;
   const flush = () => { if (group.length) { lines.push(clip(group.join(" · "))); group = []; } };
-  for (const [name, value] of entries) {
+  for (const [key, value] of entries) {
+    const name = key.replace(/\s+/g, " ");
     const short = shortArgument(value);
     let text = `${name}: ${String(value)}`;
     if (!short) {
@@ -225,13 +226,18 @@ export function namedArgumentLines(entries: Array<[name: string, value: unknown]
 
 export function ArgumentLines({ lines, className }: { lines: string[]; className?: string }) {
   if (lines.length === 0) return null;
+  // The count of what is left stays outside the part that scrolls. Half a line more than the eight shows that wrapped ones go on.
+  const left = lines.slice(MAX_ARGUMENT_LINES);
   return (
-    <pre
+    <div
       data-permission-arguments=""
-      className={cn("text-fg2 max-h-32 min-w-0 overflow-auto font-code text-3xxs leading-4 break-words whitespace-pre-wrap select-text", className)}
+      className={cn("text-fg2 min-w-0 font-code text-3xxs leading-4 select-text", className)}
     >
-      {lines.join("\n")}
-    </pre>
+      <pre className="max-h-34 overflow-auto font-code break-words whitespace-pre-wrap">
+        {lines.slice(0, MAX_ARGUMENT_LINES).join("\n")}
+      </pre>
+      {left.length > 0 ? <div>{left}</div> : null}
+    </div>
   );
 }
 

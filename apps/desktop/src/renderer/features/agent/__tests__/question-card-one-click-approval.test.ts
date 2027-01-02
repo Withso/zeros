@@ -60,16 +60,18 @@ describe("one-click MCP approval card", () => {
       ...request.questions[0], header: "Issues", approvalKind: "tool", approvalTarget: undefined,
       approvalPrompt: "Allow Issues to run tool \"Create issue\"?",
       approvalArguments: [
-        { name: "title", value: "The invoice test fails in Lisbon" }, { name: "team", value: "ledger" }, { name: "priority", value: 2 },
+        { name: "issue\n title", value: "The invoice test fails in Lisbon" }, { name: "team", value: "ledger" }, { name: "priority", value: 2 },
         ...Array.from({ length: 9 }, (_, index) => ({ name: `note${index}`, value: `line ${index}` })),
       ],
     };
     const { host } = mount(request);
     const values = host.querySelector("[data-permission-arguments]");
-    expect(values?.textContent?.split("\n")).toEqual([
-      'title: "The invoice test fails in Lisbon"', "team: ledger · priority: 2",
-      ...Array.from({ length: 6 }, (_, index) => `note${index}: "line ${index}"`), "… 3 more",
+    expect(values?.querySelector("pre")?.textContent?.split("\n")).toEqual([
+      'issue title: "The invoice test fails in Lisbon"', "team: ledger · priority: 2",
+      ...Array.from({ length: 6 }, (_, index) => `note${index}: "line ${index}"`),
     ]);
+    // Outside the part that scrolls, so it's never below its edge.
+    expect(values?.lastElementChild?.textContent).toBe("… 3 more");
     expect(values!.compareDocumentPosition(host.querySelector("button")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(mount().host.querySelector("[data-permission-arguments]")).toBeNull();
   });
