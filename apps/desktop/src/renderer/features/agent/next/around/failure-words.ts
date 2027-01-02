@@ -6,6 +6,7 @@ import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { LOCAL_INTERRUPTION_PREFIX } from "../../../../../../shared/turn-failure";
 import type { CloudTurnStopCause } from "../../cloud-turn-presentation";
 import { isBackgroundFailure, WORKSPACE_START_FAILED, type TurnFailure } from "../../turn-failure";
+import type { HostEnd } from "./host-notes";
 
 /** What a button does. Who shows the words connects it, and leaves out what it has no way for. */
 export type FailureDo =
@@ -259,6 +260,21 @@ export function stopWords(stop: string | null | undefined, cause: CloudTurnStopC
     case "budget_exhausted": return box(Wallet, "Budget used up", "Continuing costs more");
     case "blocking_limit": return { sign: Clock3, title: limitName(words) };
     default: return null;
+  }
+}
+/** How an answer ended that another computer or Codex itself ended. */
+export function endWords(end: HostEnd, { agent, name, compacts }: FailureContext): FailureWords {
+  const box = (sign: LucideIcon, title: string, rest: Partial<FailureWords> = {}): FailureWords => ({ place: "box", sign, title, ...rest, past: { sign, title } });
+  switch (end) {
+    case "silent": return box(Timer, "No answer for an hour", { main: AGAIN });
+    case "length": return box(Scissors, "Answer cut off", { main: GO_ON });
+    case "limit": return box(Clock3, limitName(""), { main: AGAIN });
+    case "full": return tooLong({ compacts });
+    case "flood": return box(CircleStop, "Stopped, too much at once", { main: GO_ON });
+    case "secret": return box(ShieldAlert, "Stopped to protect a key", { main: GO_ON });
+    case "failed": return { place: "card", agent, title: `${name} couldn’t finish`, main: AGAIN, past: { agent, title: `${name} couldn’t finish` } };
+    case "refusals": return box(ShieldAlert, "Steps refused", { more: "Write to go on" });
+    case "folder": return box(FolderX, "Folder not allowed", { more: "Write to go on" });
   }
 }
 /** A grey line has neither a place nor a button. */

@@ -184,6 +184,8 @@ export interface RendererContext {
   /** Navigate to the owning account's Settings → Browser use. */
   openBrowserSettings?: () => void;
   openMcpConnection?: (failure: import("@zeros/protocol/cloud-v2-relay").CloudMcpFailure) => void;
+  /** Set in the new agent chat: what its notices need to know of the turn they stand in. */
+  notices?: import("../next/around/notice-line").TurnNotices;
   /** Rows inside a folded run of one MCP server's calls name only the tool. */
   foldedMcpServer?: string;
 }

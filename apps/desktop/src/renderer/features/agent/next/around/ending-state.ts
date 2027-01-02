@@ -1,15 +1,17 @@
 import { Check } from "lucide-react";
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
 import type { CloudV2PromptState } from "@zeros/protocol/cloud-v2-prompts";
-import type { AgentFailure } from "../../../../platform/bridge/failure";
+import { classifyRpcError, type AgentFailure } from "../../../../platform/bridge/failure";
+import type { RemoteHostNotice } from "../../../../platform/bridge/remote-transcripts";
 import type { TurnInfo } from "../../../../platform/turns";
 import { readParkedCloudPlan } from "../../cloud-plan-review";
 import type { CloudTurnEnding, CloudTurnStopCause } from "../../cloud-turn-presentation";
-import { openCodeCommandCompletionLabel } from "../../transcript-notices";
+import { isProviderWorkEvent, openCodeCommandCompletionLabel } from "../../transcript-notices";
 import { latestTerminalNotice, turnFailureForCard, turnFailureRecovered, type TurnFailure } from "../../turn-failure";
 import { contextFullEnding, isInterruptedTurn } from "../../turn-footer";
 import type { AgentMessage } from "../../use-agent-session";
-import { failureWords, stopWords, tooLong, type FailureContext, type FailureWords, type PastWords } from "./failure-words";
+import { endWords, failureWords, stopWords, tooLong, type FailureContext, type FailureWords, type PastWords } from "./failure-words";
+import { hostEnd, stopsForWord, type HostEnd } from "./host-notes";
 
 /** What is known about the end of one answer. */
 export interface EndingFacts {
@@ -52,18 +54,35 @@ function lastWords(events: readonly AgentMessage[]): string {
   return "";
 }
 
+/** What another computer wrote below its answer, or Codex about ending it by itself. A later answer in the same turn is newer than that. */
+function closingNote(events: readonly AgentMessage[]): { end: HostEnd } | { text: string } | null {
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index]!;
+    if (event.kind === "error_notice" && !event.parentToolId) {
+      const end = stopsForWord(event.code, event.message);
+      if (end) return { end };
+    }
+    if ((event as RemoteHostNotice).hostNotice) return { text: (event as RemoteHostNotice).text };
+    if (isProviderWorkEvent(event)) return null;
+  }
+  return null;
+}
+
 /** How an answer ended, when it didn't end well. Null for a good end, and while it isn't over. */
 export function readEnding(facts: EndingFacts, agent: string): Ending | null {
   const { turnId, folder, events, turn, last, live, retrying, failure, signIn, presentation, fallbackStopReason } = facts;
   if (live || retrying) return null;
   const ended = presentation ? { status: presentation.status, stopReason: presentation.stopReason ?? null, stopCause: presentation.stopCause } : turn;
+  const note = closingNote(events), end = note && ("end" in note ? note.end : hostEnd(note.text));
+  if (end) return { failure: null, words: (context) => endWords(end, context) };
   if (isInterruptedTurn(ended, fallbackStopReason))
     // A Cloud workspace may end the call while its plan still waits for an answer.
     return presentation?.source !== "stop" && readParkedCloudPlan(folder ?? null, events) ? null : { failure: null, words: () => stopWords("cancelled", ended?.stopCause)! };
   // They signed in and it answered since. That it once stopped for it isn't said any more.
   if (signIn === "signed-in") return null;
   const mine = last || !!facts.durablePrompt;
-  const shown = turnFailureForCard({ events, turnId, fallback: mine ? failure : null, provider: agent, recoveryFailure: facts.recoveryFailure, live, retrying,
+  const shown = (note && "text" in note ? turnFailureForCard({ events: [], turnId, fallback: classifyRpcError({ error: note.text, agentId: agent, stage: "prompt" }), provider: agent }) : null)
+    ?? turnFailureForCard({ events, turnId, fallback: mine ? failure : null, provider: agent, recoveryFailure: facts.recoveryFailure, live, retrying,
     status: presentation?.status ?? facts.receiptState ?? turn?.status, stopReason: fallbackStopReason ?? turn?.stopReason })
     ?? (signIn ? { kind: "auth-required", message: "", newChatAllowed: false, remedy: "sign-in" as const, provider: agent } : null);
   const stops = [ended?.stopReason, fallbackStopReason], notice = latestTerminalNotice(events, turnId);

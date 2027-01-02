@@ -254,11 +254,16 @@ export const TranscriptTurn = memo(function TranscriptTurn({
     return promptSideChat;
   }, [promptId, providerEvents, promptSideChat]);
   const sideChatEnabled = shared.interactive && shared.hasChatThread;
+  const signInAgentId = shared.signInAgentId, agentName = shared.agentDisplayName, turnFailed = !!terminal || !!authState || (isVisualTail && !!tail?.failure), steered = turn.isSteer && repeatable && isVisualTail;
+  const notices = useMemo<RendererContext["notices"]>(
+    () => nextChat ? { agent: signInAgentId ?? "claude", name: agentName, last: isVisualTail, failed: turnFailed, ...(steered ? { sendAgain: retry } : {}) } : undefined,
+    [nextChat, signInAgentId, agentName, isVisualTail, turnFailed, steered, retry],
+  );
   const eventCtx = useMemo<RendererContext>(
     () => (sideChatEnabled
-      ? { ...ctx, openSideChat: actions.openSideChat, warmSideChat: actions.warmSideChat, turnPromptId: promptId ?? null }
-      : ctx),
-    [ctx, sideChatEnabled, actions, promptId],
+      ? { ...ctx, openSideChat: actions.openSideChat, warmSideChat: actions.warmSideChat, turnPromptId: promptId ?? null, ...(notices && { notices }) }
+      : notices ? { ...ctx, notices } : ctx),
+    [ctx, sideChatEnabled, actions, promptId, notices],
   );
   const sideChatFromPrompt = useCallback(() => {
     if (promptSideChat) actions.openSideChat(promptSideChat);
