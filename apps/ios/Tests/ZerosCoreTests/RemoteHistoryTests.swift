@@ -694,6 +694,7 @@ extension RemoteHistoryTests {
                       turnEvent(["kind": "refused", "capability": "edit", "reason": "capability-not-granted"])]
         for (index, event) in events.enumerated() { try await history.receive(event, from: F.scope(), sequence: index + 1, at: 1) }
         #expect(try await history.snapshot() == before)
+        #expect(await history.runningTurn == F.turn)
         #expect(await pages.calls.count == 1)
         let broken = [turnEvent(["kind": "update", "update": ["sessionUpdate": "tool_call", "toolCallId": "a", "title": "", "extra": true]]),
                       turnEvent(["kind": "text"]), turnEvent(["kind": "refused"]), turnEvent(["kind": "deferred", "text": ""]), turnEvent(["kind": "other"])]

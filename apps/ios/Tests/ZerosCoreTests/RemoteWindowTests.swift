@@ -23,6 +23,7 @@ private actor Computer {
     private var writing = [(turn: String, body: RemoteFields)]()
     private var nextPiece = 0
     private var during = [@Sendable (Computer) async throws -> Void]()
+    private var travel = [@Sendable (Computer) async throws -> Void]()
     private(set) var failures = [String]()
     private var others = [Task<Void, Error>]()
 
@@ -126,6 +127,8 @@ private actor Computer {
 
     /// The next answers, each with what happens before its page is made.
     func meanwhile(_ steps: [@Sendable (Computer) async throws -> Void]) { during = steps }
+    /// The same, but the page is already on its way.
+    func whileItTravels(_ steps: [@Sendable (Computer) async throws -> Void]) { travel = steps }
 
     private func answer(_ call: RemoteCall) async throws -> RemoteReply {
         calls.append(call)
@@ -135,6 +138,7 @@ private actor Computer {
         if !during.isEmpty { try await during.removeFirst()(self) }
         try await pass(trip / 2)
         let page = window(call)
+        if !travel.isEmpty { try await travel.removeFirst()(self) }
         try await pass(trip - trip / 2)
         return RemoteReply(call, result: page)
     }
@@ -276,6 +280,33 @@ struct RemoteWindowTests {
         #expect(await computer.wholePages == 1)
     }
 
+    /// The word that waits is the same as one the page ends with, but it isn't that one.
+    @Test func whatIsLeftOutDuringAReadMakesItsPlaceUnknown() async throws {
+        let computer = Computer(), history = try await computer.open()
+        for body in [user("one"), done()] { await computer.record(body) }
+        _ = try await history.newest()
+        await computer.record(user("two"), turn: second)
+        await computer.whileItTravels([{ computer in
+            await computer.record(words("b"), turn: second)
+            try await computer.deliver(hidden, turn: second)
+            try await computer.say(words("a"), turn: second)
+        }])
+        try await computer.say(words("a"), turn: second)
+        #expect(try await history.snapshot().said == ["> one", "> two", "aba"])
+    }
+
+    /// What came while the connection was away has no event. The first read brings it, and a word comes meanwhile.
+    @Test func aWordAfterUnseenOnesStaysBehindThem() async throws {
+        let computer = Computer(), history = try await computer.open()
+        for body in [user("go"), words("a")] { await computer.record(body) }
+        _ = try await history.newest()
+        await computer.record(words("b"))
+        await computer.whileItTravels([{ try await $0.say(words("c")) }])
+        #expect(try await history.newest().said == ["> go", "abc"])
+        try await computer.say(words("d"))
+        #expect(try await history.newest().said == ["> go", "abcd"])
+    }
+
     @Test func twoReadersShareOneRead() async throws {
         let computer = Computer(), history = try await computer.open()
         for body in [user("go"), words("a")] { await computer.record(body) }
@@ -393,10 +424,13 @@ extension RemoteWindowTests {
          "sender": ["accountId": .null, "controllerId": .string(F.host), "operationId": .string(id(9)), "name": .null]]
     }
 
-    @Test func aNewPartIsReadOnlyAsFarAsItReaches() async throws {
+    @Test(arguments: [false, true])
+    func aNewPartIsReadOnlyAsFarAsItReaches(seen: Bool) async throws {
         let computer = Computer(), history = try await computer.open()
-        for body in [user("go")] + (0..<150).map({ _ in words("a") }) { await computer.record(body) }
-        _ = try await history.newest()
+        await computer.record(user("go"))
+        if seen { _ = try await history.newest() }
+        for _ in 0..<150 { if seen { try await computer.say(words("a")) } else { await computer.record(words("a")) } }
+        if !seen { _ = try await history.newest() }
         for _ in 0..<12 { await computer.record(words("b")) }
         try await computer.deliver(hidden)
         #expect(try await history.snapshot().said.last == String(repeating: "a", count: 150) + String(repeating: "b", count: 12))
@@ -432,7 +466,7 @@ extension RemoteWindowTests {
 
     @Test func twoHelpersWriteAtOnce() async throws {
         let rows = try await page([user("go"), step("a"), step("b")], live: [
-            words("Loo", "ma", of: "a"), words("Che", "mb", of: "b"), words("king", "ma", of: "a"), words("cking", "mb", of: "b")
+            words("Loo", "m", of: "a"), words("Che", "m", of: "b"), words("king", "m", of: "a"), words("cking", "m", of: "b")
         ])
         #expect(rows.said.suffix(2) == ["Looking", "Checking"])
         #expect(rows.list.suffix(2).map { $0["parentToolId"] } == ["a", "b"])
@@ -547,6 +581,18 @@ extension RemoteWindowTests {
         #expect(next.said == ["> go", "start A B C D E ", "Run: in_progress"])
         #expect(Set(next.ids).count == next.ids.count)
         #expect(try await Self.reopened(computer).said == ["> go", "start ", "gap", "C D E ", "Run: in_progress"])
+    }
+
+    /// A step that only this phone has seen has this phone's time, which can be ahead of the computer's.
+    @Test func timesNeverGoBack() async throws {
+        let computer = Computer(), history = try await computer.open()
+        await computer.record(user("go"))
+        _ = try await history.newest()
+        try await computer.lose(step("a"))
+        for body in [step("b"), done()] { try await computer.say(body) }
+        let page = try await history.newest(), times = page.rows.keys.sorted().map { page.rows[$0]!.createdAt }
+        #expect(page.said == ["> go", "Run: in_progress", "Run: in_progress"] && times == times.sorted())
+        #expect(page.list[0]["turnSummary"]?["endedAt"] == .integer(Int64(times[2])))
     }
 
     @Test func wordsNobodySawAreMissingFromTheStart() async throws {
