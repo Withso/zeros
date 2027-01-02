@@ -191,7 +191,10 @@ const shortArgument = (value: unknown): value is string | number | boolean | nul
  * characters, then a count of the arguments left. */
 export function mcpArgumentLines(args: unknown): string[] {
   if (!args || typeof args !== "object" || Array.isArray(args)) return [];
-  const entries = Object.entries(args as Record<string, unknown>);
+  return namedArgumentLines(Object.entries(args as Record<string, unknown>));
+}
+
+export function namedArgumentLines(entries: Array<[name: string, value: unknown]>): string[] {
   const clip = (line: string) => line.length > MAX_ARGUMENT_CHARS ? `${line.slice(0, MAX_ARGUMENT_CHARS - 1)}…` : line;
   const lines: string[] = [];
   let group: string[] = [];
@@ -218,6 +221,18 @@ export function mcpArgumentLines(args: unknown): string[] {
   flush();
   if (entries.length > shown) lines.push(`… ${entries.length - shown} more`);
   return lines;
+}
+
+export function ArgumentLines({ lines, className }: { lines: string[]; className?: string }) {
+  if (lines.length === 0) return null;
+  return (
+    <pre
+      data-permission-arguments=""
+      className={cn("text-fg2 max-h-32 min-w-0 overflow-auto font-code text-3xxs leading-4 break-words whitespace-pre-wrap select-text", className)}
+    >
+      {lines.join("\n")}
+    </pre>
+  );
 }
 
 export const PermissionCard = memo(function PermissionCard({
@@ -407,14 +422,7 @@ export const PermissionCard = memo(function PermissionCard({
             </div>
           </div>
         </div>
-        {argumentLines.length > 0 ? (
-          <pre
-            data-permission-arguments=""
-            className="text-fg2 max-h-32 min-w-0 overflow-auto px-3.5 pt-2.5 font-code text-3xxs leading-4 break-words whitespace-pre-wrap select-text"
-          >
-            {argumentLines.join("\n")}
-          </pre>
-        ) : null}
+        <ArgumentLines lines={argumentLines} className="px-3.5 pt-2.5" />
         <div className="border-border1 mt-3 flex items-center gap-1.5 border-t px-2.5 py-2">
           {reject ? (
             <Tooltip label="Deny" shortcut={requiresExplicitApproval ? "↵" : "⌫"}>

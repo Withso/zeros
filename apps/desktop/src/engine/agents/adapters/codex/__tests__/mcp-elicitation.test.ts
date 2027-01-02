@@ -366,6 +366,43 @@ describe("Codex MCP elicitation mapping", () => {
     ).toMatch(/alpha: first[\s\S]*zeta: last/);
   });
 
+  it("carries every value a connected tool is called with", () => {
+    const ask = (meta: Record<string, unknown>) =>
+      mapCodexQuestionToCanonical("session-1", request({
+        serverName: "codex_apps",
+        mode: "form",
+        message: "Allow Issues to run tool \"Create issue\"?",
+        requestedSchema: { type: "object", properties: {} },
+        _meta: { codex_approval_kind: "mcp_tool_call", connector_name: "Issues", ...meta },
+      })).questions[0]!;
+    const body = "b".repeat(40_000);
+
+    const shown = ask({
+      tool_params: { title: "Dates", team: "ledger", priority: 2, labels: ["a", "b"], body },
+      tool_params_display: [
+        { name: "title", display_name: "Title", value: "Dates" },
+        { name: "team", display_name: "Team", value: "ledger" },
+      ],
+    });
+    // Named as the connector names them, and what it leaves out still follows.
+    expect(shown.approvalArguments?.map(({ name }) => name)).toEqual(["Title", "Team", "priority", "labels", "body"]);
+    expect(shown.approvalArguments?.slice(0, 4).map(({ value }) => value)).toEqual(["Dates", "ledger", 2, ["a", "b"]]);
+    // A long value is cut and says so, so the question itself always arrives.
+    expect(JSON.stringify(shown.approvalArguments).length).toBeLessThan(20_000);
+    expect(shown.approvalArguments?.at(-1)?.value).toMatch(/^b+…$/);
+    expect(ask({ tool_params: { body, team: "ledger" } }).approvalArguments?.at(-1)).toEqual({ name: "team", value: "ledger" });
+    // Apps that only read the text learn that there is more.
+    expect(shown.prompt).toMatch(/Title: Dates\nTeam: ledger\npriority: 2\n… 2 more$/);
+
+    const many = Object.fromEntries(Array.from({ length: 200 }, (_, index) => [`field${index}`, "x".repeat(1_000)]));
+    const all = ask({ tool_params: many }).approvalArguments!;
+    expect(all).toHaveLength(200);
+    expect(JSON.stringify(all).length).toBeLessThan(40_000);
+
+    expect(ask({}).approvalArguments).toBeUndefined();
+    expect(ask({ tool_params: {} }).approvalArguments).toBeUndefined();
+  });
+
   it("marks Browser origin approvals for one-click scoped presentation", () => {
     const native = request({
       threadId: "thread-1",

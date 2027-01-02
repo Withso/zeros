@@ -56,6 +56,7 @@ import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { MAX_QUESTION_FREE_TEXT_CODE_UNITS } from "@zeros/protocol/schemas";
 import { MCP_OPTIONAL_OMIT_ID } from "@zeros/protocol/mcp-elicitation";
 import { McpChatLogo } from "./mcp-chat-logo";
+import { ArgumentLines, namedArgumentLines } from "./permission-card";
 import { hasShortcutPriorityClaim } from "./shortcut-priority";
 import { createImeEnterGuard } from "../../shared/lib/use-ime-enter-guard";
 import { escapeBelongsElsewhere, isInFocusedPane } from "./pane-focus";
@@ -1098,6 +1099,7 @@ function OneClickApprovalCard({
             </span>
           ) : null}
         </div>
+        <ArgumentLines lines={namedArgumentLines((question.approvalArguments ?? []).map(({ name, value }) => [name, value]))} />
         <div className="flex flex-wrap items-center justify-end gap-1.5">
           {persistentButtons.map((option) => (
             <Button

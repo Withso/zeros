@@ -36,6 +36,8 @@ const MAX_MCP_LABEL_CHARS = 1_024;
 const MAX_MCP_MODE_CHARS = 64;
 const MAX_APPROVAL_PARAM_ROWS = 3;
 const MAX_APPROVAL_PARAM_CHARS = 120;
+const MAX_APPROVAL_VALUE_CHARS = 4_096;
+const MAX_APPROVAL_VALUES_CHARS = 16_384;
 
 export interface McpElicitationRequestLike {
   serverName?: string;
@@ -485,6 +487,9 @@ function buildFormQuestions(
       const browserOrigin = browserOriginApproval
         ? codexMcpBrowserOrigin(approvalMeta)
         : null;
+      const approvalArguments = browserOriginApproval
+        ? []
+        : codexMcpApprovalArguments(approvalMeta);
       return [
         {
           id: MCP_CONFIRM_ID,
@@ -502,6 +507,7 @@ function buildFormQuestions(
           approvalPrompt: copy,
           approvalKind: browserOriginApproval ? "browser_origin" : "tool",
           ...(browserOrigin ? { approvalTarget: browserOrigin } : {}),
+          ...(approvalArguments.length > 0 ? { approvalArguments } : {}),
           multiSelect: false,
           options: [
             { id: CODEX_MCP_APPROVAL_ACCEPT_ONCE_ID, label: "Allow" },
@@ -665,29 +671,66 @@ function codexMcpToolApprovalDetails(meta: Record<string, unknown>): string[] {
     ...(toolTitle ? [`Tool: ${toolTitle}`] : []),
     ...(toolDescription ? [toolDescription] : []),
   ];
-  const displayParams = Array.isArray(meta.tool_params_display)
-    ? meta.tool_params_display.flatMap((raw) => {
-        const param = asRecord(raw);
-        if (!param) return [];
-        const name = nonEmpty(param.display_name) ?? nonEmpty(param.name);
-        if (!name || !("value" in param)) return [];
-        const value = displayApprovalParam(param.value);
-        return value ? [`${name}: ${value}`] : [];
-      })
-    : [];
-  const rawParams = asRecord(meta.tool_params);
-  const fallbackParams = rawParams
-    ? Object.entries(rawParams)
-        .sort(([left], [right]) => left.localeCompare(right))
-        .flatMap(([name, value]) => {
-          const rendered = displayApprovalParam(value);
-          return rendered ? [`${name}: ${rendered}`] : [];
-        })
-    : [];
-  const params = (
-    displayParams.length > 0 ? displayParams : fallbackParams
-  ).slice(0, MAX_APPROVAL_PARAM_ROWS);
-  return params.length > 0 ? [...details, params.join("\n")] : details;
+  const { named, rest } = codexMcpToolArguments(meta);
+  const params = [
+    ...named,
+    ...(named.length > 0
+      ? rest
+      : rest.sort((left, right) => left.name.localeCompare(right.name))),
+  ].flatMap(({ name, value }) => {
+    const rendered = displayApprovalParam(value);
+    return rendered ? [`${name}: ${rendered}`] : [];
+  });
+  if (params.length === 0) return details;
+  const left = params.length - MAX_APPROVAL_PARAM_ROWS;
+  return [
+    ...details,
+    [
+      ...params.slice(0, MAX_APPROVAL_PARAM_ROWS),
+      ...(left > 0 ? [`… ${left} more`] : []),
+    ].join("\n"),
+  ];
+}
+
+type ApprovalArgument = NonNullable<QuestionSpec["approvalArguments"]>[number];
+
+/** The values Codex names for a person, then those it only sends along. */
+function codexMcpToolArguments(
+  meta: Record<string, unknown>,
+): { named: ApprovalArgument[]; rest: ApprovalArgument[] } {
+  const keys = new Set<string>();
+  const named = (
+    Array.isArray(meta.tool_params_display) ? meta.tool_params_display : []
+  ).flatMap((raw) => {
+    const param = asRecord(raw);
+    const key = nonEmpty(param?.name);
+    const name = nonEmpty(param?.display_name) ?? key;
+    if (!param || !name || !("value" in param)) return [];
+    keys.add(key ?? name);
+    return [{ name, value: param.value }];
+  });
+  const rest = Object.entries(asRecord(meta.tool_params) ?? {})
+    .filter(([key]) => !keys.has(key))
+    .map(([name, value]) => ({ name, value }));
+  return { named, rest };
+}
+
+/** Cut where needed, and visibly, so that no value keeps the question from
+ * arriving. Every name stays, for the card to count. */
+function codexMcpApprovalArguments(
+  meta: Record<string, unknown>,
+): ApprovalArgument[] {
+  const { named, rest } = codexMcpToolArguments(meta);
+  let room = MAX_APPROVAL_VALUES_CHARS;
+  return [...named, ...rest].map(({ name, value }) => {
+    const text = typeof value === "string" ? value : JSON.stringify(value) ?? "";
+    const limit = Math.min(room, MAX_APPROVAL_VALUE_CHARS);
+    room -= Math.min(text.length, limit);
+    return {
+      name: truncateText(name, MAX_MCP_FIELD_KEY_CHARS),
+      value: text.length <= limit ? value : truncateText(text, Math.max(1, limit)),
+    };
+  });
 }
 
 function codexMcpBrowserOrigin(meta: Record<string, unknown>): string | null {
