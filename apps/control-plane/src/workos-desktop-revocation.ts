@@ -95,21 +95,33 @@ export async function revokeWorkOSDesktopSessions(options: {
   subject: string;
   sessionId: string;
   provider: WorkOSDesktopProvider;
-  otherDevicesOff?: ((subject: string, sessionId: string) => Promise<void>) | undefined;
+  otherDevicesOff?: NativeRevocationOptions["otherDevicesOff"];
+  signsOut?: NativeRevocationOptions["signsOut"];
 }): Promise<{ revoked: number }> {
-  const { scope, subject, sessionId, provider, otherDevicesOff } = options;
+  const { scope, subject, sessionId, provider, otherDevicesOff, signsOut } = options;
   if (!requiredIdentifier(subject) || !requiredIdentifier(sessionId)) {
     throw new TypeError("Verified desktop session identity is incomplete");
   }
-  if (scope === "current") {
-    await provider.revokeSession(sessionId);
-    return { revoked: 1 };
+  // Signing out doesn't depend on the database: without the note, the device only has to be added to the person's computers again.
+  const takeBack = await signsOut?.(subject, sessionId).catch(() => console.error("[auth] device sign-out not noted"));
+  let over = false;
+  try {
+    if (scope === "current") {
+      await provider.revokeSession(sessionId);
+      return { revoked: 1 };
+    }
+    const sessionIds = await revocableWorkOSSessions(provider, subject, sessionId);
+    // Neither waits for the other: whatever fails, the rest is done, and the person hears that it isn't finished.
+    const done = await Promise.allSettled([
+      revokeInBatches(provider, [...sessionIds], async ids => { over ||= ids.includes(sessionId); }),
+      otherDevicesOff?.(subject, sessionId),
+    ]);
+    if (done.some(({ status }) => status === "rejected")) throw new Error("Session revocation incomplete");
+    return { revoked: sessionIds.size };
+  } catch (error) {
+    if (!over) await takeBack?.().catch(() => console.error("[auth] device sign-out still noted"));
+    throw error;
   }
-  const sessionIds = await revocableWorkOSSessions(provider, subject, sessionId);
-  // Neither waits for the other: whatever fails, the rest is done, and the person hears that it isn't finished.
-  const done = await Promise.allSettled([revokeInBatches(provider, [...sessionIds]), otherDevicesOff?.(subject, sessionId)]);
-  if (done.some(({ status }) => status === "rejected")) throw new Error("Session revocation incomplete");
-  return { revoked: sessionIds.size };
 }
 
 function bearerToken(request: Request): string | null {
@@ -199,7 +211,9 @@ type NativeBearerVerifier = WorkOSDesktopProvider["verifyDesktopBearer"];
 type NativeRevocationOptions = {
   phones?: { platform: PhonePlatform; verifyBearer: NativeBearerVerifier }[];
   /** Takes every other device of the person off their computers. */
-  otherDevicesOff?: (subject: string, sessionId: string) => Promise<void>;
+  otherDevicesOff?: ((subject: string, sessionId: string) => Promise<void>) | undefined;
+  /** Notes that this device signs itself out. Returns how to take that back. */
+  signsOut?: ((subject: string, sessionId: string) => Promise<() => Promise<void>>) | undefined;
   onAllSessionsRevoked?: (input: {
     providerSubject: string;
     revoked: number;
@@ -234,6 +248,7 @@ export function createWorkOSNativeRevocationRoutes(
         sessionId: claims.sessionId,
         provider,
         otherDevicesOff: options.otherDevicesOff,
+        signsOut: options.signsOut,
       });
       if (scope === "all" && options.onAllSessionsRevoked) {
         // Revocation is the security boundary. A notification-database outage

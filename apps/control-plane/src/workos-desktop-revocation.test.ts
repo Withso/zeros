@@ -188,6 +188,21 @@ describe("Railway WorkOS desktop revocation", () => {
     expect(otherDevicesOff).toHaveBeenCalledTimes(1);
   });
 
+  it("signs a device out when that couldn't be noted", async () => {
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const revokeSession = vi.fn(async () => {});
+      const app = createWorkOSNativeRevocationRoutes(provider({ revokeSession }), { signsOut: async () => { throw new Error("database"); } });
+      const response = await app.request("/auth/desktop-revoke", { method: "POST",
+        headers: { authorization: "Bearer token", "content-type": "application/json" }, body: JSON.stringify({ scope: "current" }) });
+      expect(response.status).toBe(200);
+      expect(revokeSession).toHaveBeenCalledWith("session_exact");
+      expect(errorLog).toHaveBeenCalledExactlyOnceWith("[auth] device sign-out not noted");
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
   it("queues a security notification only after all-device revocation succeeds", async () => {
     const notify = vi.fn(async () => {});
     const app = createWorkOSNativeRevocationRoutes(provider(), {

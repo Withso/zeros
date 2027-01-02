@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type pg from "pg";
 import { z } from "zod";
 
+import { DEVICE_SIGNED_OUT } from "./account-sessions.js";
 import { withSystemTx, type Tx } from "./db.js";
 import { scheduleCloudDeletion } from "./cloud/deletion.js";
 import {
@@ -265,7 +266,8 @@ async function applySessionEvent(
      )
      ON CONFLICT (provider, provider_session_id) DO UPDATE
      SET status = 'revoked', revoked_at = EXCLUDED.revoked_at,
-         revocation_reason = EXCLUDED.revocation_reason,
+         revocation_reason = CASE WHEN auth_sessions.revocation_reason = $6
+           THEN auth_sessions.revocation_reason ELSE EXCLUDED.revocation_reason END,
          last_provider_event_at = EXCLUDED.last_provider_event_at,
          user_id = COALESCE(auth_sessions.user_id, EXCLUDED.user_id)
      WHERE COALESCE(auth_sessions.last_provider_event_at, '-infinity'::timestamptz)
@@ -276,11 +278,19 @@ async function applySessionEvent(
       userId,
       session.expiresAt ?? null,
       event.createdAt,
+      DEVICE_SIGNED_OUT,
     ],
   );
   await tx.query(
     `DELETE FROM workos_browser_sessions WHERE provider_session_id = $1`,
     [session.id],
+  );
+  // The same as signing it out from another device, unless the device did it itself.
+  await tx.query(
+    `DELETE FROM remote_machine_devices WHERE provider_session_id = $1 AND NOT EXISTS (
+       SELECT 1 FROM auth_sessions WHERE provider = 'workos' AND provider_session_id = $1 AND revocation_reason = $2
+     )`,
+    [session.id, DEVICE_SIGNED_OUT],
   );
   if (userId) {
     await tx.query(

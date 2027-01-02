@@ -182,6 +182,24 @@ export async function takeOtherDevicesOff(pool: pg.Pool, subject: string, sessio
       AND d.user_id=i.user_id AND d.provider_session_id IS DISTINCT FROM ${SqlFragment.text(sessionId, WorkOSIdentifier)}`);
 }
 
+/** What the sign-in of a device says once that device signs itself out. */
+export const DEVICE_SIGNED_OUT = "device_signed_out";
+
+/**
+ * WorkOS reports every end of a sign-in with the same event, and a device that signs itself out stays on the person's computers.
+ * So the sign-in says it before WorkOS hears of it. Returns how to take that back while the sign-in lives on: a repeated request
+ * that finds it said already takes nothing back.
+ */
+export async function deviceSignsOut(pool: pg.Pool, subject: string, sessionId: string): Promise<() => Promise<void>> {
+  const own = sql`provider='workos' AND provider_session_id=${SqlFragment.text(sessionId, WorkOSIdentifier)}
+    AND provider_sub=${SqlFragment.text(subject, WorkOSIdentifier)} AND status='active'`;
+  const said = SqlFragment.text(DEVICE_SIGNED_OUT, WorkOSIdentifier);
+  const { rowCount } = await withSystemStatement(pool, sql`UPDATE auth_sessions SET revocation_reason=${said} WHERE ${own} AND revocation_reason IS NULL`);
+  return async () => {
+    if (rowCount) await withSystemStatement(pool, sql`UPDATE auth_sessions SET revocation_reason=NULL WHERE ${own} AND revocation_reason=${said}`);
+  };
+}
+
 export async function fenceRevokedSessions(
   pool: pg.Pool,
   user: { id: string; identity: { subject: string } },
