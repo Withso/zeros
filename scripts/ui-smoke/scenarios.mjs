@@ -122,6 +122,7 @@ export const scenarioRegistry = [
   fresh("chat-switch", "chat-switch", "runChatSwitchSmoke", 2000, 900),
   fresh("live-answer", "live-answer", "runLiveAnswerSmoke", 2000, 900),
   fresh("resting-words", "resting-words", "runRestingWordsSmoke", 1280, 800),
+  fresh("next-look", "next-look", "runNextLookSmoke", 1420, 900),
   fresh("context-gauge", "context-gauge", "runContextGaugeSmoke"),
   fresh("remote-chat-dock", "remote-chat-dock", "runRemoteChatDockSmoke", 900, 640),
   fresh("remote-create", "remote-create", "runRemoteCreateSmoke", 900, 640),

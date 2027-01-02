@@ -6,7 +6,9 @@
       "bg1-raised",
       "bg2",
       "bg3",
-      "nav-bg"
+      "nav-bg",
+      "composer-bg",
+      "frame-bg"
     ],
     "hover": [
       "bg1-hover",
@@ -14,7 +16,8 @@
       "bg2-hover",
       "bg3-hover",
       "selected-bg",
-      "nav-bg-hover"
+      "nav-bg-hover",
+      "frame-bg-hover"
     ]
   },
   "roles": {

@@ -23,9 +23,12 @@ export const Inside = ({ className, ...props }: ComponentProps<"div">) => (
 export const Below = ({ className, ...props }: ComponentProps<"div">) => (
   <div data-menu-below="" className={cn("text-fg3 text-3xxs flex h-8.5 shrink-0 items-center gap-2 leading-4", className)} {...props} />
 );
-/** The button in it. Its words start where those of the inner card start. */
-export const BelowButton = ({ className, ...props }: ComponentProps<typeof Button>) => (
-  <Button type="button" variant="ghost" size="compact" className={cn("text-fg2 w-full justify-start gap-2 rounded-lg px-3", POINT, className)} {...props} />
+/** The button in it. Its words start where those of the inner card start, or below the names of its rows when it has a sign too. */
+export const BelowButton = ({ sign, className, children, ...props }: { /** 12px. */ sign?: ReactNode } & ComponentProps<typeof Button>) => (
+  <Button type="button" variant="ghost" size="compact" className={cn("text-fg2 w-full justify-start gap-2 rounded-lg px-3", POINT, className)} {...props}>
+    {sign && <span aria-hidden="true" className="flex size-4 shrink-0 items-center justify-center">{sign}</span>}
+    {children}
+  </Button>
 );
 
 /** A card that floats and isn't one of the app's menus. list: a plain card with rows. Without it: the small card of a pill, with one Inner in it. */
