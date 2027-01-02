@@ -811,13 +811,20 @@ class WaitingUploadTest : AboveFlow() {
         id: String,
         words: String = "Read this",
     ) {
+        assertTrue(checkDraftContents(id, words).state is TileState.Ready)
+    }
+
+    private fun checkDraftContents(
+        id: String,
+        words: String,
+    ): Tile {
         val entry =
             app.drafts.all.value.entries
                 .single { it.key.chatId == id }
         assertEquals(words, entry.value.words.text)
         val tile = entry.value.tiles.single()
         assertEquals("notes.md", (tile.content as TileContent.File).name)
-        assertTrue(tile.state is TileState.Ready)
+        return tile
     }
 
     @Test
@@ -884,6 +891,13 @@ class WaitingUploadTest : AboveFlow() {
 
     @Test
     fun restartWhileWaitingRestoresTheFieldWithoutSending() {
+        fun checkRestored(): Tile {
+            val tile = checkDraftContents(chat.id, "Read this")
+            assertTrue(texts.isEmpty())
+            field.assertTextContains("Read this")
+            return tile
+        }
+
         open()
         val finish = upload()
         tick()
@@ -892,9 +906,8 @@ class WaitingUploadTest : AboveFlow() {
         open()
         val address = home.chats.open(workspace.id, chat.id).address
         finish()
+        checkRestored()
         waitForUpload(address)
-        checkDraft(chat.id)
-        assertTrue(texts.isEmpty())
-        field.assertTextContains("Read this")
+        assertTrue(checkRestored().state is TileState.Ready)
     }
 }
