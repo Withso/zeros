@@ -180,6 +180,32 @@ describe("internal feature flags", () => {
     expect(store.isInternalFeatureEnabled("bots")).toBe(true);
   });
 
+  it("reads a record with an unreadable flag as the sync does, and saves the next choice", async () => {
+    const backing = installLocalStorageStub();
+    backing.set("zeros.internalFeatures", JSON.stringify({ bots: "bad", agentChat: true, later: true }));
+    const store = await freshStore();
+    const preferences = await import("../../../platform/personal-preferences");
+    const shown = () => [store.isInternalFeatureEnabled("bots"), store.isInternalFeatureEnabled("agentChat")];
+    expect(shown()).toEqual([true, false]);
+    // What the store answers for the same record changes nothing.
+    preferences.acceptPersonalPreferences({ internal: { bots: "bad", agentChat: true } }, new Map());
+    expect(shown()).toEqual([true, false]);
+
+    backing.set("zeros.internalFeatures", JSON.stringify({ bots: "bad" }));
+    const reopened = await freshStore();
+    reopened.setInternalFeatureEnabled("agentChat", true);
+    const { preferencesToSend } = await import("../../../platform/personal-preferences");
+    expect(preferencesToSend().get("internal")?.value).toEqual({ agentChat: true });
+  });
+
+  it("keeps readable flags of other versions when one is changed", async () => {
+    const backing = installLocalStorageStub();
+    backing.set("zeros.internalFeatures", JSON.stringify({ later: true, bots: false }));
+    const store = await freshStore();
+    store.setInternalFeatureEnabled("agentChat", true);
+    expect(JSON.parse(backing.get("zeros.internalFeatures")!)).toEqual({ later: true, bots: false, agentChat: true });
+  });
+
   it("retains defaults without granting access when localStorage is unavailable", async () => {
     // Leave localStorage unstubbed so this exercises the Node test environment without usable storage.
     const store = await freshStore();

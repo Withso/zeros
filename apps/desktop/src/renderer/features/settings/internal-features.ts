@@ -1,3 +1,4 @@
+import { personalPreferencesSchema } from "@zeros/protocol/personal-preferences";
 import {
   readPreferenceCache,
   writePreferenceCache,
@@ -42,14 +43,13 @@ function flagOn(persisted: PersistedShape, feature: InternalFeature): boolean {
 // Read the retired key for serialized compatibility; it grants no access.
 type PersistedShape = Partial<Record<InternalFeature | "cloudComputerV2", boolean>>;
 
+// One unreadable flag makes the whole record unset, as it does when the store is read.
 function readPersisted(): PersistedShape {
   try {
     const raw = readPreferenceCache(STORAGE_KEY);
     if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    return parsed && typeof parsed === "object"
-      ? (parsed as PersistedShape)
-      : {};
+    const parsed = personalPreferencesSchema.shape.internal.safeParse(JSON.parse(raw));
+    return (parsed.success && parsed.data) || {};
   } catch {
     return {};
   }
