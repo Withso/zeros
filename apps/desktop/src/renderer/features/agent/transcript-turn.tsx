@@ -42,6 +42,7 @@ import { findPartKey } from "./find/find-text";
 import { TurnContainer, TurnPromptHeader, type EditAgentContext } from "./turn-container";
 import { TurnEventList } from "./turn-event-list";
 import { TurnDisclosureProvider } from "./turn-disclosures";
+import { useNextChat } from "./next/next-chat";
 import { TurnFooter, turnFooterFailureLabel } from "./turn-footer";
 import { latestTerminalNotice, legacyTerminalProse, turnFailureForCard } from "./turn-failure";
 import type { Turn } from "./turn-grouping";
@@ -164,6 +165,8 @@ export const TranscriptTurn = memo(function TranscriptTurn({
   tail,
 }: TranscriptTurnProps) {
   const { actions, ctx } = shared;
+  // The new agent chat says at the end of the answer that it waits for a sign-in, with everything else that ended it.
+  const nextChat = useNextChat();
   const prompt = turn.userPrompt;
   const authState = authenticationTurnState({
     userPrompt: prompt,
@@ -339,7 +342,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
               and also while THIS renderer's own send for it is still pending
               session (re)creation; keyed on the pending TURN, never on
               session status. */}
-          {(!authRequired || terminalAuthCard || visibleEvents.length > 0) && (
+          {(nextChat || !authRequired || terminalAuthCard || visibleEvents.length > 0) && (
             <TurnEventList
               events={visibleEvents}
               // Known with the same update that ends streaming: the session
@@ -373,7 +376,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
                 // provisional footer paints only cached turn metadata, inert
                 // and without reset/fork controls, so validation never shifts
                 // the transcript by inserting the row.
-                (!authState || terminalAuthCard) &&
+                (nextChat || !authState || terminalAuthCard) &&
                 turn.recordedTurnId &&
                 shared.chatId &&
                 ownsProviderFooter && (!durablePrompt || presentation || promptTerminal(receiptState) || prompt?.recoveryFailure) ? (
@@ -400,6 +403,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
                       fallbackStopReason={presentation ? presentation.stopReason ?? null : receiptState === "cancelled" ? "cancelled" : tail && !tail.sessionStreaming ? tail.lastStopReason : null}
                       fallbackStatusLabel={tail && !tail.sessionStreaming ? turnFooterFailureLabel(tail.failure) : null}
                       isLastTurn={isVisualTail}
+                      signIn={authState}
                     />
                   ) :
                   <TurnFooter
@@ -440,6 +444,8 @@ export const TranscriptTurn = memo(function TranscriptTurn({
                     onFork={prompt && !shared.readOnly ? fork : undefined}
                     onForkIntent={prompt && !shared.readOnly ? forkIntent : undefined}
                     promptId={promptId}
+                    prompt={prompt}
+                    signIn={authState}
                     onSideChat={sideChatEnabled && footerSideChat ? sideChatFromFooter : undefined}
                     onSideChatIntent={sideChatEnabled && footerSideChat ? sideChatFromFooterIntent : undefined}
                   />
@@ -447,7 +453,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
               }
             />
           )}
-          {(!terminalAuthCard && (authRequired || authStopped)) && (
+          {(!nextChat && !terminalAuthCard && (authRequired || authStopped)) && (
             <AuthenticationNotice
               historical={authStopped}
               resolved={authState === "signed-in"}

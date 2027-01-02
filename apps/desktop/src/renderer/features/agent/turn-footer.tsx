@@ -100,6 +100,8 @@ import { PROVIDER_OUTAGE_CODE } from "@zeros/protocol/provider-notice-policy";
 import { parseRemoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { agentFamily } from "./model-catalog";
 import { turnProducedWork } from "./retry-agent-turn";
+import { useNextChat } from "./next/next-chat";
+import { TurnEnding } from "./next/around/turn-ending";
 import type { TurnSummary } from "@zeros/protocol/turns";
 
 const COLLAPSED_FILE_COUNT = 4;
@@ -559,6 +561,9 @@ interface TurnFooterProps {
   onForkIntent?: () => void;
   /** This turn's prompt. The latest finished turn also forks to a new workspace. */
   promptId?: string;
+  /** Only the new agent chat: the message itself, and whether it waits for a sign-in. */
+  prompt?: AgentTextMessage | null;
+  signIn?: "sign-in" | "stopped" | "signed-in" | null;
   /** Opens a side chat branched at this turn's answer. */
   onSideChat?: () => void;
   onSideChatIntent?: () => void;
@@ -599,9 +604,12 @@ export const TurnFooter = memo(function TurnFooter({
   onFork,
   onForkIntent,
   promptId,
+  prompt,
+  signIn = null,
   onSideChat,
   onSideChatIntent,
 }: TurnFooterProps) {
+  const nextChat = useNextChat();
   // Stable actions context — identity doesn't change on store mutations, so
   // reading it here doesn't defeat this component's memo. Used to cancel an
   // in-flight turn before a reset spans it.
@@ -872,11 +880,17 @@ export const TurnFooter = memo(function TurnFooter({
       : null;
   const footer = (
     <>
-      {remote && interruption && (
+      {nextChat && (
+        <TurnEnding chatId={chatId} turnId={turnId} folder={folder} events={events} prompt={prompt} turn={turn} agentId={provider} active={surfaceActive && !provisional}
+          reads={readOnly || provisional} last={!!isLastTurn} live={live} retrying={retrying} failure={failure ?? null} recoveryFailure={recoveryFailure} signIn={signIn}
+          durablePrompt={durablePrompt} receiptState={receiptState} presentation={presentation} fallbackStopReason={fallbackStopReason} interruption={interruption}
+          onRetry={onRetry} onRetryNewChat={onRetryNewChat} onCompactAndRetry={onCompactAndRetry} onStartNewSession={onStartNewSession} onChooseModel={onChooseModel} onContinue={onContinue} />
+      )}
+      {!nextChat && remote && interruption && (
         <RemoteInterruptionNotice key={turnId} chatId={chatId} turnId={turnId} target={remote} interruption={interruption}
           provider={provider} active={surfaceActive && !provisional} last={!!isLastTurn} />
       )}
-      {!remote && settledFailure.card && !contextFull && (
+      {!nextChat && !remote && settledFailure.card && !contextFull && (
         <LimitAwareFailureCard
           resumeChatId={isLastTurn ? chatId : undefined}
           failure={settledFailure.card}
@@ -892,12 +906,12 @@ export const TurnFooter = memo(function TurnFooter({
         />
       )}
       <div className="mt-1 flex flex-wrap items-center gap-x-0.5 gap-y-1.5 text-xs">
-        {statusLabel && !settledFailure.card && !contextFull && (
+        {!nextChat && statusLabel && !settledFailure.card && !contextFull && (
           <div className="basis-full">
             <Badge variant="outline">{statusLabel}</Badge>
           </div>
         )}
-        {commandCompletionLabel && !statusLabel && !settledFailure.card && (
+        {!nextChat && commandCompletionLabel && !statusLabel && !settledFailure.card && (
           <div className="text-fg2 min-w-0 basis-full" role="status">
             <AgentNoticeText message={commandCompletionLabel} />
           </div>
@@ -1025,13 +1039,13 @@ export const TurnFooter = memo(function TurnFooter({
         />
       )}
 
-      {contextFull && (
+      {!nextChat && contextFull && (
         <ContextFullCard onCompactAndRetry={onCompactAndRetry} onRetry={onRetry} />
       )}
 
       {/* Turn-end action on its OWN row below the footer, only for the
         recoverable stops on the last turn. */}
-      {continueReason && (
+      {!nextChat && continueReason && (
         <div className="mt-1.5 flex flex-wrap items-center gap-2">
           <Button
             type="button"
