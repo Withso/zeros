@@ -2101,6 +2101,7 @@ export class CloudWorker {
   }
   private async prepareStop(archive = false): Promise<void> {
     clearInterval(this.heartbeat); clearInterval(this.minuteCheck); this.watchdog?.stop(); this.programs?.stop();
+    const openPlans = this.store?.openPlanChats() ?? [];
     const workspaceTools = this.workspaceMcp.dispose();
     // A delivery waiting behind a mutation can hold inbox/configuration drain.
     // Retire native inputs before either wait permits a late approval.
@@ -2113,6 +2114,7 @@ export class CloudWorker {
     await this.workspace?.stopAttachmentTransfers();
     await this.promptInbox?.dispose();
     await agentsClosing;
+    await this.promptInbox?.keepPlans(openPlans);
     await this.drive?.stop(true);
     await Promise.all([this.terminals?.dispose(), this.workspaceCommands?.dispose()]);
     if (archive && !this.parentBinding) {
