@@ -78,7 +78,7 @@ describe("where the connections come from", () => {
 describe("extra usage", () => {
   const HOUR = 3_600_000, NOW = Date.now(), EXTRA = "Claude has reached its included usage limit. Extra usage is available.", UP = "Claude has reached its usage limit. Wait for the limit to reset before retrying.";
   const row = (id: string, message = EXTRA, createdAt = NOW, limit = "five_hour") => ({ id, kind: "error_notice", severity: "warning", recoverable: true, code: `claude-rate-limit:${limit}`, message, createdAt }) as AgentMessage;
-  const turn = (id: string, ...providerEvents: AgentMessage[]) => ({ recordedTurnId: id, providerEvents });
+  const turn = (id: string, ...providerEvents: AgentMessage[]) => ({ recordedTurnId: id, userPrompt: { id }, events: [], providerEvents });
   it("stays over answers that don't say it again, and ends with its limit", () => {
     expect(extraUsage([turn("1", row("a")), turn("2")], NOW)).toMatchObject({ ids: ["a"] });
     expect(extraUsage([turn("1", row("a", EXTRA, NOW - 6 * HOUR))], NOW)).toBeNull();
@@ -102,5 +102,12 @@ describe("extra usage", () => {
     expect(draw(createElement(ChatNotices, props(first))).open()).toBeNull();
     expect(draw(createElement(ChatNotices, props(first, turn("2"), turn("3", row("c"))))).open()).not.toBeNull();
     expect(draw(createElement(ChatNotices, { ...props(turn("9", row("z"))), transcriptReadOnly: true })).open()).toBeNull();
+  });
+  it("closes when another window closed it", () => {
+    const { open } = draw(createElement(ChatNotices, { chatId: "c1", chat: { agentId: "claude" }, turns: [turn("1", row("a"))], interactive: true } as unknown as ChatTurnsProps));
+    expect(open()).not.toBeNull();
+    localStorage.setItem("zeros-agent-chat:closed-notices", JSON.stringify(["a"]));
+    act(() => { window.dispatchEvent(new StorageEvent("storage", { key: "zeros-agent-chat:closed-notices" })); });
+    expect(open()).toBeNull();
   });
 });

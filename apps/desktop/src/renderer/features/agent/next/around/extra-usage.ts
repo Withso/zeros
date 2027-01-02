@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import { getSetting, setSetting } from "../../../../platform/settings";
 import { isUsageNotice } from "../../transcript-notices";
 import type { Turn } from "../../turn-grouping";
@@ -46,4 +47,16 @@ const CLOSED = "agent-chat:closed-notices", MOST = 256;
 const closed = (): string[] => { const saved = getSetting<unknown>(CLOSED, []); return Array.isArray(saved) ? saved.filter((id): id is string => typeof id === "string") : []; };
 /** Kept on this computer, so that a closed notice doesn't come back with the next start. */
 export const isClosed = (ids: readonly string[]) => { const all = closed(); return ids.some((id) => all.includes(id)); };
-export const close = (ids: readonly string[]) => setSetting(CLOSED, [...closed().filter((id) => !ids.includes(id)), ...ids].slice(-MOST));
+const listening = new Set<() => void>();
+export function close(ids: readonly string[]): void {
+  setSetting(CLOSED, [...closed().filter((id) => !ids.includes(id)), ...ids].slice(-MOST));
+  for (const listen of listening) listen();
+}
+/** Closed in one window, it is closed in each. */
+function onClosed(listen: () => void): () => void {
+  const elsewhere = ({ key }: StorageEvent) => { if (key === null || key.endsWith(CLOSED)) listen(); };
+  listening.add(listen);
+  window.addEventListener("storage", elsewhere);
+  return () => { listening.delete(listen); window.removeEventListener("storage", elsewhere); };
+}
+export const useClosed = (ids: readonly string[]): boolean => useSyncExternalStore(onClosed, () => isClosed(ids), () => isClosed(ids));
