@@ -5,7 +5,7 @@ import { catalogModels } from "../../../../engine/host/catalog-models";
 import { hostModes } from "../../../../engine/host/session-modes";
 import { coerceModeIdForModel, modelsForAgent, permissionMenuItems, resolveModelOption } from "../../agent/model-catalog";
 import { getModelPreference, setModelPreference } from "../../agent/model-preferences";
-import { agentNeedsHelp, agentReason, configuredModel, currentRemoteMode, noAgentReady, offeredAgents, offeredCatalog, pickedModel, sentChoice, shownModel, shownModes, uncheckedAgents, waitsForAgent } from "../offered-agents";
+import { agentNeedsHelp, agentReason, configuredModel, currentRemoteMode, noAgentReady, offeredAgents, offeredCatalog, pickedModel, sentChoice, shownModel, shownModes, signInFirst, uncheckedAgents, waitsForAgent } from "../offered-agents";
 
 const OPUS = { id: "claude-opus-5-5", name: "Claude Opus 5.5", efforts: ["low", "medium", "high", "xhigh"], speeds: ["fast"] } satisfies RemoteAgentModel;
 const agent = (provider: RemoteAgentRow["provider"], ...models: RemoteAgentModel[]): RemoteAgentRow =>
@@ -114,6 +114,14 @@ it("shows a chat on Auto with Haiku in Accept Edits, as Local does, and keeps it
   expect([on(null, null), on(null, null, withModes("cursor")), on(null, null, agent("claude"))]).toEqual(["default", "ask", null]);
   // One that only a computer has, or that is gone there, stays what it is.
   expect([on("bypass", null, withModes("opencode")), on("ask", null, withModes("cursor")), on("auto", HAIKU, withModes("claude", false)), on("full-access", null, withModes("codex", false))]).toEqual(["bypass", "ask", "auto", "full-access"]);
+});
+
+it("says whose sign-in a message needs, and only while that is what it needs", () => {
+  const out = (provider: RemoteAgentRow["provider"]): RemoteAgentRow => ({ ...agent(provider), signIn: "signed-out", unavailable: ["signed-out"] });
+  expect((["claude", "codex", "opencode"] as const).map(provider => signInFirst(out(provider), "studio-linux")))
+    .toEqual(["Sign Claude in on studio-linux first.", "Sign Codex in on studio-linux first.", "Sign OpenCode in on studio-linux first."]);
+  expect([claude, { ...out("claude"), allowed: false }, { ...out("claude"), unavailable: ["unverified"] as const }, { ...out("claude"), runtime: null, unavailable: ["not-installed"] as const, coming: {} }]
+    .map(row => signInFirst(row as RemoteAgentRow, "studio-linux"))).toEqual([undefined, undefined, undefined, undefined]);
 });
 
 it("offers an agent whose program comes with the first message, and says what a message waits for", () => {

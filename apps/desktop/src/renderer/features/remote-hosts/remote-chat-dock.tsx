@@ -48,7 +48,7 @@ import { useSendKeyNames } from "../settings/send-key";
 import { useMayRunAgents } from "./adds-to-chat";
 import { agentForNewChat, startChoice, startRemoteChat, readyAgents } from "./new-remote-chat";
 import { useHandoutAsks } from "./handout-approval";
-import { agentNeedsHelp, configuredModel, currentRemoteMode, type ModelChange, noAgentReady, offeredAgents, offeredCatalog, pickedModel, sentChoice, shownModel, useAgentsAskedAgain, useOwnModels, useRemoteAgents, waitsForAgent } from "./offered-agents";
+import { agentNeedsHelp, configuredModel, currentRemoteMode, type ModelChange, noAgentReady, offeredAgents, offeredCatalog, pickedModel, sentChoice, shownModel, signInFirst, useAgentsAskedAgain, useOwnModels, useRemoteAgents, waitsForAgent } from "./offered-agents";
 import { RemoteApprovals, useAskedPlan, useRemoteAsk } from "./remote-approvals";
 import { useRemoteBoxDeliveries } from "./remote-box-deliveries";
 import { boxContent, boxFiles, sentFiles, takeAway } from "./remote-box-files";
@@ -144,8 +144,10 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   const picks = useNewRemotePicks(chatId), own = useOwnModels();
   // Until this device has read the chat's messages, as its computer had it last.
   const had = isNew ? undefined : queued === EMPTY ? queues?.choice(chatId) : view.choice;
-  const agents = useRemoteAgents(surfaceActive && (isNew || had) ? hostId : null);
-  useAgentsAskedAgain(hostId, surfaceActive && isNew);
+  // After the app's start only the message is known, and no longer why it came back.
+  const agentRefused = failed.length > 0 && (view.problem === undefined || view.problem === "agent-unavailable");
+  const agents = useRemoteAgents(surfaceActive && (isNew || had || agentRefused) ? hostId : null);
+  useAgentsAskedAgain(hostId, surfaceActive && (isNew || agentRefused));
   const ready = useMemo(() => readyAgents(agents), [agents]), manages = useManagesAgents(isNew ? hostId : null, surfaceActive);
   const agent = isNew ? agentForNewChat(ready, agentId) : agents?.agents.find(row => row.provider === agentId) ?? null;
   // A new chat follows this person's own defaults until its first message.
@@ -463,7 +465,8 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   const paused = view.paused !== null, label = pausedLabel(view, host);
   const agentWaits = connected && !paused && turnId === null && agent && view.messages.some(message => message.state === "waiting") ? waitsForAgent(agent, host) : undefined;
   const otherwise = waitingHere(view, host, connected, machine), statusMessage = otherwise ?? agentWaits, watchesProgram = surfaceActive && !!agentWaits && !!agent?.coming;
-  const openAgent = useMachinePage(!otherwise && agentWaits && agent && agentNeedsHelp(agent) ? hostId : null, surfaceActive, agent?.provider);
+  const needsHelp = !otherwise && !!agentWaits && !!agent && agentNeedsHelp(agent), signIn = agentRefused && agent ? signInFirst(agent, host) : undefined;
+  const openAgent = useMachinePage(needsHelp || signIn ? hostId : null, surfaceActive, agent?.provider);
   // Nothing tells this device how the installation there goes on.
   useEffect(() => {
     if (!watchesProgram) return;
@@ -473,18 +476,18 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   const queueCard = useMemo((): ChatBoxPlace["queue"] => ({
     messages: rows, selectedId, editingId, collapsed: rowsCollapsed, onToggleCollapsed: () => setCollapsed(value => !value), onSelect: setSelectedId,
     onEdit, onSaveEdit, saveDisabled, onDelete, onSendNow, onCopy, copiedId, steeringSupported: true, streaming: false, active: surfaceActive, agentName: "",
-    paused, pausedLabel: label, onResume: paused && connected ? onResume : undefined, senderOf, actionsOf, statusMessage, onSettings: openAgent,
-  }), [actionsOf, connected, copiedId, editingId, label, onCopy, onDelete, onEdit, onResume, onSaveEdit, onSendNow, openAgent, paused, rows, rowsCollapsed, saveDisabled, selectedId, senderOf, setCollapsed,
+    paused, pausedLabel: label, onResume: paused && connected ? onResume : undefined, senderOf, actionsOf, statusMessage, onSettings: needsHelp ? openAgent : undefined,
+  }), [actionsOf, connected, copiedId, editingId, label, onCopy, onDelete, onEdit, onResume, onSaveEdit, onSendNow, needsHelp, openAgent, paused, rows, rowsCollapsed, saveDisabled, selectedId, senderOf, setCollapsed,
     setSelectedId, statusMessage, surfaceActive]);
   // A file that is gone here belongs to one that still waits.
-  const problem = view.problem === undefined || view.problem === "file-gone" ? undefined : refusalText(view.problem, host);
+  const problem = signIn ?? (view.problem === undefined || view.problem === "file-gone" ? undefined : refusalText(view.problem, host));
   const beside = useMemo(() => (
     <QueuedMessagesCard
       messages={returned} notSent selectedId={null} editingId={null} collapsed={returnedCollapsed} onToggleCollapsed={() => setReturnedCollapsed(value => !value)} statusMessage={problem}
       onEdit={onEditAgain} onSaveEdit={NOTHING} saveDisabled onDelete={onForget} onSendNow={onSendAgain} onCopy={onCopyReturned} copiedId={copiedId} actionsOf={mayRun ? undefined : ONLY_DELETE}
-      steeringSupported streaming={false} active={surfaceActive} agentName=""
+      steeringSupported streaming={false} active={surfaceActive} agentName="" onSettings={signIn ? openAgent : undefined}
     />
-  ), [copiedId, mayRun, onCopyReturned, onEditAgain, onForget, onSendAgain, problem, returned, returnedCollapsed, surfaceActive]);
+  ), [copiedId, mayRun, onCopyReturned, onEditAgain, onForget, onSendAgain, openAgent, problem, returned, returnedCollapsed, signIn, surfaceActive]);
   const onNote = useLatestCallback(() => void submit("allow")), noted = plan !== null && editingId === null && !composer.isEmpty;
   const asks = useMemo(() => <RemoteApprovals plan={plan} onNote={noted ? onNote : undefined} stop={canStop ? stop : undefined} chatId={chatId} surfaceActive={surfaceActive} ask={ask} />, [ask, canStop, chatId, noted, onNote, plan, stop, surfaceActive]);
   const held = !connected || starting;
