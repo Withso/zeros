@@ -28,7 +28,7 @@ it("accepts only one exact record for this computer and physical folder", () => 
   fs.copyFileSync(file, join(other, "engine-lifetime.json"));
   expect(lifetimeStore(other, () => machine).read()).toBeNull();
   const raw = fs.readFileSync(file, "utf8");
-  for (const value of ["", "{", raw.replace('"version":1', '"version":2'), raw.replace("{", '{"extra":1,'), raw.replace("true", '"true"')]) {
+  for (const value of ["", "{", raw.replace('"version":1', '"version":2'), JSON.stringify({ extra: 1, ...JSON.parse(raw) }), raw.replace("true", '"true"')]) {
     fs.writeFileSync(file, value);
     expect(store.read()).toBeNull();
   }
