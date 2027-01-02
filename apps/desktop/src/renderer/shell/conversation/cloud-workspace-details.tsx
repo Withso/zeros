@@ -22,6 +22,7 @@ import { AddWorkspaceMachine } from "./add-workspace-machine";
 import { ConnectedMacs } from "./connected-macs";
 import { useWorkspaceMacs } from "./use-workspace-macs";
 import { cloudStartOperation, cloudWorkspaceCanStop, cloudWorkspaceRunsAsViewer as runsAsViewer, toastCloudLifecycleFailure, type CloudLifecycleChange as LifecycleChange } from "../cloud-workspace-stop";
+import { useStopWorkspace } from "../stop-agent-dialog";
 import { useMyUserId } from "../../platform/team-sharing-state";
 import { renameSharedCloudWorkspace } from "../../state/team-sharing-actions";
 import { memberName, useOrganizationRoster } from "../../state/organization-roster";
@@ -224,13 +225,16 @@ export function CloudWorkspaceDetails({ folder, name, title, workspace, checkout
   // Its last file was removed, or the link ended elsewhere.
   const ended = showing !== null && files.read && !shownLink;
   useEffect(() => { if (ended) { setShowing(null); setOpen(true); } }, [ended, setOpen]);
-  if (!target || !allowed) return <WorkspaceIdentityLabel name={name} title={title} placement="cloud" />;
   const change = (operation: LifecycleChange) => {
+    if (!target) return;
     setChanging(true);
     void manageCloudWorkspace(target, operation)
       .catch(error => toastCloudLifecycleFailure(operation, error))
       .finally(() => setChanging(false));
   };
+  const stop = useStopWorkspace({ folder, name: title?.trim() || name, stop: workspace && cloudWorkspaceCanStop(workspace) ? () => change("stop") : undefined,
+    onAsk: () => setOpen(false), onAnswered: () => setOpen(true) });
+  if (!target || !allowed) return <WorkspaceIdentityLabel name={name} title={title} placement="cloud" />;
   const addMachine = () => {
     const chat = parseCloudScopedId(useWorkspaceStore.getState().activeChatId);
     setOpen(false);
@@ -254,7 +258,7 @@ export function CloudWorkspaceDetails({ folder, name, title, workspace, checkout
             // The running worker serves the log. A reader socket answers only the fixed direct reads, which exclude it.
             onViewSetupLog={running && !reader ? () => { setOpen(false); openWorkbenchTerminal(folder, { terminalId: "setup", title: "Setup" }); } : undefined}
             statusLabel={cloudStatusLabel(workspace.status, availability)}
-            resources={running ? resources : null} changing={changing} onChange={change} />
+            resources={running ? resources : null} changing={changing} onChange={operation => (operation === "stop" ? stop.request?.() : change(operation))} />
         ) : <p className="text-fg2 text-xs">Loading workspace details…</p>}
         {workspace && !reader && macs.macs && <ConnectedMacs macs={macs.macs} now={Date.now()} busyDeviceId={macs.busyDeviceId} onConnect={macs.connect} onDisconnect={macs.disconnect} sync={macs.sync} onSetWanted={macs.setWanted}
           {...(macs.machines ? { paired: { machines: macs.machines, onAdd: addMachine, onConnect: macs.connectMachine, onDisconnect: macs.disconnectMachine } } : {})}
@@ -262,6 +266,7 @@ export function CloudWorkspaceDetails({ folder, name, title, workspace, checkout
         {workspace && !reader && <LinkedFiles workspaceId={target.workspaceId} files={files} onShow={id => { setOpen(false); setShowing(id); }} />}
       </PopoverContent>
     </Popover>
+    {surfaceActive && stop.dialog}
     {surfaceActive && shownLink && <LinkedFilesDialog link={shownLink} files={files} onClose={() => { setShowing(null); setOpen(true); }} />}
     {surfaceActive && addingFor && <AddWorkspaceMachine workspaceId={target.workspaceId} chatId={addingFor} onClose={() => { setAddingFor(null); setOpen(true); }} />}
     </>

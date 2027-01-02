@@ -458,7 +458,7 @@ export class AccountStreamClient {
         if (receipts && chat.queueRevision !== null) queues[chat.chatId] = chat.queueRevision;
         if (history) this.compare({ organizationId, workspaceId, chatId: chat.chatId }, chat);
       }
-      this.baseline.set(workspaceId, { history, receipts, queues });
+      this.baseline.set(workspaceId, { history, receipts, queues, ...(this.liveOffered && receipts ? { turns: true } : {}) });
       if (history) {
         const named = new Map(chats.map(chat => [chat.chatId, chat.revision]));
         for (const [chatId, revision] of this.noticed.get(workspaceId) ?? []) if (revision > (named.get(chatId) ?? 0)) named.set(chatId, revision);

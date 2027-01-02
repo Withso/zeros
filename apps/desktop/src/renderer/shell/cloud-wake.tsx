@@ -1,16 +1,14 @@
 import { ChevronDown } from "lucide-react";
 import { useState, type ElementType } from "react";
 import { EmptyState, EmptyStateError } from "../shared/ui/layout/empty-state";
-import {
-  Button, Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
-} from "../shared/ui/primitives";
+import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../shared/ui/primitives";
 import { parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import { cloudWorkspaceDocument, manageCloudWorkspace } from "../state/cloud-workspace-catalog";
 import { requestCloudWorkspaceOpen } from "../state/cloud-workspace-open-intent";
 import { useCloudStartFailure, useCloudWake, type CloudWakeState } from "../state/use-cloud-wake";
 import { toastCloudLifecycleFailure } from "./cloud-workspace-stop";
 import { cloudStartOperation } from "./conversation/cloud-workspace-details";
+import { StopAgentDialog } from "./stop-agent-dialog";
 
 /** The memory its organization's running workspaces use, when that leaves none for one more. */
 export interface CloudMemoryFull {
@@ -26,7 +24,6 @@ export const cloudMemoryInUse = ({ usedGb, limitGb }: Pick<CloudMemoryFull, "use
 export function PutToSleepMenu({ full, variant = "secondary" }: { full: CloudMemoryFull; variant?: "secondary" | "ghost" }) {
   const [asking, setAsking] = useState<CloudMemoryFull["running"][number] | null>(null);
   const rows = [...full.running].sort((a, b) => Number(a.working) - Number(b.working));
-  const sleep = () => { if (asking) full.onSleep(asking.id); setAsking(null); };
   return (
     <>
       <DropdownMenu>
@@ -42,18 +39,7 @@ export function PutToSleepMenu({ full, variant = "secondary" }: { full: CloudMem
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
-      {asking && (
-        <Dialog open onOpenChange={open => !open && setAsking(null)}>
-          <DialogContent className="max-w-md" onSubmitShortcut={sleep}>
-            <DialogHeader><DialogTitle>Put to sleep?</DialogTitle></DialogHeader>
-            <DialogBody><DialogDescription>{`“${asking.name}” is working. Its agent stops; its files and chats are kept.`}</DialogDescription></DialogBody>
-            <DialogFooter>
-              <Button variant="secondary" autoFocus onClick={() => setAsking(null)}>Cancel</Button>
-              <Button variant="destructive" onClick={sleep}>Put to sleep</Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-      )}
+      {asking && <StopAgentDialog name={asking.name} action="Put to sleep" onConfirm={() => full.onSleep(asking.id)} onClose={() => setAsking(null)} />}
     </>
   );
 }
