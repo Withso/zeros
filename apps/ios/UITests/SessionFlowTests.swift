@@ -153,7 +153,9 @@ final class SessionFlowTests: SessionLaunchCase {
         XCTAssertGreaterThanOrEqual(first.frame.height, 44)
         XCTAssertEqual(files.count, 4)
         XCTAssertFalse(app.buttons["turn-changes-more"].exists)
-        XCTAssertEqual(first.frame.height, files.element(boundBy: 1).frame.height, accuracy: 1)
+        for file in files.allElementsBoundByIndex where file.isHittable {
+            XCTAssertGreaterThan(file.frame.height, 110, "The whole name stands over its counts")
+        }
         shoot(app, "turn-files-largest", settled: first)
     }
 
@@ -775,6 +777,9 @@ final class SessionSendingTests: SessionLaunchCase {
         XCTAssertLessThanOrEqual(status.frame.maxX, app.frame.width)
         XCTAssertTrue(wake.isHittable && status.isHittable)
         XCTAssertTrue(status.label.contains("12"))
+        let copy = app.buttons["copy-code"].firstMatch
+        XCTAssertTrue(copy.exists)
+        XCTAssertLessThan(copy.frame.maxX, app.frame.width - 28, "The mark touches the edge of the code")
         shoot(app, "dock-large-sleeping", settled: status)
         press(status)
         XCTAssertTrue(app.descendants(matching: .any)["pull-request-state"].firstMatch.waitForExistence(timeout: 10))

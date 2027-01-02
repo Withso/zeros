@@ -10,6 +10,7 @@ struct SessionCodeBlock: View {
     @State private var coloured: Coloured?
     @State private var edges = SessionSidewaysEdges()
     @ScaledMetric(relativeTo: .footnote) private var hundred: CGFloat = 100
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private struct Coloured {
         let code: String
@@ -46,7 +47,7 @@ struct SessionCodeBlock: View {
                 isCopied = true
             } label: {
                 Image(isCopied ? "lucide-check" : "lucide-copy").font(.footnote).foregroundStyle(ZerosColor.quiet)
-                    .frame(width: 44, height: 44).contentShape(.rect)
+                    .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(isCopied ? Text("Copied") : Text("Copy code"))
@@ -56,7 +57,8 @@ struct SessionCodeBlock: View {
             // The button reaches over the head, which is lower than a finger needs.
             .padding(.vertical, -4)
         }
-        .padding(.leading, 14)
+        // At the largest sizes the mark fills its button, which then needs the words' margin.
+        .padding(.leading, 14).padding(.trailing, typeSize.isAccessibilitySize ? 14 : 0)
         .frame(minHeight: 36)
     }
 
