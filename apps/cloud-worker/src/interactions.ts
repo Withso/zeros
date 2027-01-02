@@ -47,8 +47,9 @@ export class AgentInteractions {
       sessionId: this.owner.executionId, executionId: this.owner.executionId } }, signal, form) as Promise<QuestionResponse>;
   }
   permission(request: RequestPermissionRequest, signal?: AbortSignal): Promise<RequestPermissionResponse> {
-    return this.add({ kind: "permission", id: randomUUID(), expiresAt: Date.now() + CLOUD_INPUT_TIMEOUT_MS,
-      request: { ...request, sessionId: this.owner.executionId, executionId: this.owner.executionId } }, signal) as Promise<RequestPermissionResponse>;
+    const expiresAt = Date.now() + CLOUD_INPUT_TIMEOUT_MS;
+    return this.add({ kind: "permission", id: randomUUID(), expiresAt,
+      request: { ...request, expiresAt, sessionId: this.owner.executionId, executionId: this.owner.executionId } }, signal) as Promise<RequestPermissionResponse>;
   }
 
   private add(value: SavedInteraction, signal?: AbortSignal, form?: McpElicitationRequestLike): Promise<InteractionResponse> {

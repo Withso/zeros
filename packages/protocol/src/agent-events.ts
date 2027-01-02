@@ -1006,6 +1006,9 @@ export interface RequestPermissionRequest {
   executionId?: ExecutionId;
   toolCall: ToolCall;
   options: PermissionOption[];
+  /** When the wait for an answer ends, in epoch ms. Absent: it waits until
+   * somebody answers, or the sender doesn't say. */
+  expiresAt?: number;
   /** The adapter already resolved this gate without user input. The renderer
    * records the privacy-safe decision metadata but must not render a card or
    * send a second response. */

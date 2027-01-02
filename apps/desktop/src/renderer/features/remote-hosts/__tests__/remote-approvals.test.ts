@@ -224,6 +224,37 @@ it.each(["permission", "question"])("keeps a %s in sight through a drop, off wit
   expect(element.textContent).toBe("");
 });
 
+describe("the time that is left for an answer", () => {
+  const turnId = randomUUID(), soon = { turnId, expiresAt: Date.now() + 252_000 };
+  const sentBy = (sender?: object) => act(async () => useSessionsStore.setState({ sessions: { [id()]: { messages: [{ id: "1", kind: "text", role: "user", turnId, createdAt: 1, text: "Go on", sender },
+    { id: "2", turnId, kind: "tool", toolCallId: "p", toolKind: "switch_mode", title: "ExitPlanMode", status: "pending", createdAt: 1, rawInput: { plan: "# Plan" } }] } } as never }));
+  const time = () => element.querySelector("[role=timer]")?.textContent?.replace(/\d+:\d+/, "");
+  afterEach(() => useSessionsStore.setState({ sessions: {} }));
+  const device = { controllerId: randomUUID(), accountId: null, operationId: randomUUID() };
+  const publish = { project: "acme/web", pullRequest: { head: "fix", base: "main", title: "Fix", body: "", draft: true }, files: { committed: 1, added: { count: 0, names: [] }, leftOut: { count: 0, names: [] } } };
+
+  it.each([
+    ["a command", {}, "Stops in "],
+    ["a plan", { title: "ExitPlanMode: # Plan" }, "Stops in "],
+    ["a question", { kind: "question", prompt: "Which one?" }, "Stops in "],
+    // The agent hears that nobody answered, and goes on.
+    ["a pull request", { publish }, "Denies in "],
+  ])("stands on the card of %s, with what happens then", async (_, change, words) => {
+    await sentBy(device);
+    const asked = ask({ ...soon, ...change }) as { title?: string };
+    if ("prompt" in asked) delete asked.title;
+    await event(asked);
+    expect(time()).toBe(words);
+  });
+
+  it("isn't told for a turn that may have started at that computer itself, where it waits on", async () => {
+    await sentBy();
+    await event(ask(soon));
+    expect(element.textContent).toContain("npm test");
+    expect(time()).toBeUndefined();
+  });
+});
+
 it("takes away a request that ran out while this Mac was away, and refuses a late answer without a second try", async () => {
   const asked = ask();
   await event(asked);

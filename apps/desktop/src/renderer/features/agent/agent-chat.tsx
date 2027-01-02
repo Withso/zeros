@@ -5180,6 +5180,7 @@ function AgentChatBody({
           ctx: childActive && hostSurfaceActive ? { ...transcriptCtx, attachmentImagesActive: true } : null,
           permission: permissionCardActive && permissionRequest && !readOnly ? {
             request: permissionRequest,
+            expiryStops: isCloudWorkspace(session.cwd),
             onRespond: respondToVisiblePermission,
             onRecordPolicy: recordPolicy,
             chatId,
@@ -5400,6 +5401,7 @@ function AgentChatBody({
                 surfaceActive={surfaceActive}
                 permission={!childActive && permissionCardActive && permissionRequest ? {
                   request: permissionRequest,
+                  expiryStops: isCloudWorkspace(session.cwd),
                   onRespond: respondToVisiblePermission,
                   onRecordPolicy: recordPolicy,
                   chatId,
