@@ -1099,7 +1099,7 @@ function OneClickApprovalCard({
             </span>
           ) : null}
         </div>
-        <ArgumentLines lines={namedArgumentLines((question.approvalArguments ?? []).map(({ name, value }) => [name, value]))} />
+        <ArgumentLines lines={namedArgumentLines((question.approvalArguments ?? []).map(({ name, value }) => [name, value]), question.approvalArgumentsLeft)} />
         <div className="flex flex-wrap items-center justify-end gap-1.5">
           {persistentButtons.map((option) => (
             <Button

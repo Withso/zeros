@@ -36,8 +36,10 @@ const MAX_MCP_LABEL_CHARS = 1_024;
 const MAX_MCP_MODE_CHARS = 64;
 const MAX_APPROVAL_PARAM_ROWS = 3;
 const MAX_APPROVAL_PARAM_CHARS = 120;
-const MAX_APPROVAL_VALUE_CHARS = 4_096;
-const MAX_APPROVAL_VALUES_CHARS = 16_384;
+const MAX_APPROVAL_VALUE_CHARS = 1_024;
+/** As JSON, where one character can take six. That's room for the eight longest
+ * lines of a card, so what follows them can't be crowded out. */
+const MAX_APPROVAL_ARGUMENTS_CHARS = 65_536;
 
 export interface McpElicitationRequestLike {
   serverName?: string;
@@ -488,7 +490,7 @@ function buildFormQuestions(
         ? codexMcpBrowserOrigin(approvalMeta)
         : null;
       const approvalArguments = browserOriginApproval
-        ? []
+        ? {}
         : codexMcpApprovalArguments(approvalMeta);
       return [
         {
@@ -507,7 +509,7 @@ function buildFormQuestions(
           approvalPrompt: copy,
           approvalKind: browserOriginApproval ? "browser_origin" : "tool",
           ...(browserOrigin ? { approvalTarget: browserOrigin } : {}),
-          ...(approvalArguments.length > 0 ? { approvalArguments } : {}),
+          ...approvalArguments,
           multiSelect: false,
           options: [
             { id: CODEX_MCP_APPROVAL_ACCEPT_ONCE_ID, label: "Allow" },
@@ -679,7 +681,9 @@ function codexMcpToolApprovalDetails(meta: Record<string, unknown>): string[] {
       : rest.sort((left, right) => left.name.localeCompare(right.name))),
   ].flatMap(({ name, value }) => {
     const rendered = displayApprovalParam(value);
-    return rendered ? [`${name}: ${rendered}`] : [];
+    return rendered
+      ? [`${truncateText(name, MAX_MCP_FIELD_KEY_CHARS)}: ${rendered}`]
+      : [];
   });
   if (params.length === 0) return details;
   const left = params.length - MAX_APPROVAL_PARAM_ROWS;
@@ -715,22 +719,32 @@ function codexMcpToolArguments(
   return { named, rest };
 }
 
-/** Cut where needed, and visibly, so that no value keeps the question from
- * arriving. Every name stays, for the card to count. */
+/** Bounded, so that no value and no number of them keeps the question from
+ * arriving. A cut value says so, and what doesn't fit is counted. */
 function codexMcpApprovalArguments(
   meta: Record<string, unknown>,
-): ApprovalArgument[] {
+): Pick<QuestionSpec, "approvalArguments" | "approvalArgumentsLeft"> {
   const { named, rest } = codexMcpToolArguments(meta);
-  let room = MAX_APPROVAL_VALUES_CHARS;
-  return [...named, ...rest].map(({ name, value }) => {
+  const all = [...named, ...rest];
+  const shown: ApprovalArgument[] = [];
+  let room = MAX_APPROVAL_ARGUMENTS_CHARS;
+  for (const { name, value } of all) {
     const text = typeof value === "string" ? value : JSON.stringify(value) ?? "";
-    const limit = Math.min(room, MAX_APPROVAL_VALUE_CHARS);
-    room -= Math.min(text.length, limit);
-    return {
+    const argument = {
       name: truncateText(name, MAX_MCP_FIELD_KEY_CHARS),
-      value: text.length <= limit ? value : truncateText(text, Math.max(1, limit)),
+      value: text.length <= MAX_APPROVAL_VALUE_CHARS
+        ? value
+        : truncateText(text, MAX_APPROVAL_VALUE_CHARS),
     };
-  });
+    room -= JSON.stringify(argument).length + 1;
+    if (room < 0) break;
+    shown.push(argument);
+  }
+  const left = all.length - shown.length;
+  return {
+    ...(shown.length > 0 ? { approvalArguments: shown } : {}),
+    ...(left > 0 ? { approvalArgumentsLeft: left } : {}),
+  };
 }
 
 function codexMcpBrowserOrigin(meta: Record<string, unknown>): string | null {
@@ -767,8 +781,8 @@ function displayApprovalParam(value: unknown): string | null {
       return null;
     }
   }
-  const normalized = rendered.replace(/\s+/g, " ").trim();
-  if (!normalized) return null;
+  // A blank value clears the field, which is worth a line too.
+  const normalized = rendered.replace(/\s+/g, " ").trim() || '""';
   return normalized.length <= MAX_APPROVAL_PARAM_CHARS
     ? normalized
     : `${normalized.slice(0, MAX_APPROVAL_PARAM_CHARS - 1)}…`;
@@ -1511,7 +1525,8 @@ function boundedNonEmpty(value: unknown, maximum: number): string | undefined {
 }
 
 function truncateText(value: string, maximum: number): string {
-  const characters = [...value];
+  // No character takes more than two code units.
+  const characters = [...value.slice(0, maximum * 2 + 2)];
   if (characters.length <= maximum) return value;
   return `${characters.slice(0, Math.max(0, maximum - 1)).join("")}…`;
 }

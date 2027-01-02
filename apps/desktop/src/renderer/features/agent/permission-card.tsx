@@ -194,7 +194,8 @@ export function mcpArgumentLines(args: unknown): string[] {
   return namedArgumentLines(Object.entries(args as Record<string, unknown>));
 }
 
-export function namedArgumentLines(entries: Array<[name: string, value: unknown]>): string[] {
+/** `left` counts those that didn't even arrive. */
+export function namedArgumentLines(entries: Array<[name: string, value: unknown]>, left = 0): string[] {
   const clip = (line: string) => line.length > MAX_ARGUMENT_CHARS ? `${line.slice(0, MAX_ARGUMENT_CHARS - 1)}…` : line;
   const lines: string[] = [];
   let group: string[] = [];
@@ -203,10 +204,8 @@ export function namedArgumentLines(entries: Array<[name: string, value: unknown]
   for (const [key, value] of entries) {
     const name = key.replace(/\s+/g, " ");
     const short = shortArgument(value);
-    let text = `${name}: ${String(value)}`;
-    if (!short) {
-      try { text = `${name}: ${JSON.stringify(value) ?? String(value)}`; } catch { /* keep String(value) */ }
-    }
+    // Only JSON for the rest: an object's own `toString` field would make String() throw.
+    const text = `${name}: ${short ? String(value) : JSON.stringify(value)}`;
     // A short value joins the open line while the whole line still fits.
     if (short && group.length && [...group, text].join(" · ").length <= MAX_ARGUMENT_CHARS) {
       group.push(text);
@@ -220,7 +219,8 @@ export function namedArgumentLines(entries: Array<[name: string, value: unknown]
     shown++;
   }
   flush();
-  if (entries.length > shown) lines.push(`… ${entries.length - shown} more`);
+  const more = entries.length - shown + left;
+  if (more > 0) lines.push(`… ${more} more`);
   return lines;
 }
 

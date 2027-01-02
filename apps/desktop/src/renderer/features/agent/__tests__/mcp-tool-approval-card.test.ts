@@ -96,6 +96,10 @@ describe("MCP Ask approval card", () => {
     expect(many.at(-1)).toBe(`… ${80 - kept} more`);
   });
 
+  it("shows an object with a field called toString", () => {
+    expect(mcpArgumentLines({ settings: { toString: "off", valueOf: 1 }, team: "ledger" })).toEqual(['settings: {"toString":"off","valueOf":1}', "team: ledger"]);
+  });
+
   it("keeps long or many arguments short", () => {
     const lines = mcpArgumentLines(Object.fromEntries(Array.from({ length: 20 }, (_, index) => [`k${index}`, "x".repeat(500)])));
     expect(lines.length).toBeLessThanOrEqual(9);

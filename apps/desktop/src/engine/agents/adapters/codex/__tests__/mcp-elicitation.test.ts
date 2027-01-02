@@ -394,10 +394,19 @@ describe("Codex MCP elicitation mapping", () => {
     // Apps that only read the text learn that there is more.
     expect(shown.prompt).toMatch(/Title: Dates\nTeam: ledger\npriority: 2\n… 2 more$/);
 
-    const many = Object.fromEntries(Array.from({ length: 200 }, (_, index) => [`field${index}`, "x".repeat(1_000)]));
-    const all = ask({ tool_params: many }).approvalArguments!;
-    expect(all).toHaveLength(200);
-    expect(JSON.stringify(all).length).toBeLessThan(40_000);
+    // What a card can show is there, whatever comes before it.
+    const long = Object.fromEntries(Array.from({ length: 7 }, (_, index) => [`text${index}`, "\u0001".repeat(4_096)]));
+    expect(ask({ tool_params: { ...long, notify: false, team: "Design" } }).approvalArguments?.slice(-2))
+      .toEqual([{ name: "notify", value: false }, { name: "team", value: "Design" }]);
+    // Names count too, and what doesn't fit is counted.
+    const flags = ask({ tool_params: Object.fromEntries(Array.from({ length: 40_000 }, (_, index) => [`${index}`.padEnd(235, "n"), true])) });
+    expect(JSON.stringify(flags).length).toBeLessThan(80_000);
+    expect(flags.approvalArguments!.length + flags.approvalArgumentsLeft!).toBe(40_000);
+    expect(flags.prompt).toMatch(/… 39997 more$/);
+    expect(shown.approvalArgumentsLeft).toBeUndefined();
+    // A field that is being cleared is one of them.
+    expect(ask({ tool_params: { title: "", team: "ledger", a: 1, b: 2, c: 3 }, tool_params_display: [{ name: "title", value: "" }] }).prompt)
+      .toMatch(/title: ""\nteam: ledger\na: 1\n… 2 more$/);
 
     expect(ask({}).approvalArguments).toBeUndefined();
     expect(ask({ tool_params: {} }).approvalArguments).toBeUndefined();
