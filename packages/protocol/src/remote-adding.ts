@@ -1,8 +1,7 @@
 import { z } from "zod";
-import {
-  aeadOpen, aeadSeal, concatBytes, deriveSharedSecret, fromBase64, generateEphemeralKeyPair, hkdfSha256, sha256Hash, toBase64, utf8Decode, utf8Encode,
-} from "./crypto/primitives";
+import { generateEphemeralKeyPair, sha256Hash, toBase64, utf8Encode } from "./crypto/primitives";
 import { RemoteDeviceKeySchema, RemoteDeviceNameSchema } from "./remote-pairing";
+import { openFor, sealFor } from "./remote-seal";
 
 // ── Adding one's own computer without a line to paste ───────────────────────
 //
@@ -38,11 +37,8 @@ export const RemoteAddingAnswerSchema = z.strictObject({
 
 export const remoteAddingDigest = (wish: string): string => toBase64(sha256Hash(utf8Encode(wish)));
 
-const LABEL = utf8Encode("zeros.remote.adding.v1/seal");
-/** The key is new with every wish and every answer, so it seals one text only. */
-const NONCE = new Uint8Array(12);
-const keyOf = (own: Uint8Array, peer: Uint8Array, from: Uint8Array, to: Uint8Array, wish: Uint8Array) =>
-  hkdfSha256(deriveSharedSecret(own, peer), sha256Hash(wish), concatBytes(LABEL, from, to), 32);
+const sealedFor = (wish: string) =>
+  ({ label: "zeros.remote.adding.v1/seal", sealKey: RemoteAddingWishSchema.parse(JSON.parse(wish)).sealKey, question: wish });
 
 /** A device's key for one wish. */
 export function newSealKey(): { publicKey: string; secretKey: Uint8Array } {
@@ -51,14 +47,7 @@ export function newSealKey(): { publicKey: string; secretKey: Uint8Array } {
 }
 
 /** For the device that signed exactly this wish. */
-export function sealForWish(text: string, wish: string): string {
-  const to = fromBase64(RemoteAddingWishSchema.parse(JSON.parse(wish)).sealKey), once = generateEphemeralKeyPair(), about = utf8Encode(wish);
-  return toBase64(concatBytes(once.publicKey, aeadSeal(keyOf(once.secretKey, to, once.publicKey, to, about), NONCE, utf8Encode(text), about)));
-}
+export const sealForWish = (text: string, wish: string): string => sealFor(sealedFor(wish), text);
 
 /** Throws for anything that wasn't sealed for this wish. */
-export function openForWish(sealed: string, wish: string, secretKey: Uint8Array): string {
-  const all = fromBase64(sealed), from = all.subarray(0, 32), about = utf8Encode(wish);
-  const to = fromBase64(RemoteAddingWishSchema.parse(JSON.parse(wish)).sealKey);
-  return utf8Decode(aeadOpen(keyOf(secretKey, from, from, to, about), NONCE, all.subarray(32), about));
-}
+export const openForWish = (sealed: string, wish: string, secretKey: Uint8Array): string => openFor(sealedFor(wish), sealed, secretKey);
