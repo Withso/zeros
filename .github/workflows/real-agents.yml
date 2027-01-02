@@ -73,7 +73,7 @@ jobs:
         runner: [macos-15, ubuntu-22.04, ubuntu-24.04-arm]
         script: [native-shared, native-c]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 32
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,8 +91,3 @@ jobs:
         env:
           SCRIPT: ${{ matrix.script }}
         run: bash scripts/ci/with-userns.sh node "scripts/internal-release/$SCRIPT.mjs"
-      - name: Upload test retries
-        if: ${{ !cancelled() }}
-        uses: ./.github/actions/upload-test-retries
-        with:
-          suffix: ${{ github.job }}-${{ strategy.job-index }}

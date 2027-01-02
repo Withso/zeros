@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import Database from "better-sqlite3";
@@ -13,14 +13,13 @@ import { checklist } from "./shared-checks.mjs";
 const limit = { timeout: 45_000, interval: 200 };
 
 it.runIf(!!process.env.ZEROS_SHARED_RUN)("checks two people on one signed, installed host", async () => {
-  const runDirectory = realpathSync.native(process.env.ZEROS_SHARED_RUN);
-  const root = mkdtempSync(join(runDirectory, "try-"));
+  const root = realpathSync.native(process.env.ZEROS_SHARED_RUN);
   let failed = false;
   const checks = {}, cleanup = [], devices = [], approvals = [];
   const mark = key => {
     if (!checklist.includes(key)) throw Error("Unknown check");
     checks[key] = true;
-    writeFileSync(join(runDirectory, "checks.json"), JSON.stringify(checks), { mode: 0o600 });
+    writeFileSync(join(root, "checks.json"), JSON.stringify(checks), { mode: 0o600 });
   };
   try {
     const host = await install(root, mark);
