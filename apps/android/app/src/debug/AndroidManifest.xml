@@ -2,7 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <application>
+    <application
+        android:name=".TestServerApp"
+        android:networkSecurityConfig="@xml/test_server_network"
+        tools:replace="android:name">
         <!--
             The empty activity that the tests draw in, with the window of MainActivity. It has to be said here: Android 12
             forgets a windowSoftInputMode that is set later, and then pushes the whole screen up for the keyboard.
@@ -35,6 +38,13 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
+
+        <!-- Chooses a test server. Only adb has this permission, so no other app can send this one elsewhere. -->
+        <activity
+            android:name=".TestServerActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
 
         <!-- In debug builds the chats in Android's share window lead to the sample. -->
         <activity android:name=".MainActivity">

@@ -33,7 +33,7 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /** Sends requests with OkHttp, which keeps no cookies and no cache unless it is given a place for them. */
-public class OkHttpTransport :
+public open class OkHttpTransport :
     HttpTransport,
     StreamTransport {
     internal val client: OkHttpClient =
