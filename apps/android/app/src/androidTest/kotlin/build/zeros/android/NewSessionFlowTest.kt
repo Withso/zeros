@@ -1,9 +1,11 @@
 package build.zeros.android
 
+import android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.ViewConfiguration
+import android.view.inputmethod.EditorInfo
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.PixelMap
@@ -116,6 +118,33 @@ class NewSessionFlowTest {
         compose.pressBack()
         tap(words)
         field().assertTextContains(words)
+    }
+
+    @Test
+    fun clearedMemoryKeepsWhatTheKeyboardTypes() {
+        open()
+        val keyboard =
+            compose.runOnUiThread {
+                val view =
+                    checkNotNull(
+                        compose.activity.window.decorView
+                            .findFocus(),
+                    )
+                checkNotNull(view.onCreateInputConnection(EditorInfo()))
+            }
+
+        fun type(text: String) {
+            compose.runOnUiThread { keyboard.commitText(text, 1) }
+            compose.waitForIdle()
+        }
+        type(" on")
+        compose.runOnUiThread {
+            compose.activity.onTrimMemory(TRIM_MEMORY_BACKGROUND)
+            compose.activity.application.onTrimMemory(TRIM_MEMORY_BACKGROUND)
+        }
+        type(" this")
+        type(" branch")
+        field().assertTextContains("$words on this branch")
     }
 
     @Test

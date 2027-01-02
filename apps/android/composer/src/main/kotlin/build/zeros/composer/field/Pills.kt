@@ -331,7 +331,9 @@ internal fun rememberSigns(measurer: TextMeasurer): PillSigns {
     val skill = painterResource(R.drawable.ic_composer_book)
     val command = painterResource(R.drawable.ic_composer_command)
     val pullRequest = painterResource(R.drawable.ic_composer_pull_request)
-    return remember(measurer, style, file, folder, skill, command, pullRequest) {
+    // Compose forgets its icons when Android frees memory and then makes new ones. New signs would be new pills, which start
+    // the text field's connection to the keyboard again, and a letter that is on its way then gets lost.
+    return remember(measurer, style) {
         PillSigns(measurer, style, file, folder, skill, command, pullRequest)
     }
 }
