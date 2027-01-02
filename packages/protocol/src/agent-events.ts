@@ -1131,7 +1131,7 @@ export interface QuestionSpec {
   /** Sanitized HTTP(S) origin for browser-origin approval favicon/copy. */
   approvalTarget?: string;
   /** What the connected tool is called with, in order. A long value is cut and
-   * ends in "…". */
+   * ends in "…". Only for the card of an open question: never save it. */
   approvalArguments?: Array<{ name: string; value: unknown }>;
   /** How many more there are than `approvalArguments` holds. */
   approvalArgumentsLeft?: number;

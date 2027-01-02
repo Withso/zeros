@@ -8,9 +8,10 @@ import type { BridgeMessage } from "@zeros/protocol/messages";
 import { answerMcpElicitation, buildMcpElicitationQuestion } from "@zeros/protocol/mcp-elicitation";
 import { CloudWorker } from "../worker";
 import type { Agents } from "../agents";
+import { HistoryMirror } from "../sessions/history-mirror";
 import { SessionStore } from "../sessions/session-store";
 import { CLOUD_INPUT_TIMEOUT_MS } from "../drivers/shared/native-input";
-import { CLIENT_A, CLIENT_B, FakeDriver, FakeRelay, browserFrame, config } from "./worker-fixtures";
+import { CLIENT_A, CLIENT_B, FakeDriver, FakeRelay, browserFrame, config, WORKSPACE_KEY } from "./worker-fixtures";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanups.splice(0)) await close(); vi.restoreAllMocks(); vi.useRealTimers(); });
@@ -256,6 +257,37 @@ it("saves a pending question before publication, replays it on reconnect and set
     toolCallId: "ask-tool", rawOutput: { zerosQuestion: expect.objectContaining({ outcome: "answered", summary: "A, only on weekdays" }) },
   }));
   await f.answer({ response }); expect(f.relay.bridge("AGENT_QUESTION_SETTLED")).toHaveLength(2);
+  f.driver.complete();
+});
+
+it.each(["declined", "accept"])("keeps what a connected tool is called with only while the question is open (%s)", async answer => {
+  const f = await fixture();
+  const request = buildMcpElicitationQuestion({
+    sessionId: "session", questionId: "q", nativeRequestId: "native", toolCallId: "tool",
+    request: { mode: "form", message: "Allow Issues to create an issue?", requestedSchema: { type: "object", properties: {} },
+      _meta: { codex_approval_kind: "mcp_tool_call", connector_name: "Issues", tool_params: { title: "Dates", note: "only while open" },
+        tool_params_display: [{ name: "title", display_name: "Title", value: "Dates" }] } },
+  });
+  const pending = f.driver.opened!.onQuestion!(request);
+  await until(() => delivered(f, CLIENT_A).length).toBe(1);
+  // Whoever opens the chat now still sees them.
+  await f.relay.receive({ t: "open", clientId: CLIENT_B });
+  await f.relay.request(CLIENT_B, browserFrame("AGENT_LOAD_SESSION", { chatId: "chat", agentId: "codex", sessionId: f.executionId, executionId: f.executionId, cwd: config.workspace.checkoutPath }));
+  for (const shown of [delivered(f, CLIENT_A)[0], delivered(f, CLIENT_B).at(-1)])
+    expect(shown?.questions[0]?.approvalArguments).toEqual([{ name: "Title", value: "Dates" }, { name: "note", value: "only while open" }]);
+  const copies = async () => {
+    const saved = await SessionStore.open(f.directory, WORKSPACE_KEY), mirrored = new FakeRelay(); mirrored.connected = true;
+    const mirror = new HistoryMirror(saved, mirrored);
+    try { mirror.connect(); await mirror.flush(); } finally { await mirror.dispose(); }
+    return JSON.stringify([await f.history(), mirrored.frames, f.relay.frames.filter(frame => frame.t === "history"), f.relay.bridge("AGENT_SESSION_UPDATE")]);
+  };
+  expect(await copies()).not.toMatch(/only while open|approvalArguments/);
+  await f.answer({ questionId: "q", response: { outcome: answer === "declined" ? { outcome: "declined" }
+    : { outcome: "answered", answers: [{ questionId: request.questions[0].id, selectedOptionIds: [answer] }] } } });
+  await pending;
+  const after = await copies();
+  expect(after).toContain("Title: Dates\\\\n… 1 more");
+  expect(after).not.toMatch(/only while open|approvalArguments/);
   f.driver.complete();
 });
 

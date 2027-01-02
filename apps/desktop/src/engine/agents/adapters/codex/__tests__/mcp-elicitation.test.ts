@@ -391,8 +391,8 @@ describe("Codex MCP elicitation mapping", () => {
     expect(JSON.stringify(shown.approvalArguments).length).toBeLessThan(20_000);
     expect(shown.approvalArguments?.at(-1)?.value).toMatch(/^b+…$/);
     expect(ask({ tool_params: { body, team: "ledger" } }).approvalArguments?.at(-1)).toEqual({ name: "team", value: "ledger" });
-    // Apps that only read the text learn that there is more.
-    expect(shown.prompt).toMatch(/Title: Dates\nTeam: ledger\npriority: 2\n… 2 more$/);
+    // The text is saved, so it holds only what the connector names, and how many more there are.
+    expect(shown.prompt).toMatch(/Title: Dates\nTeam: ledger\n… 3 more$/);
 
     // What a card can show is there, whatever comes before it.
     const long = Object.fromEntries(Array.from({ length: 7 }, (_, index) => [`text${index}`, "\u0001".repeat(4_096)]));
@@ -405,8 +405,13 @@ describe("Codex MCP elicitation mapping", () => {
     expect(flags.prompt).toMatch(/… 39997 more$/);
     expect(shown.approvalArgumentsLeft).toBeUndefined();
     // A field that is being cleared is one of them.
-    expect(ask({ tool_params: { title: "", team: "ledger", a: 1, b: 2, c: 3 }, tool_params_display: [{ name: "title", value: "" }] }).prompt)
-      .toMatch(/title: ""\nteam: ledger\na: 1\n… 2 more$/);
+    expect(ask({ tool_params: { title: "", team: "ledger", a: 1, b: 2, c: 3 } }).prompt).toMatch(/\n\na: 1\nb: 2\nc: 3\n… 2 more$/);
+    // Only the same value under the same name is left out the second time.
+    const twice = ask({ tool_params: { Title: "Old", team: "ledger", id: 7 }, tool_params_display: [
+      { display_name: "Title", value: "New" }, { name: "team", display_name: "Team", value: "Ledger team" }, { name: "id", value: 7 },
+    ] });
+    expect(twice.approvalArguments).toEqual([{ name: "Title", value: "New" }, { name: "Team", value: "Ledger team" }, { name: "id", value: 7 },
+      { name: "Title", value: "Old" }, { name: "team", value: "ledger" }]);
 
     expect(ask({}).approvalArguments).toBeUndefined();
     expect(ask({ tool_params: {} }).approvalArguments).toBeUndefined();

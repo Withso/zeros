@@ -343,6 +343,21 @@ describe("codex permission settlement receipts", () => {
     await adapter.prompt({ sessionId: session.sessionId, prompt: TEXT });
   });
 
+  it.each(["declined", "accept"])("records a connected tool's question without the values that only its card shows (%s)", async answer => {
+    const { adapter, emit } = makeAdapter();
+    await adapter.newSession({ cwd: "/tmp/proj" });
+    rt.bootOptions!.onUserInputRequest!({ method: "mcpServer/elicitation/request", questionId: "tool", rpcRequestId: "tool",
+      params: { serverName: "codex_apps", mode: "form", message: "Create issue?", requestedSchema: { type: "object", properties: {} },
+        _meta: { codex_approval_kind: "mcp_tool_call", tool_params: { title: "Dates", note: "only while open" }, tool_params_display: [{ name: "title", value: "Dates" }] } } });
+    const question = emit.onQuestionRequest.mock.calls[0]![2].questions[0];
+    expect(question.approvalArguments).toContainEqual({ name: "note", value: "only while open" });
+    await adapter.respondToQuestion!({ questionId: "tool", response: { outcome: answer === "declined" ? { outcome: "declined" }
+      : { outcome: "answered", answers: [{ questionId: question.id, selectedOptionIds: [answer] }] } } });
+    const recorded = JSON.stringify(emit.onSessionUpdate.mock.calls);
+    expect(recorded).toContain(answer === "declined" ? '"outcome":"declined"' : "title: Dates");
+    expect(recorded).not.toContain("only while open");
+  });
+
   it("settles a late Full access child's tool and command after the parent ends without cards", async () => {
     const { adapter, emit } = makeAdapter();
     const { session } = await adapter.newSession({ cwd: "/tmp/proj", env: { ZEROS_PERMISSION_MODE: "full-access" } });

@@ -673,36 +673,38 @@ function codexMcpToolApprovalDetails(meta: Record<string, unknown>): string[] {
     ...(toolTitle ? [`Tool: ${toolTitle}`] : []),
     ...(toolDescription ? [toolDescription] : []),
   ];
+  // This text is saved with the chat, unlike the card's values, so it holds only
+  // what the connector names, and the count of the rest.
   const { named, rest } = codexMcpToolArguments(meta);
-  const params = [
-    ...named,
-    ...(named.length > 0
-      ? rest
-      : rest.sort((left, right) => left.name.localeCompare(right.name))),
-  ].flatMap(({ name, value }) => {
-    const rendered = displayApprovalParam(value);
-    return rendered
-      ? [`${truncateText(name, MAX_MCP_FIELD_KEY_CHARS)}: ${rendered}`]
-      : [];
-  });
+  const lines = (list: ApprovalArgument[]) =>
+    list.flatMap(({ name, value }) => {
+      const rendered = displayApprovalParam(value);
+      return rendered
+        ? [`${truncateText(name, MAX_MCP_FIELD_KEY_CHARS)}: ${rendered}`]
+        : [];
+    });
+  const display = lines(named);
+  const params = (
+    display.length > 0
+      ? display
+      : lines(rest.sort((left, right) => left.name.localeCompare(right.name)))
+  ).slice(0, MAX_APPROVAL_PARAM_ROWS);
   if (params.length === 0) return details;
-  const left = params.length - MAX_APPROVAL_PARAM_ROWS;
+  const left = named.length + rest.length - params.length;
   return [
     ...details,
-    [
-      ...params.slice(0, MAX_APPROVAL_PARAM_ROWS),
-      ...(left > 0 ? [`… ${left} more`] : []),
-    ].join("\n"),
+    [...params, ...(left > 0 ? [`… ${left} more`] : [])].join("\n"),
   ];
 }
 
 type ApprovalArgument = NonNullable<QuestionSpec["approvalArguments"]>[number];
 
-/** The values Codex names for a person, then those it only sends along. */
+/** The values Codex names for a person, then those it only sends along. One of
+ * these is left out only when it was named already, with the same value. */
 function codexMcpToolArguments(
   meta: Record<string, unknown>,
 ): { named: ApprovalArgument[]; rest: ApprovalArgument[] } {
-  const keys = new Set<string>();
+  const keys = new Map<string, string>();
   const named = (
     Array.isArray(meta.tool_params_display) ? meta.tool_params_display : []
   ).flatMap((raw) => {
@@ -710,11 +712,11 @@ function codexMcpToolArguments(
     const key = nonEmpty(param?.name);
     const name = nonEmpty(param?.display_name) ?? key;
     if (!param || !name || !("value" in param)) return [];
-    keys.add(key ?? name);
+    if (key) keys.set(key, JSON.stringify(param.value));
     return [{ name, value: param.value }];
   });
   const rest = Object.entries(asRecord(meta.tool_params) ?? {})
-    .filter(([key]) => !keys.has(key))
+    .filter(([key, value]) => keys.get(key) !== JSON.stringify(value))
     .map(([name, value]) => ({ name, value }));
   return { named, rest };
 }
@@ -781,8 +783,8 @@ function displayApprovalParam(value: unknown): string | null {
       return null;
     }
   }
-  // A blank value clears the field, which is worth a line too.
-  const normalized = rendered.replace(/\s+/g, " ").trim() || '""';
+  const normalized = rendered.replace(/\s+/g, " ").trim();
+  if (!normalized) return null;
   return normalized.length <= MAX_APPROVAL_PARAM_CHARS
     ? normalized
     : `${normalized.slice(0, MAX_APPROVAL_PARAM_CHARS - 1)}…`;
