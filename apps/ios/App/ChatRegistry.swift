@@ -718,7 +718,7 @@ final class ChatRegistry {
     func resynced(besides shown: ChatStore?) {
         for entry in entries.values {
             guard let store = entry.store, store !== shown else { continue }
-            Task { await store.sender.receiptsChanged() }
+            _ = store
         }
     }
 
