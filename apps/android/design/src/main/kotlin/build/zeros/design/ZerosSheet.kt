@@ -84,6 +84,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -113,6 +114,8 @@ public fun <T : Any> ZerosSheet(
     titleOverflow: TextOverflow = TextOverflow.Ellipsis,
     backLabel: String? = null,
     searching: Boolean = false,
+    /** On both sides of the list. */
+    side: Dp = 16.dp,
     content: LazyListScope.(T) -> Unit,
 ) {
     var footHeight by remember { mutableIntStateOf(0) }
@@ -130,6 +133,8 @@ public fun <T : Any> ZerosSheet(
     ) { item ->
         val behind = rememberGraphicsLayer()
         val room = WindowInsets.navigationBars.union(WindowInsets.ime).asPaddingValues()
+        // Without its button the title needs less room.
+        val above = if (searching && backLabel == null) 5.dp else 14.dp
         val below = if (foot == null) 16.dp else with(LocalDensity.current) { footHeight.toDp() }
         LazyColumn(
             Modifier.fillMaxSize().drawWithContent {
@@ -137,7 +142,7 @@ public fun <T : Any> ZerosSheet(
                 drawLayer(behind)
             },
             list,
-            PaddingValues(16.dp, TITLE + 14.dp, 16.dp, room.calculateBottomPadding() + below),
+            PaddingValues(side, TITLE + above, side, room.calculateBottomPadding() + below),
         ) { content(item) }
         TitleGlass(behind, list)
     }
@@ -272,7 +277,7 @@ private fun SheetTitle(
     Column {
         Handle(state)
         if (searching && backLabel == null) {
-            Box(Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 16.dp), Alignment.CenterStart) {
+            Box(Modifier.fillMaxWidth().height(50.dp).padding(horizontal = 16.dp), Alignment.CenterStart) {
                 Text(
                     title,
                     Modifier.semantics {
