@@ -1,5 +1,6 @@
 package build.zeros.session.above
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -28,10 +30,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
@@ -61,6 +66,7 @@ import build.zeros.design.ZerosSwitch
 import build.zeros.design.ZerosType
 import build.zeros.design.withShortWords
 import build.zeros.session.R
+import kotlinx.coroutines.flow.collectLatest
 import build.zeros.design.R as DesignR
 
 /** A [Form] while it is being filled in. */
@@ -160,6 +166,7 @@ public fun FormCard(
 ) {
     val ask = waiting.ask as? Form ?: return
     val problems = draft.problems
+    val scroll = rememberScrollState()
     AskCard(
         waiting = waiting,
         count = count,
@@ -169,6 +176,7 @@ public fun FormCard(
         note = ask.message,
         onClose = { onAnswer(Answer.Dismiss) },
         closeLabel = stringResource(R.string.above_form_skip),
+        scroll = scroll,
         foot = {
             TwoButtons(
                 { QuietButton(stringResource(R.string.above_question_decline), { onAnswer(Answer.Decline) }, it) },
@@ -176,11 +184,11 @@ public fun FormCard(
             )
         },
     ) {
-        val places = remember(draft) { draft.fields.associate { it.id to BringIntoViewRequester() } }
+        val places = remember(draft) { draft.fields.associate { it.id to FieldPlace() } }
         // After "Send", the first field that isn't right comes into sight. While they are put right nothing moves.
         LaunchedEffect(draft.checks) {
             val wrong = draft.fields.firstOrNull { it.id in draft.problems }
-            if (wrong != null) places.getValue(wrong.id).bringIntoView()
+            if (wrong != null) places.getValue(wrong.id).comeIntoSight()
         }
         val last =
             draft.fields.lastOrNull {
@@ -197,7 +205,8 @@ public fun FormCard(
                         problems[field.id],
                         action,
                         menu,
-                        Modifier.bringIntoViewRequester(places.getValue(field.id)),
+                        places.getValue(field.id),
+                        scroll,
                     )
                 }
             }
@@ -228,6 +237,18 @@ private fun SendForm(
     }
 }
 
+/** Where a field stands in the form, and where it says what is wrong with it. */
+private class FieldPlace {
+    val all = BringIntoViewRequester()
+    val problem = BringIntoViewRequester()
+
+    /** In large type a field can be higher than what the form shows of itself. Then what is wrong counts more. */
+    suspend fun comeIntoSight() {
+        all.bringIntoView()
+        problem.bringIntoView()
+    }
+}
+
 @Composable
 private fun FormField(
     field: Form.Field,
@@ -235,7 +256,8 @@ private fun FormField(
     problem: Form.Problem?,
     action: ImeAction,
     menu: AboveMenu,
-    modifier: Modifier,
+    place: FieldPlace,
+    scroll: ScrollState,
 ) {
     val name =
         if (field.isRequired || field.input.namesItself) {
@@ -244,7 +266,15 @@ private fun FormField(
             stringResource(R.string.above_form_optional, field.label)
         }
     val wrong = problem?.let { stringResource(it.words) }
-    Column(modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp)) {
+    var isWriting by remember { mutableStateOf(false) }
+    if (isWriting && wrong != null) StaysInSight(place, scroll)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .onFocusChanged { isWriting = it.hasFocus }
+            .bringIntoViewRequester(place.all),
+        Arrangement.spacedBy(4.dp),
+    ) {
         val input = field.input
         if (!input.namesItself) {
             if (input !is Form.Input.YesOrNo) Beside(name, ZerosColors.fg3)
@@ -277,9 +307,22 @@ private fun FormField(
         }
         field.description?.let { Beside(it, ZerosColors.fg3) }
         if (wrong != null) {
-            Beside(wrong, ZerosColors.redText, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            Beside(
+                wrong,
+                ZerosColors.redText,
+                Modifier.bringIntoViewRequester(place.problem).semantics { liveRegion = LiveRegionMode.Polite },
+            )
         }
     }
+}
+
+/** The keyboard takes room from the form, and what is wrong with the field it writes in could go below the edge. */
+@Composable
+private fun StaysInSight(
+    place: FieldPlace,
+    scroll: ScrollState,
+) {
+    LaunchedEffect(place, scroll) { snapshotFlow { scroll.viewportSize }.collectLatest { place.comeIntoSight() } }
 }
 
 @Composable
